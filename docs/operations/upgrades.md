@@ -155,7 +155,7 @@ upgrade does not make older writers participate in those fences
    written since the erasure's census), read receipts that landed after that census
    ([read receipts](../architecture/read-receipts.md#erasure)), and the rows of the
    history of shared copies stamped before that census, which an old replica's erasure
-   left ([rolling upgrades](../architecture/rolling-upgrades.md), rule 151). Without
+   left ([rolling upgrades](../architecture/rolling-upgrades.md), rule 157). Without
    `--resume` it
    counts them and exits 1 if any are left. Data written after the erasure stays. A run
    that stops on a store error has not checked the erasures after it
@@ -739,6 +739,11 @@ in the ledger, so the roll forward applies nothing that would prompt the second.
 Before rolling back to a build without `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, turn it
 off and remove the compiler tiers' checkouts; the previous build recreates them with
 their own objects (rule 64).
+A build that does not read an entry's `indexer` treats an entry of
+`LOOM_CODE_REPOS_JSON` that another Loom instance indexes as its own: it clones the
+remote, and indexes the entry from its indexed commit once it has one, or reports its
+fetch tier failing where it cannot reach the remote. Remove such an entry before the
+rollback to avoid the clone (rule 152).
 Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
 than one clearing horizon after the newer build serves alone again; once a clearing pass
 has run, run `loom reconcile` only with a build that carries

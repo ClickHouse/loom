@@ -999,6 +999,7 @@ async def test_search_settle_window_lists_pending(client, me, ch_client) -> None
     assert recent["coverage"]["complete"] is False
 
 
+@pytest.mark.lite_zero_server_uuid
 async def test_two_servers_same_hits(client, me, ch_client) -> None:
     """Two server processes on one store return the same hits for one settled record
     time: a search at another time keeps nothing in a process."""

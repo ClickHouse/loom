@@ -42,9 +42,14 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.identity.api.models_skills import SkillDecideInput, SkillDecideOutput
+from server.identity.api.models_skills import (
+    SkillDecideInput,
+    SkillDecideOutput,
+    SkillOperation,
+)
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.identity.app.skill_save import lease_name, refuse_label
+from server.identity.app.skills import stored_operations
 from server.identity.domain import skill_decide
 from server.identity.domain.skill_drafts import NOTE_CHARS_MAX
 from server.identity.domain.skill_format import _utf8
@@ -187,6 +192,16 @@ async def _record(
         ) from e
 
 
+def _operations(decision: str, decided: Revision | None) -> list[SkillOperation]:
+    """What a publish answers of the operations its revision names: the names the save
+    stored, against this build's registry, as a read of the revision answers them. The
+    text is not read again and no name refuses the publish: one unknown at the save may
+    be served now, and one known then may be gone. Empty for a reject and an archive."""
+    if decision != PUBLISH or decided is None:
+        return []
+    return stored_operations(decided.row["op_names"])
+
+
 async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
     _refuse_fields(input)
     # The name the row and the audit row carry, read once: the publish rule holds it
@@ -224,7 +239,8 @@ async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
             await repo.insert_rows([row])
             state = fold([*rows, row])
     # The revision decided, in the state the call left it; an archive that wrote
-    # nothing names none.
+    # nothing names none. Built outside the claim: an answer that fails leaves the row
+    # written, and a repeat of the call writes nothing and answers it.
     decided = plan or target
     after = state.revisions.get(decided.revision) if decided is not None else None
     return SkillDecideOutput(
@@ -236,4 +252,5 @@ async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
         state=state.state,
         revision_state=after.state if after is not None else "",
         published_revision=state.served.revision if state.served else 0,
+        operations=_operations(input.decision, after),
     )

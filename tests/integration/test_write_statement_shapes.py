@@ -55,6 +55,12 @@ from server.core.ch_statement_text import statement_shape
 from server.memory.store.refusals import fence_names
 from tests.integration._resources import unique_org
 
+pytestmark = pytest.mark.lite_differs(
+    "the snapshots are the statements a ClickHouse server takes over HTTP: Lite's in-process "
+    "chDB transport sends other settings (its own loom_query_id per statement, none of the "
+    "HTTP interface's) and keeps no system.query_views_log"
+)
+
 SNAPSHOTS = Path(__file__).resolve().parents[1] / "snapshots" / "write_statement_shapes"
 WRITES = [
     "memory.set",

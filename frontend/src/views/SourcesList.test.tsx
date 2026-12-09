@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { listTimeTitle } from "../lib/format";
 import { copyCountsLine, silentLine, type KnowledgeSource, type KnowledgeSourceList } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { entry } from "../test/libraryCollections";
@@ -91,6 +92,7 @@ describe("SourcesList", () => {
     cleanup();
     vi.clearAllMocks();
     useStore.setState({ whoami: null, sessionExpired: false });
+    history.replaceState(null, "", "/");
   });
 
   it("shows a failed read's error and request id, and Retry reads the sources again", async () => {
@@ -535,6 +537,154 @@ describe("SourcesList", () => {
     );
     expect(silentLine({ ...silent, verified_at: "" }, "2026-03-05T12:00:00Z", now)).toBe("Not verified for 5 days");
     expect(silentLine({ ...silent, silent: false }, "2026-03-05T12:00:00Z", now)).toBe("");
+  });
+
+  const hoursFromNow = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  // An assigned source nobody verified for two days: withheld for twelve hours, deleted
+  // in five days.
+  const WITHHELD = {
+    ...ASSIGNED.sync,
+    status: "ok",
+    verified_at: "2026-03-02T09:00:00+00:00",
+    copies_withheld_at: hoursFromNow(-12),
+    copies_delete_at: hoursFromNow(120),
+    copies_withheld: 42,
+  };
+  const NO_COUNTS = { expired_sources_week: 0, silent_sources: 0 };
+
+  function section(manageable = false) {
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    render(
+      <SourcesList org="acme" namespace="docs" place={place} manageable={manageable} section="Sources" panel={panel} />,
+    );
+    return panel;
+  }
+
+  // Fails when a withheld source's row reads "Synced", says nothing of its copies, says it
+  // twice, or keeps the "Not verified for" line beside it; when a status that names its own
+  // remedy loses its badge; or when a served source or one that is not assigned says it.
+  it("the card says how many copies are withheld and when they go", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...ASSIGNED, name: "withheld-notes", sync: { ...WITHHELD, silent: true } },
+        {
+          ...ASSIGNED,
+          name: "reconnect-notes",
+          sync: { ...WITHHELD, status: "needs_reconnect", copies_withheld: 1 },
+        },
+        {
+          ...ASSIGNED,
+          name: "served-notes",
+          sync: { ...WITHHELD, copies_withheld_at: hoursFromNow(12), copies_withheld: null },
+        },
+        { ...LISTED.sources[0]!, name: "shared-docs", sync: WITHHELD },
+      ],
+      copy_counts: { ...NO_COUNTS, withheld_sources: 2 },
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (await screen.findByRole("button", { name: "withheld-notes" })).closest("li")!;
+    const until = listTimeTitle(WITHHELD.copies_delete_at);
+    expect(
+      within(row).getAllByText(
+        `42 copies withheld: not verified since Mar 2, 2026, 09:00 UTC. Deleted on ${until} unless the worker verifies them.`,
+      ),
+    ).toHaveLength(1);
+    expect(within(row).getByText("Copies withheld")).toBeInTheDocument();
+    expect(within(row).queryByText("Synced")).toBeNull();
+    expect(row).not.toHaveTextContent("Not verified for");
+    const reconnect = screen.getByRole("button", { name: "reconnect-notes" }).closest("li")!;
+    expect(within(reconnect).getByText("Needs reconnecting")).toBeInTheDocument();
+    expect(reconnect).toHaveTextContent("1 copy withheld: not verified since");
+    for (const name of ["served-notes", "shared-docs"])
+      expect(screen.getByRole("button", { name }).closest("li")).not.toHaveTextContent(/withheld/i);
+  });
+
+  // Fails when the Library's Sources button says nothing while a source's copies are
+  // withheld, or carries the mark when none is.
+  it("the toggle is marked when a source's copies are withheld", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, copy_counts: { ...NO_COUNTS, withheld_sources: 0 } });
+    let panel = section();
+    const plain = await screen.findByRole("button", { name: "Sources (1)" });
+    const icons = plain.querySelectorAll("svg").length;
+    panel.remove();
+    cleanup();
+
+    sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, copy_counts: { ...NO_COUNTS, withheld_sources: 1 } });
+    panel = section();
+    const marked = await screen.findByRole("button", { name: "Sources (1): 1 source has withheld copies" });
+    expect(marked).toHaveTextContent("Sources (1)");
+    expect(marked.querySelectorAll("svg")).toHaveLength(icons + 1);
+    await userEvent.hover(marked);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Sources (1): 1 source has withheld copies");
+    panel.remove();
+  });
+
+  // Fails when a link or a reload with `sources=open` shows the section closed, when
+  // another value opens it, or when the key shows a section its caller is not shown.
+  it("the address parameter opens the section", async () => {
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    history.replaceState(null, "", "/library?namespace=docs&sources=open");
+    let panel = section();
+    expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sources (1)" })).toHaveAttribute("aria-expanded", "true");
+    panel.remove();
+    cleanup();
+
+    history.replaceState(null, "", "/library?sources=closed");
+    panel = section();
+    expect(await screen.findByRole("button", { name: "Sources (1)" })).toHaveAttribute("aria-expanded", "false");
+    expect(panel).toBeEmptyDOMElement();
+    panel.remove();
+    cleanup();
+
+    // A failed read hides the section from a reader, whatever the address says.
+    history.replaceState(null, "", "/library?sources=open");
+    sources.listKnowledgeSources.mockRejectedValue(failure());
+    panel = section();
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
+    await act(async () => {
+      await sources.listKnowledgeSources.mock.results[2]?.value.catch(() => {});
+    });
+    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    expect(panel).toBeEmptyDOMElement();
+    panel.remove();
+  });
+
+  // Fails when the address does not follow the toggle, so a reload or a copied link shows
+  // the section in another state, or when the toggle drops a key that is not its own.
+  it("closing the section drops the address parameter", async () => {
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    history.replaceState(null, "", "/library?collection=c1");
+    const panel = section();
+    const toggle = await screen.findByRole("button", { name: "Sources (1)" });
+    await userEvent.click(toggle);
+    expect(window.location.search).toBe("?collection=c1&sources=open");
+    expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(window.location.search).toBe("?collection=c1");
+    expect(panel).toBeEmptyDOMElement();
+    panel.remove();
+  });
+
+  it("a server that sends no withheld field shows no mark and no line", async () => {
+    for (const copy_counts of [NO_COUNTS, undefined]) {
+      sources.listKnowledgeSources.mockResolvedValue({
+        enabled: true,
+        sources: [{ ...ASSIGNED, sync: { ...ASSIGNED.sync, status: "ok", verified_at: "2026-03-02T09:00:00+00:00" } }],
+        copy_counts,
+      });
+      const panel = section();
+      const toggle = await screen.findByRole("button", { name: "Sources (1)" });
+      await userEvent.click(toggle);
+      const row = (await within(panel).findByRole("button", { name: "design-docs" })).closest("li")!;
+      expect(within(row).getByText("Synced")).toBeInTheDocument();
+      expect(panel).not.toHaveTextContent(/withheld/i);
+      panel.remove();
+      cleanup();
+      history.replaceState(null, "", "/");
+    }
   });
 
   it("offers a reader no action on an assigned source", async () => {

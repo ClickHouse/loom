@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.memory.app import conflicts, value_updates
+from server.memory.app.namespace_types import TypeConfig
 from server.settings import settings
 
 
@@ -65,6 +66,7 @@ async def test_each_bulk_fact_reads_its_own_peers_codes_first(monkeypatch) -> No
         [(i, None, None, None) for i in range(3)],
         [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]],
         floors={},
+        ns_row=None,
     )
     assert set(out) == {0, 1, 2}  # every fact checked, none left unchecked by a failure
     peer_reads = [sql for sql, _ in ch.query_all_calls if "cosineDistance" in sql]
@@ -199,7 +201,9 @@ async def test_a_bulk_type_threshold_that_cannot_be_read_is_read_by_each_fact(
     _no_reads(monkeypatch, "auto_reinforce")
     calls: list[str] = []
 
-    async def threshold(org: str, namespace: str, memory_type: str | None = None) -> float:
+    async def threshold(
+        org: str, namespace: str, memory_type: str | None = None, **_: Any
+    ) -> float:
         calls.append(namespace)
         if len(calls) == 1:
             raise RuntimeError("the batch's read fails")
@@ -207,7 +211,9 @@ async def test_a_bulk_type_threshold_that_cannot_be_read_is_read_by_each_fact(
 
     monkeypatch.setattr(conflicts, "_resolve_threshold", threshold)
     put, metas, pending, vectors = _bulk(2)
-    out = await bulk_set._bulk_conflict_verdicts(put, [{}] * 2, metas, pending, vectors, floors={})
+    out = await bulk_set._bulk_conflict_verdicts(
+        put, [{}] * 2, metas, pending, vectors, floors={}, ns_row=None
+    )
     assert set(out) == {0, 1}  # both checked
     assert len(calls) == 3  # the batch's failed read, then one per fact
 
@@ -241,9 +247,12 @@ async def test_an_append_only_bulk_write_clears_every_entry_without_a_peer_read(
     monkeypatch.setattr(conflicts, "get_client", lambda: ch)
     reads = _no_reads(monkeypatch, "append_only")
     put, metas, pending, vectors = _bulk(3)
-    out = await bulk_set._bulk_conflict_verdicts(put, [{}] * 3, metas, pending, vectors, floors={})
+    row = {"default_conflict_policy": "append_only"}
+    out = await bulk_set._bulk_conflict_verdicts(
+        put, [{}] * 3, metas, pending, vectors, floors={}, ns_row=row
+    )
     assert [out[i].verdict for i in range(3)] == ["clear"] * 3
-    assert reads == ["n"]  # read once for the batch
+    assert reads == []  # the call's one namespace row decides it for every fact
     assert not [sql for sql, _ in ch.query_all_calls if "cosineDistance" in sql]
 
 
@@ -275,7 +284,9 @@ async def test_a_bulk_write_naming_its_user_reads_and_judges_that_users_rows(
     _no_reads(monkeypatch, "auto_reinforce")
     put, metas, pending, vectors = _bulk(2)
     put.user_id = "bob"
-    out = await bulk_set._bulk_conflict_verdicts(put, [{}] * 2, metas, pending, vectors, floors={})
+    out = await bulk_set._bulk_conflict_verdicts(
+        put, [{}] * 2, metas, pending, vectors, floors={}, ns_row=None
+    )
     assert [out[i].verdict for i in range(2)] == ["clear", "clear"]
     # The nearest-peer statements read Bob's rows; any other carries no user filter.
     users = {p.get("scope_uid") for sql, p in ch.query_all_calls if "cosineDistance" in sql}
@@ -310,7 +321,9 @@ async def test_a_bulk_write_naming_its_user_writes_a_restatement_of_another_user
     _no_reads(monkeypatch, "auto_reinforce")
     put, metas, pending, vectors = _bulk(2)
     put.user_id = "bob"
-    out = await bulk_set._bulk_conflict_verdicts(put, [{}] * 2, metas, pending, vectors, floors={})
+    out = await bulk_set._bulk_conflict_verdicts(
+        put, [{}] * 2, metas, pending, vectors, floors={}, ns_row=None
+    )
     assert [out[i].verdict for i in range(2)] == ["clear", "clear"]
 
 
@@ -330,7 +343,9 @@ def test_a_narrowed_bulk_writer_is_refused_by_another_users_pinned_peer(
     put, metas, pending, vectors = _bulk(2)
     out = _run_as(
         _pinned("U"),
-        lambda: bulk_set._bulk_conflict_verdicts(put, [{}] * 2, metas, pending, vectors, floors={}),
+        lambda: bulk_set._bulk_conflict_verdicts(
+            put, [{}] * 2, metas, pending, vectors, floors={}, ns_row=None
+        ),
     )
     for i in (0, 1):
         assert out[i].verdict == "rejected" and out[i].pinned_blocker_id == "v1"
@@ -348,18 +363,29 @@ async def test_a_batched_bulk_call_reads_its_configuration_once_and_peers_per_ba
     monkeypatch.setattr(settings, "memory_bulk_peer_read", "batched")
     ch = StubCH()
     monkeypatch.setattr(conflicts, "get_client", lambda: ch)
+    # The threshold resolves for real, from the call's row and the type read below.
+    resolve_threshold = conflicts._resolve_threshold
     reads = _no_reads(monkeypatch, "auto_reinforce")
-    thresholds: list[str] = []
+    monkeypatch.setattr(conflicts, "_resolve_threshold", resolve_threshold)
+    types: list[str] = []
 
-    async def threshold(org: str, namespace: str, memory_type: str | None = None) -> float:
-        thresholds.append(str(memory_type))
-        return 0.85
+    async def type_config(org: str, namespace: str, memory_type: str) -> TypeConfig:
+        types.append(memory_type)
+        return TypeConfig(retention_days=0, dedup_threshold=None, hot_quota=0, conflict_policy="")
 
-    monkeypatch.setattr(conflicts, "_resolve_threshold", threshold)
+    monkeypatch.setattr("server.memory.app.namespace_types.get_type_config", type_config)
     put, metas, pending, vectors = _bulk(3)
-    out = await bulk_set._bulk_conflict_verdicts(put, [{}] * 3, metas, pending, vectors, floors={})
+    row = {
+        "default_conflict_policy": "auto_reinforce",
+        "conflict_threshold": 0.85,
+        "duplicate_threshold": 0.95,
+    }
+    out = await bulk_set._bulk_conflict_verdicts(
+        put, [{}] * 3, metas, pending, vectors, floors={}, ns_row=row
+    )
     assert set(out) == {0, 1, 2}
-    assert reads == ["n"] and thresholds == ["semantic"]
+    # The namespace row the call read once serves the policy; the type is read once.
+    assert reads == [] and types == ["semantic"]
     peer_reads = [sql for sql, _ in ch.query_all_calls if "cosineDistance" in sql]
     assert len(peer_reads) == 1 and "qidx" in peer_reads[0]  # one batched join for three
 
@@ -367,8 +393,9 @@ async def test_a_batched_bulk_call_reads_its_configuration_once_and_peers_per_ba
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read", ["batched", "per_fact"])
 async def test_a_policy_the_batch_cannot_read_is_read_by_each_fact(monkeypatch, read: str) -> None:
-    """When the bulk call's one policy read fails, every fact's check reads the policy
-    itself, so an append_only namespace still keeps every entry."""
+    """When the bulk call's one read of the namespace row fails (`ns_row=None`), every
+    fact's check reads the policy itself, so an append_only namespace still keeps every
+    entry."""
     from server.memory.app import bulk_set
 
     ch = StubCH()
@@ -378,16 +405,39 @@ async def test_a_policy_the_batch_cannot_read_is_read_by_each_fact(monkeypatch, 
 
     async def read_policy(org: str, namespace: str, **_: Any) -> str:
         reads.append(namespace)
-        if len(reads) == 1:
-            raise RuntimeError("the batch's read fails")
         return "append_only"
 
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", read_policy)
     monkeypatch.setattr(settings, "memory_bulk_peer_read", read)
     put, metas, pending, vectors = _bulk(2)
-    out = await bulk_set._bulk_conflict_verdicts(put, [{}] * 2, metas, pending, vectors, floors={})
+    out = await bulk_set._bulk_conflict_verdicts(
+        put, [{}] * 2, metas, pending, vectors, floors={}, ns_row=None
+    )
     assert [out[i].verdict for i in (0, 1)] == ["clear", "clear"]
-    assert len(reads) == 3  # the batch's failed read, then one per fact
+    assert len(reads) == 2  # one per fact
     # The batched read still runs with the policy unknown; no fact reads its own peers.
     peer_reads = [sql for sql, _ in ch.query_all_calls if "cosineDistance" in sql]
     assert len(peer_reads) == (1 if read == "batched" else 0)
+
+
+@pytest.mark.asyncio
+async def test_the_postgres_gap_reach_resolves_from_the_calls_namespace_row(monkeypatch) -> None:
+    """A type the verdicts left unresolved is resolved for the gap check from the row the
+    call read (`_BulkWriteState.namespace_row`), with no second read of it."""
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+
+    async def no_read(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise AssertionError("the namespace row was read again")
+
+    async def type_config(org: str, namespace: str, memory_type: str) -> TypeConfig:
+        return TypeConfig(retention_days=0, dedup_threshold=None, hot_quota=0, conflict_policy="")
+
+    monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", no_read)
+    monkeypatch.setattr("server.memory.app.namespace_types.get_type_config", type_config)
+    state = _BulkWriteState(namespace_row={"conflict_threshold": 0.7})
+    row = {"org": "o", "namespace": "n", "memory_type": "semantic", "memory_key": "k"}
+    state.embedding_rows = [{**row, "embedding": [0.1, 0.2]}]
+    ((mt, key, _vector, reach),) = await bulk_set._reach_of(state)
+    assert (mt, key) == ("semantic", "k")
+    assert state.floors["semantic"] == (0.7, reach)

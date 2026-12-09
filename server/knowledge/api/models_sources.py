@@ -83,6 +83,27 @@ class KnowledgeSourceSync(BaseModel):
         "paused, its last turn ended ok or importing, and nobody verified it for more than "
         "a day; its copies are still stored.",
     )
+    copies_withheld_at: str = Field(
+        default="",
+        description="Only for a source assigned to a worker subject: when its copies stop "
+        "being served unless its worker verifies the connection first, ISO UTC to the "
+        "second; a time in the past has happened. Empty for every other source.",
+    )
+    copies_delete_at: str = Field(
+        default="",
+        description="Only for a source assigned to a worker subject: when its copies are "
+        "deleted unless its worker verifies the connection first, ISO UTC to the second; "
+        "once it has passed, `copies_expired_at` says when the retirement was queued. "
+        "Empty for every other source.",
+    )
+    copies_withheld: int | None = Field(
+        default=None,
+        description="How many live copies of an assigned source are withheld now, as a "
+        "count of documents: present while `copies_withheld_at` has passed and "
+        "`copies_delete_at` has not, and 0 when the source holds no copy. None for a "
+        "source that is not withheld, for one past its deletion time, and for every other "
+        "kind of source.",
+    )
     # When an assigned source's next turn is due, ISO UTC; '' while it waits for a
     # person or is paused, and for every other source.
     next_due_at: str = ""
@@ -276,6 +297,11 @@ class KnowledgeSourceCopyCounts(BaseModel):
     silent_sources: int = Field(
         default=0, description="Assigned sources for which `sync.silent` holds."
     )
+    withheld_sources: int = Field(
+        default=0,
+        description="Assigned sources whose copies are withheld now with their deletion "
+        "still ahead (`sync.copies_withheld` is a number), whether or not they hold a copy.",
+    )
 
 
 class KnowledgeSourceListOutput(BaseModel):
@@ -283,8 +309,9 @@ class KnowledgeSourceListOutput(BaseModel):
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
     copy_counts: KnowledgeSourceCopyCounts = Field(
         default_factory=KnowledgeSourceCopyCounts,
-        description="How many of the listed assigned sources are silent, and how many lost "
-        "their copies to the age bound this week; zeros in a namespace with none.",
+        description="How many of the listed assigned sources are silent, how many lost "
+        "their copies to the age bound this week, and how many have withheld copies; zeros "
+        "in a namespace with none.",
     )
     # Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED);
     # false: sources are stored and probed, but nothing pulls from them.

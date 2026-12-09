@@ -28,7 +28,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 _NOT_READS = {
     "pg_memory": {
         "encode_row", "sparse_row", "decode_row", "encode_audit", "decode_audit", "protection",
-        "heads_unchanged", "unchanged", "policy_scopes", "policy_part", "deleted_decision",
+        "heads_unchanged", "write_recheck",
+        "unchanged", "policy_scopes", "policy_part", "deleted_decision",
         "embedded", "newer_copy", "commit_versions", "complete", "complete_each", "hand_over",
         "claim_due", "defer_audits", "release", "renew", "sweep_settled", "claim_outbox",
         "drop_outbox", "fail_outbox", "sweep_erasure_evidence", "record_failure", "redact",
@@ -95,6 +96,8 @@ _CALLERS = {
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes",
+    "server/memory/app/graph_holders.py": "a fence's head only decides whether committed "
+    "rows still stand (storage-authority.md)",
     "server/memory/app/high_fence.py": "the outcome of the caller's own commit",
     "server/memory/app/key_supersession.py": "decides a write, which commits",
     "server/memory/app/namespace_rollback.py": "plans a rollback, which commits",

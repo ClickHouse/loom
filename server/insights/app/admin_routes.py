@@ -145,7 +145,10 @@ async def admin_schema_status() -> SchemaStatusOutput:
     from server.insights.domain.analysis import EVENT_VIEWS
 
     expected = live_objects(MIGRATIONS_DIR.glob("*.sql")) if MIGRATIONS_DIR.exists() else set()
-    expected.update(RUNNER_TABLES, EVENT_VIEWS)
+    expected.update(RUNNER_TABLES)
+    if settings.ch_users_per_statement():
+        # The analyst user's setup writes them, and only where it runs.
+        expected.update(EVENT_VIEWS)
 
     # Skip internal MV inner_id.* tables — repo helper filters them.
     present = set(await admin_repo.list_loom_tables())

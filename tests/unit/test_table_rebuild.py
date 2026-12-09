@@ -202,3 +202,16 @@ def test_a_dry_run_reports_a_blocked_rebuild_as_a_failure(tmp_path: Path) -> Non
     with pytest.raises(tr.RebuildBlocked):
         _migrate._apply_file(ch, path, dry=True)
     assert ch.commands == []
+
+
+@pytest.mark.parametrize(("storage", "flushed"), [("clickhouse", True), ("chdb", False)])
+def test_the_swap_flushes_the_async_queue_only_where_one_runs(
+    monkeypatch: pytest.MonkeyPatch, storage: str, flushed: bool
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", storage)
+    ch = _CH({"t": ("k", "", 3), "t_rebuild": ("k, path", "", 3)})
+    tr.swap_in(ch, "t")
+    assert ("SYSTEM FLUSH ASYNC INSERT QUEUE loom.t" in ch.commands) is flushed
+    assert "EXCHANGE TABLES loom.t AND loom.t_rebuild" in ch.commands

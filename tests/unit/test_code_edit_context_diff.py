@@ -1,10 +1,12 @@
 """code.edit_context with a `diff`: each run of changed lines is named `path:line` on the
-diff's old side and read as one batch of `names`, eight at a time; past
-`code_edit_context_diff_names`, the rest are listed, not read."""
+diff's old side and read as one batch of `names`, eight at a time; the first
+`code_edit_context_diff_reads` definitions are answered and the ones past them listed, each
+by its first run."""
 
 from __future__ import annotations
 
 import asyncio
+import random
 import time
 
 import pytest
@@ -252,14 +254,254 @@ def test_a_diff_over_many_files_reads_at_most_eight_files_at_once() -> None:
     assert Counted.peak == 8
 
 
-def test_names_past_the_read_bound_are_listed_not_read(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
-    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 21, 2))
-    out = run_edit_context(
-        EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
+def _definitions(count: int) -> list[dict]:
+    """`count` definitions in pkg/a/x.py, the n-th on lines 10n to 10n+5."""
+    return [
+        edit_row(f"f{n}", f"pkg.a.x::f{n}", "pkg/a/x.py", start_line=10 * n, end_line=10 * n + 5)
+        for n in range(1, count + 1)
+    ]
+
+
+def _runs(lines: list[int]) -> str:
+    """A diff of pkg/a/x.py rewriting each of `lines`, one hunk each."""
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in lines)
+    return f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
+
+
+def test_definitions_past_the_read_bound_are_listed_one_name_each(monkeypatch) -> None:
+    """The bound counts definitions, not runs: a definition is answered, or past the bound
+    listed, once, by its first run, wherever its other runs fall."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    first = [10 * n + 1 for n in range(1, 13)]  # one run in each of twelve definitions
+    late = [12, 122, 13]  # f1 again, f12 again, f1 a third time
+    repo = EditRepo(_definitions(12))
+    out = run_edit_context(repo, diff=_runs(first + late))
+    read = [f"pkg/a/x.py:{n}" for n in first[:8]]
+    assert [t.name for t in out.edit_targets] == read
+    assert all(t.status == "resolved" for t in out.edit_targets)
+    assert [d.unit_id for d in out.definitions] == [f"f{n}" for n in range(1, 9)]
+    assert out.names_not_read == [f"pkg/a/x.py:{n}" for n in first[8:]]
+    assert not out.names_not_listed
+    assert sorted(repo.bodies) == sorted(f"f{n}" for n in range(1, 9))
+    # the batch's trace names only the runs it answered
+    (trace,) = [t for t in repo.traces if t["route"] == "edit_context_diff_batch"]
+    assert trace["query"] == "\n".join(read)
+    assert (trace["args"]["read_n"], trace["args"]["unread_n"]) == (8, 4)
+
+
+def test_a_run_in_a_nested_function_takes_a_place_of_its_own(monkeypatch) -> None:
+    """A run in a lambda reads it with the function around it, a read apart from that
+    function's own: with runs in both ahead of seven other definitions, the lambda's read
+    takes a place under a bound of eight and the last definition is listed."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    outer = edit_row("F", "pkg.a.x::F", "pkg/a/x.py", start_line=10, end_line=50)
+    inner = edit_row("F-lambda", "pkg.a.x::F::<lambda>", "pkg/a/x.py", start_line=20, end_line=25)
+    others = [
+        edit_row(
+            f"g{n}", f"pkg.a.x::g{n}", "pkg/a/x.py", start_line=100 + 10 * n, end_line=105 + 10 * n
+        )
+        for n in range(1, 8)
+    ]
+    lines = [11, 21] + [row["start_line"] + 1 for row in others]
+    out = run_edit_context(EditRepo([outer, inner, *others]), diff=_runs(lines))
+    names = [f"pkg/a/x.py:{n}" for n in lines]
+    assert [t.name for t in out.edit_targets] == names[:8]
+    assert all(t.status == "resolved" for t in out.edit_targets)
+    assert out.names_not_read == names[8:] == ["pkg/a/x.py:171"]
+
+
+def test_thousands_of_runs_in_a_few_definitions_answer_each_once(monkeypatch) -> None:
+    """A reformat: 6,000 one-line runs in three definitions. One call reads the three and
+    answers each by its first run, so the answer's size follows the definitions, not the
+    runs, and no run is listed."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    rows = [
+        edit_row(
+            f"f{n}",
+            f"pkg.a.x::f{n}",
+            "pkg/a/x.py",
+            start_line=6000 * n + 1,
+            end_line=6000 * n + 6000,
+        )
+        for n in range(3)
+    ]
+    lines = list(range(1, 18000, 3))
+    hunks = "".join(f"@@ -{n} +{n} @@\n-a\n+b\n" for n in lines)
+    out = run_edit_context(EditRepo(rows), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}")
+    firsts = [next(line for line in lines if line > 6000 * n) for n in range(3)]
+    assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in firsts]
+    assert all(t.status == "resolved" for t in out.edit_targets)
+    assert [d.unit_id for d in out.definitions] == ["f0", "f1", "f2"]
+    assert not out.names_not_read and not out.names_not_listed
+    assert len(out.model_dump_json()) < 5_000
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_files_lines_are_placed_as_each_line_alone_is(seed: int) -> None:
+    """One sort of a file's rows places all its lines, nested and tied spans included, as
+    a scan of every row for each line does."""
+    from server.code.app.symbol.resolve import _containing, definitions_at_lines
+
+    rng = random.Random(seed)
+    rows = []
+    for n in range(rng.randrange(1, 60)):
+        start = rng.randrange(1, 300)
+        end = start + rng.choice([0, 0, 3, 3, 40])  # ties in span length on purpose
+        rows.append(edit_row(f"f{n}", f"m::f{n}", "m.cc", start_line=start, end_line=end))
+    lines = rng.sample(range(1, 400), 50)
+    placed = definitions_at_lines(rows, lines)
+    assert placed == {line: _containing(rows, line)[:2] for line in lines}
+
+
+def test_runs_in_no_definition_are_answered_from_their_files_read(monkeypatch) -> None:
+    """Runs outside every definition take none of the definitions' bound: the first eight
+    are answered `not_found` with the definitions near their line, from the one read of
+    their file, and the runs past them, which sent back would answer only as these do, are
+    counted in `names_not_listed`."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    outside = list(range(100, 140))  # past every definition below
+    inside = [10 * n + 1 for n in range(1, 9)]
+    repo = EditRepo(_definitions(8))
+    out = run_edit_context(repo, diff=_runs(outside + inside))
+    by_name = {t.name: t for t in out.edit_targets}
+    assert [by_name[f"pkg/a/x.py:{n}"].status for n in inside] == ["resolved"] * 8
+    assert [by_name[f"pkg/a/x.py:{n}"].status for n in outside[:8]] == ["not_found"] * 8
+    assert by_name["pkg/a/x.py:100"].candidates[0]["qualified_name"] == "pkg.a.x::f8"
+    assert not out.names_not_read and out.names_not_listed == len(outside) - 8
+    # one read places every run, and each definition reads its test links once
+    assert repo.file_reads.count("pkg/a/x.py") == 1 + 8 and len(out.definitions) == 8
+
+
+def test_a_diff_reads_at_most_the_bound_of_files_and_of_definitions(monkeypatch) -> None:
+    """The worst case for a bound of eight: forty files, each with a run in no definition
+    and a run in a definition of its own. The call reads the definitions of the first eight
+    files once each and the bodies of their eight definitions, answers their line-1 runs
+    `not_found` with candidates, and lists every other run."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    rows = [edit_row(f"f{n}", f"pkg.m{n}::f{n}", f"pkg/m{n}.py") for n in range(40)]
+    diff = "".join(
+        f"--- a/pkg/m{n}.py\n+++ b/pkg/m{n}.py\n@@ -1 +1 @@\n-a\n+b\n@@ -12 +12 @@\n-a\n+b\n"
+        for n in range(40)
     )
-    assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in range(1, 17, 2)]
-    assert out.names_not_read == ["pkg/a/x.py:17", "pkg/a/x.py:19"]
+    repo = EditRepo(rows)
+    out = run_edit_context(repo, diff=diff)
+    # one read of each file taken, and each definition reads its test links once
+    assert sorted(repo.file_reads) == sorted(2 * [f"pkg/m{n}.py" for n in range(8)])
+    assert sorted(repo.bodies) == sorted(f"f{n}" for n in range(8))
+    by_name = {t.name: t for t in out.edit_targets}
+    assert len(by_name) == 16
+    assert [by_name[f"pkg/m{n}.py:12"].status for n in range(8)] == ["resolved"] * 8
+    for n in range(8):
+        outside = by_name[f"pkg/m{n}.py:1"]
+        assert outside.status == "not_found"
+        assert [c["qualified_name"] for c in outside.candidates] == [f"pkg.m{n}::f{n}"]
+    assert out.names_not_read == [f"pkg/m{n}.py:{line}" for n in range(8, 40) for line in (1, 12)]
+
+
+def test_a_token_budget_ends_the_answer_at_the_first_read_past_it(monkeypatch) -> None:
+    """A diff's `token_budget` answers its definitions in the diff's order while their
+    tokens fit, and lists the read past it, then every later one, in `names_not_read`."""
+    from server.code.domain.units import estimate_unit_tokens
+
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    lines = [10 * n + 1 for n in range(1, 11)]
+    names = [f"pkg/a/x.py:{n}" for n in lines]
+    whole = run_edit_context(EditRepo(_definitions(10)), diff=_runs(lines))
+    sizes = [estimate_unit_tokens(d) for d in whole.definitions]
+    budget = sum(sizes[:3]) + sizes[3] // 2
+    repo = EditRepo(_definitions(10))
+    out = run_edit_context(repo, diff=_runs(lines), token_budget=budget)
+    assert [t.name for t in out.edit_targets] == names[:3]
+    assert [d.unit_id for d in out.definitions] == ["f1", "f2", "f3"]
+    assert out.names_not_read == names[3:]
+    (trace,) = [t for t in repo.traces if t["route"] == "edit_context_diff_batch"]
+    assert (trace["args"]["read_n"], trace["args"]["unread_n"]) == (3, 7)
+
+
+def test_a_definition_two_reads_return_is_priced_once(monkeypatch) -> None:
+    """A run in a lambda reads it with the function around it, and a run in that function
+    reads the function alone: a budget one token short of two copies of the function
+    answers both."""
+    from server.code.domain.units import estimate_unit_tokens
+
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    rows = [
+        edit_row("run", "pkg.a.x::run", "pkg/a/x.py", start_line=1, end_line=40),
+        edit_row("cb", "pkg.a.x::run::$lambda", "pkg/a/x.py", start_line=20, end_line=25),
+    ]
+    whole = run_edit_context(EditRepo(rows), diff=_runs([22, 30]))
+    sizes = {d.unit_id: estimate_unit_tokens(d) for d in whole.definitions}
+    assert sorted(sizes) == ["cb", "run"]
+    budget = sizes["cb"] + 2 * sizes["run"] - 1
+    out = run_edit_context(EditRepo(rows), diff=_runs([22, 30]), token_budget=budget)
+    assert [t.name for t in out.edit_targets] == ["pkg/a/x.py:22", "pkg/a/x.py:30"]
+    assert [d.unit_id for d in out.definitions] == ["cb", "run"]
+    assert not out.names_not_read
+
+
+def test_a_token_budget_caps_the_names_sent_back() -> None:
+    """The names a budget cut, sent back as `names` with the same budget, are cut the
+    same way: the ones that fit are answered and the rest listed."""
+    from server.code.domain.units import estimate_unit_tokens
+
+    names = [f"pkg/a/x.py:{10 * n + 1}" for n in range(1, 4)]
+    whole = run_edit_context(EditRepo(_definitions(3)), names=names)
+    budget = sum(estimate_unit_tokens(d) for d in whole.definitions[:2])
+    repo = EditRepo(_definitions(3))
+    out = run_edit_context(repo, names=names, token_budget=budget)
+    assert [t.name for t in out.edit_targets] == names[:2]
+    assert [d.unit_id for d in out.definitions] == ["f1", "f2"]
+    assert out.names_not_read == names[2:]
+    (trace,) = [t for t in repo.traces if t["route"] == "edit_context_named_batch"]
+    assert (trace["args"]["read_n"], trace["args"]["unread_n"]) == (2, 1)
+
+
+def test_a_first_read_past_the_budget_is_answered() -> None:
+    """A definition larger than the budget by itself is answered when it comes first, so
+    names sent back always get an answer, and the names after it are listed."""
+    names = [f"pkg/a/x.py:{10 * n + 1}" for n in range(1, 4)]
+    out = run_edit_context(EditRepo(_definitions(3)), names=names, token_budget=1)
+    assert [t.name for t in out.edit_targets] == names[:1]
+    assert [d.unit_id for d in out.definitions] == ["f1"]
+    assert out.names_not_read == names[1:]
+
+
+def test_a_name_sharing_a_kept_read_is_answered_past_the_cut() -> None:
+    """A name after the cut whose read a kept name shares costs nothing and is answered
+    with it, not listed to be read again."""
+    from server.code.domain.units import estimate_unit_tokens
+
+    names = ["pkg/a/x.py:11", "pkg/a/x.py:21", "pkg/a/x.py:12"]
+    whole = run_edit_context(EditRepo(_definitions(2)), names=names)
+    sizes = {d.unit_id: estimate_unit_tokens(d) for d in whole.definitions}
+    budget = sizes["f1"] + sizes["f2"] // 2
+    out = run_edit_context(EditRepo(_definitions(2)), names=names, token_budget=budget)
+    assert [t.name for t in out.edit_targets] == ["pkg/a/x.py:11", "pkg/a/x.py:12"]
+    assert [d.unit_id for d in out.definitions] == ["f1"]
+    assert out.names_not_read == ["pkg/a/x.py:21"]
+
+
+def test_a_name_sharing_a_kept_read_with_candidates_is_cut() -> None:
+    """Each name's target repeats its read's candidates, so a name past the cut that shares
+    a kept read but has candidates is listed, not answered over the budget."""
+    from server.code.api.models_symbol import CodeSymbolOutput
+    from server.code.app.symbol.symbol import _cut_to_budget
+    from server.code.domain.units import estimate_json_tokens
+
+    shared = CodeSymbolOutput(definitions=[], candidates=[{"name": "pkg.Foo.bar"}])
+    other = CodeSymbolOutput(definitions=[], candidates=[{"name": "pkg.Baz.bar"}])
+    names = ["pkg.Foo.bar", "pkg.Baz.bar", "bar"]
+    keys = {"pkg.Foo.bar": "foo", "pkg.Baz.bar": "baz", "bar": "foo"}
+    by_name = {"pkg.Foo.bar": shared, "pkg.Baz.bar": other, "bar": shared}
+    budget = estimate_json_tokens(shared.candidates)
+    kept, unread, reads = _cut_to_budget(names, keys, names, [], by_name, budget)
+    assert (kept, unread, list(reads)) == (["pkg.Foo.bar"], names[1:], ["pkg.Foo.bar"])
+
+
+@pytest.mark.parametrize("one", [{"name": "a.py:1"}, {"clues": ["def f"]}])
+def test_a_token_budget_needs_a_diff_or_names(one) -> None:
+    with pytest.raises(ValidationError, match="token_budget caps the answer of a diff or names"):
+        run_edit_context(EditRepo([]), token_budget=100, **one)
 
 
 @pytest.mark.parametrize("other", [{"names": ["a.py:1"]}, {"name": "f"}, {"clues": ["def f"]}])
@@ -281,7 +523,7 @@ def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
 
 
 def test_a_path_longer_than_a_name_is_refused_by_its_name(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     path = "a" * 1022 + ".py"
     diff = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-x\n+y\n"
     with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*1024 characters"):
@@ -312,7 +554,7 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     assert changed_line_names(_changed("Makefile")) == []
     # nine docs hunks ahead of the code, past a bound of eight: the read still goes to the
     # code's line
-    monkeypatch.setattr(settings, "code_edit_context_diff_names", 8)
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
     docs = "--- a/docs/a.md\n+++ b/docs/a.md\n" + "".join(
         f"@@ -{n} +{n} @@\n-a\n+b\n" for n in range(1, 18, 2)
     )
@@ -341,14 +583,16 @@ def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) ->
         run_edit_context(EditRepo([]), diff=outside)
 
 
-def test_names_past_the_listed_bound_are_counted() -> None:
-    count = settings.code_edit_context_diff_names + DIFF_NAMES_LISTED + 5
-    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 2 * count, 2))
+def test_runs_past_the_listed_bound_are_counted(monkeypatch) -> None:
+    """One name per definition past the bound is listed, at most DIFF_NAMES_LISTED, and
+    the rest are counted."""
+    monkeypatch.setattr(settings, "code_edit_context_diff_reads", 8)
+    count = 8 + DIFF_NAMES_LISTED + 5
     out = run_edit_context(
-        EditRepo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}"
+        EditRepo(_definitions(count)), diff=_runs([10 * n + 1 for n in range(1, count + 1)])
     )
-    assert len(out.names_not_read) == DIFF_NAMES_LISTED and out.names_not_listed == 5
-    assert out.model_dump()["names_not_listed"] == 5
+    assert len(out.edit_targets) == 8 and len(out.names_not_read) == DIFF_NAMES_LISTED
+    assert out.names_not_listed == 5 and out.model_dump()["names_not_listed"] == 5
 
 
 def test_a_failed_read_cancels_the_queued_ones(monkeypatch) -> None:
@@ -425,9 +669,9 @@ def test_a_diffs_read_sources_are_read_per_round_of_eight_targets(monkeypatch) -
     assert len(sources) == 1 and [s.line for s in sources[0].sites] == [0, 8, 16]
 
 
-def test_a_round_is_the_next_eight_targets_even_when_they_repeat_a_definition(monkeypatch) -> None:
-    """Rounds follow the targets in order, as calls of eight names would: eight targets of
-    one definition are a round of one, not packed with the next targets' definitions."""
+def test_a_round_is_eight_targets_that_bring_new_definitions(monkeypatch) -> None:
+    """A target whose definitions earlier targets brought, or that is not resolved, takes
+    no place in a round; each round holds eight targets that bring new definitions."""
     from server.code.api.models_symbol import CodeEditContextTarget
     from server.code.app.symbol import edit_reads
 
@@ -443,8 +687,9 @@ def test_a_round_is_the_next_eight_targets_even_when_they_repeat_a_definition(mo
         CodeEditContextTarget(name=f"a.py:{n}", status="resolved", definition_indices=[d])
         for n, d in enumerate(defs)
     ]
+    targets.insert(3, CodeEditContextTarget(name="a.py:99", status="not_found"))
     asyncio.run(edit_reads.batch_read_sources("org", "ns", [], targets))
-    assert rounds == [{0}, set(range(1, 9))]
+    assert rounds == [set(range(8)), {8}]
 
 
 def test_targets_of_one_definition_read_its_sources_once(monkeypatch) -> None:

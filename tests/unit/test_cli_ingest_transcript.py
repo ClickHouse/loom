@@ -373,6 +373,321 @@ def test_discover_lists_claude_and_codex_sessions_by_project(
     assert codex_file.read_bytes() == codex_before
 
 
+class _JsonResp:
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def __enter__(self) -> _JsonResp:
+        return self
+
+    def __exit__(self, *a: Any) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._raw
+
+
+class _ImportServer:
+    def __init__(
+        self,
+        *,
+        recording: bool = True,
+        retention_days: int = 0,
+        effective_retention_conversations_days: int | None | object = ...,
+        fail_policy: bool = False,
+    ) -> None:
+        self.recording = recording
+        self.retention_days = retention_days
+        self.effective_retention_conversations_days: int | None = (
+            retention_days
+            if effective_retention_conversations_days is ...
+            else effective_retention_conversations_days  # type: ignore[assignment]
+        )
+        self.fail_policy = fail_policy
+        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def urlopen(self, req: Any, timeout: float = 0) -> _JsonResp:
+        url = req.full_url
+        body = json.loads(req.data)
+        if url.endswith("/v1/namespace.get"):
+            if self.fail_policy:
+                raise urllib.error.URLError("timeout")
+            from server.identity.api.models import NamespaceGetOutput
+
+            payload = NamespaceGetOutput(
+                found=True,
+                namespace=body["namespace"],
+                conversation_logging_enabled=self.recording,
+                retention_days=self.retention_days,
+                effective_retention_conversations_days=self.effective_retention_conversations_days,
+            ).model_dump(mode="json")
+            return _JsonResp(payload)
+        if url.endswith("/v1/conversation.append"):
+            key = (body["thread_id"], body["msg_id"])
+            if key in self.rows:
+                return _JsonResp({"msg_id": body["msg_id"], "reason": "duplicate"})
+            self.rows[key] = body
+            return _JsonResp({"msg_id": body["msg_id"], "stored": True})
+        raise AssertionError(f"unexpected URL {url}")
+
+
+def test_project_import_redacts_dedups_and_respects_retention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    srv = _ImportServer(recording=True, retention_days=30)
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    now = datetime.now(UTC)
+    recent_ts = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old_ts = (now - timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    recent_file = tmp_path / ".claude" / "projects" / "alpha" / "recent.jsonl"
+    _write_jsonl(
+        recent_file,
+        [
+            {
+                "type": "user",
+                "sessionId": "sess-recent",
+                "cwd": "/work/alpha",
+                "timestamp": recent_ts,
+                "message": {
+                    "role": "user",
+                    "content": "use token ghp_12345678901234567890123456 and Bearer mysecret",
+                },
+            },
+            {
+                "type": "assistant",
+                "sessionId": "sess-recent",
+                "cwd": "/work/alpha",
+                "timestamp": recent_ts,
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
+            },
+        ],
+    )
+    old_file = tmp_path / ".claude" / "projects" / "alpha" / "old.jsonl"
+    _write_jsonl(
+        old_file,
+        [
+            {
+                "type": "user",
+                "sessionId": "sess-old",
+                "cwd": "/work/alpha",
+                "timestamp": old_ts,
+                "message": {"role": "user", "content": "ancient question"},
+            }
+        ],
+    )
+
+    ns = argparse.Namespace(
+        discover=False,
+        project=["/work/alpha"],
+        newest=0,
+        retention_days=0,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    out1 = capsys.readouterr().out
+    assert "importing 1 session(s) into my-ns (1 past retention)" in out1
+    assert "imported 1 session(s) (2 new turns)" in out1
+    assert len(srv.rows) == 2
+    threads = {tid for tid, _ in srv.rows}
+    assert threads == {"sess-recent"}
+    contents = [row["content"] for row in srv.rows.values()]
+    assert any("[redacted]" in c for c in contents)
+    assert all("ghp_12345678901234567890123456" not in c for c in contents)
+    assert all("mysecret" not in c for c in contents)
+    assert all(row["metadata"]["source_class"] == "imported" for row in srv.rows.values())
+    assert all("project" not in row["metadata"] for row in srv.rows.values())
+
+    ns_dry = argparse.Namespace(**{**vars(ns), "dry_run": True})
+    assert shell._cmd_ingest_transcript(ns_dry) == 0
+    dry_out = capsys.readouterr().out
+    assert "local estimate, excludes namespace policy" in dry_out
+
+    # Second run: per-message dedup returns duplicate, so 0 new sessions/turns are stored.
+    assert shell._cmd_ingest_transcript(ns) == 0
+    out2 = capsys.readouterr().out
+    assert "imported 0 session(s) (0 new turns)" in out2
+    assert len(srv.rows) == 2
+
+
+def test_project_import_aborts_when_policy_lookup_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv = _ImportServer(fail_policy=True)
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    f = tmp_path / ".claude" / "projects" / "gamma" / "s1.jsonl"
+    _write_jsonl(
+        f,
+        [
+            {
+                "type": "user",
+                "sessionId": "s1",
+                "cwd": "/work/gamma",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "private prompt"},
+            }
+        ],
+    )
+    ns = argparse.Namespace(
+        discover=False,
+        project=["gamma"],
+        newest=0,
+        retention_days=0,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 1
+    assert "could not verify" in capsys.readouterr().err
+    assert len(srv.rows) == 0
+
+
+def test_project_import_cli_retention_cannot_widen_namespace_retention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    srv = _ImportServer(recording=True, retention_days=30)
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    old_ts = (datetime.now(UTC) - timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "delta" / "s1.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s-60d",
+                "cwd": "/work/delta",
+                "timestamp": old_ts,
+                "message": {"role": "user", "content": "60 days old"},
+            }
+        ],
+    )
+    ns = argparse.Namespace(
+        discover=False,
+        project=["delta"],
+        newest=0,
+        retention_days=90,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    assert "1 past retention" in capsys.readouterr().out
+    assert len(srv.rows) == 0
+
+
+def test_project_import_after_rewind_skips_discarded_turns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    srv = _ImportServer(recording=True, retention_days=0)
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "epsilon" / "s1.jsonl",
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-rw",
+                "cwd": "/work/epsilon",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "keep me"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "sessionId": "s-rw",
+                "timestamp": "2026-12-01T10:00:05Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "drop me"}]},
+            },
+            {"type": "last-prompt", "leafUuid": "u1", "sessionId": "s-rw"},
+        ],
+    )
+    ns = argparse.Namespace(
+        discover=False,
+        project=["epsilon"],
+        newest=0,
+        retention_days=0,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    assert [row["content"] for row in srv.rows.values()] == ["keep me"]
+
+
+def test_project_import_skips_when_recording_disabled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv = _ImportServer(recording=False)
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    f = tmp_path / ".claude" / "projects" / "beta" / "s1.jsonl"
+    _write_jsonl(
+        f,
+        [
+            {
+                "type": "user",
+                "sessionId": "s1",
+                "cwd": "/work/beta",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "hi"},
+            }
+        ],
+    )
+    ns = argparse.Namespace(
+        discover=False,
+        project=["beta"],
+        newest=0,
+        retention_days=0,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    assert "recording is disabled" in capsys.readouterr().out
+    assert len(srv.rows) == 0
+
+
 def test_injected_tags_stripped_without_dropping_real_prompts_or_xml_replies(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -736,3 +1051,486 @@ def test_claude_jsonl_falls_back_to_logical_parent_when_physical_parent_missing(
     sess = parse_claude_jsonl(src)
     assert sess is not None
     assert [t.content for t in sess.turns] == ["recovered", "after"]
+
+
+def test_project_import_newest_sorts_chronologically_and_applies_after_retention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import os
+    from datetime import UTC, datetime, timedelta, timezone
+
+    srv = _ImportServer(recording=True, retention_days=7)
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    now = datetime.now(UTC)
+    proj = tmp_path / ".claude" / "projects" / "chron"
+
+    # Session 1: no timestamp on records, but recent mtime (1 hour ago) — must rank newest.
+    f_no_ts = proj / "no-ts.jsonl"
+    _write_jsonl(
+        f_no_ts,
+        [
+            {
+                "type": "user",
+                "sessionId": "s-no-ts",
+                "cwd": "/work/chron",
+                "message": {"role": "user", "content": "newest by mtime"},
+            }
+        ],
+    )
+    mtime_recent = (now - timedelta(hours=1)).timestamp()
+    os.utime(f_no_ts, (mtime_recent, mtime_recent))
+
+    # Session 2: positive UTC offset whose wall-clock string looks later than UTC,
+    # yet represents an older instant (3 days ago vs 2 days ago).
+    t_3d_utc = now - timedelta(days=3)
+    t_3d_offset = t_3d_utc.astimezone(timezone(timedelta(hours=5, minutes=30))).isoformat()
+    _write_jsonl(
+        proj / "offset.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s-offset",
+                "cwd": "/work/chron",
+                "timestamp": t_3d_offset,
+                "message": {"role": "user", "content": "older offset"},
+            }
+        ],
+    )
+
+    t_2d = (now - timedelta(days=2)).isoformat()
+    _write_jsonl(
+        proj / "recent.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s-recent",
+                "cwd": "/work/chron",
+                "timestamp": t_2d,
+                "message": {"role": "user", "content": "second newest"},
+            }
+        ],
+    )
+
+    # Session 4: outside 7-day retention.
+    t_old = (now - timedelta(days=20)).isoformat()
+    _write_jsonl(
+        proj / "expired.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s-expired",
+                "cwd": "/work/chron",
+                "timestamp": t_old,
+                "message": {"role": "user", "content": "expired"},
+            }
+        ],
+    )
+
+    ns = argparse.Namespace(
+        discover=False,
+        project=["chron"],
+        newest=2,
+        retention_days=0,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    imported = sorted(row["content"] for row in srv.rows.values())
+    assert imported == ["newest by mtime", "second newest"]
+
+
+def test_claude_jsonl_mixed_offsets_picks_latest_instant_for_retention(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from server.cli._transcripts import filter_by_retention, parse_claude_jsonl
+
+    src = tmp_path / "mixed-offsets.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-off",
+                "cwd": "/work/off",
+                "timestamp": "2026-12-01T16:30:00+05:30",  # 11:00 UTC
+                "message": {"role": "user", "content": "first"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "sessionId": "s-off",
+                "cwd": "/work/off",
+                "timestamp": "2026-12-01T12:00:00Z",  # 12:00 UTC
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "later"}]},
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert sess.first_ts == "2026-12-01T16:30:00+05:30"
+    assert sess.last_ts == "2026-12-01T12:00:00Z"
+
+    # Cutoff at 11:30 UTC (now = 12:30 UTC on day+1 with retention_days=1):
+    # session's last turn is 12:00 UTC, so it must be kept.
+    kept, skipped = filter_by_retention(
+        [sess],
+        retention_days=1,
+        now=datetime(2026, 12, 2, 11, 30, 0, tzinfo=UTC),
+    )
+    assert kept == [sess]
+    assert skipped == 0
+
+
+def test_project_import_inherits_deployment_retention_when_namespace_retention_zero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    # Namespace has retention_days=0 (inheriting deployment retention_conversations_days=30).
+    srv = _ImportServer(
+        recording=True,
+        retention_days=0,
+        effective_retention_conversations_days=30,
+    )
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    now = datetime.now(UTC)
+    proj = tmp_path / ".claude" / "projects" / "inherit"
+    _write_jsonl(
+        proj / "old.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s-old",
+                "cwd": "/work/inherit",
+                "timestamp": (now - timedelta(days=60)).isoformat(),
+                "message": {"role": "user", "content": "too old"},
+            }
+        ],
+    )
+    _write_jsonl(
+        proj / "fresh.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s-fresh",
+                "cwd": "/work/inherit",
+                "timestamp": (now - timedelta(days=5)).isoformat(),
+                "message": {"role": "user", "content": "fresh"},
+            }
+        ],
+    )
+
+    ns = argparse.Namespace(
+        discover=False,
+        project=["inherit"],
+        newest=0,
+        retention_days=90,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    assert "1 past retention" in capsys.readouterr().out
+    assert [row["content"] for row in srv.rows.values()] == ["fresh"]
+
+
+def test_discover_uses_utc_dates_when_session_crosses_midnight_in_offset(tmp_path: Path) -> None:
+    from server.cli._transcripts import discover_sessions
+
+    c_dir = tmp_path / "claude"
+    _write_jsonl(
+        c_dir / "proj" / "s1.jsonl",
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s1",
+                "cwd": "/work/utc-span",
+                "timestamp": "2026-12-01T16:30:00+05:30",  # 2026-12-01 11:00 UTC
+                "message": {"role": "user", "content": "start"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "sessionId": "s1",
+                "cwd": "/work/utc-span",
+                "timestamp": "2026-12-01T18:30:00-08:00",  # 2026-12-02 02:30 UTC
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "end"}]},
+            },
+        ],
+    )
+    summaries = discover_sessions(claude_dir=c_dir, codex_dir=tmp_path / "none")
+    assert len(summaries) == 1
+    assert summaries[0].earliest_date == "2026-12-01"
+    assert summaries[0].latest_date == "2026-12-02"
+
+
+def test_project_import_aborts_when_effective_retention_missing_on_older_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Older server omits effective_retention_conversations_days (None) while retention_days=0.
+    srv = _ImportServer(
+        recording=True,
+        retention_days=0,
+        effective_retention_conversations_days=None,
+    )
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "old-srv" / "s1.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s1",
+                "cwd": "/work/old-srv",
+                "timestamp": "2026-10-01T10:00:00Z",
+                "message": {"role": "user", "content": "should not upload"},
+            }
+        ],
+    )
+    ns = argparse.Namespace(
+        discover=False,
+        project=["old-srv"],
+        newest=0,
+        retention_days=90,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 1
+    assert "could not verify recording/retention policy" in capsys.readouterr().err
+    assert len(srv.rows) == 0
+
+
+def test_discover_rejects_out_of_range_utc_offset_without_crashing(tmp_path: Path) -> None:
+    from server.cli._transcripts import discover_sessions
+
+    c_dir = tmp_path / "claude"
+    _write_jsonl(
+        c_dir / "overflow" / "s1.jsonl",
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-ovf",
+                "cwd": "/work/ovf",
+                "timestamp": "9999-12-31T23:59:59-05:00",
+                "message": {"role": "user", "content": "edge"},
+            }
+        ],
+    )
+    _write_jsonl(
+        c_dir / "valid" / "s2.jsonl",
+        [
+            {
+                "type": "user",
+                "uuid": "u2",
+                "parentUuid": None,
+                "sessionId": "s-ok",
+                "cwd": "/work/valid",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "ok"},
+            }
+        ],
+    )
+    summaries = discover_sessions(claude_dir=c_dir, codex_dir=tmp_path / "none")
+    by_proj = {s.project: s for s in summaries}
+    assert "/work/ovf" in by_proj
+    assert "/work/valid" in by_proj
+    assert by_proj["/work/valid"].earliest_date == "2026-12-01"
+
+
+def test_ingest_transcript_cli_rejects_out_of_range_retention_days(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    parser = argparse.ArgumentParser(prog="loom")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    shell._add_shell_client_parsers(sub)
+
+    with pytest.raises(SystemExit) as exc_info:
+        parser.parse_args(
+            [
+                "ingest-transcript",
+                "--project",
+                "sample",
+                "--retention-days",
+                "1000000",
+                "--dry-run",
+            ]
+        )
+    assert exc_info.value.code == 2
+    assert "between 0 and 36500" in capsys.readouterr().err
+
+
+def test_ingest_transcript_rejects_conflicting_file_and_project(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _fail(*a: Any, **k: Any) -> Any:
+        raise AssertionError("should exit before reading sessions or uploading")
+
+    monkeypatch.setattr(shell, "find_project_sessions", _fail)
+    monkeypatch.setattr(urllib.request, "urlopen", _fail)
+
+    src = tmp_path / "chat.md"
+    src.write_text("# user\nhi\n", encoding="utf-8")
+    ns = argparse.Namespace(
+        discover=False,
+        project=["sample"],
+        newest=0,
+        retention_days=0,
+        namespace="my-ns",
+        file=str(src),
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=True,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 2
+    assert "--file and --project cannot be used together" in capsys.readouterr().err
+
+
+def test_ingest_transcript_cli_rejects_negative_newest(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _fail(*a: Any, **k: Any) -> Any:
+        raise AssertionError("should exit at argument parsing before discovery or upload")
+
+    monkeypatch.setattr(shell, "find_project_sessions", _fail)
+    monkeypatch.setattr(urllib.request, "urlopen", _fail)
+
+    parser = argparse.ArgumentParser(prog="loom")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    shell._add_shell_client_parsers(sub)
+
+    with pytest.raises(SystemExit) as exc_info:
+        parser.parse_args(
+            [
+                "ingest-transcript",
+                "--project",
+                "sample",
+                "--newest",
+                "-1",
+                "--dry-run",
+            ]
+        )
+    assert exc_info.value.code == 2
+    assert "must be >= 0" in capsys.readouterr().err
+
+
+def test_ingest_transcript_rejects_thread_id_with_project(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _fail(*a: Any, **k: Any) -> Any:
+        raise AssertionError("should exit before reading sessions or making append requests")
+
+    monkeypatch.setattr(shell, "find_project_sessions", _fail)
+    monkeypatch.setattr(urllib.request, "urlopen", _fail)
+
+    ns = argparse.Namespace(
+        discover=False,
+        project=["example"],
+        newest=0,
+        retention_days=0,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id="requested-id",
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 2
+    assert "--thread-id cannot be used with --project" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("retention_days", [0, 1])
+def test_ingest_transcript_rejects_retention_days_outside_project_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    retention_days: int,
+) -> None:
+    def _fail(*a: Any, **k: Any) -> Any:
+        raise AssertionError("should exit before making append requests")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fail)
+
+    src = tmp_path / "archive.json"
+    src.write_text('[{"role": "user", "content": "old"}]', encoding="utf-8")
+    ns = argparse.Namespace(
+        discover=False,
+        project=[],
+        newest=0,
+        retention_days=retention_days,
+        namespace="example",
+        file=str(src),
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 2
+    assert "--retention-days requires --project" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra", [{"list": True}, {"select": "1"}])
+def test_ingest_transcript_rejects_export_only_flags_with_project(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra: dict[str, Any],
+) -> None:
+    def _fail(*a: Any, **k: Any) -> Any:
+        raise AssertionError("should exit before discovery or network requests")
+
+    monkeypatch.setattr(shell, "find_project_sessions", _fail)
+    monkeypatch.setattr(urllib.request, "urlopen", _fail)
+
+    ns = argparse.Namespace(
+        discover=False,
+        project=["example"],
+        newest=0,
+        retention_days=None,
+        namespace="facts",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+        **extra,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 4
+    assert "require a .zip export" in capsys.readouterr().err

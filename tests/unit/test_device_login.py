@@ -16,10 +16,22 @@ import jwt as pyjwt
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import authz, device, jit, login, oauth, oidc, revocation, scim, sso_links
+from server.auth import (
+    authz,
+    device,
+    jit,
+    login,
+    oauth,
+    oauth_store,
+    oidc,
+    revocation,
+    scim,
+    sso_links,
+)
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password
 from server.identity.app import password_link
+from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 from tests.unit.security_headers import assert_security_headers
 
@@ -363,7 +375,7 @@ def test_a_replayed_refresh_token_revokes_the_whole_family(_world, monkeypatch) 
     c = _client()
     first = _signed_in_tokens(c)
     second = _refresh(c, first["refresh_token"]).json()
-    _refresh(c, second["refresh_token"])
+    current = _refresh(c, second["refresh_token"]).json()
     # The old token comes back (someone kept a copy): refused, and the session ends.
     assert _error(_refresh(c, first["refresh_token"])) == "invalid_grant"
     sid = pyjwt.decode(second["access_token"], options={"verify_signature": False})["sid"]
@@ -372,6 +384,7 @@ def test_a_replayed_refresh_token_revokes_the_whole_family(_world, monkeypatch) 
     assert revocation.is_revoked(sid)
     reasons = [kw["subject"]["reason"] for n, kw in _world["events"] if n == "auth.session_revoked"]
     assert reasons == ["refresh token replayed"]
+    _refused_after_the_row_lapses(c, current["refresh_token"])
 
 
 def test_a_refresh_past_its_deadline_answers_busy_and_keeps_the_token(monkeypatch) -> None:
@@ -430,7 +443,7 @@ def test_a_failed_refresh_puts_its_token_back_even_when_cancelled(monkeypatch) -
 def test_a_refresh_ends_well_before_a_spend_counts_as_abandoned() -> None:
     from loom.credentials import _REFRESH_TIMEOUT_S
 
-    from server.auth import claims, oauth_store
+    from server.auth import claims
 
     # The deadline, then the put-back, each ending in a cancelled write's undo.
     budget = oauth._REFRESH_DEADLINE_S + claims.UNDO_S + oauth._PUT_BACK_S + claims.UNDO_S
@@ -469,7 +482,29 @@ def test_revoking_a_refresh_token_ends_the_session(_world) -> None:
     assert _error(_refresh(c, tokens["refresh_token"])) == "invalid_grant"
 
 
-def test_revoking_a_session_access_token_lasts_as_long_as_its_refresh(_world) -> None:
+def _lasts(expiry: datetime) -> float:
+    return (expiry - datetime.now(UTC)).total_seconds()
+
+
+@pytest.fixture
+def advance_expiries(_world, monkeypatch) -> dict[str, int]:
+    """The expiry each Keeper key was last advanced with, by key."""
+    store = _world["store"]
+    kept: dict[str, int] = {}
+    advance = store._advance
+
+    async def recorded(key: str, old: str | None, new: str, expires_at: int) -> str | None:
+        kept[key] = expires_at
+        return await advance(key, old, new, expires_at)
+
+    monkeypatch.setattr(store, "_advance", recorded)
+    return kept
+
+
+def test_revoking_a_session_access_token_outlasts_every_token_of_the_session(
+    _world, advance_expiries
+) -> None:
+    store = _world["store"]
     access = mint_token(
         subject="bob",
         org="acme",
@@ -480,8 +515,66 @@ def test_revoking_a_session_access_token_lasts_as_long_as_its_refresh(_world) ->
     )
     r = _client().post("/oauth/revoke", data={"token": access, "client_id": "loom-cli"})
     assert r.status_code == 200 and _world["revoked"] == ["s1"]
-    # The session's refresh token lives 30 days, not the access token's minute.
-    assert _world["expiries"][0] - datetime.now(UTC) > timedelta(days=29)
+    # Not the access token's minute: any token the session could mint, at the caps.
+    assert oauth._session_row_s() - 5 < _lasts(_world["expiries"][0]) <= oauth._session_row_s()
+    # A session without a key gets an ended one, kept only as long as the row.
+    assert store.keeper["family:s1"].startswith("1:ended:")
+    lasts = advance_expiries["family:s1"] - time.time()
+    assert oauth._session_row_s() - 5 < lasts <= oauth._session_row_s()
+
+
+def _lapse_the_row(store: MemoryOAuthStore) -> None:
+    """A day on: the ended session's revocation row is gone, its key is not."""
+    revocation._revoked_jtis = frozenset()
+    for key, value in store.keeper.items():
+        if key.startswith("family:"):
+            generation, ended, at, nonce = value.split(":")
+            assert ended == "ended"
+            store.keeper[key] = f"{generation}:ended:{int(at) - oauth._session_row_s()}:{nonce}"
+
+
+def _refused_after_the_row_lapses(c: TestClient, refresh_token: str) -> None:
+    """The session's key ended, so its current token stays refused without the row."""
+    _lapse_the_row(oauth.store)
+    r = _refresh(c, refresh_token)
+    assert r.json()["error_description"] == "this session has ended; sign in again"
+
+
+def test_logging_out_through_an_access_token_ends_the_sessions_key(_world) -> None:
+    c = _client()
+    tokens = _signed_in_tokens(c)
+    r = c.post("/oauth/revoke", data={"token": tokens["access_token"], "client_id": "loom-cli"})
+    assert r.status_code == 200 and len(_world["revoked"]) == 1
+    _lapse_the_row(_world["store"])
+    for _ in range(2):
+        r = _refresh(c, tokens["refresh_token"])
+        assert r.json()["error_description"] == "this session has ended; sign in again"
+    # Past the session's tokens the key answers alone: no row, no audit again.
+    assert len(_world["revoked"]) == 1
+    assert [n for n, _ in _world["events"]].count("auth.session_revoked") == 1
+
+
+def test_a_session_whose_key_cannot_be_ended_is_revoked_as_long_as_its_refresh(
+    _world, monkeypatch
+) -> None:
+    from server.auth import claims
+
+    async def busy(family: str, *a: Any) -> None:
+        raise claims.Busy(family)
+
+    monkeypatch.setattr(_world["store"], "end_family", busy)
+    c = _client()
+    tokens = _signed_in_tokens(c)
+    c.post("/oauth/revoke", data={"token": tokens["refresh_token"], "client_id": "loom-cli"})
+    assert _lasts(_world["expiries"][0]) > 29 * 86400
+    # The logout's spend is left in the key: a retry until it counts as abandoned.
+    assert _error(_refresh(c, tokens["refresh_token"])) == "temporarily_unavailable"
+    store = _world["store"]
+    ((key, spending),) = [(k, v) for k, v in store.keeper.items() if k.startswith("family:")]
+    generation, kind, at, nonce = spending.split(":")
+    assert kind == "spending"
+    store.keeper[key] = f"{generation}:spending:{int(at) - oauth_store._ABANDONED_S - 1}:{nonce}"
+    assert _error(_refresh(c, tokens["refresh_token"])) == "invalid_grant"  # the 30-day row
 
 
 def test_revoking_another_token_revokes_its_jti_until_it_expires(_world) -> None:
@@ -613,8 +706,9 @@ def test_a_refusal_after_the_idp_rotated_revokes_the_new_idp_token(sso, monkeypa
 
     revoked: list[str] = []
 
-    async def idp_revoke(token: str) -> None:
+    async def idp_revoke(token: str) -> bool:
         revoked.append(token)
+        return True
 
     monkeypatch.setattr(oidc, "revoke", idp_revoke)
     c = _client()
@@ -785,8 +879,9 @@ def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, mon
     async def unavailable(email: str) -> None:
         raise SignInUnavailable
 
-    async def revoke(token: str) -> None:
+    async def revoke(token: str) -> bool:
         revoked.append(token)
+        return True
 
     monkeypatch.setattr(settings, "oidc_jit_org", "corp")
     monkeypatch.setattr(jit, "jit_provision_for_email", unavailable)
@@ -835,8 +930,9 @@ def test_a_link_that_fails_once_spent_starts_again(bobs_password_account, monkey
     async def down(email: str, accounts: list[tuple[str, str]], by: str) -> None:
         raise RuntimeError("ClickHouse away")
 
-    async def revoke(token: str) -> None:
+    async def revoke(token: str) -> bool:
         revoked.append(token)
+        return True
 
     monkeypatch.setattr(sso_links, "link_live", down)
     monkeypatch.setattr(oidc, "revoke", revoke)
@@ -938,6 +1034,7 @@ def test_a_user_the_identity_provider_refuses_is_cut_off_at_refresh(sso, _world)
     assert _world["revoked"] == [sid]
     reasons = [kw["subject"]["reason"] for n, kw in _world["events"] if n == "auth.session_revoked"]
     assert reasons == ["identity provider refused the user"]
+    _refused_after_the_row_lapses(c, tokens["refresh_token"])
 
 
 def test_an_unreachable_identity_provider_leaves_the_refresh_token_usable(sso) -> None:
@@ -1180,7 +1277,7 @@ async def test_logout_survives_an_unreachable_identity_provider(monkeypatch) -> 
         raise httpx.ConnectError("down")
 
     monkeypatch.setattr(oidc, "_discover", down)
-    await oidc.revoke("idp-refresh")  # logged, not raised
+    assert await oidc.revoke("idp-refresh") is False  # logged, not raised: asked again later
 
 
 # ── revocation that lasts, parallel sign-ins, IdP tokens ────────────────────
@@ -1234,9 +1331,10 @@ def test_only_refreshing_sign_ins_ask_for_an_idp_refresh_token(sso, monkeypatch)
 def test_denying_after_sso_revokes_the_idp_token(sso, monkeypatch) -> None:
     revoked: list[str] = []
 
-    async def revoke(token: str) -> None:
+    async def revoke(token: str) -> bool:
         if token:  # as the real one, which does nothing for ''
             revoked.append(token)
+        return True
 
     monkeypatch.setattr(oidc, "revoke", revoke)
     c = _client()
@@ -1396,9 +1494,10 @@ def test_the_same_name_in_another_org_is_another_person(_world, monkeypatch) -> 
 def test_a_refused_sso_sign_in_revokes_the_idp_token_it_got(sso, monkeypatch) -> None:
     revoked: list[str] = []
 
-    async def revoke(token: str) -> None:
+    async def revoke(token: str) -> bool:
         if token:  # as the real one, which does nothing for ''
             revoked.append(token)
+        return True
 
     monkeypatch.setattr(oidc, "revoke", revoke)
     sso["email"] = "stranger@elsewhere.example"
@@ -1558,6 +1657,7 @@ def test_an_inactive_account_ends_its_session_at_refresh(_world, monkeypatch) ->
     assert _error(_refresh(c, tokens["refresh_token"])) == "invalid_grant"
     sid = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})["sid"]
     assert _world["revoked"] == [sid]
+    _refused_after_the_row_lapses(c, tokens["refresh_token"])
 
 
 def test_a_replays_revocation_lapses_with_the_session(_world) -> None:
@@ -1566,8 +1666,8 @@ def test_a_replays_revocation_lapses_with_the_session(_world) -> None:
     second = _refresh(c, first["refresh_token"]).json()
     _refresh(c, second["refresh_token"])
     _refresh(c, first["refresh_token"])
-    lasts = [e - datetime.now(UTC) for e in _world["expiries"]]
-    assert all(timedelta(days=29) < left <= timedelta(days=30) for left in lasts)
+    lasts = [_lasts(e) for e in _world["expiries"]]
+    assert len(lasts) == 1 and oauth._session_row_s() - 5 < lasts[0] <= oauth._session_row_s()
 
 
 def test_discovery_always_names_its_response_types(monkeypatch) -> None:
@@ -1737,7 +1837,9 @@ def test_wrong_codes_sent_at_once_are_held_to_the_limit(_world, monkeypatch) -> 
     assert sum(isinstance(o, device._TooManyWrong) for o in outcomes) >= 10
 
 
-def test_a_taken_over_refresh_the_idp_refuses_is_named_as_loom_s_loss(sso, monkeypatch) -> None:
+def test_a_taken_over_refresh_the_idp_refuses_is_named_as_loom_s_loss(
+    sso, _world, monkeypatch
+) -> None:
     # The dead process may have rotated the IdP's token: the session ends, but
     # the person is not told the identity provider ended it.
     c = _client()
@@ -1751,6 +1853,7 @@ def test_a_taken_over_refresh_the_idp_refuses_is_named_as_loom_s_loss(sso, monke
     sso["upstream"] = "refused"
     r = _refresh(c, rt)
     assert r.status_code == 400 and "did not finish" in r.json()["error_description"]
+    _refused_after_the_row_lapses(c, rt)
 
 
 def test_a_logout_with_a_refused_sessions_token_still_ends_it(_world, sso, monkeypatch) -> None:
@@ -1815,8 +1918,9 @@ def test_logging_out_an_ended_session_revokes_the_idp_s_current_token(
 ) -> None:
     revoked: list[str] = []
 
-    async def idp_revoke(token: str) -> None:
+    async def idp_revoke(token: str) -> bool:
         revoked.append(token)
+        return True
 
     monkeypatch.setattr(oidc, "revoke", idp_revoke)
     c = _client()
@@ -1956,3 +2060,562 @@ def test_password_link_continuation_attests_no_hosted_domain(bobs_password_accou
     assert "attestations" not in sso
     assert _link(c, page.text, "bobpw").status_code == 200
     assert "attestations" not in sso
+
+
+# ── a session ended in its key ────────────────────────────────────────────
+
+
+@pytest.fixture
+def idp_revokes(monkeypatch) -> list[str]:
+    """The IdP refresh tokens Loom asks the identity provider to revoke."""
+    revoked: list[str] = []
+
+    async def idp_revoke(token: str) -> bool:
+        if token:  # oidc.revoke("") calls nothing
+            revoked.append(token)
+        return True
+
+    monkeypatch.setattr(oidc, "revoke", idp_revoke)
+    return revoked
+
+
+@pytest.mark.parametrize(
+    ("how", "reasons"),
+    [
+        ("logout", ["logout", "logout (session already ended)"]),
+        ("replay", ["refresh token replayed", "refresh token replayed"]),
+        ("current token", ["refresh token replayed", "ended session presented again"]),
+    ],
+)
+def test_an_end_whose_row_did_not_land_writes_it_at_the_next_presentation(
+    _world, monkeypatch, how: str, reasons: list[str]
+) -> None:
+    store = _world["store"]
+    revoke, owe = revocation.revoke, store.owe_revocation
+    c = _client()
+    first = _signed_in_tokens(c)
+    second = _refresh(c, first["refresh_token"]).json()
+    _failing_revoke(monkeypatch, owe_fails=True, store=store)
+    # The key ends, then neither the row nor the owed row lands: retry.
+    if how == "logout":
+        data = {"token": second["refresh_token"], "client_id": "loom-cli"}
+        assert c.post("/oauth/revoke", data=data).status_code == 503
+    else:
+        assert _error(_refresh(c, first["refresh_token"])) == "temporarily_unavailable"
+    assert _error(_refresh(c, second["refresh_token"])) == "temporarily_unavailable"
+    monkeypatch.setattr(revocation, "revoke", revoke)
+    monkeypatch.setattr(store, "owe_revocation", owe)
+    if how == "logout":
+        data = {"token": second["refresh_token"], "client_id": "loom-cli"}
+        assert c.post("/oauth/revoke", data=data).status_code == 200
+    else:
+        token = first if how == "replay" else second
+        r = _refresh(c, token["refresh_token"])
+        assert r.json()["error_description"] == "this session has ended; sign in again"
+    sid = pyjwt.decode(first["access_token"], options={"verify_signature": False})["sid"]
+    assert _world["revoked"] == [sid] and revocation.is_revoked(sid)
+    # Written once: a later presentation finds the row.
+    _refresh(c, second["refresh_token"])
+    assert _world["revoked"] == [sid]
+    # The reason that ended the key is audited though its row did not land.
+    events = _world["events"]
+    assert [kw["subject"]["reason"] for n, kw in events if n == "auth.session_revoked"] == reasons
+
+
+def test_an_access_token_logout_whose_row_did_not_land_audits_the_logout(
+    _world, monkeypatch
+) -> None:
+    store = _world["store"]
+    revoke = revocation.revoke
+    c = _client()
+    tokens = _signed_in_tokens(c)
+    sid = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})["sid"]
+    _failing_revoke(monkeypatch, owe_fails=False, store=store)
+    data = {"token": tokens["access_token"], "client_id": "loom-cli"}
+    assert c.post("/oauth/revoke", data=data).status_code == 503
+    assert ":ended:" in store.keeper[f"family:{sid}"]
+    monkeypatch.setattr(revocation, "revoke", revoke)
+    # Not retried: the session's refresh token writes the row, once.
+    for _ in range(2):
+        r = _refresh(c, tokens["refresh_token"])
+        assert r.json()["error_description"] == "this session has ended; sign in again"
+    assert _world["revoked"] == [sid]
+    events = _world["events"]
+    reasons = [kw["subject"]["reason"] for n, kw in events if n == "auth.session_revoked"]
+    assert reasons == ["logout", "ended session presented again"]
+
+
+@pytest.mark.parametrize("ended_by", ["replay", "access token logout", "old copy logout"])
+@pytest.mark.parametrize("returns", ["within the row window", "after it"])
+def test_ending_a_session_revokes_the_idp_token_its_current_refresh_token_holds_once(
+    _world, sso, idp_revokes, ended_by: str, returns: str
+) -> None:
+    c = _client()
+    first = _sso_tokens(c)  # holds idp-r1
+    current = _refresh(c, first["refresh_token"]).json()  # holds idp-r1+
+    if ended_by == "replay":
+        _refresh(c, first["refresh_token"])
+    else:
+        logging_out = {
+            "access token logout": current["access_token"],
+            "old copy logout": first["refresh_token"],
+        }[ended_by]
+        data = {"token": logging_out, "client_id": "loom-cli"}
+        assert c.post("/oauth/revoke", data=data).status_code == 200
+    # At the end: the client holding the current token may never come back.
+    assert "idp-r1+" in idp_revokes
+    if returns == "after it":
+        _lapse_the_row(_world["store"])
+    idp_revokes.clear()
+    for _ in range(2):  # a client retrying a dead token, refreshing and logging out
+        r = _refresh(c, current["refresh_token"])
+        assert r.json()["error_description"] == "this session has ended; sign in again"
+        data = {"token": current["refresh_token"], "client_id": "loom-cli"}
+        assert c.post("/oauth/revoke", data=data).status_code == 200
+    assert idp_revokes == []
+
+
+def test_an_idp_revocation_that_failed_is_asked_again(_world, sso, monkeypatch) -> None:
+    asked: list[str] = []
+    accepts = False
+
+    async def idp_revoke(token: str) -> bool:
+        asked.append(token)
+        return accepts
+
+    monkeypatch.setattr(oidc, "revoke", idp_revoke)
+    c = _client()
+    first = _sso_tokens(c)
+    current = _refresh(c, first["refresh_token"]).json()  # holds idp-r1+
+    _refresh(c, first["refresh_token"])  # the replay ends the session; the IdP is away
+    assert asked.count("idp-r1+") == 1
+    accepts = True
+    for _ in range(2):  # asked again once, then marked
+        r = _refresh(c, current["refresh_token"])
+        assert r.json()["error_description"] == "this session has ended; sign in again"
+    assert asked.count("idp-r1+") == 2
+
+
+@pytest.mark.parametrize("token", ["refresh_token", "access_token"])
+def test_an_end_whose_row_did_not_land_still_revokes_the_current_idp_token(
+    _world, sso, idp_revokes, monkeypatch, token: str
+) -> None:
+    c = _client()
+    first = _sso_tokens(c)  # holds idp-r1
+    current = _refresh(c, first["refresh_token"]).json()  # holds idp-r1+
+    _failing_revoke(monkeypatch, owe_fails=True, store=_world["store"])
+    if token == "refresh_token":
+        assert _refresh(c, first["refresh_token"]).status_code == 503  # the replay
+    else:
+        data = {"token": current["access_token"], "client_id": "loom-cli"}
+        assert c.post("/oauth/revoke", data=data).status_code == 503
+    # Its retry finds the key ended, no longer naming the current token.
+    assert "idp-r1+" in idp_revokes
+
+
+def test_an_older_token_after_the_row_lapsed_is_no_new_theft(_world, sso, idp_revokes) -> None:
+    c = _client()
+    grant = _start(c)
+    _approve(c, grant["user_code"], _sso_round_trip(c, grant["user_code"]).text)
+    first = _poll(c, grant["device_code"]).json()  # holds idp-r1
+    second = _refresh(c, first["refresh_token"]).json()
+    c.post("/oauth/revoke", data={"token": second["refresh_token"], "client_id": "loom-cli"})
+    assert idp_revokes[-1] == "idp-r1+"
+    _lapse_the_row(_world["store"])
+    idp_revokes.clear()
+    r = _refresh(c, first["refresh_token"])
+    assert r.json()["error_description"] == "this session has ended; sign in again"
+    assert len(_world["revoked"]) == 1 and idp_revokes == []
+
+
+def test_an_ended_sessions_tokens_past_the_row_window_call_no_identity_provider(
+    _world, sso, idp_revokes
+) -> None:
+    c = _client()
+    first = _sso_tokens(c)
+    current = _refresh(c, first["refresh_token"]).json()
+    _refresh(c, first["refresh_token"])  # a replay ends the session
+    _lapse_the_row(_world["store"])
+    idp_revokes.clear()
+    for _ in range(2):  # a client looping on a dead token
+        r = _refresh(c, current["refresh_token"])
+        assert r.json()["error_description"] == "this session has ended; sign in again"
+        for token in (current, first):
+            data = {"token": token["refresh_token"], "client_id": "loom-cli"}
+            assert c.post("/oauth/revoke", data=data).status_code == 200
+    assert idp_revokes == [] and len(_world["revoked"]) == 1
+
+
+@pytest.fixture
+def clock(monkeypatch) -> ManualClock:
+    """time.time(), held still until a test moves it on."""
+    clock = ManualClock(t=time.time())
+    monkeypatch.setattr(time, "time", clock.time)
+    return clock
+
+
+def _stamped_at_the_deadline(clock: ManualClock) -> Callable[[], None]:
+    """The issue in flight stamps its tokens as late as its deadline lets it."""
+
+    def late() -> None:
+        clock.advance(oauth._REFRESH_DEADLINE_S)
+
+    return late
+
+
+def _replay_during_issue(
+    monkeypatch, store: MemoryOAuthStore, kind: str, then: Callable[[], None] = lambda: None
+) -> None:
+    """The credential comes back while its first issue runs, before the issue
+    stamps its tokens: the replay ends the session first. `then` runs after it."""
+    from server.auth.oauth_store import CodeReplayed, _code, _device
+
+    replayed: list[str] = []
+
+    async def refuses_subject(subject: str, **kw: Any) -> bool:
+        if not replayed:
+            replayed.append(kind)
+            record = next(iter(store.records(kind).values()))
+            grant = _code(record) if kind == "code" else _device(record)
+            await oauth.end_replayed_session(CodeReplayed(grant), kind)
+            then()
+        return False
+
+    monkeypatch.setattr(scim, "refuses_subject", refuses_subject)
+
+
+def test_a_code_replayed_while_its_issue_runs_mints_no_refresh_token(_world, monkeypatch) -> None:
+    store = _world["store"]
+    c = _client()
+    client_id, code, verifier = _code_for(c, store)
+    _replay_during_issue(monkeypatch, store, "code")
+    r = _exchange(c, client_id, code, verifier)
+    assert r.json()["error_description"] == "this session has ended; sign in again"
+    assert next(iter(store.records("code").values()))["spent"]  # not put back
+    (key,) = [k for k in store.keeper if k.startswith("family:")]
+    assert store.keeper[key].startswith("1:ended:") and len(_world["revoked"]) == 1
+
+
+def test_a_device_code_replayed_while_its_issue_runs_mints_no_refresh_token(
+    _world, monkeypatch
+) -> None:
+    store = _world["store"]
+    c = _client()
+    grant = _start(c)
+    _approve(c, grant["user_code"], _sign_in(c, grant["user_code"]).text)
+    _replay_during_issue(monkeypatch, store, "device")
+    r = _poll(c, grant["device_code"])
+    assert r.json()["error_description"] == "this session has ended; sign in again"
+    assert next(iter(store.records("device").values()))["spent"]  # not put back
+    assert len(_world["revoked"]) == 1
+
+
+def test_a_device_code_replayed_while_its_issue_runs_revokes_the_idp_token_once(
+    _world, sso, idp_revokes, monkeypatch
+) -> None:
+    c = _client()
+    grant = _start(c)
+    _approve(c, grant["user_code"], _sso_round_trip(c, grant["user_code"]).text)
+    _replay_during_issue(monkeypatch, _world["store"], "device")
+    r = _poll(c, grant["device_code"])
+    assert r.json()["error_description"] == "this session has ended; sign in again"
+    # The replay revoked it; the issue that then met the ended key does not again.
+    assert idp_revokes == ["idp-r1"]
+
+
+def test_a_logged_out_refresh_token_calls_the_identity_provider_no_more(
+    _world, sso, idp_revokes
+) -> None:
+    c = _client()
+    tokens = _sso_tokens(c)  # holds idp-r1
+    data = {"token": tokens["refresh_token"], "client_id": "loom-cli"}
+    assert c.post("/oauth/revoke", data=data).status_code == 200
+    for _ in range(2):  # a client retrying the dead token, refreshing and logging out
+        r = _refresh(c, tokens["refresh_token"])
+        assert r.json()["error_description"] == "this session has ended; sign in again"
+        assert c.post("/oauth/revoke", data=data).status_code == 200
+    assert idp_revokes == ["idp-r1"]
+
+
+def _the_row_outlasts(token: str, world: dict[str, Any]) -> None:
+    """The token stops verifying, leeway and clock skew at their caps, before
+    its session's revocation row lapses, and the row names its session."""
+    claims = pyjwt.decode(token, options={"verify_signature": False})
+    (row_end,) = world["expiries"]
+    leeway = oauth._setting_cap("jwt_leeway_seconds")
+    assert claims["exp"] + leeway + revocation.CLOCK_SKEW_S <= row_end.timestamp()
+    assert revocation.is_revoked(claims.get("sid") or claims["parents"][0])
+
+
+def _access_tokens_at_the_ttl_cap(monkeypatch) -> None:
+    ttl = "oauth_access_token_ttl_seconds"
+    monkeypatch.setattr(oauth.settings, ttl, oauth._setting_cap(ttl))
+
+
+def _no_idp_refresh_token(sso: dict[str, Any], monkeypatch) -> None:
+    """OIDC sign-ins the IdP gives no refresh token, so their issue saves no
+    refresh token the ended key could stop, with access tokens at the TTL cap."""
+    sso["refresh"] = ""
+    _access_tokens_at_the_ttl_cap(monkeypatch)
+
+
+@pytest.mark.parametrize("kind", ["code", "device"])
+def test_an_access_token_an_issue_in_flight_mints_after_a_replay_dies_before_the_row(
+    _world, sso, monkeypatch, clock, kind: str
+) -> None:
+    _no_idp_refresh_token(sso, monkeypatch)
+    store = _world["store"]
+    c = _client()
+    if kind == "code":
+        monkeypatch.setattr(oauth.settings, "oauth_login_provider", "password")
+        client_id, code, verifier = _code_for(c, store)
+        monkeypatch.setattr(oauth.settings, "oauth_login_provider", "oidc")
+    else:
+        grant = _start(c)
+        _approve(c, grant["user_code"], _sso_round_trip(c, grant["user_code"]).text)
+    _replay_during_issue(monkeypatch, store, kind, then=_stamped_at_the_deadline(clock))
+    if kind == "code":
+        r = _exchange(c, client_id, code, verifier)
+    else:
+        r = _poll(c, grant["device_code"])
+    assert r.status_code == 200 and "refresh_token" not in r.json()  # nothing the key stops
+    _the_row_outlasts(r.json()["access_token"], _world)
+
+
+def _put_back_after_a_replay_and_redeemed_at_its_expiry(
+    c: TestClient, monkeypatch, store: MemoryOAuthStore, clock: ManualClock, device_code: str
+) -> httpx.Response:
+    """A replay ends the session while the device grant's first issue runs, the
+    issue then fails and puts the grant back, and the grant is redeemed at the
+    last second it may be, its issue stamping as late as its deadline lets it."""
+    from server.auth.oauth_store import CodeReplayed, _device
+
+    issues: list[str] = []
+
+    async def refuses_subject(subject: str, **kw: Any) -> bool:
+        issues.append(subject)
+        if len(issues) == 1:  # a replay ends the session, then this issue fails
+            record = next(iter(store.records("device").values()))
+            await oauth.end_replayed_session(CodeReplayed(_device(record)), "device code")
+            raise RuntimeError("provisioning unreadable")
+        clock.advance(oauth._REFRESH_DEADLINE_S)
+        return False
+
+    monkeypatch.setattr(scim, "refuses_subject", refuses_subject)
+    assert _poll(c, device_code).status_code == 503
+    (record,) = store.records("device").values()
+    assert not record["spent"]  # put back
+    clock.advance(record["exp"] - clock.t)
+    return _poll(c, device_code)
+
+
+def test_a_device_grant_put_back_after_a_replay_mints_at_its_expiry_a_token_the_row_outlasts(
+    _world, sso, monkeypatch, clock
+) -> None:
+    _no_idp_refresh_token(sso, monkeypatch)
+    store = _world["store"]
+    c = _client()
+    grant = _start(c)
+    _approve(c, grant["user_code"], _sso_round_trip(c, grant["user_code"]).text)
+    r = _put_back_after_a_replay_and_redeemed_at_its_expiry(
+        c, monkeypatch, store, clock, grant["device_code"]
+    )
+    assert r.status_code == 200 and "refresh_token" not in r.json()
+    _the_row_outlasts(r.json()["access_token"], _world)
+
+
+def test_tokens_minted_just_before_a_logout_are_refused_until_they_expire(
+    _world, monkeypatch
+) -> None:
+    _access_tokens_at_the_ttl_cap(monkeypatch)
+    c = _client()
+    tokens = _signed_in_tokens(c)
+    sid = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})["sid"]
+    # An assistant answer's token, delegated from the session with its TTL at the cap.
+    answer = mint_token(
+        subject="alice",
+        org="acme",
+        namespaces=["alice"],
+        roles=["viewer"],
+        ttl_seconds=oauth._setting_cap("assistant_answer_ttl_s"),
+        parents=[sid],
+    )
+    data = {"token": tokens["refresh_token"], "client_id": device.DEVICE_CLIENT_ID}
+    assert c.post("/oauth/revoke", data=data).status_code == 200
+    for token in (tokens["access_token"], answer):
+        _the_row_outlasts(token, _world)
+
+
+def test_an_ended_key_outlives_the_grant_an_issue_in_flight_saves(
+    _world, advance_expiries, monkeypatch, clock
+) -> None:
+    store = _world["store"]
+    c = _client()
+    client_id, code, verifier = _code_for(c, store)
+    _replay_during_issue(monkeypatch, store, "code", then=_stamped_at_the_deadline(clock))
+    assert _error(_exchange(c, client_id, code, verifier)) == "invalid_grant"
+    ((key, until),) = advance_expiries.items()
+    # The issue's grant row was saved before its key met the end; session_families lists it.
+    (saved,) = store.refresh.values()
+    assert key == f"family:{saved['family']}" and until >= saved["exp"]
+
+
+def test_an_ended_key_outlives_the_grant_a_put_back_device_grant_saves(
+    _world, advance_expiries, monkeypatch, clock
+) -> None:
+    store = _world["store"]
+    c = _client()
+    grant = _start(c)
+    _approve(c, grant["user_code"], _sign_in(c, grant["user_code"]).text)
+    r = _put_back_after_a_replay_and_redeemed_at_its_expiry(
+        c, monkeypatch, store, clock, grant["device_code"]
+    )
+    assert _error(r) == "invalid_grant"
+    ((key, until),) = advance_expiries.items()
+    # The redeem's grant row was saved before its key met the end; session_families lists it.
+    (saved,) = store.refresh.values()
+    assert key == f"family:{saved['family']}" and until >= saved["exp"]
+
+
+def test_an_ended_key_outlives_the_grant_a_taken_over_spend_saved(
+    sso, _world, idp_revokes, advance_expiries
+) -> None:
+    c = _client()
+    grant = _start(c)
+    _approve(c, grant["user_code"], _sso_round_trip(c, grant["user_code"]).text)
+    rt = _poll(c, grant["device_code"]).json()["refresh_token"]
+    store = _world["store"]
+    current = store.refresh[oauth.token_id(rt)]
+    current["exp"] -= 10 * 86400  # issued ten days ago
+    spent_at = int(time.time()) - 600
+    # A process spent it ten minutes ago, saved the next grant and died before its swap.
+    store.refresh["next"] = {**current, "generation": 1, "exp": spent_at + oauth._REFRESH_TTL}
+    store.keeper[f"family:{current['family']}"] = f"0:spending:{spent_at}:n"
+    sso["upstream"] = "refused"
+    assert "did not finish" in _refresh(c, rt).json()["error_description"]
+    assert advance_expiries[f"family:{current['family']}"] >= store.refresh["next"]["exp"]
+
+
+@pytest.mark.parametrize("kind", ["code", "device"])
+def test_a_first_issue_past_its_deadline_puts_its_credential_back(
+    _world, monkeypatch, kind: str
+) -> None:
+    store = _world["store"]
+    c = _client()
+    if kind == "code":
+        client_id, code, verifier = _code_for(c, store)
+    else:
+        grant = _start(c)
+        _approve(c, grant["user_code"], _sign_in(c, grant["user_code"]).text)
+    monkeypatch.setattr(oauth, "_REFRESH_DEADLINE_S", 0.05)
+
+    async def slow(subjects: list[str], *, issued_at: int) -> bool:
+        await asyncio.sleep(1)
+        return False
+
+    monkeypatch.setattr(revocation, "subjects_revoked", slow)
+    if kind == "code":
+        r = _exchange(c, client_id, code, verifier)
+    else:
+        r = _poll(c, grant["device_code"])
+    assert r.status_code == 503
+    assert not next(iter(store.records(kind).values()))["spent"]
+
+
+def test_a_refresh_whose_session_a_logout_ended_meanwhile_mints_nothing(
+    _world, sso, idp_revokes, monkeypatch
+) -> None:
+    store = _world["store"]
+    c = _client()
+    grant = _start(c)
+    _approve(c, grant["user_code"], _sso_round_trip(c, grant["user_code"]).text)
+    tokens = _poll(c, grant["device_code"]).json()  # holds idp-r1
+    sid = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})["sid"]
+
+    async def logged_out_meanwhile(subject: str, org: str, roles: list[str]) -> list[str]:
+        # The key ends, and the logout's row does not land.
+        await store.end_family(sid, int(time.time()) + 3600, int(time.time()) + 3600)
+        return roles
+
+    put_back: list[Any] = []
+
+    async def record_put_back(saving: Any) -> None:
+        put_back.append(saving)
+        saving.close()
+
+    monkeypatch.setattr(login, "refreshed_roles", logged_out_meanwhile)
+    monkeypatch.setattr(oauth, "put_back", record_put_back)
+    r = _refresh(c, tokens["refresh_token"])
+    assert r.json()["error_description"] == "this session has ended; sign in again"
+    assert put_back == [] and ":ended:" in store.keeper[f"family:{sid}"]
+    assert _world["revoked"] == [sid]  # the missing row, written by this refresh
+    assert idp_revokes == ["idp-r1+"]  # the IdP token this refresh rotated
+    # Each IdP token is revoked once: the one the current token still holds too.
+    for _ in range(2):
+        _refresh(c, tokens["refresh_token"])
+    assert idp_revokes == ["idp-r1+", "idp-r1"]
+
+
+def test_a_failed_refresh_in_a_session_a_logout_ended_revokes_the_idp_token_it_rotated(
+    _world, sso, idp_revokes, monkeypatch
+) -> None:
+    store = _world["store"]
+    c = _client()
+    tokens = _sso_tokens(c)  # holds idp-r1
+    sid = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})["sid"]
+
+    async def logged_out_then_fails(subject: str, org: str, roles: list[str]) -> list[str]:
+        await store.end_family(sid, int(time.time()) + 3600, int(time.time()) + 3600)
+        raise RuntimeError("ClickHouse away")
+
+    monkeypatch.setattr(login, "refreshed_roles", logged_out_then_fails)
+    assert _refresh(c, tokens["refresh_token"]).status_code == 503
+    # The put-back met the ended key: the token the IdP rotated is not left live.
+    assert idp_revokes == ["idp-r1+"]
+
+
+def test_a_cancelled_refresh_in_a_session_a_logout_ended_revokes_the_idp_token_it_rotated(
+    _world, sso, idp_revokes, monkeypatch
+) -> None:
+    from server.core import shielded
+
+    store = _world["store"]
+    c = _client()
+    tokens = _sso_tokens(c)  # holds idp-r1
+    sid = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})["sid"]
+    logged_out = asyncio.Event()
+
+    async def logged_out_then_stuck(subject: str, org: str, roles: list[str]) -> list[str]:
+        await store.end_family(sid, int(time.time()) + 3600, int(time.time()) + 3600)
+        logged_out.set()
+        await asyncio.Event().wait()
+        return roles
+
+    async def cancel_after_the_logout() -> None:
+        monkeypatch.setattr(login, "refreshed_roles", logged_out_then_stuck)
+        form = {
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": "loom-cli",
+        }
+        task = asyncio.create_task(oauth._refresh_token_grant(form))
+        await logged_out.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await shielded.drain()
+
+    asyncio.run(cancel_after_the_logout())
+    assert idp_revokes == ["idp-r1+"]
+
+
+@pytest.mark.parametrize("token", ["refresh_token", "access_token"])
+def test_a_logout_whose_key_read_lags_still_ends_the_key(_world, token: str) -> None:
+    c = _client()
+    tokens = _signed_in_tokens(c)
+    _world["store"].lag_once()
+    r = c.post("/oauth/revoke", data={"token": tokens[token], "client_id": "loom-cli"})
+    assert r.status_code == 200 and len(_world["revoked"]) == 1
+    _lapse_the_row(_world["store"])  # asserts the key ended
+    r = _refresh(c, tokens["refresh_token"])
+    assert r.json()["error_description"] == "this session has ended; sign in again"

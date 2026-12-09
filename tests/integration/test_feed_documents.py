@@ -10,7 +10,12 @@ import pytest
 
 from tests.integration.test_github_feed import feed_record as feed_record
 
-pytestmark = pytest.mark.usefixtures("ch_target_required")
+pytestmark = [
+    pytest.mark.usefixtures("ch_target_required"),
+    pytest.mark.lite_differs(
+        "creates ClickHouse users or settings profiles; chDB runs every statement as its one user"
+    ),
+]
 
 REPO = "widgets/repo"
 

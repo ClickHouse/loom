@@ -227,18 +227,20 @@ def error_code(response: httpx.Response) -> str:
     return str(body.get("error") or "") if isinstance(body, dict) else ""
 
 
-async def revoke(refresh_token: str) -> None:
+async def revoke(refresh_token: str) -> bool:
     """Revoke the IdP refresh token at the IdP's revocation endpoint (RFC 7009)
-    when it has one. Best effort: logout has already ended the Loom session."""
+    when it has one. Best effort: logout has already ended the Loom session.
+    False when the IdP could not be asked or did not accept the request, so a
+    caller can ask again."""
     if not refresh_token:
-        return
+        return True
     try:
         endpoint = (await _discover()).get("revocation_endpoint")
         if not endpoint:
-            return
+            return True  # nothing to ask, now or later
         url, headers = _route(str(endpoint))
         async with _client() as c:
-            await c.post(
+            response = await c.post(
                 url,
                 headers=headers,
                 data={
@@ -250,6 +252,10 @@ async def revoke(refresh_token: str) -> None:
             )
     except (httpx.HTTPError, ValueError) as e:
         log.warning("oidc: revoking the identity provider's token failed: %s", type(e).__name__)
+        return False
+    if not response.is_success:
+        log.warning("oidc: the identity provider refused a revocation: %s", response.status_code)
+    return response.is_success
 
 
 async def check_callback_issuer(iss: str) -> bool:

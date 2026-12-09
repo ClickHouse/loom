@@ -327,12 +327,22 @@ def table_row(ch: Any, name: str) -> tuple[str, str, Any] | None:
     return (str(rows[0][0]), str(rows[0][1]), rows[0][2]) if rows else None
 
 
+def flush_async_queue(ch: Any, table: str) -> None:
+    """Write out the inserts of `loom.<table>` still in the async insert queue. chDB
+    (`LOOM_STORAGE=chdb`) starts no queue and refuses the flush: there an
+    `async_insert=1` insert has been written by the time it returns."""
+    from server.settings import settings
+
+    if settings.storage != "chdb":
+        ch.command(f"SYSTEM FLUSH ASYNC INSERT QUEUE loom.{table}")
+
+
 def swap_in(ch: Any, table: str) -> None:
     """Exchange the twin in and rename the old table to the rollback copy, the
     two statements under held signals; then stop the copy's merges."""
     twin, pre = table + TWIN_SUFFIX, table + PRE_SUFFIX
     try:  # an insert still in the async queue at the swap fails with code 741
-        ch.command(f"SYSTEM FLUSH ASYNC INSERT QUEUE loom.{table}")
+        flush_async_queue(ch, table)
     except Exception as e:  # noqa: BLE001 - a narrower window, not a precondition
         log("could not flush the async insert queue:", str(e)[:120])
     with signals_deferred():
