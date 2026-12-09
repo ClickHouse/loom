@@ -7570,7 +7570,7 @@ export interface MemorySearchHit {
   valid_from?: string | null;
   valid_to?: string | null;
   valid_basis?: "stated" | "anchor" | "first_write" | null;
-  since?: "current" | "changed" | null;
+  since?: "current" | "changed" | "deleted" | null;
   status_dated?: boolean | null;
   withheld?: "refused" | null;
   version?: number;

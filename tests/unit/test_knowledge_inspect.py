@@ -1373,11 +1373,13 @@ async def test_under_postgres_unpublished_document_commits_are_counted_and_said(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
 async def test_under_postgres_an_unanswering_authority_reads_on_and_says_so(
-    stubs: Stubs, authority: _Authority, monkeypatch: pytest.MonkeyPatch
+    stubs: Stubs, authority: _Authority, monkeypatch: pytest.MonkeyPatch, busy: bool
 ) -> None:
-    """Postgres down: the unpublished count and the listing's check go unread, the report
-    still answers from ClickHouse, and says why it may be short."""
+    """Postgres down, or this process's pool full: the unpublished count and the
+    listing's check go unread, the report still answers from ClickHouse, and says why it
+    may be short."""
     from server.core import pg
     from server.memory.app.search import pg_validation
 
@@ -1385,18 +1387,17 @@ async def test_under_postgres_an_unanswering_authority_reads_on_and_says_so(
         raise AssertionError("the memory sections' wait is not tried against a dead pool")
 
     _whole(stubs)
-    authority.unpublished = pg.PostgresUnavailableError()
+    error = pg.PgPoolBusyError("busy") if busy else pg.PostgresUnavailableError()
+    authority.unpublished = error
     authority.served = AssertionError("the listing's check is not tried against a dead pool")
     monkeypatch.setattr(pg_validation, "admit", down)
     out = await ki.handle_knowledge_inspect(_inp())
     assert [d.source_uri for d in out.listed] == ["docs/b.md", "docs/b.md#v2"]
-    outages = [
-        s for s in out.skipped if s.startswith("documents.projection: POSTGRES_UNAVAILABLE: ")
-    ]
+    outages = [s for s in out.skipped if s.startswith(f"documents.projection: {error.code}: ")]
     assert len(outages) == 1  # said once, waited out once
     assert authority.jobs_reads == 0  # the job comparison is not tried against a dead pool
     assert [s for s in out.skipped if s.startswith("ingestions.projection: ")] == [
-        _not_compared("POSTGRES_UNAVAILABLE")
+        _not_compared(error.code)
     ]
     assert stubs.calls["decisions"] and out.memory_findings  # the memory sections still read
     # The listing's check is not tried again against a Postgres already found down.
@@ -1786,3 +1787,23 @@ async def test_a_withheld_copy_answers_as_a_missing_document(stubs: Stubs) -> No
     )
     assert (without.ingested, without.ingested_samples) == (1, [])
     assert out.documents == before.documents and out.chunks == before.chunks
+
+
+@pytest.mark.asyncio
+async def test_a_section_whose_postgres_read_finds_the_pool_full_is_skipped() -> None:
+    """A full pool is a section's failure, as an outage is; ClickHouse down still fails
+    the call."""
+    from server.core import pg
+
+    run = ki._Inspect(_inp())
+
+    async def busy() -> int:
+        raise pg.PgPoolBusyError("busy")
+
+    async def gone() -> int:
+        raise BackendUnavailableError("down")
+
+    assert await run.guarded("documents", busy, 0) == 0
+    assert run.skipped == ["documents: PgPoolBusyError"]
+    with pytest.raises(BackendUnavailableError):
+        await run.guarded("documents", gone, 0)

@@ -1520,31 +1520,31 @@ sentence of at most 600 characters, the most the server serves, and drops a long
 
 Beyond the off switches in the table:
 
-| Variable                           | Default                   | Effect                                                                                                                                                                                                                      |
-| ---------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_CONTEXT_TOKEN_BUDGET`        | `1200`                    | token budget of the SessionStart primer, kept within the 200 to 12,000 that `context.pack` takes; the pack's `other_namespaces` section comes on top of it, at most 400 tokens                                              |
-| `LOOM_CODE_MAP_TOKEN_BUDGET`       | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                                                                                                                                          |
-| `LOOM_CONTEXT_RUNS`                | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                                                                                                                                                |
-| `LOOM_PROMPT_RECALL_MIN_CONF`      | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                                                                                                                                                    |
-| `LOOM_PROMPT_RECALL_MAX_CHARS`     | `1600`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                                                         |
-| `LOOM_PROMPT_CONTEXT`              | `on`                      | `off`: nothing is added to a prompt, neither code pointers nor a bug report's test cost, command conventions and command cost lines nor recall (the `prompt_context` option)                                                |
-| `LOOM_PROMPT_RECALL`               | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                                                                                                                                                      |
-| `LOOM_PROMPT_PACK`                 | `auto`                    | `auto` adds code pointers to a prompt where this Loom holds the checkout's own repository, `on` searches whatever index Loom matched to the checkout, `off` never (the `prompt_pack` option)                                |
-| `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt                                                                                                                                                                                                         |
-| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | the bound of a prompt that asks for no pick: the repository lookup and the answer of its code pointers                                                                                                                      |
-| `LOOM_PROMPT_PACK_MIN_CONF`        | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label, which a pick worded `high` or `medium` passes                                                                                    |
-| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | the bound of a searched prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits                                  |
-| `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                                                                                                                                                |
-| `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                                                                                                                                               |
-| `LOOM_TEST_GATE`                   | unset                     | `stop`: also hold a stop with no test run since the last code change (the `stop_test_gate` option); `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate                                |
-| `LOOM_TEST_GATE_DEPTH`             | `2`                       | hops the test gate follows (1–3)                                                                                                                                                                                            |
-| `LOOM_TEST_REPORT`                 | `on`                      | `off`: no result-file option in `PYTEST_ADDOPTS`, no failure digest after a cut pytest run, no test cost or command convention noted or printed and no timeout given to a whole run's shell call (the `test_report` option) |
-| `LOOM_OBSERVE_DEDUPE_S`            | `60`                      | a repeated read in this window is not observed again; `0` disables                                                                                                                                                          |
-| `LOOM_OBSERVE_SKIP_TOOLS`          | a built-in list           | comma-separated tool names (with `*` globs) that produce no observation                                                                                                                                                     |
-| `LOOM_PLUGIN_SCRATCHPAD`           | unset                     | `1` appends each turn's one-line conclusion to the run's `scratchpad` working-memory block                                                                                                                                  |
-| `LOOM_SESSION_BRIEF_KEY`           | `auto/<project>/<branch>` | the key the session brief is saved under                                                                                                                                                                                    |
-| `LOOM_SESSION_MEMORY_EVERY_TURNS`  | `40`                      | a Stop hands the session's turns to extraction once this many user and assistant turns follow the last hand-off; `0` turns the count rule off                                                                               |
-| `LOOM_SESSION_MEMORY_IDLE_MINUTES` | `30`                      | a Stop also hands off two or more turns once the last hand-off (or, before the first, the session's first turn) is this old; `0` turns the time rule off                                                                    |
+| Variable                           | Default                   | Effect                                                                                                                                                                                                                                    |
+| ---------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_CONTEXT_TOKEN_BUDGET`        | `1200`                    | token budget of the SessionStart primer, kept within the 200 to 12,000 that `context.pack` takes; the pack's `other_namespaces` section comes on top of it, at most 400 tokens                                                            |
+| `LOOM_CODE_MAP_TOKEN_BUDGET`       | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                                                                                                                                                        |
+| `LOOM_CONTEXT_RUNS`                | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                                                                                                                                                              |
+| `LOOM_PROMPT_RECALL_MIN_CONF`      | `0.5`                     | minimum `retrieval_confidence` before the prompt recall injects anything                                                                                                                                                                  |
+| `LOOM_PROMPT_RECALL_MAX_CHARS`     | `1600`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                                                                       |
+| `LOOM_PROMPT_CONTEXT`              | `on`                      | `off`: nothing is added to a prompt, neither code pointers nor a bug report's test cost, command conventions and command cost lines nor recall (the `prompt_context` option)                                                              |
+| `LOOM_PROMPT_RECALL`               | `first`                   | the prompt recall: `first`, `on` or `off` (the `prompt_recall` option)                                                                                                                                                                    |
+| `LOOM_PROMPT_PACK`                 | `auto`                    | `auto` adds code pointers to a prompt where this Loom holds the checkout's own repository, `on` searches whatever index Loom matched to the checkout, `off` never (the `prompt_pack` option)                                              |
+| `LOOM_PROMPT_PACK_TOP_K`           | `3`                       | pointers per prompt                                                                                                                                                                                                                       |
+| `LOOM_PROMPT_PACK_TIMEOUT_MS`      | `2500`                    | the bound of a prompt that asks for no pick: the repository lookup and the answer of its code pointers                                                                                                                                    |
+| `LOOM_PROMPT_PACK_MIN_CONF`        | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label, which a pick worded `high` or `medium` passes                                                                                                  |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` | `6000`                    | the bound of a searched prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits                                                |
+| `LOOM_FILE_CONTEXT_TTL_MIN`        | `30`                      | minutes before an edit fetches the same file's context again                                                                                                                                                                              |
+| `LOOM_BLAST_DEPTH`                 | `1`                       | `code.impact` depth for the blast-radius line                                                                                                                                                                                             |
+| `LOOM_TEST_GATE`                   | unset                     | `stop`: also hold a stop with no test run since the last code change (the `stop_test_gate` option); `block`: no line at edit time, and a stop passes only on the named tests; `off`: no gate                                              |
+| `LOOM_TEST_GATE_DEPTH`             | `2`                       | hops the test gate follows (1–3)                                                                                                                                                                                                          |
+| `LOOM_TEST_REPORT`                 | `on`                      | `off`: no result-file option in `PYTEST_ADDOPTS`, no failure digest after a cut pytest run, no test cost, command convention or command cost noted or printed and no timeout given to a whole run's shell call (the `test_report` option) |
+| `LOOM_OBSERVE_DEDUPE_S`            | `60`                      | a repeated read in this window is not observed again; `0` disables                                                                                                                                                                        |
+| `LOOM_OBSERVE_SKIP_TOOLS`          | a built-in list           | comma-separated tool names (with `*` globs) that produce no observation                                                                                                                                                                   |
+| `LOOM_PLUGIN_SCRATCHPAD`           | unset                     | `1` appends each turn's one-line conclusion to the run's `scratchpad` working-memory block                                                                                                                                                |
+| `LOOM_SESSION_BRIEF_KEY`           | `auto/<project>/<branch>` | the key the session brief is saved under                                                                                                                                                                                                  |
+| `LOOM_SESSION_MEMORY_EVERY_TURNS`  | `40`                      | a Stop hands the session's turns to extraction once this many user and assistant turns follow the last hand-off; `0` turns the count rule off                                                                                             |
+| `LOOM_SESSION_MEMORY_IDLE_MINUTES` | `30`                      | a Stop also hands off two or more turns once the last hand-off (or, before the first, the session's first turn) is this old; `0` turns the time rule off                                                                                  |
 
 `integrations/claude-code-plugin/README.md` documents the remaining knobs.
 
@@ -2408,7 +2408,7 @@ Command conventions in this repository (counted in earlier sessions, from the fi
 
 What it does not do:
 
-- the line names no time. The hooks hold no duration of a shell call;
+- the line names no time. What a command takes is the [command cost](#command-cost) line's;
 - a command behind a `&&` or a `||` is noted as a run whether or not the shell ran it:
   the reader has the call's text, and no command's result. A session's first run of a
   program can so be one that did not run;
@@ -2459,7 +2459,8 @@ host says the call ran (`duration_ms` in the hook's payload, which leaves out a
 permission prompt) and whether the call reached its timeout: the host moved it to the
 background there, or ended it and says so in the failure's text. A call is noted when it
 took 60 s or reached a timeout that long. A call in the background, one the person
-stopped or moved to the background, one the host gave no time for, one of over an hour
+stopped or moved to the background, one the host gave neither a time nor a reached
+timeout for, one of over an hour
 and one that ran outside the checkout are not noted. Neither is a call before the
 session's first bug report: that prompt reads the repository's row, and the note starts
 there, so a session with no bug report measures nothing.
@@ -2471,9 +2472,10 @@ test run, or a build and an echo of its status. Each command of the call is one 
 - **Quick**, whatever the repository, and no part of the name: a shell builtin (`echo`,
   `export`, `source`), a program that reads or moves files, a git command that works on
   the checkout alone (`git status`, `git diff`, `git checkout`), and `python` given its
-  script inline (`-c`, `-`, a here-document). Each is quick by its bare name: `./test`
-  is the repository's script, and of unknown cost. A command that only assigns
-  variables adds nothing.
+  script inline (`-c`, `-`, a here-document). A builtin or a program is quick by its
+  bare name: `./test` is the repository's script, and of unknown cost. `python` given
+  an inline script is quick by any path. A command that only assigns variables adds
+  nothing.
 - **Timed**, and named by its program and at most two bare words that follow it at once:
   `cargo test`, `npm run build`, `make check`, `uv run pytest`. `python -m <module>`
   stands as the program, for a module with no dot that is itself timed
@@ -2482,9 +2484,19 @@ test run, or a build and an echo of its status. Each command of the call is one 
   (`./gradlew test` is `gradlew test`). Flags, paths and every later word are left
   out, so two calls that differ only in them are one. A build tool and a package runner
   are timed whatever they start, a script that deploys or publishes included
-  (`make deploy`, `npm publish`). One followed by a word that is no bare word has no
-  name, and its call is not noted (`make -j8 check`, `make V=1 check`,
-  `npm --prefix web run build`): the bare runner would say nothing of what ran. The
+  (`make deploy`, `npm publish`). A name that would say nothing of what ran is no name,
+  and its call is not noted. There are three, each with a word after it: a runner that
+  is the call's program or that a word before it starts (`make -j8 check`,
+  `make V=1 check`, `npm --prefix web run build`, `uv run make -j8 check`), where a
+  redirect after it leaves the runner (`make > build.log`); the `run` of a tool whose
+  `run` takes a program or a file and the `exec` of `npm`, `pnpm` or `yarn`
+  (`uv run --extra dev pytest`, `go run ./cmd/server`, `cargo run --release`,
+  `npm exec -- tsc`); and a
+  shell, an interpreter or a wrapper started by `npx`, `bunx`, the `run` of `uv`,
+  `poetry`, `pdm`, `hatch` or `pipenv`, or the `exec` of `npm`, `pnpm` or `yarn`
+  (`uv run python scripts/build.py`, `npx tsx build.ts`, `pnpm exec node build.js`).
+  Any other word after a program is its own, a target, a script, a folder or a
+  filter: `make eval`, `npm run profile`, `tox run`, `vitest run`, `mypy python`. The
   quick programs are a closed list, so any other program is timed, and the words after
   it, quoted or not, are read as its bare words.
 - **Of unknown cost**: a wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter
@@ -2497,6 +2509,8 @@ and `python -m pytest` for a call that ran both. A call that is not read (a
 substitution, a loop, a shell keyword as a word, a later `cd`), that puts a part in the
 background with `&` (a `&>` or `|&` redirect reads as one), or that ran no timed program
 is not noted. Only the first stage of a pipeline is read (`| tail -20` is left out).
+Every command of the call's text names it, whether or not the shell ran it:
+`make build || make clean` is a call of both.
 
 **The row.** At the session's end one `memory.set` stores the repository's row, key
 `repo:<id>/command-cost/shell`, tagged `repo:<id>`, `source:<client>` and `command-cost`,
@@ -2547,16 +2561,22 @@ that ran a type check and a test run is told as that pair, and the time of a qui
 command or an inline script is charged to the call's programs. The same programs in two
 folders, or with different flags or paths, are one entry, which holds the longest. The
 time of a script that `source` runs, of what `find -exec` starts and of a later stage of
-a pipeline (`cat list | xargs make`) is charged to the call's programs too. A flag
-between a runner's subcommand and what it starts cuts the name there
-(`uv run --frozen pytest` is `uv run`). It notes no call with a wrapper or a script
+a pipeline (`cat list | xargs make`) is charged to the call's programs too. A call
+with a flag between the `run` of `uv`, `poetry`, `pdm`, `hatch` or `pipenv` and what it
+starts is not noted (`uv run --frozen pytest`), nor is one whose script after that `run`
+is spelled like a wrapper (`pdm run watch --port 3000`) or one that sends a `run`'s
+output to a file (`cargo run > out.log`). A wrapper script of a build tool is no runner
+(`./gradlew --info test` is `gradlew`), and an interpreter that `pnpm`, `yarn` or `bun`
+starts with no `exec` stays in the name (`pnpm tsx build.ts` is `pnpm tsx`). A redirect between a runner and its target
+leaves the runner (`make 2>err.log check` is `make`), and a bare word after a word
+that starts a program reads as that program (`npx tsx build` is named). It notes no call with a wrapper or a script
 file, so a repository whose slow command is `bash scripts/test.sh` gets no line. A
 failed call whose own output starts a line with `Command timed out after` reads as one
 that reached its timeout. A command that never ends, such as a development
 server, is held as one that ran past its timeout and can take one of the line's two
 places. A bare word after the program is taken as a subcommand: one that is a secret the
 redaction does not know would be sent in the name. A Claude Code that gives hooks no
-`duration_ms` notes nothing.
+`duration_ms` notes only the calls it moves to the background at their timeout.
 
 The switches are the command conventions': `LOOM_TEST_REPORT=off` and
 `LOOM_PROMPT_CONTEXT=off` each stop the note and the line, `LOOM_SESSION_MEMORY=off` the
