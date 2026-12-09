@@ -26,7 +26,7 @@ it.each([
         ),
     ),
   );
-  expect(await readAssistantCheck()).toBe("failing");
+  expect(await readAssistantCheck()).toEqual({ check: "failing", reason });
   expect(
     refusalReason(
       new ApiError({
@@ -51,7 +51,7 @@ it.each(["revocation_list_unready", "signing_keyring_unready"])(
           }),
       ),
     );
-    expect(await readAssistantCheck()).toBe("token_state");
+    expect(await readAssistantCheck()).toEqual({ check: "token_state", reason });
     expect(await readReadiness()).toEqual({ kind: "token_state" });
     expect(
       refusalReason(

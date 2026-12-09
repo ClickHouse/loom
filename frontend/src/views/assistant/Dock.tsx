@@ -11,7 +11,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { ListRow } from "../../components/ui/ListRow";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { useStarterPrefs } from "./cards/prefs";
-import { chatOff, useDock } from "../../lib/assistantDock";
+import { chatOff, settingUp, useDock } from "../../lib/assistantDock";
 import { STARTERS_WAIT } from "./startersWait";
 import { claimReason } from "../../lib/assistantClaims";
 import { SHORT_REASON, setDockReason, useDockMode, type AssistantReason } from "../../lib/assistantLayout";
@@ -50,12 +50,6 @@ const NOT_CONFIGURED: AssistantReason = { kind: "not_configured" };
 /** How often the panel reads readiness again while the assistant configuration is failing
  *  or its token state is out of date. */
 export const READINESS_POLL_MS = 10_000;
-
-/** A reason readiness reports and reads again until it clears: the configuration failing,
- *  or the token state out of date. */
-const settingUp = (
-  k?: AssistantReason["kind"],
-): k is Extract<AssistantReason["kind"], "failing" | "token_state"> => k === "failing" || k === "token_state";
 
 type ModelCallsState = "loading" | "admin" | "locked" | "just_on" | "unknown";
 
@@ -698,22 +692,20 @@ function SetupState({
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const platform = hasPlatformAdminClaim(whoami);
   const seesHealth = platform || isNamespaceAdmin(whoami, mine, namespace);
-  const failing = kind !== "not_configured";
-  // Only a platform admin fixes the deployment's setup; a namespace admin sees why it
-  // fails. A token state out of date clears with the next read that succeeds.
+  // Only a platform admin fixes the deployment's setup; a namespace admin sees why it fails.
   const why = seesHealth
     ? "Check the assistant configuration in Admin › Health."
     : "The assistant configuration needs attention.";
   const first =
     kind === "token_state"
       ? "This server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does."
-      : failing
+      : settingUp(kind)
         ? platform
           ? why
           : `${why} An admin of this deployment fixes it.`
         : "An operator configures the assistant provider and model for this deployment.";
   const reads = starters
-    ? failing
+    ? settingUp(kind)
       ? " Until it works, Loom can still answer these from its own reads."
       : " Until then, Loom can still answer these from its own reads."
     : "";
@@ -724,12 +716,12 @@ function SetupState({
       data-reason={kind}
     >
       <div className="grid h-10 w-10 place-items-center rounded-sm bg-surface-2 text-text-muted">
-        <Icon name={failing ? "warning" : "sparkle"} size="md" aria-hidden="true" />
+        <Icon name={settingUp(kind) ? "warning" : "sparkle"} size="md" aria-hidden="true" />
       </div>
       <Title type="h3" size="sm">
         {kind === "token_state"
           ? "Chat can't answer yet"
-          : failing
+          : settingUp(kind)
             ? "Chat configuration needs attention"
             : "Chat isn't set up"}
       </Title>
@@ -737,7 +729,7 @@ function SetupState({
         {first}
         {reads}
       </p>
-      {failing ? (
+      {settingUp(kind) ? (
         <div className="flex flex-wrap items-center justify-center gap-3">
           <Button type="secondary" htmlType="button" onClick={onTryAgain}>
             Try again

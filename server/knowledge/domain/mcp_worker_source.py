@@ -12,6 +12,15 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapte
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
+    POLICY_CURRENT_TEAM_ACCESS,
+    POLICY_NOT_STATED,
+    POLICY_OWNER_ONLY,
+    POLICY_UNAVAILABLE,
+    REASON_AUTH_OFF,
+    REASON_MIRRORED_SOURCES_OFF,
+    REASON_WORKER_COPIES_OFF,
+    REASON_WORKER_PAUSED,
+    AccessRule,
     KnowledgeSource,
     WorkerSourceHistory,
     json_object,
@@ -150,16 +159,66 @@ def decode_worker_source(
         raise WorkerSourceRefused("worker source unavailable") from None
 
 
+def copy_kept(config: WorkerSourceConfig, *, copies_on: bool) -> bool:
+    """Whether a registration's copy is kept: an unpaused, owner-only `snapshot` or
+    `selected_refresh` one, while the deployment keeps worker copies (`copies_on`). The
+    sync and the access rule both ask it."""
+    return (
+        copies_on
+        and config.mode != "live"
+        and not config.paused
+        and config.reader_policy == "owner_only"
+    )
+
+
 def worker_copied(source: KnowledgeSource) -> bool:
-    """Whether the sync keeps the owner's private copy of `source`: an active, unpaused,
-    owner-only `snapshot` or `selected_refresh` registration, while copies are on."""
-    if not settings.knowledge_source_worker_copies_enabled:
-        return False
+    """Whether the sync keeps the owner's private copy of `source`: an active
+    registration whose copy is kept (`copy_kept`)."""
     try:
         config, _ = decode_worker_source(source)
     except WorkerSourceRefused:
         return False
-    return config.mode != "live" and not config.paused and config.reader_policy == "owner_only"
+    return copy_kept(config, copies_on=settings.knowledge_source_worker_copies_enabled)
+
+
+def worker_access_rule(
+    config: WorkerSourceConfig,
+    *,
+    auth_on: bool,
+    mirrors_on: bool,
+    team_reads_on: bool,
+    copies_on: bool,
+) -> AccessRule:
+    """Who reads a source worker's registration, the first that matches. `auth_on`: the
+    deployment requires sign-in; `mirrors_on`: it serves mirrored sources, which every
+    live read needs; `team_reads_on`: it serves team reads; `copies_on`: it keeps worker
+    copies. A reader is named only where a read is served: a paused registration, a live
+    one with mirrored sources off and a copied mode with copies off answer `unavailable`,
+    a team source with team reads off is its owner's alone, and a team source of a copied
+    mode, which no setup registers, states no rule."""
+    if not auth_on:
+        # No reader can be checked, and the copy state is not claimed.
+        return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF)
+    live = config.mode == "live"
+    if config.paused:
+        # A copied mode may still hold copies written before the pause.
+        return AccessRule(
+            POLICY_UNAVAILABLE, REASON_WORKER_PAUSED, stores_copy=False if live else None
+        )
+    if live and not mirrors_on:
+        return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=False)
+    kept = copy_kept(config, copies_on=copies_on)
+    if config.reader_policy == "owner_only":
+        if live or kept:
+            return AccessRule(POLICY_OWNER_ONLY, stores_copy=kept)
+        # Copies written while the switch was on stay stored, unserved.
+        return AccessRule(POLICY_UNAVAILABLE, REASON_WORKER_COPIES_OFF)
+    if not live:
+        return AccessRule(POLICY_NOT_STATED)
+    if team_reads_on:
+        return AccessRule(POLICY_CURRENT_TEAM_ACCESS, stores_copy=False)
+    # The owner's own read does not depend on team reads.
+    return AccessRule(POLICY_OWNER_ONLY, stores_copy=False)
 
 
 def copied_at(detail: dict[str, Any], digest: str) -> str:

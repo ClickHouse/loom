@@ -35,7 +35,7 @@ module ClickHouse
       CODE = "ASSISTANT_SELF_CALL"
     end
 
-    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, or its provider, model price or credentials are missing.
+    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, lacks a provider, model, model price or credentials, has a zero answer ceiling, or uses Bedrock or Vertex while the inference gateway is required.
     class AssistantUnavailable < Error
       CODE = "ASSISTANT_UNAVAILABLE"
     end
@@ -735,7 +735,7 @@ module ClickHouse
       CODE = "ORG_TOO_LONG"
     end
 
-    # `OVERLOADED`: HTTP 503. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the document bucket's…
+    # `OVERLOADED`: HTTP 503. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the process's Postgres…
     class Overloaded < Error
       CODE = "OVERLOADED"
     end

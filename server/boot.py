@@ -937,7 +937,7 @@ async def _disconnect(ch: Any) -> None:
 def register_readiness_checks(ch: Any) -> None:
     """The checks `/v1/health/ready` runs (server/core/readiness.py). Each
     module that keeps a piece of warm-up state owns its check; ClickHouse and
-    the ledger are cached."""
+    the ledger are startup gates, read until they first pass."""
     from server.assistant.app import service as assistant_service
     from server.auth import keyring, revocation
     from server.code.app.index import mirrors, repo_registry, sandbox
@@ -957,12 +957,20 @@ def register_readiness_checks(ch: Any) -> None:
             # The boot could not read the ledger: read it again on each probe, as the
             # ClickHouse ledger is.
             SKIPPED_PG_MIGRATIONS = tuple(f"pg:{n}" for n in await pg_profile.pending_files())
-        pending = SKIPPED_PENDING_MIGRATIONS or tuple((await schema_status()).get("pending") or ())
+        pending = SKIPPED_PENDING_MIGRATIONS
+        if not pending:
+            # A fresh read: the gate passes once, so only on a ledger read that succeeded.
+            status = await schema_status(ttl_s=0)
+            if "error" in status:
+                return readiness.CheckResult(
+                    False, f"migrations ledger unreadable: {status['error']}"
+                )
+            pending = tuple(status.get("pending") or ())
         pending += SKIPPED_PG_MIGRATIONS
         return readiness.result(not pending, "pending: " + ", ".join(map(str, pending)))
 
-    readiness.register("clickhouse", _clickhouse, ttl_s=2.0)
-    readiness.register("migrations", _migrations, ttl_s=5.0)
+    readiness.register("clickhouse", _clickhouse, ttl_s=2.0, startup=True)
+    readiness.register("migrations", _migrations, ttl_s=5.0, startup=True)
     readiness.register("revocation", revocation.readiness_check)
     readiness.register("keyring", keyring.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)

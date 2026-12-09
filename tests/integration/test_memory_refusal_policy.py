@@ -242,5 +242,13 @@ async def test_delayed_shared_retirement_cannot_recreate_erased_content(
                 {**original, "version": next_version(), "tombstoned_at": naive_utc_now()}, ch=ch
             )
             assert await shared.fetch_shared(org, namespace, "source", strong=True, ch=ch) is None
+            # The view copied the old writer's row into the history of shared copies:
+            # the retirement removes it there too, so no read of the past serves it.
+            held = await ch.query_all(
+                "SELECT count() AS n FROM loom.shared_versions WHERE org = {org:String}"
+                " AND namespace = {namespace:String} AND memory_key = 'source'",
+                {"org": org, "namespace": namespace},
+            )
+            assert int(held[0]["n"]) == 0
         finally:
             await ch.disconnect()

@@ -248,9 +248,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1 stops serving, re-verify the erasures completed since the rollout began:
     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes, in each
     one's scope, the rows of those two tables whose memory has no live row and no row
-    written since the saga's census (orphan row links). Of the saga's steps it runs one
-    again, `read_receipts.delete`, bounded to the receipts that landed after the saga's
-    census ([read receipts](read-receipts.md#erasure)), and it touches nothing else:
+    written since the saga's census (orphan row links). Of the saga's steps it runs two
+    again: `read_receipts.delete`, bounded to the receipts that landed after the saga's
+    census ([read receipts](read-receipts.md#erasure)), and `shared_versions.delete`,
+    bounded to the versions stamped before that census (rule 158). It touches nothing
+    else:
     data written in the scope after the erasure finished, its links included, stays,
     tombstoned by `memory.delete` or not.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
@@ -2899,7 +2901,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      replicas of one build, and a refusal writes nothing: a client previews and applies
      against one build, or sends the call again until a replica of its own build
      answers. A preview N-1 serves carries no `version_text`; the Python SDK's
-     `MemoryClient.rows_of`, `loom memory apply --apply` and the dashboard's **Expire by
+     `MemoryClient.rows_of`, `loom memory apply --out` and the dashboard's **Expire by
      filter** build no rows from it and write nothing. N stores the answer of an
      enforcing call under its idempotency key and N-1 does not read it: a repeat that
      reaches N-1 is refused there for its `rows`, so no row is written twice. No gate
@@ -2918,6 +2920,49 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      existing. A rollback needs no step: N-1 ignores the ids N stored.
      `tests/unit/test_memory_id_liveness.py` checks that a row without ids is not
      followed, and the mixed-version gate does not check this rule.
+
+157. **The evidence a skill revision names** (the key `evidence` of `origin` on a `save`
+     row of `loom.skills`; no migration, no column): N-1 does not read the `evidence`
+     field of `skill.save`. The key is no close match of a field of that save, so N-1
+     serves the call, stores no evidence and names the field in `ignored_args`;
+     `loom skill save` then says the evidence was not recorded and exits 1. N-1 does not
+     publish a revision N saved with evidence: its `origin` holds a key N-1 does not
+     know, which N-1 answers with 409 "saved by a newer build; retry", and a retry
+     reaches N, which reads the rows the revision names. N-1 rejects, archives, reads and
+     deletes such a revision as any other. N-1 answers files equal to the latest
+     revision's as unchanged, so a save that only drops or changes evidence writes
+     nothing there: during the rollout a retry reaches N, and after a rollback such a
+     revision is replaced only by a save with other files. A rollback needs no step: the
+     revisions stay, and N-1 publishes none of them.
+     `tests/unit/test_skill_evidence.py` checks that the key is no close match and
+     `tests/unit/test_skill_decide.py` that a build without the key refuses the publish;
+     the mixed-version gate does not check this rule.
+
+158. **The history of shared copies** (`loom.shared_versions`, filled by
+     `shared_versions_mv`, migration `167_shared_versions.sql`): the view copies every
+     row inserted into `loom.shared`, whichever build inserts it, so a promote or a
+     demote by N-1 is in the history, and N reads it at a past record time. N-1's insert
+     does not pin `deduplicate_blocks_in_dependent_materialized_views`; the history is
+     sorted by `(org, namespace, memory_key, version)`, so a block N-1 sends twice
+     leaves one row there. N-1 answers a search at a past time with no shared copy, as
+     before. N-1 does not know the table: an erasure N-1 runs retires the copies in
+     `loom.shared` and leaves their history rows, and a `memory.redact` N-1 serves
+     scrubs `loom.shared` alone. N hides part of what is left: a copy whose current row
+     an erasure retired or deleted in place is served at no time, and N's erasure fence
+     hides every shared copy of the namespace while the erasure runs. N does not hide
+     the rest: a version N-1 redacted keeps its text in the history and a search at a
+     past record time on N returns it, and an erased version of a key that another
+     source promoted again is a hit on N, its text withheld only when the erasure's
+     refusal matches it. Both last until N removes the rows, so as soon as the roll ends
+     run `loom erasure-re-verify --completed-since <start of the roll> --resume`, which
+     counts, for each erasure completed since, the history rows of its scope stamped
+     before its census and deletes them with the erasure's `shared_versions.delete`
+     step, and repeat each `memory.redact` of a promoted version that N-1 served during
+     the roll. After a rollback the view keeps filling the table and nothing reads it.
+     `tests/integration/test_past_time_shared.py` checks that an insert with none of N's
+     settings fills the history once and that the command counts and deletes the rows an
+     erasure without the step left; the mixed-version gate checks that a promote by each
+     build and a demote by N-1 are in the history (`shared_history_across`).
 
 ## What checks them
 
@@ -2945,6 +2990,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `memory.amend` on this build writes a correction and the head's copy two stamps
   above it; a base build that has no such op answers 404 and serves the amended key's
   current text (rule 149);
+- a promote by each build, and a demote by the base build, are in the history of shared
+  copies: after each, this build states where that history starts and lists no gap of
+  the shared copies with a count (`shared_history_across`, rule 158);
 - while a base build without the migration serves, this build refuses
   `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
   `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second

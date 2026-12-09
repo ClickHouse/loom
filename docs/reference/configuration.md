@@ -44,6 +44,7 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
+| 1.5.0 | `LOOM_PG_POOL_MIN_SIZE` | `2` | `0` | A process opens its pooled Postgres connections when it first needs them, so a cell's connection budget counts the most each process can open, not the ones it keeps idle. The first statement after an idle spell pays the connect. |
 | 1.5.0 | `LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` | `'namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.'` | `'namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship.'` | A refused `stewardship.assign` on a name nobody registered no longer registers the namespace: assigning a steward is an act on a namespace, as a grant is. A deployment that sets the variable keeps its own list and should add `stewardship.`. |
 | 1.4.0 | `LOOM_CODE_SEARCH_LOW_RISK_FROM` | `0.55` | `0.7` | On the new `retrieval_confidence` scale low risk starts close to the cosine of a confident hit. A prompt about other code usually scores lower; about one in five sent to another repository's index still read low. A deployment that set the variable for the old scale should unset it, and one that set the plugins' `LOOM_PROMPT_PACK_MIN_CONF` should pick a value on the new scale. |
 | 1.4.0 | `LOOM_CODE_SEARCH_MEDIUM_RISK_FROM` | `0.4` | `0.35` | code.search's `retrieval_confidence` is computed on a new scale: the vector leg's best cosine read between the embedder's calibrated abstain threshold and its cosine of a confident hit. On it about half of the measured prompts sent to another repository's index scored under 0.35. A deployment that set the variable for the old scale should unset it. |
@@ -320,7 +321,7 @@ One code namespace indexes one repository. No repository is configured by defaul
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_REPOS_JSON` | `str` | *(unset)* |  | Multi-repo: JSON array of repo configs (code/domain/index/repos.py); empty = the scalar single-repo settings. Missing per-entry fields fall back to the scalars. |
+| `LOOM_CODE_REPOS_JSON` | `str` | *(unset)* |  | Multi-repo: JSON array of repo configs (code/domain/index/repos.py); an empty array configures no entry and is no error, while unset reads the scalar single-repo settings. Missing per-entry fields fall back to the scalars. |
 | `LOOM_CODE_SELF_SERVICE_ENABLED` | `bool` | `True` |  | Repositories added from the Repositories page (loom.code_repos) merge with the configured entries (`code_repos_json` and the scalar entry); a configured entry for a namespace a member added from the page is skipped. Off = the operator's JSON is the only source. |
 | `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` | `bool` | `False` |  | True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to a token that wields platform_admin (docs/architecture/security.md, who wields platform_admin). False: each op's own role decides. |
 | `LOOM_CODE_REPOS_ROOT` | `str` | `'var/code_repos/self'` |  | Where the code ingest worker clones a self-service entry's bare mirror (one per GitHub repository, shared by its branches). |
@@ -2034,9 +2035,15 @@ Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/r
 | --- | --- | --- | --- | --- |
 | `LOOM_STORAGE_AUTHORITY` | `'clickhouse' \| 'postgres'` | `'clickhouse'` |  | Which store is the authority for live memory: clickhouse = ClickHouse alone; postgres = Postgres holds current content, revisions and delivery jobs, and ClickHouse serves search and history. Recorded at first boot; a replica configured for the other authority refuses to start. |
 | `LOOM_PG_DSN` | `str` | *(unset)* |  | Postgres connection string (libpq DSN or postgres:// URL) for the postgres authority. "" = none; required when storage_authority is postgres. |
-| `LOOM_PG_POOL_MIN_SIZE` | `int` | `2` |  | Connections the Postgres pool keeps open per process. |
-| `LOOM_PG_POOL_MAX_SIZE` | `int` | `20` |  | Most connections the Postgres pool opens per process; a request waits for one. |
-| `LOOM_PG_STATEMENT_TIMEOUT_MS` | `int` | `5000` |  | Milliseconds a Postgres statement may run, and a request may wait for a pooled connection, before it fails. |
+| `LOOM_PG_POOL_MIN_SIZE` | `int` | `0` |  | Connections the Postgres pool keeps open per process; 0 = opened on first use. |
+| `LOOM_PG_POOL_MAX_SIZE` | `int` | `20` |  | Most connections the Postgres pool opens per process; at least 2, what one request holds at once (a search's validation reads two side by side). |
+| `LOOM_PG_STATEMENT_TIMEOUT_MS` | `int` | `5000` |  | Milliseconds a Postgres statement may run, and a background task may wait for a pooled connection or a dedicated session, before it fails. |
+| `LOOM_PG_ACQUIRE_WAIT_MS` | `int` | `250` | live | Milliseconds a request waits for a pooled Postgres connection or a dedicated session when every one is in use, before it answers 503 OVERLOADED. |
+| `LOOM_PG_DEDICATED_MAX_SESSIONS` | `int` | `4` |  | Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, the capacity read) and a CLI command's work at once; more wait. |
+| `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | `int` | `1` |  | Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock) at once; more wait. |
+| `LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE` | `int` | `0` |  | pg_pool_max_size of the workers child this process starts (server/workers/child.py): 0 = this process's own, else at least 2. |
+| `LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS` | `int` | `0` |  | pg_dedicated_max_sessions of the workers child this process starts; 0 = this process's own. |
+| `LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS` | `int` | `0` |  | pg_dedicated_long_max_sessions of the workers child this process starts; 0 = this process's own. |
 | `LOOM_PG_DURABILITY` | `'synchronous' \| 'local'` | `'synchronous'` |  | What an acknowledged write must survive: synchronous = a standby in another failure domain has flushed it (boot refuses a server with no synchronous standby); local = the primary's disk only (boot warns). |
 | `LOOM_PG_ADMISSION_ROUNDS` | `int` | `3` |  | Passes a writer that reads its heads again makes when a key's head keeps changing between its read and its commit. Past them a write request answers 503 ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for their next pass. |
 | `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` | `int` | `2000` |  | Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before answering a retryable 503, so a long erasure or forget does not hold every pooled connection it blocks. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock. |

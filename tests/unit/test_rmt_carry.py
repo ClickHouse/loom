@@ -576,6 +576,37 @@ def test_an_insert_under_a_lease_starts_by_its_end_carried_or_not(
     assert "system.columns" not in sent["loom.audit_log"][0]
 
 
+def test_an_insert_carries_the_dedup_switch_of_the_mode_it_is_sent_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A token drops a repeated attempt through the switch of the mode its statement
+    runs in. An insert given asynchronous settings into a carried table, or under a
+    lease, is sent synchronously, so it carries `insert_deduplicate` as a synchronous
+    caller's does: with `async_insert_deduplicate` alone, a server where the two
+    switches decide lands a retried attempt twice."""
+    client, driver = _fenced_client(monkeypatch, lambda: None)
+    monkeypatch.setattr(rmt_carry, "_skew_at", rmt_carry.time.monotonic())
+    queued = {"async_insert": 1, "wait_for_async_insert": 1}
+
+    async def _sends() -> None:
+        await client.insert("loom.plain", [{"a": "1"}])
+        await client.insert("loom.queued", [{"a": "1"}], settings=dict(queued))
+        await client.insert(TABLE, [_row("k1")], settings=dict(queued))
+        with rmt_carry.under_lease(rmt_carry.time.monotonic() + 60):
+            await client.insert("loom.leased", [{"a": "1"}], settings=dict(queued))
+
+    asyncio.run(_sends())
+    sent = dict(driver.sent)
+    switches = ("async_insert", "insert_deduplicate", "async_insert_deduplicate")
+    assert {table: tuple(s.get(k) for k in switches) for table, s in sent.items()} == {
+        "loom.plain": (None, 1, None),
+        "loom.queued": (1, None, 1),
+        TABLE: (0, 1, None),
+        "loom.leased": (0, 1, None),
+    }
+    assert all(s["insert_deduplication_token"] for s in sent.values())
+
+
 def test_the_acknowledgement_itself_is_not_fenced(monkeypatch: pytest.MonkeyPatch) -> None:
     """A renewal publishes from inside the write it renews for: its own insert
     must not be refused for the staleness it is curing."""

@@ -404,20 +404,19 @@ Every copy a rule proposed carries the origin `copy_rule:<rule_id>@<revision>` i
 `memory.set` stores its caller's trace in its place, and `memory.update` drops it when it
 stores other text. Such a copy, and a row restored from a snapshot, are the destination's
 own and carry no origin. To remove the copies one revision made, an administrator previews
-a delete by that origin and then applies the previewed rows. The command previews by
-default; with `--apply` it sends the preview and then deletes the rows the preview listed,
-each at the version it showed:
+a delete by that origin and then applies the previewed rows. The first command is a dry
+run that saves the rows it lists as a plan file; the second deletes the rows of that file,
+each at the version the preview showed
+([the plan file](../guides/without-the-dashboard.md#preview-to-a-plan-file-and-apply-it)):
 
 ```console
 $ loom memory apply --namespace team-support --agent - --action delete \
     --reason "remove what revision 1 of the runbooks rule copied" \
-    --source-trace copy_rule:runbooks@1
-$ loom memory apply --namespace team-support --agent - --action delete \
-    --reason "remove what revision 1 of the runbooks rule copied" \
-    --source-trace copy_rule:runbooks@1 --apply
+    --source-trace copy_rule:runbooks@1 --out copies.jsonl
+$ loom memory apply --namespace team-support --from copies.jsonl --apply
 ```
 
-A copy a member changed between the two calls is refused, not deleted.
+A copy a member changed between the two commands is refused, not deleted.
 
 Removing a copy does not undo what an agent read while it was served. An erasure of the
 source namespace deletes the rule and leaves the copies: a copy is the destination's
@@ -1227,8 +1226,9 @@ erasure deletes every revision of its guide.
 
 `mentor.brief` returns advice for one agent with the evidence behind it: its calls over a window (default 7 days),
 the planes the namespace offers, and each hint with the counts that fired it. The calls and the exact-key read counts
-leave out a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`) and
-command conventions row (key `repo:<id>/command-flags/shell`), which its prompt hook sends under the session's agent;
+leave out a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`),
+command conventions row (key `repo:<id>/command-flags/shell`) and command cost row (key
+`repo:<id>/command-cost/shell`), which its prompt hook sends under the session's agent;
 the ladder below counts them, as rows the ledger records under the agent.
 `context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.

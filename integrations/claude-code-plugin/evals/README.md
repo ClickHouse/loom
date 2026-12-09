@@ -94,7 +94,8 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
     `namespace.validate` have one answer each. A call for an op with no
     section answers an error that names the op,
     `no op '<name>' reachable here`. The only other calls that answer an
-    error are a `loom_op` call with a key its form does not read, which runs
+    error are a `loom_op` call in a form the server refuses (a key its form
+    does not read, or an `arguments` that is not an object), which runs
     nothing as on the server, and a write to the team's fact.
   - The team's fact is one memory row the stand-in holds before a session's
     first call: `team/release/freeze-window` in the namespace

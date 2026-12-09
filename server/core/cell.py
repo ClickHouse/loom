@@ -608,14 +608,21 @@ async def _read_state() -> tuple[Any, org_registry.RegistryRead | None]:
 async def read_again() -> bool:
     """Wait for a cell-state read that starts after this call, shared by every caller
     waiting for it and at most one per `EARLY_READ_EVERY_S`, and return whether it landed
-    (`refresh`): an org created a moment ago is read before a call naming it is refused."""
+    (`refresh`): an org created a moment ago is read before a call naming it is refused.
+    The read waits for connections as background work does, so a caller stops waiting
+    after the window and three connection waits of its own (enrolment, read,
+    acknowledgement) and reads False; the read goes on for the others."""
     global _early
     if _early is None:
         from server.core.background import create_deferred_task
 
         _early = create_deferred_task(_read_early(), name="cell-early-read")
         _early.add_done_callback(_early_done)
-    return await asyncio.shield(_early)
+    try:
+        async with asyncio.timeout(EARLY_READ_EVERY_S + 3 * pg.acquire_wait_s()):
+            return await asyncio.shield(_early)
+    except TimeoutError:
+        return False
 
 
 async def _read_early() -> bool:

@@ -168,18 +168,26 @@ class KnowledgeSourceAccessRule(BaseModel):
     # whatever the provider permits; `source_permission_checked`: at most a reader of
     # the place whom the provider's permissions, as the last complete listing read them,
     # admit, while that listing is current; `owner_only`: at most the source's owner;
-    # `unavailable`: nobody, for `reason`; `not_stated`: this answer does not say, which
-    # never means nobody. A client reads a code it does not know as `not_stated`.
+    # `current_team_access`: a source worker's live source, read by its owner and by each
+    # member who links their own account, through that account; `unavailable`: nobody,
+    # for `reason`; `not_stated`: this answer does not say, which never means nobody. A
+    # client reads a code it does not know as `not_stated`.
     reader_policy: str
-    # Why nobody reads an `unavailable` source's copies: `auth_off` (the deployment
-    # requires no sign-in, so no reader can be checked) or `mirrored_sources_off`
-    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off); '' for another policy.
+    # Why nobody reads an `unavailable` source: `auth_off` (the deployment requires no
+    # sign-in, so no reader can be checked), `mirrored_sources_off`
+    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off), or, for a source worker's
+    # registration, `worker_copies_off` (it keeps a copy and
+    # LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off) or `worker_paused` (it is
+    # paused); '' for another policy.
     reason: str = ""
-    # Whether the source stores copies of what it reads; None when `not_stated`.
+    # Whether the source stores copies of what it reads: false for a source worker's
+    # `live` registration; None when `not_stated`, and for a source worker's registration
+    # with sign-in off, paused in a copied mode, or with its copies turned off.
     stores_copy: bool | None = None
     # Whether a later pass may bring in documents the items do not name now: false when
     # every item of a gdrive source is one file, true for any other items; None when the
-    # caller is not shown the items, or when `not_stated`.
+    # caller is not shown the items, or when `not_stated`. Always false for a source
+    # worker's registration with a stated policy: it reads the resources it selected.
     later_matches: bool | None = None
     # The provider's shares the permission check does not follow: `groups_not_expanded`
     # (a share to a group admits nobody), `selected_groups_only` (a share to a group

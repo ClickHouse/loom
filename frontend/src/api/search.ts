@@ -43,8 +43,9 @@ export interface SearchHit {
   /** When the version served was recorded, and who wrote it. */
   recorded_at?: string | null;
   actor?: string | null;
-  /** `current` while the key still holds that text, else `changed`. */
-  since?: "current" | "changed" | null;
+  /** `current` while the key still holds that text, else `changed`; `deleted` on a shared
+   *  copy demoted since. */
+  since?: "current" | "changed" | "deleted" | null;
   /** When the next version replaced the one served. */
   superseded_at?: string | null;
   /** `refused` on a hit whose text a later deletion withholds: `content_excerpt` is "". */

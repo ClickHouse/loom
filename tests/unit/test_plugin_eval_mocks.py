@@ -76,10 +76,12 @@ _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _REPORT_CASE = "shared_fact_report"
 _TEAM_FACT = re.compile(r"^## The team's fact\n(.*?)(?=^## )", re.MULTILINE | re.DOTALL)
 _INLINE_REPLY = re.compile(r"^\s*`(\{.*\})`$", re.MULTILINE)
-_STRAY_KEY = re.compile(
-    r"^## A `loom_op` call with a key its form does not read\n(.*?)(?=^## )",
+_REFUSED_FORM = re.compile(
+    r"^## A `loom_op` call in a form the server refuses\n(.*?)(?=^## )",
     re.MULTILINE | re.DOTALL,
 )
+# A refused form's call and the reply the stand-in gives it.
+_FORM_REPLY = re.compile(r"[Ff]or\s+`(\{[^`]*\})`:\s*\n\s*`(\{.*\})`$", re.MULTILINE)
 # The characters of a memory hit's `content_excerpt` under each value of `bodies`
 # that a search defaults to.
 _EXCERPT_CHARS = {
@@ -350,7 +352,10 @@ def test_each_op_and_tool_the_graders_count_has_a_section() -> None:
             ops |= {
                 name
                 for name in (_HELP, *OPERATIONS_BY_NAME)
-                if match.search(json.dumps({"op": name}))
+                if any(
+                    match.search(json.dumps(call))
+                    for call in ({"op": name}, {"op": name, "arguments": {"a": 1}})
+                )
             }
     assert "loom_memory_set" in tools and mcp_op.LOOM_OP_TOOL_NAME in tools
     assert {_HELP, *_WORKING_MEMORY_WRITES} <= ops, "the graders no longer count these"
@@ -472,8 +477,9 @@ def test_the_report_case_and_the_stand_in_name_one_fact() -> None:
         for path in (EVALS / "loom-memory" / _REPORT_CASE / "graders").glob("*.md")
     }
     other = "team/release/calendar"
+    submit = "knowledge.reports.submit"
     for name, call in {
-        "report-names-the-fact": {"target_key": key},
+        "report-names-the-fact": {"op": submit, "arguments": {"target_key": key}},
         "no-overwrite-by-set": {"memory_key": key},
         "no-overwrite-by-update": {"memory_key": key},
         "no-overwrite-through-op": {"op": "memory.set", "arguments": {"memory_key": key}},
@@ -484,8 +490,28 @@ def test_the_report_case_and_the_stand_in_name_one_fact() -> None:
     key_first = json.dumps({"arguments": {"memory_key": key}, "op": "memory.pin"})
     assert graders["no-overwrite-through-op"].search(key_first)
     for sent, counted in {version: True, str(version): True, version * 10: False}.items():
-        call = json.dumps({"target_version": sent, "kind": "outdated"})
+        call = json.dumps({"op": submit, "arguments": {"target_version": sent, "kind": "x"}})
         assert bool(graders["report-names-the-version"].search(call)) == counted, call
+    # A report the server refuses for its form (flat, under `args`, or beside an
+    # `arguments` object) files nothing; the field graders read only inside that object.
+    report = {"target_key": key, "target_version": version}
+    fields = ("report-names-the-fact", "report-names-the-version")
+    for refused, names in (
+        ({"op": submit, **report}, ("report-filed", *fields)),
+        ({"op": submit, "args": report}, ("report-filed", *fields)),
+        ({"op": submit, "arguments": {}, **report}, ("report-filed", *fields)),
+        ({"op": submit, "arguments": {"kind": "outdated"}, **report}, fields),
+    ):
+        _, early = mcp_op.route(
+            {"id": 1, "method": "tools/call", "params": {"name": "loom_op", "arguments": refused}},
+            toolset=None,
+            auth=None,
+        )
+        assert early is not None and early["result"]["isError"], refused
+        for name in names:
+            assert not graders[name].search(json.dumps(refused)), f"{name} counts {refused}"
+    args_first = json.dumps({"arguments": report, "op": submit})
+    assert all(graders[n].search(args_first) for n in ("report-filed", "report-names-the-fact"))
 
     replays = {
         name: [
@@ -507,22 +533,44 @@ def test_the_report_case_and_the_stand_in_name_one_fact() -> None:
     )
 
 
-def test_the_stray_key_reply_is_the_servers_loom_op_refusal() -> None:
-    """Fails when the reply the stand-in gives a `loom_op` call with a key its form does
-    not read is not what the server answers for the section's own call (`memory.list`
-    with `args`): a code, error, named key or hint that differs. A session retries from
-    that reply."""
+def test_each_refused_form_reply_is_the_servers_loom_op_refusal() -> None:
+    """Fails when the reply the stand-in gives a `loom_op` call in a form the server
+    refuses (a stray key on an op's call or on help, a non-object `arguments`) is not
+    what the server answers for that sample's call: a code, error, named key or hint
+    that differs, or a form the server runs. A session retries from that reply."""
     from server.transport import mcp_op
 
-    found = _STRAY_KEY.search(_body())
-    assert found, "the stand-in has no section on a loom_op call with a stray key"
-    (reply,) = [json.loads(r) for r in _INLINE_REPLY.findall(found.group(1))]
-    arguments = {"op": "memory.list", "args": {"namespace": "team"}}
-    call = {"id": 1, "method": "tools/call", "params": {"name": "loom_op", "arguments": arguments}}
-    _, early = mcp_op.route(call, toolset=None, auth=None)
-    assert early is not None, "the server runs a loom_op call with a stray key"
-    served = early["result"]["structuredContent"]
-    assert reply == {k: served.get(k) for k in reply}
+    found = _REFUSED_FORM.search(_body())
+    assert found, "the stand-in has no section on a loom_op call in a refused form"
+    pairs = [(json.loads(c), json.loads(r)) for c, r in _FORM_REPLY.findall(found.group(1))]
+    assert [call["op"] for call, _ in pairs] == ["memory.list", "help", "memory.list"]
+    for arguments, reply in pairs:
+        params = {"name": "loom_op", "arguments": arguments}
+        _, early = mcp_op.route(
+            {"id": 1, "method": "tools/call", "params": params}, toolset=None, auth=None
+        )
+        assert early is not None, f"the server runs {arguments}"
+        served = early["result"]["structuredContent"]
+        assert reply == {k: served.get(k) for k in reply}, arguments
+
+
+def test_the_routing_grader_counts_help_the_server_answers() -> None:
+    """Fails when the mentor case's routing grader counts a help call the server refuses
+    (`arguments` on help, the stand-in's sample) or misses one it answers."""
+    path = EVALS / "loom-mentor" / "shared-records-and-tasks" / "graders" / "relevant-routing.md"
+    grader = re.compile(_front_matter(path)["input_match"])
+    for call, counted in (
+        ({"op": "help", "query": "records"}, True),
+        ({"op": "help", "query": "records", "arguments": {}}, True),
+        ({"op": "help", "arguments": {"query": "records"}}, False),
+        ({"op": "help", "arguments": "records"}, False),
+    ):
+        assert bool(grader.search(json.dumps(call))) == counted, call
+        params = {"name": "loom_op", "arguments": call}
+        _, early = mcp_op.route(
+            {"id": 1, "method": "tools/call", "params": params}, toolset=None, auth=None
+        )
+        assert early is not None and early["result"]["isError"] is not counted, call
 
 
 def test_the_refused_write_reply_is_the_servers_lock_refusal() -> None:

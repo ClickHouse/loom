@@ -145,7 +145,6 @@ def test_the_search_ops_take_both_time_fields() -> None:
     [
         ("namespace_scope", "all_mine"),
         ("namespace_scope", "taken_up"),
-        ("scope", "shared"),
         ("page", "p-1"),
         ("legs", ["sessions"]),
         ("bodies", "unit"),
@@ -174,3 +173,6 @@ def test_a_search_option_only_todays_state_answers_is_refused(option: str, value
     # A soft category is a rank boost and is ignored, not refused.
     soft = MemorySearchInput(**base, category="ops", category_soft=True)
     assert search_past_time.asked("memory.search", soft) is not None
+    # The shared copies are searched at another time as the private rows are.
+    shared = MemorySearchInput(**base, scope="shared")
+    assert search_past_time.asked("memory.search", shared) is not None
