@@ -600,11 +600,19 @@ function TokenForm({
   // where you hold a grant on it yourself, the one the mint accepts (not one you read
   // through a parent, a group or everyone).
   const eligibleNs = useMemo(
-    () => (mine ?? []).filter((n) => n.kind !== "code" && !isCollectionName(n.namespace)
-      && (!captureOrigin || (n.role === "admin" && n.status === "active" && canSaveIn(n.namespace, mine)))),
+    () =>
+      (mine ?? []).filter(
+        (n) =>
+          n.kind !== "code" &&
+          !isCollectionName(n.namespace) &&
+          (!captureOrigin || (n.role === "admin" && n.status === "active" && canSaveIn(n.namespace, mine))),
+      ),
     [mine, captureOrigin],
   );
-  const eligibleCollections = useMemo(() => captureOrigin ? [] : (mine ?? []).filter(offersCollection), [mine, captureOrigin]);
+  const eligibleCollections = useMemo(
+    () => (captureOrigin ? [] : (mine ?? []).filter(offersCollection)),
+    [mine, captureOrigin],
+  );
   // The titles and places it shows, and whether the person reads a collection at all.
   const collections = useSharedCollections(identity.org);
   const readsAny = readsCollections(collections, mine);
@@ -613,7 +621,10 @@ function TokenForm({
     () => withTwinNames((ns) => collectionTitleOf(ns, collections, mine), knownCollections(collections, mine)),
     [collections, mine],
   );
-  const eligibleRepos = useMemo(() => captureOrigin ? [] : (mine ?? []).filter((n) => n.kind === "code"), [mine, captureOrigin]);
+  const eligibleRepos = useMemo(
+    () => (captureOrigin ? [] : (mine ?? []).filter((n) => n.kind === "code")),
+    [mine, captureOrigin],
+  );
   // A repository is read-only: the list says so and the request sends viewer.
   const isRepo = (ns: string) => eligibleRepos.some((r) => r.namespace === ns);
   const effectiveRole = (ns: string): GrantRole => (isRepo(ns) ? "viewer" : captureOrigin ? "writer" : nsRole[ns]);
@@ -739,7 +750,10 @@ function TokenForm({
   };
 
   const onCreate = async () => {
-    if (captureOrigin && (reach !== "listed" || selectedNs.length !== 1 || !eligibleNs.some((n) => n.namespace === selectedNs[0]))) {
+    if (
+      captureOrigin &&
+      (reach !== "listed" || selectedNs.length !== 1 || !eligibleNs.some((n) => n.namespace === selectedNs[0]))
+    ) {
       toast("Capture credentials need one named namespace", "error");
       return;
     }
@@ -830,7 +844,9 @@ function TokenForm({
           setCaptureOrigin(value);
           if (value) {
             setReach("listed");
-            setSelectedNs((current) => current.filter((ns) => canSaveIn(ns, mine) && grantRoleOf(mine, ns) === "admin").slice(0, 1));
+            setSelectedNs((current) =>
+              current.filter((ns) => canSaveIn(ns, mine) && grantRoleOf(mine, ns) === "admin").slice(0, 1),
+            );
           }
         }}
         options={CAPTURE_OPTIONS}
@@ -1004,29 +1020,30 @@ function TokenForm({
           </p>
           {captureOrigin ? (
             <p className="text-xs text-text-muted">
-              Create the namespace in Namespace settings and set its default conflict policy to Manual review before issuing a capture token.
+              Create the namespace in Namespace settings and set its default conflict policy to Manual review before
+              issuing a capture token.
             </p>
           ) : (
-          <div className="flex gap-2">
-            <div className="min-w-0 flex-1">
-              <TextField
-                aria-label="New namespace name"
-                value={newNs}
-                onChange={(value) => setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""))}
-                placeholder="A namespace of its own, e.g. nightly-bot"
-              />
+            <div className="flex gap-2">
+              <div className="min-w-0 flex-1">
+                <TextField
+                  aria-label="New namespace name"
+                  value={newNs}
+                  onChange={(value) => setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""))}
+                  placeholder="A namespace of its own, e.g. nightly-bot"
+                />
+              </div>
+              <Button
+                type="secondary"
+                htmlType="button"
+                iconLeft="plus"
+                onClick={onCreateNamespace}
+                disabled={!newNs.trim() || !whoami?.subject}
+                loading={addingNs}
+              >
+                Create namespace
+              </Button>
             </div>
-            <Button
-              type="secondary"
-              htmlType="button"
-              iconLeft="plus"
-              onClick={onCreateNamespace}
-              disabled={!newNs.trim() || !whoami?.subject}
-              loading={addingNs}
-            >
-              Create namespace
-            </Button>
-          </div>
           )}
           <p className="text-xs text-text-muted">{listHint}</p>
         </fieldset>

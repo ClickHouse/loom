@@ -171,8 +171,20 @@ async def test_bulk_settlement_refuses_a_head_relabelled_after_review(monkeypatc
     from server.memory.app import conflicts_ops
     from server.memory.store import conflicts as conflicts_repo
 
-    winner = SimpleNamespace(memory_id="winner", pinned=False, sensitivity="", status="conflicted")
-    loser = SimpleNamespace(memory_id="loser", pinned=False, sensitivity="", status="conflicted")
+    winner = SimpleNamespace(
+        memory_id="winner",
+        pinned=False,
+        sensitivity="",
+        status="conflicted",
+        conflict_with=["loser"],
+    )
+    loser = SimpleNamespace(
+        memory_id="loser",
+        pinned=False,
+        sensitivity="",
+        status="conflicted",
+        conflict_with=["winner"],
+    )
 
     async def head(*args):
         return winner

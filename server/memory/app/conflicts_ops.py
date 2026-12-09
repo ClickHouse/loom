@@ -528,6 +528,7 @@ async def handle_conflicts_bulk_accept(
         except Exception as e:  # noqa: BLE001 — one item failure must not stop independent selections
             from server.memory.store.pg_memory import AdmissionContendedError
 
+            degradations.partial("conflicts.bulk_accept", "item_unresolved", e)
             if isinstance(e, AdmissionContendedError):
                 result = _bulk_accept_result(item, "stale", "A memory changed during acceptance")
             else:

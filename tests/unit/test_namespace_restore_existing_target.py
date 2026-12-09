@@ -637,7 +637,9 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
 
         async def insert(rows, **kwargs):
             if scenario == "new":
-                assert ch.rows_for("loom.namespaces")[0]["default_conflict_policy"] == "manual_review"
+                assert (
+                    ch.rows_for("loom.namespaces")[0]["default_conflict_policy"] == "manual_review"
+                )
             assert rows[0]["capture_origin"] == ("" if scenario == "new_rebind" else "codex")
             return False
 

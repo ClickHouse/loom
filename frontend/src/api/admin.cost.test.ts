@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The cost clients' "last N days" is N UTC dates, today included.
-const post = vi.hoisted(() =>
-  vi.fn(async (_path: string, _body?: unknown, _signal?: AbortSignal) => ({ rows: [] })),
-);
+const post = vi.hoisted(() => vi.fn(async (_path: string, _body?: unknown, _signal?: AbortSignal) => ({ rows: [] })));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post }));
 import { getAgentSpend, listCostRollup, reregisterNamespace } from "./admin";
 

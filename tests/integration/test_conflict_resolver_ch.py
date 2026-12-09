@@ -933,6 +933,7 @@ async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validati
     ch: Any, monkeypatch: pytest.MonkeyPatch, replace_winner: bool, change: str
 ) -> None:
     import server.memory.store as memory_repo
+    from server.core.hashing import hash_text
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.api.models_conflicts import (
         ConflictsBulkAcceptInput,
@@ -1062,12 +1063,12 @@ async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validati
     if change == "relabel_guard":
         assert accepted.results[0].status == "failed"
         assert "protected" in accepted.results[0].reason
-        assert current[0]["content_sha256"] == str(prior_hash)
+        assert hash_text(current[0]["content_sha256"]) == str(prior_hash)
         assert current[0]["sensitivity"] == "high"
         assert current[0]["status"] == "conflicted" and current[0]["conflict_with"]
     else:
         assert accepted.results[0].status == "stale"
-        assert current[0]["content_sha256"] != str(prior_hash)
+        assert hash_text(current[0]["content_sha256"]) != str(prior_hash)
     assert current[0]["tombstoned_at"] is None
     if change == "relabel_guard":
         both = await ch.query_all(

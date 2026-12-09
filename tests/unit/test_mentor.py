@@ -396,9 +396,9 @@ def test_every_other_rule_fires_on_its_fact_and_the_profile_keeps_eight(
         "bisect_available",
         "runs_unused",
         "no_session_pack",
+        "conflicts_pending",
     }
-    # The namespace conflict count is observability, not agent guidance; the
-    # remaining rules fit in the profile limit.
+    # The full evaluation includes conflict guidance; the profile keeps eight hints.
     assert len(p.hints) == mentor_rules.PROFILE_MAX_HINTS
     assert codes <= expected
     assert {h.code for h in p.hints if h.severity == "warning"} == {
