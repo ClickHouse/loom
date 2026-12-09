@@ -18,7 +18,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import scope_where
+from server.identity.domain.read_scope import scope_where, session_where, user_where
 from server.memory.api.models_bulk import MemoryBulkGetInput, MemoryBulkGetOutput
 from server.memory.api.models_crud import (
     MemoryGetOutput,
@@ -499,25 +499,28 @@ async def _list_by_score(
     # (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
     # 0 rows for every namespace-wide caller. The writer columns are selected so a wildcard
     # read can tell whose row each entry is, as the recency entries do.
-    writer = scope_where(request_scope(), params)
-    for axis, col, pname in (
-        ("agent", "agent", "agent"),
-        ("user_id", "user_id", "uid"),
-        ("session_id", "session_id", "sid"),
+    # The fold's table has no session column, so its join is narrowed by the identity
+    # predicates alone.
+    scope = request_scope()
+    identity = user_where(scope, params)
+    sessions = session_where(scope, params)
+    for axis, pname, predicates in (
+        ("agent", "agent", identity),
+        ("user_id", "uid", identity),
+        ("session_id", "sid", sessions),
     ):
         val = getattr(input, axis)
         if val != "*":
-            writer.append(f"{col} = {{{pname}:String}}")
+            predicates.append(f"{axis} = {{{pname}:String}}")
             params[pname] = val
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
         "tombstoned_at IS NULL",
         "status != 'rejected'",
-        *writer,
+        *identity,
+        *sessions,
     ]
-    # The fold's table has no session column: its read is narrowed by the other axes.
-    folded = " AND ".join(p for p in writer if not p.startswith("session_id"))
     if not served["include_duplicates"]:
         where.append("status != 'duplicate'")
     if not served["include_superseded"]:
@@ -558,7 +561,7 @@ async def _list_by_score(
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
-        {usage_counters.folded_join(folded)}
+        {usage_counters.folded_join(" AND ".join(identity))}
         WHERE {" AND ".join(where)}
         ORDER BY ({score}) DESC, created_at DESC
         LIMIT {{lim:UInt64}}

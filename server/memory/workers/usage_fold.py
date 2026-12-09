@@ -3,16 +3,17 @@
 Folds the SummingMergeTree usage totals (`loom.memory_usage_totals`) onto
 the denormalized counters ranking reads:
 `loom.memory_reinforcement.reinforcement_count` / `last_reinforced_at`
-(search boost; a keyed side table the fact leg reads after
-its fetch, so the vector table takes no lightweight UPDATE and keeps its
-codes-first lazy read), with the totals it folded for the memory named by
-`memory_id` (`evidence_total`, `recall_total`, `last_recalled_at`), which the
-reads that order one writer's rows by the counters join; and under the
-Postgres authority a memory's
-`evidence_count` / `recall_count` / `last_recalled_at` in
-`loom.memory_usage_counters`, beside the heads. Nothing here writes
-`loom.memory`: its readers take those three from the totals themselves
-(`server.core.usage_counters`).
+(search boost; a keyed side table the fact leg reads after its fetch, so the
+vector table takes no lightweight UPDATE and keeps its codes-first lazy read),
+and on the same row the totals it folded for the memory named by `memory_id`
+(`evidence_total`, `recall_total`, `last_recalled_at`); under the Postgres
+authority, a memory's `evidence_count` / `recall_count` / `last_recalled_at`
+in `loom.memory_usage_counters`, beside the heads.
+
+Nothing here writes `loom.memory`. `memory.list` by score and the stack's
+recent section order a writer's rows by the totals copied onto
+`loom.memory_reinforcement`; every other reader takes the three counters from
+the totals themselves (`server.core.usage_counters`).
 
 Every target is an *absolute* value recomputed from the full totals,
 never an increment — so re-running the same totals is a fixed point and

@@ -84,10 +84,12 @@ def folded_join(writer: str = "") -> str:
     the table, a prefix of its key.
 
     The values are the totals at the memory's last fold, so they lag usage since then.
-    The table holds one row per (agent, user_id, memory_key): a key the writer holds in
-    two sessions takes the totals of the session's memory the fold wrote last, and the
-    other's row keeps its own counters here. A row an older build folded names no
-    memory and keeps them too, as that build wrote them to `loom.memory`."""
+    The table holds one row per (agent, user_id, memory_key): of a key the writer holds
+    in two sessions, only the memory the fold wrote last takes its totals here. The
+    other keeps its own row's counters, its write's values, so the stack's recent
+    section leaves it out and the score list ranks it at its write's counts. A row an
+    older build folded names no memory and keeps them too, as that build wrote them to
+    `loom.memory`."""
     where = _SCOPES["namespace"] + (f" AND {writer}" if writer else "")
     return f"""
         LEFT JOIN (
@@ -104,21 +106,29 @@ def folded_join(writer: str = "") -> str:
          AND usage.usage_key = memory.memory_key AND usage.usage_mid = memory.memory_id"""
 
 
-# The summed usage of some memories of one namespace, a primary-key read: what `raised`
-# takes for rows read without the join.
-_TOTALS = """
+# The summed usage of every memory of one namespace.
+SCOPE_TOTALS = """
     SELECT memory_id,
            sum(evidence_count) AS evidence_count,
            sum(recall_count) AS recall_count,
            -- Events other than recalls carry the epoch here.
            nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
     FROM loom.memory_usage_totals
-    WHERE org = {{org:String}} AND namespace = {{ns:String}}{ids}
+    WHERE org = {org:String} AND namespace = {ns:String}
     GROUP BY memory_id
 """
-TOTALS_BY_ID = _TOTALS.format(ids=" AND memory_id IN {ids:Array(UUID)}")
-# The same for every memory of the namespace.
-SCOPE_TOTALS = _TOTALS.format(ids="")
+# The same for some memories of the namespace, a primary-key read: what `raised` takes for
+# rows read without the join.
+TOTALS_BY_ID = """
+    SELECT memory_id,
+           sum(evidence_count) AS evidence_count,
+           sum(recall_count) AS recall_count,
+           nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
+    FROM loom.memory_usage_totals
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND memory_id IN {ids:Array(UUID)}
+    GROUP BY memory_id
+"""
 
 
 def raised(row: Mapping[str, Any], totals: Mapping[str, Any] | None) -> dict[str, Any]:

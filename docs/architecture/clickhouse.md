@@ -1474,15 +1474,15 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   pass stores its watermark as `(watermark + 1 s, "", "", "")`. A cold start resumes from
   the saved cursor.
 
-  The totals are keyed by `memory_id`, so one writer's memories spread over every granule
-  of the namespace's totals. A statement that orders or filters one writer's rows by the
+  The totals are keyed by `memory_id`, so one writer's memories spread over every granule of
+  the namespace's totals. A statement that orders or filters one writer's rows by the
   counters (`memory.list` by score, the stack's recent section) joins the totals the fold
-  last copied into the writer's `memory_reinforcement` rows instead, a read of that
-  writer's prefix of the table's key, and raises only the rows it serves to the totals by
-  id. Its order follows the fold, as it did when the fold wrote `loom.memory`. That table
-  holds one row per `(agent, user_id, memory_key)`: of a key one writer holds in two
-  sessions, the memory the fold wrote last takes the folded totals, and the other orders
-  by its own row's counters.
+  last copied into the writer's `memory_reinforcement` rows instead, a read of that writer's
+  prefix of the table's key. Its order follows the fold, and it raises only the rows it
+  serves to the totals by id. That table holds one row per `(agent, user_id, memory_key)`:
+  of a key one writer holds in two sessions, only the memory the fold wrote last takes the
+  folded totals. The other keeps its own row's counters, its write's values, so the stack's
+  recent section leaves it out and the score list ranks it at its write's counts.
 
   A row's counters are those of its last write, so a full-version insert cannot undo a
   fold, and there is nothing to repair. The usage events remain authoritative; the

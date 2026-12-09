@@ -230,9 +230,6 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     # The WHERE and the ORDER BY read the counters as last folded, from this writer's
     # rows of the fold's table; the rows served are raised to their usage totals.
     usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
-    recall_count = usage_counters.RECALL_COUNT
-    evidence_count = usage_counters.EVIDENCE_COUNT
-    last_recalled_at = usage_counters.LAST_RECALLED_AT
     recent_rows = await ch.query_all(
         f"""
         SELECT memory_key, memory_type, value, recall_count, evidence_count,
@@ -252,10 +249,10 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND status IN ('active', 'conflicted')
           AND (sensitivity != 'medium' OR {{medium_ok:UInt8}} = 1)
           AND pinned = 0
-          AND {recall_count} > 0
+          AND {usage_counters.RECALL_COUNT} > 0
           {scope}
-        ORDER BY ({recall_count} + {evidence_count} * 0.5) DESC,
-                 coalesce({last_recalled_at}, created_at) DESC
+        ORDER BY ({usage_counters.RECALL_COUNT} + {usage_counters.EVIDENCE_COUNT} * 0.5) DESC,
+                 coalesce({usage_counters.LAST_RECALLED_AT}, created_at) DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,
