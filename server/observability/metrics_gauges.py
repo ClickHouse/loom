@@ -209,6 +209,15 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "(storage probe, every five minutes); above 0 the SLIs undercount",
         "1",
     ),
+    (
+        "loom.cost.rollup_missed_rows",
+        "cost_rollup_missed_rows",
+        "Ledger rows the cost rollup will never count: rows of the last two days its "
+        "month's mark passed before their insert committed, and rows taken in the last "
+        "day dated before the two months it folds (storage probe, every five minutes). "
+        "Affects cost.summary and dashboards, not budgets, which read the ledger",
+        "1",
+    ),
 )
 
 

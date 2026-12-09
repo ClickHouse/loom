@@ -1,6 +1,7 @@
 """Cost plane handlers (`cost.summary`, `cost.budget_status`) — read the
 agent_cost_rollup_daily (refreshed once a minute) plus the live tail
-of agent_events newer than its mark, so a readout is exact at any instant.
+of the agent_events rows past each month's mark, so a readout is exact at
+any instant.
 
 Wire models are imported lazily inside the handlers to keep the
 operations→handlers layering acyclic.
