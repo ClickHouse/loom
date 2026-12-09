@@ -36,7 +36,9 @@ async def live_or_merged(org: str, pairs: Sequence[Pair], *, strong: bool) -> di
     same way, at most `MERGE_HOPS_MAX` times. Anything else is gone: no head, a rejected
     or redacted one, a delete no run explains (its writer's, a run whose row is missing
     or names no ids, a row a run left live that was deleted later, a merged row restored
-    and deleted again), or a longer chain.
+    and deleted again), or a longer chain. An id held under two keys of one namespace,
+    each merged by its own run, follows the run of the lowest run id alone: it reads as
+    gone when that run's summary is, though the other run's summary lives.
 
     At most `MERGE_HOPS_MAX + 1` head reads and `MERGE_HOPS_MAX` ledger reads, however
     many pairs: a head read is a statement for every form field of namespaces, a ledger
