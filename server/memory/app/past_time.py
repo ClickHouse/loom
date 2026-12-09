@@ -1757,8 +1757,11 @@ def judge_shared(
         if head is None:
             continue
         version, retired = head
-        if not k.at_k or k.retired_at_k:
-            pending += not retired and version > k.newest and k.newest == k.at_k
+        if not k.at_k:
+            continue
+        if k.retired_at_k:
+            if not retired and version > k.newest and k.newest == k.at_k:
+                pending += 1
         elif version > k.newest:
             pending += 1
         elif version == k.newest and retired == k.retired_now:

@@ -400,7 +400,9 @@ to a search:
   missing: `memory` for the private rows, `shared` for the shared copies. The two kinds
   are judged apart, so `cut` is also listed for a kind when one of its candidates the
   search did not judge ranks at or above the last hit, and when a leg returned as many
-  candidates of the kind as it may and each of them ranks above the last hit.
+  candidates of the kind as it may and a candidate it ranked after them could score
+  what the last hit scores. The gap does not answer for a candidate that both legs
+  ranked past their limits: its two ranks together can still place it among the hits.
 
 **One namespace.** `namespace_scope: "all_mine"` is refused beside a time field.
 `search.query` with a time field and no `namespace_scope` reads the addressed namespace

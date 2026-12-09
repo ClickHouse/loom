@@ -735,17 +735,37 @@ async def test_a_full_leg_whose_candidates_outrank_the_hit_is_a_cut_of_its_kind(
 async def test_a_private_answer_that_fills_top_k_above_its_unjudged_rows_is_not_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Thirty private rows match a search for three: 23 are judged, the three best are
-    the hits and the unjudged rows rank below them, so no gap is listed."""
+    """Sixty private rows match a search for three, as many as a leg returns: 23 are
+    judged, the three best are the hits, and the unjudged rows and a row past the leg's
+    limit rank below them, so no gap is listed."""
     kept = [
         (("a", "-", f"s{n:02d}", f"key-{n:02d}"), _row(VERSION, memory_key=f"key-{n:02d}"))
-        for n in range(30)
+        for n in range(60)
     ]
     _sessions_held(monkeypatch, kept)
     with degradations.unit():
         out = await past_time.search_at(_asked(top_k=3), INSTANTS)
     assert [h.memory_key for h in out.results] == ["key-00", "key-01", "key-02"]
-    assert _gaps(out) == [] and out.candidates_total == 30
+    assert _gaps(out) == [] and out.candidates_total == 60
+
+
+@pytest.mark.parametrize(
+    ("unseen", "score", "cuts"),
+    [
+        # A candidate past a full leg's limit can score what the last hit scores.
+        ((0.5, None), 0.5, (True, False)),
+        ((None, 0.5), 0.5, (False, True)),
+        # The last hit outranks every candidate past the limit.
+        ((0.5, 0.5), 0.51, (False, False)),
+        ((None, None), 0.1, (False, False)),
+    ],
+)
+def test_a_candidate_past_a_full_legs_limit_that_may_reach_the_hit_is_a_cut_of_its_kind(
+    unseen: tuple[float | None, float | None], score: float, cuts: tuple[bool, bool]
+) -> None:
+    ranked = past_time._Ranked([], [], unseen_private=unseen[0], unseen_shared=unseen[1])
+    hit = past_time._MemorySearchHit.model_construct(rank_score=score)
+    assert past_time._cuts(ranked, [hit], 1, False) == cuts
 
 
 async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
@@ -753,7 +773,8 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
 ) -> None:
     """A leg that returned as many candidates as it may, and a candidate past the
     judged reach, mark the kind they are of: the private rows or the shared copies. A
-    full leg's mark is the score of its lowest candidate."""
+    full leg's mark is the most a candidate past its limit scores from that leg: the
+    term of the rank after the kind's last candidate."""
     names = [f"s{n:02d}" for n in range(60)]
     shared = reads.SharedSet({n: reads.SharedCopy(n, 300, "current", None) for n in names}, 100)
     copies = [
@@ -764,7 +785,7 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     found: dict[str, list[Candidate]] = {}
 
     async def _private_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
-        return [], found["private"]
+        return found.get("vector", []), found["private"]
 
     async def _shared_legs(*_a: Any) -> tuple[list[Candidate], list[Candidate]]:
         return [], found["shared"]
@@ -780,8 +801,8 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     async def full(private: list[Candidate], copies: list[Candidate]) -> tuple[bool, bool]:
         out = await ranked(private, copies)
         return (
-            out.floor_private is not None or bool(out.unjudged(shared=False)),
-            out.floor_shared is not None or bool(out.unjudged(shared=True)),
+            out.unseen_private is not None or bool(out.unjudged(shared=False)),
+            out.unseen_shared is not None or bool(out.unjudged(shared=True)),
         )
 
     assert await full(rows[:3], copies[:3]) == (False, False)
@@ -794,8 +815,19 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     assert await full(below, copies[:3]) == (True, False)
     assert await full(rows[:3], copies) == (False, True)
     assert await full(rows, copies) == (True, True)
-    # Only a leg that is full sets the score its unseen candidates rank below.
+    # Only a leg that is full sets what a candidate past its limit may score. The
+    # words leg ranks the rows 1 to 60 and the copies after them.
+    w_lex = past_time._rrf_lexical_weight(past_time._words_query(_asked(top_k=5), "m"))
     out = await ranked(rows[:40], copies)
-    assert out.floor_private is None and out.floor_shared == out.fused[-1].score
+    assert (out.unseen_private, out.unseen_shared) == (None, w_lex / (60 + 101))
     out = await ranked(rows, copies)
-    assert (out.floor_private, out.floor_shared) == (out.fused[59].score, out.fused[-1].score)
+    assert (out.unseen_private, out.unseen_shared) == (w_lex / (60 + 61), w_lex / (60 + 121))
+    # A private row under the shared identity is no candidate: it fills the leg and
+    # sets no score, whatever copy has its key.
+    stray = Candidate((*store.SHARED_IDENTITY, "s59"), "sha", 0.0)
+    out = await ranked([*rows[:59], stray], copies)
+    assert out.unseen_private == w_lex / (60 + 60)
+    # Both legs over the private rows are full: the better of the two terms.
+    found["vector"] = rows
+    out = await ranked(rows, copies[:3])
+    assert out.unseen_private == max(1.0, w_lex) / (60 + 61) and out.unseen_shared is None
