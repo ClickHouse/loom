@@ -1433,18 +1433,19 @@ the artifact.
 
 **Flush-sized inserts without a server.** `parts` sends a flush's inserts into the memory
 tables with no serving process in the way (not a flush's `audit_log` insert): each publisher
-inserts a batch of 4 keys, created now, each with 1 to 4 versions where a new key's flush
-writes one (so heavier rows a part; a key's versions and vector 1 to 4 minutes after), into
-`memory`, `memory_versions`, `memory_embeddings` and `memory_code_link_queue`, offered every
-250 ms each, a process's most on average, for two minutes and a 30-second settle, each run
-in a fresh org on the same stores. Every insert lands in each table's current partition, as
-a new key's publication does (an update keeps its key's `created_at`, so updates to older
-keys reach older months' partitions too, which these runs do not measure; the runs, by their
-logs' times, crossed neither a midnight nor, counting the rows' stamps up to 4 minutes
-ahead, a month's end). New parts a second in each table, and the most active parts in one
-partition of any of them from the sample just before the run through the run and its settle
-(what a partition carried in included), then 30 seconds after the inserts. They are sampled
-as the fleet runs are, so a peak is a lower bound:
+inserts a batch of 4 keys, created now, each with 1 to 4 versions (so `memory_versions` and
+the code-link queue take about 2.4 rows a key where a new key's flush writes one; a key's
+versions and vector 1 to 4 minutes after), into `memory`, `memory_versions`,
+`memory_embeddings` and `memory_code_link_queue`, offered every 250 ms each, a process's
+most on average, for two minutes and a 30-second settle, each run in a fresh org on the same
+stores. Every insert lands in each table's current partition, as a new key's publication
+does (an update keeps its key's `created_at`, so updates to older keys reach older months'
+partitions too, which these runs do not measure; the runs, by their logs' times, crossed
+neither a midnight nor, counting the rows' stamps up to 4 minutes ahead, a month's end). New
+parts a second in each table, and the most active parts in one partition of any of them from
+the sample just before the run through the run and its settle (what a partition carried in
+included), then 30 seconds after the inserts. They are sampled as the fleet runs are, so a
+peak is a lower bound:
 
 | Publishers | Batches a second offered | Batches a second sent | New parts a second, each table | Most active parts in a partition | After the settle |
 | ---------- | ------------------------ | --------------------- | ------------------------------ | -------------------------------- | ---------------- |
@@ -1453,8 +1454,8 @@ as the fleet runs are, so a peak is a lower bound:
 | 17         | 68                       | 21.4                  | 21.36                          | 58 (`memory_embeddings`)         | 9                |
 
 Merges brought every partition down to 12 active parts or fewer by the end of the settle,
-and none came near `parts_to_delay_insert` (1,000). A run keeps only the peak and the parts
-after the settle, not each sample, so it shows a two-minute burst's peak brought down, not
+and none came near `parts_to_delay_insert` (1,000). A run keeps the peak and the parts
+before and after, not each sample, so it shows a two-minute burst's peak brought down, not
 where each partition started or whether the peak was still climbing when the inserts
 stopped: a load held longer is not measured. A publisher waits for its two inserts a tick,
 so their latency held every run below the pace offered, the 2-publisher run by its slowest

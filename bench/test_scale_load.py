@@ -438,7 +438,8 @@ def test_a_partition_sample_is_each_tables_peak_partition_active_parts_and_merge
         },
         "merges": {"memory": 2, "audit_log": 1},
     }
-    assert len(ch.sqls) == 2
+    # clickhouse-local runs no merge to leave out, so the mutations filter is pinned
+    assert len(ch.sqls) == 2 and "AND NOT is_mutation" in ch.sqls[1]
 
 
 def test_the_backlog_peak_and_merges_count_the_runs_start() -> None:
@@ -602,6 +603,13 @@ def test_the_fleet_writes_under_its_org_and_measures_the_writes_window_alone(
         "bench.scale_load.httpx.AsyncClient",
         lambda **kw: real_client(transport=httpx.MockTransport(answer), **kw),
     )
+    real_open_loop = scale_load.open_loop
+
+    async def sends_for_three_intervals(*args: Any, **kwargs: Any) -> tuple[int, float]:
+        skipped, _ = await real_open_loop(*args, **kwargs)
+        return skipped, 0.075  # the 4 writes' schedule, without the host's jitter
+
+    monkeypatch.setattr(scale_load, "open_loop", sends_for_three_intervals)
     args = argparse.Namespace(
         org="scale-fleet-t",
         env=".env",
@@ -640,9 +648,9 @@ def test_the_fleet_writes_under_its_org_and_measures_the_writes_window_alone(
     assert out["published"] == 5 and out["writes"]["n"] == 3
     assert out["writes"]["errors"] == {"503:OVERLOADED": 1}
     assert out["servers"] == 2 and out["settle_s"] == 30.0 and out["samples"] == 1
-    # 4 writes over 4 intervals: never above the rate (the schedule spans 3 of them); every
-    # write started, and the 3 served over the 0.5 s the writes took
-    assert 0 < out["offered_rate"] <= 40.0 and out["not_sent_at_cap"] == 0
+    # 4 writes sent, the refused one included, over 4 intervals: the rate (the schedule
+    # spans 3 of them); every write started, and the 3 served over the 0.5 s they took
+    assert out["offered_rate"] == 40.0 and out["not_sent_at_cap"] == 0
     assert out["seconds"] == 0.5 and out["served_rate"] == 6.0
     # the parts sampled before the writes are the backlog's start
     assert out["backlog"]["memory"]["active_before"] == 3
@@ -685,6 +693,7 @@ def test_a_fleet_run_whose_reads_after_it_fail_still_saves_its_writes(
     assert out["backlog"]["memory"]["active_before"] == 3
     assert out["part_rates"] == "not measured: TimeoutError: busy"
     assert out["limits"] == {"parts_to_delay_insert": 1000}  # read before the run
+    assert out["settle_s"] == 1.0
 
 
 def test_a_parts_run_whose_reads_after_it_fail_still_saves_its_batches(
@@ -863,7 +872,12 @@ class _LocalCH:
 
     def __init__(self, path: Any) -> None:
         self.path = path
-        setup = [ddl("memory"), ddl("memory_versions"), view("memory_versions_mv")]
+        setup = [
+            ddl("memory"),
+            ddl("memory_versions"),
+            view("memory_versions_mv"),
+            ddl("audit_log"),
+        ]
         clickhouse_local.run([*clickhouse_local.EMBEDDINGS, *setup], "SELECT 1", path=path)
 
     def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
@@ -908,6 +922,13 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     assert len({k["id"] for k in keys}) == 4 and {k["unstamped"] for k in keys} == {0}
     # created at the run's clock, as a flush's rows are, each version a minute and a version
     # step after the one before
+    # 1 to 4 versions a key, not one each
+    assert len({len(k["stamps"]) for k in keys}) > 1 and {len(k["stamps"]) for k in keys} <= {
+        1,
+        2,
+        3,
+        4,
+    }
     (made,) = {k["made"] for k in keys}
     assert 1000 <= made < 1000 + 3600  # the fake clock's, not the host's
     for k in keys:
@@ -939,11 +960,15 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
         path=ch.path,
     )
     assert heads == [{"n": 4, "at_head": 4}]
-    # the active parts the batch made, one a table; no merge is running
+    # every loom table's active parts: the batch's one a table, and three audit parts over
+    # two months' partitions; no merge is running
+    for ts in ("2026-01-01", "2026-01-02", "2026-02-01"):
+        ch.command(f"INSERT INTO loom.audit_log (org, ts) VALUES ('scale-parts-t', '{ts}')")
     sample = _partition_sample(ch)
     assert sample["merges"] == {}
     assert sample["parts"]["memory"] == {"max_in_partition": 1, "active": 1}
     assert sample["parts"]["memory_embeddings"] == {"max_in_partition": 1, "active": 1}
+    assert sample["parts"]["audit_log"] == {"max_in_partition": 2, "active": 3}
     # ids from the org and the key number: another org's same keys share none
     ch.command(batch[0].replace("'scale-parts-t'", "'scale-parts-u'"))
     shared = clickhouse_local.run(
@@ -954,7 +979,12 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     )
     assert shared == [{"n": 0}]
     # `published` counts the org's keys alone, a key's later versions once
-    assert published(ch, "scale-parts-t") == 4 and published(ch, "scale-parts-u") == 4
+    ch.command(
+        batch[0]
+        .replace("'scale-parts-t'", "'scale-parts-v'")
+        .replace("numbers(0, 4)", "numbers(100, 2)")
+    )
+    assert [published(ch, f"scale-parts-{o}") for o in "tuv"] == [4, 4, 2]
 
 
 def test_the_parts_run_reports_its_window_rates_and_backlog(
