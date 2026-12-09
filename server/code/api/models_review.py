@@ -181,10 +181,10 @@ class CodeReviewBriefOutput(BaseModel):
     # gap such as `no_git_mirror: ...` or `no_git_history: ...`, or `error` for a failed
     # read of the head, the branch tip or the merge base, which `degraded` names), or ''
     # when the head was read and no brief was built from it. With a brief: '', why its
-    # overlay was off (the same reasons, `error` for any mirror or store read that failed
-    # or a load that raised), or how many changed files the overlay did not fully read,
-    # and `head moved: <12-character sha prefix>` when it parsed a later push than the
-    # brief's diff.
+    # overlay was off (the same reasons, or `error` when a failed mirror or store read or a
+    # load that raised turned it off), or how many changed files the overlay did not fully
+    # read, and `head moved: <12-character sha prefix>` when it parsed a later push than
+    # the brief's diff.
     overlay_note: str = ""
     # The tier served.
     tier: str = "standard"
