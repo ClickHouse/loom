@@ -1058,6 +1058,8 @@ shows the same namespace.
   not taken up is badged **Not in your sessions** until you pick it there
   (`namespace.mark_seen`): picking it takes it up, which is when
   [its guide and pinned memories reach your sessions](namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces).
+  A namespace a client token reads through its creator keeps the badge until the creator
+  takes it up.
   A collection is never listed there, nor in header search, Namespaces in your org or
   the copy dialog's targets: it is known by its reserved `col-` name, and the picker's
   footer links to the
