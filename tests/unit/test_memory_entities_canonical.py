@@ -4,6 +4,8 @@ idempotent, so a row that already holds canonical text keeps it."""
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from typing import Any
 
 import pytest
@@ -104,44 +106,72 @@ def test_an_acronym_is_not_a_plural(raw: str, canonical: str) -> None:
     assert canonical_entities(["HTTP", "HTTPS"]) == ["http", "https"]
 
 
+# Names that are no plural, the 67 measured when the noun lexicon was chosen: each keeps
+# its spelling, so its canonical form is the name in lower case. The rule before the
+# lexicon cut the final "s" of 37 of them ("toma", "kubernete", "texa").
+NAMES_KEPT = {
+    "named in the issue": [
+        "Tomas", "James", "Charles", "Texas", "Las Vegas", "Netherlands", "United States",
+        "analytics", "CORS", "depends", "Jonas", "Ines", "Paris", "status",
+    ],
+    "product names": [
+        "Kubernetes", "Postgres", "Redis", "Jenkins", "Keras", "macOS", "iOS", "AWS", "DNS",
+        "Prometheus", "Hermes", "Mercedes", "Chaos Mesh",
+    ],
+    "people and places": [
+        "Thomas", "Nicholas", "Lucas", "Douglas", "Marcus", "Agnes", "Doris", "Dennis",
+        "Lewis", "Hughes", "Jules", "Moses", "Carlos", "Elias", "Tobias", "Lukas",
+        "Andreas", "Dallas", "Kansas", "Athens", "Wales", "Mars", "Venus", "Celsius",
+    ],
+    "singular words that end in s": [
+        "news", "physics", "series", "mathematics", "atlas", "canvas", "lens", "bias",
+        "analysis", "basis", "crisis", "thesis", "axis", "bonus", "campus", "focus",
+    ],
+}  # fmt: skip
+_KEPT = [name for names in NAMES_KEPT.values() for name in names]
+
+
+@pytest.mark.parametrize("raw", _KEPT)
+def test_a_name_that_is_no_plural_keeps_its_spelling(raw: str) -> None:
+    assert canonical_entity_text(raw) == raw.lower()
+    assert canonical_entity_text(raw.lower()) == raw.lower()
+
+
+def test_the_kept_names_are_the_67_measured() -> None:
+    assert len(_KEPT) == len(set(_KEPT)) == 67
+
+
 @pytest.mark.parametrize(
     "raw",
     [
-        # Proper nouns: the lexicon lists them, as the whole name or as its end.
-        "Texas",
-        "Wales",
-        "Mars",
-        "Athens",
-        "Dallas",
-        "James",
-        "Charles",
-        "Thomas",
-        "Lucas",
-        "Las Vegas",
-        "United States",
+        # The name ends in a proper noun the lexicon lists, after an article or a phrase.
         "the Netherlands",
         "city of Las Vegas",
-        # Words the lexicon does not know: their "s" may be part of the name.
-        "Tomas",
-        "Jonas",
-        "Kubernetes",
-        "Postgres",
-        "Jenkins",
-        "Keras",
-        "macOS",
-        "Mercedes",
+        # A code identifier whose last segment is no English noun.
         "Part::setColumnsSizes",
-        # What the spelling rule leaves is no noun.
-        "analytics",
-        "CORS",
-        "depends",
     ],
 )
-def test_a_name_that_ends_in_s_keeps_it(raw: str) -> None:
+def test_a_name_that_ends_in_one_that_keeps_its_s_keeps_it(raw: str) -> None:
     kept = entity_spelling(raw)
     assert kept.endswith("s")
     assert canonical_entity_text(raw) == kept
     assert canonical_entity_text(kept) == kept
+
+
+@pytest.mark.parametrize(
+    ("raw", "canonical"),
+    [
+        ("Rockets", "rocket"),
+        ("Workers", "worker"),
+        ("Houston Rockets", "houston rocket"),
+        ("Cloudflare Workers", "cloudflare worker"),
+    ],
+)
+def test_a_name_that_is_also_a_common_plural_still_folds(raw: str, canonical: str) -> None:
+    # A team or a product named with an English plural reads as that plural: the
+    # canonical form cannot tell them apart, as before the lexicon.
+    assert canonical_entity_text(raw) == canonical
+    assert canonical_entity_text(canonical) == canonical
 
 
 @pytest.mark.parametrize(
@@ -181,6 +211,27 @@ def test_the_noun_lexicon_is_sorted_and_spelled_as_names_are() -> None:
     assert not any(c in name for name in common for c in " ./_-:")
     assert all(entity_spelling(name) == name for name in proper + common)
     assert "WordNet 3.0 Copyright 2006 by Princeton University" in LEXICON_FILE.read_text()
+
+
+def test_the_lexicon_is_read_on_first_use_not_at_import() -> None:
+    # A fresh interpreter: importing the modules that canonicalise names reads nothing, a
+    # name the spelling rule does not take for a plural reads nothing either, and the
+    # first that it does reads the file once.
+    program = (
+        "import server.memory.app.facts, server.memory.app.entity_resolution\n"
+        "import server.memory.workers.entity_extractor\n"
+        "from server.memory.domain import graph_quality as g\n"
+        "reads = lambda: g._lexicon.cache_info().currsize\n"
+        "seen = [reads()]\n"
+        "g.canonical_entity_text('Kafka topic'); seen.append(reads())\n"
+        "g.canonical_entities(['Kafka topics', 'Tomas']); seen.append(reads())\n"
+        "print(*seen, g._lexicon.cache_info().misses)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", program], text=True, capture_output=True, timeout=60, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.split() == ["0", "0", "1", "1"]
 
 
 # each ligature is "fi" once normalised
