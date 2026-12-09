@@ -2661,7 +2661,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      migration's file name and the read a build one release behind makes; the
      mixed-version gate does not check this rule.
 
-145. **An entry indexed by another Loom instance** (`indexer` on an entry of
+145. **A schema check's result as a report's evidence** (`schema_check:<result id>` in
+     `evidence` on `knowledge.reports.submit` and `knowledge.reports.evidence`; no
+     migration): the reference is a value in the `evidence` array of
+     `loom.knowledge_reports`. N-1 does not know the reference kind: it refuses a
+     submit that cites one with a 422, serves a report that holds one without it, and
+     refuses `knowledge.reports.evidence` on such a report with a 422, since it checks
+     the stored list together with the added one. The refusal lasts while that replica
+     serves, and a retry that reaches a replica of N is served. N holds no write for
+     the fleet: nothing N-1 stores or erases depends on the value, and its erasure of a
+     report removes the reference with the row. A rollback needs nothing: N-1 serves
+     such a report without the reference
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)). The mixed-version
+     gate checks it (`check_evidence_across`).
+
+146. **An entry indexed by another Loom instance** (`indexer` on an entry of
      `LOOM_CODE_REPOS_JSON`; no migration, no setting and no gate): N-1 ignores the key
      and treats the entry as its own. Its ingest worker clones the remote, fetches it
      each pass and indexes the entry from its indexed commit once it has one; its
@@ -2710,6 +2724,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   136); this build serves `knowledge.schema_checks.list` and
   `knowledge.schema_checks.get` beside either base, and a base build with the table
   serves the list;
+- a report filed through this build that cites a schema check's result is served by
+  this build with the reference, and this build takes more evidence on it; a base build
+  that does not know the reference kind serves the report without the reference and
+  refuses more evidence on it with a 422, and a base build that knows the kind serves
+  the reference (rule 145; skipped where the base build has no report table);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

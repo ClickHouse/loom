@@ -287,6 +287,22 @@ async def test_key_heads_across_sessions_read_each_key_once(fake: _PG) -> None:
 
 
 @pytest.mark.asyncio
+async def test_newest_live_ids_bind_each_pair_once_and_never_an_unstorable_one(fake: _PG) -> None:
+    """One statement over the exact pairs, inside the scope; that it picks the newest live
+    head through the live-head index is proven against a real Postgres."""
+    assert await pg_memory.newest_live_ids("o", [("n", NUL)], scope=WHOLE_NAMESPACE) == []
+    assert await pg_memory.newest_live_ids(NUL, [("n", "k")], scope=WHOLE_NAMESPACE) == []
+    assert fake.calls == []
+    fake.rows = [{"memory_id": "m", "namespace": "n", "memory_key": "k"}]
+    rows = await pg_memory.newest_live_ids(
+        "o", [("n", "k"), ("n", "k"), ("n", NUL)], scope=OWN_SESSION
+    )
+    assert rows == [{"memory_id": "m", "namespace": "n", "memory_key": "k"}]
+    sql, args = fake.only()
+    assert args[:3] == ("o", ["n"], ["k"]) and "user_id = $4 AND session_id = $5" in sql
+
+
+@pytest.mark.asyncio
 async def test_head_versions_answer_by_identity_and_never_bind_an_unstorable_key(
     fake: _PG,
 ) -> None:

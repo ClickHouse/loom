@@ -577,10 +577,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.reports.evidence": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.reports.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.reports.list": (
@@ -589,6 +591,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.reports.submit": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.reports.update": (

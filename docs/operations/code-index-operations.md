@@ -301,7 +301,7 @@ What would index the entry here, or read its mirror, refuses it:
 that is neither `local` nor `external` skips the entry: indexing it here would clone a
 repository meant for another instance. Add the key once every replica runs a build that
 reads it; an older build ignores it and clones the entry's remote
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 145).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 146).
 
 ## First index
 
@@ -920,7 +920,9 @@ and where it falls short of the Linux sandbox:
 
 - reads: the system (`/System`, `/usr`, `/bin`, `/sbin`), `/dev`'s sinks and random
   sources (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`,
-  `/dev/dtracehelper`, `/dev/fd`), the command line tools and the Xcode `xcode-select` chose, the CA
+  `/dev/dtracehelper`, `/dev/fd`), the command line tools, the Xcode whose git
+  `/usr/bin/git` runs (the one `xcode-select` chose or, when none was chosen, the one
+  `xcode-select -p` finds) and the server's `DEVELOPER_DIR` if it is set, the CA
   certificates, the user and group files, the server's Python, the toolchains on the
   job's `PATH` (by the same rule as on Linux) and the job's own paths. Nothing else: not
   `HOME`, `/Users`, `/Volumes`, the rest of `/opt` and `/private`, other temporary
@@ -934,8 +936,14 @@ and where it falls short of the Linux sandbox:
   case is not mounted either;
 - toolchains: as on Linux, none under `HOME` is mounted, so a compiler tier on a Mac
   finds only tools installed elsewhere (a package manager's prefix's `bin/`, a `node`
-  and `scip-typescript` outside `HOME`). Every repository job of a Mac host runs under
-  the profile, those of `LOOM_CODE_REPOS_JSON`'s entries included;
+  and `scip-typescript` outside `HOME`). macOS checks running a program apart from
+  reading it, and the profile allows both in the same places: a job runs programs from
+  the system, the toolchains and its own paths alone, so a binary under `HOME` or in a
+  prefix's `var/` does not run, by name, by its full path, through
+  `/System/Volumes/Data`, in another case or through a link the job makes. A
+  tool installed under `HOME` (`~/go/bin`, `~/.local/bin`) does not run even when it
+  reads nothing there: install it outside `HOME`. Every repository job of a Mac host
+  runs under the profile, those of `LOOM_CODE_REPOS_JSON`'s entries included;
 - writes: the job's writable paths, its scratch directory (its `HOME` and `TMPDIR`) and
   `/dev`'s sinks alone;
 - no Mach service, so no DNS, keychain or user-database lookup. An `ssh` remote fails

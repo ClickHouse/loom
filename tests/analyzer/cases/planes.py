@@ -1234,11 +1234,13 @@ async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _schema_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of the schema-check table: one target's newest `define` or `remove`
-    row, the namespace's attached checks, and a target's results from the newest and
-    from a time."""
+    row, the namespace's attached checks, a target's results from the newest and from
+    a time, and whether a target holds one result."""
     from server.knowledge.store import schema_checks
 
     await schema_checks.newest_definition_event(ORG, NS, "memory", "k1", AGENT, ch=ch)
+    result_id = "5f0c8b52-7d4e-4c55-9a51-0d1c2b3a4f5e"
+    await schema_checks.result_exists(ORG, NS, "memory", "k1", AGENT, result_id, ch=ch)
     await schema_checks.attached(ORG, NS, 501, ch=ch)
     await schema_checks.results(ORG, NS, "memory", "k1", AGENT, before=None, limit=21, ch=ch)
     await schema_checks.results(
