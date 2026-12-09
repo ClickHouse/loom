@@ -1,7 +1,8 @@
 """What the block of a document read at a past time or by revision states: whether the
 instant it names is settled, whether a delete in the second asked decides the answer,
 and whether a search left out a document it could return because its passages of then
-are stored under another embedding model.
+are stored under another embedding model. A document read leaves no such ingestion
+out: it serves each one live then under whichever model stores it.
 
 The cases that read the ingestions under another model run the statements on
 clickhouse-local against the real `loom.chunks` and `loom.chunk_supersessions`; they
@@ -149,7 +150,6 @@ async def test_a_delete_in_the_second_asked_is_flagged_when_the_second_decides(
     monkeypatch.setattr(past_time, "get_embedder", lambda: SimpleNamespace(model_name=TODAYS))
     # The delete retired every ingestion in that second: none is live at a time in it.
     monkeypatch.setattr(past_store, "passages_at", AsyncMock(return_value=[]))
-    monkeypatch.setattr(past_store, "model_at", AsyncMock(return_value=""))
     monkeypatch.setattr(past_store, "retired_in_second", AsyncMock(return_value=1))
     got = await document_reads.handle_knowledge_get(
         KnowledgeGetInput(
@@ -342,13 +342,20 @@ async def test_a_kept_ingestion_ends_the_judging_at_its_step(
 
 
 def _chunk(
-    uri: str, version: int, model: str, *, org: str = ORG, namespace: str = NS, tags: str = "[]"
+    uri: str,
+    version: int,
+    model: str,
+    *,
+    org: str = ORG,
+    namespace: str = NS,
+    tags: str = "[]",
+    content: str = "text",
 ) -> str:
     """One embedded chunk of `uri` written at the stamp `version` under `model`."""
     return (
         "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx, "
         f"doc_version, content, tags, embedding_dim, embedding) VALUES ('{org}', "
-        f"'{namespace}', '{model}', '{uri}', 0, {version}, 'text', {tags}, 3072, "
+        f"'{namespace}', '{model}', '{uri}', 0, {version}, '{content}', {tags}, 3072, "
         "arrayWithConstant(3072, toBFloat16(0.1)))"
     )
 
@@ -406,3 +413,76 @@ async def test_a_filter_that_excludes_the_document_under_another_model_lists_no_
     )
     # Only the two documents are ever judged, and only when the filters admit them.
     assert world.heads_read == ([["other/both.md", "other/ledger.md"]] if left_out else [])
+
+
+# ------------------------------------------- a document read and another embedding model
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    ("ingestions", "both", "newest"),
+    [
+        ([(10, TODAYS, "old"), (5, EARLIER, "new")], ["old", "new"], ["new"]),
+        ([(10, EARLIER, "old"), (5, TODAYS, "new")], ["old", "new"], ["new"]),
+        ([(10, TODAYS, "old"), (5, TODAYS, "new")], ["old", "new"], ["new"]),
+        ([(5, EARLIER, "new")], ["new"], ["new"]),
+        ([(5, TODAYS, "new"), (5, EARLIER, "copy")], ["new"], ["new"]),
+        ([(5, "model-third", "new"), (5, EARLIER, "copy")], ["new"], ["new"]),
+    ],
+    ids=[
+        "the newer under another model",
+        "the older under another model",
+        "both under today's model",
+        "one ingestion under another model",
+        "one ingestion under both models",
+        "one ingestion under two other models",
+    ],
+)
+async def test_a_document_read_serves_each_ingestion_live_then_whatever_its_model(
+    now: datetime,
+    monkeypatch: pytest.MonkeyPatch,
+    authority: str,
+    ingestions: list[tuple[int, str, str]],
+    both: list[str],
+    newest: list[str],
+) -> None:
+    """The statement on the real tables, for a document written again since the time
+    asked. Each ingestion is written `ago` stamps before that time and is live then; an
+    ingestion retired by then and one written after it sit beside them. Fails when
+    `knowledge.get` at that time leaves out an ingestion live then because its passages
+    are stored under another embedding model than today's, serves an ingestion twice
+    that has chunks under two models, or, under the Postgres authority, serves an older
+    ingestion than the newest live then."""
+    at = now - timedelta(days=1)
+    k = record_bound_ns(at)
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        *[_chunk(URI, k - ago, model, content=text) for ago, model, text in ingestions],
+        # Retired after the time asked, so live then.
+        *[_retired(URI, k - ago, model, at + timedelta(hours=1)) for ago, model, _ in ingestions],
+        _chunk(URI, k - 20, TODAYS, content="retired by then"),
+        _retired(URI, k - 20, TODAYS, at - timedelta(hours=1)),
+        _chunk(URI, k + 10, TODAYS, content="written after"),
+        _chunk("notes/other.md", k - 1, EARLIER, content="another document"),
+    )
+    monkeypatch.setattr(past_store, "_default_client", lambda: tables)
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(past_time, "get_embedder", lambda: SimpleNamespace(model_name=TODAYS))
+    # clickhouse-local answers a write time as text, which the fence does not read.
+    monkeypatch.setattr(past_time, "_fenced", AsyncMock(return_value=False))
+    head = _head(now, k + 10, revision=3)
+    monkeypatch.setattr(documents_store, "get_one", AsyncMock(return_value=head))
+    got = await past_time._get_at(
+        KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI, known_as_of=at),
+        past_time._Asked.at(at),
+    )
+    assert (got.found, got.as_recorded) == (True, "identified") and got.passages is not None
+    served = newest if authority == "postgres" else both
+    assert [p.content for p in got.passages] == served
+    assert got.doc_version == k - min(ago for ago, _model, _text in ingestions)
+    assert got.history_coverage is not None and got.history_coverage.gaps == [
+        g for g in got.history_coverage.gaps if g.reason == "todays"
+    ]

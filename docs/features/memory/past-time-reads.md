@@ -568,9 +568,10 @@ ingestion by its number and is not combined with a time
   `loom rechunk --apply` does not change that, since it writes a new ingestion. The
   gap names no document and carries no count: `knowledge.list` gives the addresses of
   the namespace's documents, and `knowledge.get` with the same `known_as_of` reads
-  each as it was. One search judges at most 256 ingestions under another model; when
-  none of them would be served and more follow, the block lists `cut` in the words of
-  a read cut at its bound.
+  each as it was, since it reads an ingestion's passages under whichever model stores
+  them. One search judges at most 256 ingestions under another model; when none of
+  them would be served and more follow, the block lists `cut` in the words of a read
+  cut at its bound.
 - **Deleted and restored.** A document deleted at the time asked answers
   `found: false`, and so does one whose delete was undone later: the record a
   `knowledge.restore` writes holds the delete time and the version it restored. A

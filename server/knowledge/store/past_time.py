@@ -85,34 +85,28 @@ async def passages_at(
     newest_only: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The document's chunks under `model` that were live at the stamp `k`, in document
-    order. Two ingestions live then are both returned, as the live read returns two
-    live ingestions; `newest_only` returns the newer alone, as the Postgres authority
-    serves a document's current ingestion alone."""
-    params = {"org": org, "ns": namespace, "em": model, "uri": source_uri, "k": k, "k_s": k_s}
-    scope = f"{_DOC} AND embedding_model = {{em:String}} AND {_LIVE_AT_MODEL}"
-    newest = (
-        f" AND doc_version = (SELECT max(doc_version) FROM loom.chunks WHERE {scope})"
-        if newest_only
-        else ""
-    )
+    """The document's chunks that were live at the stamp `k`, in document order. Each
+    ingestion live then is read once: under `model` when it has chunks of it, else under
+    one model it has, so one written under another embedding model is not left out. Two
+    ingestions live then are both returned, as the live read returns two live
+    ingestions; `newest_only` returns the newest alone, as the Postgres authority serves
+    a document's current ingestion alone."""
+    newest = " AND doc_version = newest" if newest_only else ""
     return await (ch or _default_client()).query_all(
-        f"SELECT {_PASSAGE} FROM loom.chunks WHERE {scope}{newest} ORDER BY chunk_idx, doc_version",
-        params=params,
+        f"""
+        SELECT {_PASSAGE} FROM (
+            SELECT {_PASSAGE},
+                   embedding_model = argMax(
+                       embedding_model, (embedding_model = {{em:String}}, embedding_model)
+                   ) OVER (PARTITION BY doc_version) AS served,
+                   max(doc_version) OVER () AS newest
+            FROM loom.chunks WHERE {_DOC} AND {_LIVE_AT}
+        )
+        WHERE served{newest}
+        ORDER BY chunk_idx, doc_version
+        """,
+        params={"org": org, "ns": namespace, "em": model, "uri": source_uri, "k": k, "k_s": k_s},
     )
-
-
-async def model_at(
-    org: str, namespace: str, source_uri: str, k: int, k_s: datetime, *, ch: _CHClient | None = None
-) -> str:
-    """The embedding model of the document's newest ingestion live at the stamp `k`; ''
-    when none was live then."""
-    row = await (ch or _default_client()).query_one(
-        "SELECT argMax(toString(embedding_model), doc_version) AS model, count() AS n"
-        f" FROM loom.chunks WHERE {_DOC} AND {_LIVE_AT}",
-        params={"org": org, "ns": namespace, "uri": source_uri, "k": k, "k_s": k_s},
-    )
-    return str(row["model"]) if row and int(row["n"]) else ""
 
 
 async def passages_of_revision(

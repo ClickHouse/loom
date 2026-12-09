@@ -300,16 +300,10 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
     found = _Found(cut=restores.cut, in_second=int(uri in restores.in_second))
     if uri in restores.absent:
         return await _missing(input, asked, found)
-    model = get_embedder().model_name
+    # Whatever embedding model an ingestion live then is stored under, it is read.
     rows = await store.passages_at(
-        org, ns, model, uri, asked.k, asked.k_s, newest_only=pg.enabled()
+        org, ns, get_embedder().model_name, uri, asked.k, asked.k_s, newest_only=pg.enabled()
     )
-    if not rows:
-        other = await store.model_at(org, ns, uri, asked.k, asked.k_s)
-        if other and other != model:
-            rows = await store.passages_at(
-                org, ns, other, uri, asked.k, asked.k_s, newest_only=pg.enabled()
-            )
     found.unrecorded = int(uri in restores.unrecorded)
     found.in_second = await store.retired_in_second(org, ns, asked.k_s, source_uri=uri)
     return await _identified(input, head, rows, asked, found)
