@@ -246,14 +246,16 @@ def _serving_settings(
     return {}
 
 
-async def load_active_configuration() -> None:
+async def load_active_configuration(rows: list[dict[str, Any]] | None = None) -> None:
     """Keep unfinished rebuilds closed across refreshes and process restarts.
+    `rows`: the configurations the refresh pass read; read here when None.
 
     This local reconciliation is not a distributed drain acknowledgement. The
     coordinator must separately await deferred writes and all other replicas.
     """
     environment_settings()
-    rows = await configurations()
+    if rows is None:
+        rows = await configurations()
     pending = pending_configuration(rows)
     if pending is not None:
         _hold_admission(str(pending["config_id"]))
@@ -330,10 +332,12 @@ async def refresh_loop() -> None:
     while True:
         await asyncio.sleep(3)
         try:
-            await load_active_configuration()
+            # One read a pass: every process runs it every few seconds.
+            rows = await configurations()
+            await load_active_configuration(rows)
             from server.insights.app.provider_coordinator import coordinate_once
 
-            await coordinate_once()
+            await coordinate_once(rows)
         except Exception:  # noqa: BLE001 — retain last good settings on transient DB/decryption failures
             log.warning(
                 "Model configuration refresh failed; retaining last successfully loaded settings"

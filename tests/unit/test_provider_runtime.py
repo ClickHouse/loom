@@ -608,3 +608,30 @@ def test_a_reset_to_the_environment_clears_a_refused_configuration(monkeypatch) 
     )
     runtime.apply_environment_configuration()
     assert runtime.refused_configuration() == ""
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_pass_reads_the_configurations_once(monkeypatch) -> None:
+    """Every process runs the pass every few seconds: the coordinator's step takes
+    the rows the pass read instead of reading the table again."""
+    from types import SimpleNamespace
+
+    from server.insights.app import provider_coordinator as coordinator
+
+    reads = AsyncMock(return_value=[])
+    monkeypatch.setattr(runtime, "configurations", reads)
+    monkeypatch.setattr(coordinator, "configurations", reads)
+    monkeypatch.setattr(coordinator, "retire_dead_here", AsyncMock(return_value=0))
+    monkeypatch.setattr(coordinator, "_is_leader", lambda: False)
+    passes = 0
+
+    async def one_pass(_seconds: float) -> None:
+        nonlocal passes
+        passes += 1
+        if passes > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(runtime, "asyncio", SimpleNamespace(sleep=one_pass))
+    with pytest.raises(asyncio.CancelledError):
+        await runtime.refresh_loop()
+    assert reads.await_count == 1
