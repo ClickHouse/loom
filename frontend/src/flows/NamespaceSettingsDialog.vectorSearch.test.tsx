@@ -326,7 +326,12 @@ describe("NamespaceSettingsDialog document vector search", () => {
 
   // Fails when a namespace that holds no documents is offered an index of nothing.
   it("a namespace with no documents shows no block", async () => {
-    await open({ ...OFF, chunks_live: 0, eligible: false, refusal: "This namespace has 0 chunks." });
+    await open({
+      ...OFF,
+      chunks_live: 0,
+      eligible: false,
+      refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
+    });
     // The status was read: the absence follows from what it answered.
     expect(sent("knowledge.vector_search_status")).toHaveLength(1);
     expect(screen.queryByRole("group", { name: "Document vector search" })).toBeNull();

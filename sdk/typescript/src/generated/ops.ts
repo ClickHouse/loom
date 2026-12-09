@@ -5432,7 +5432,7 @@ export interface KnowledgeReportsEvidenceInput {
   org: string;
   namespace: string;
   report_id: string;
-  /** References only, never copied text: gap:<id>, reflection:<id> or run:<id>. */
+  /** References only, never copied text: gap:<id>, reflection:<id>, run:<id> or schema_check:<result id>. */
   evidence: string[];
 }
 
@@ -5551,7 +5551,7 @@ export interface KnowledgeReportsSubmitInput {
   /** What is wrong or missing. */
   problem: string;
   suggested_correction?: string;
-  /** References only, never copied text: gap:<id>, reflection:<id> or run:<id>. */
+  /** References only, never copied text: gap:<id>, reflection:<id>, run:<id> or schema_check:<result id>. */
   evidence?: string[];
   /** Other report ids about the same problem. */
   related?: string[];
