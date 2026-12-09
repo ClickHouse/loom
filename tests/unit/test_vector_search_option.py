@@ -20,6 +20,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.core import naming
 from server.core.errors import PreconditionFailedError
 from server.knowledge.api.models_vector_search import (
     VectorSearchSetInput,
@@ -216,11 +217,11 @@ async def test_an_unreadable_clickhouse_version_refuses_hnsw(world: _World) -> N
 
 
 async def test_an_access_mirror_refuses_hnsw(world: _World) -> None:
-    mirror = "acl-" + "0a" * 12
+    mirror = naming.new_mirror_name()
     with pytest.raises(PreconditionFailedError) as refused:
         await _set(namespace=mirror)
-    assert refused.value.message == rules.MIRROR
-    assert "filtered for each reader" in rules.MIRROR and world.written == []
+    assert refused.value.message == rules.RESERVED
+    assert "an access mirror or a code store" in rules.RESERVED and world.written == []
     await repo.write_method(ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
     assert world.slots(mirror) == [] and world.slots("sentinel") == [(vi.METHOD, vi.BRUTE_FORCE)]
 

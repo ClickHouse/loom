@@ -803,7 +803,7 @@ namespace admin. For `hnsw` it first checks that the deployment can serve the in
 refuses with one sentence, writing nothing, when it cannot: the option is turned off,
 a process below the state table's migration is live, a ClickHouse replica runs a
 release older than 26.4 or its release cannot be read, the namespace is an access
-mirror, it holds fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`
+mirror or a code store, it holds fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`
 (200,000 by default), chunks expire by a deployment or a namespace retention, the org
 already has `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` (4 by default) indexed
 namespaces, or the graphs of the deployment's ready indexes and the estimate for this

@@ -28,7 +28,7 @@ from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError
-from server.core.naming import is_mirror_name
+from server.core.naming import is_reserved_name
 from server.core.schema import vector_index_ddl
 from server.embedding import get_embedder
 from server.identity.app.registration import namespace_retention_days
@@ -68,7 +68,7 @@ async def _facts(org: str, namespace: str, *, chunks_live: int, memory_bytes: in
         await namespace_retention_days(org, namespace) > 0
     )
     return rules.Facts(
-        namespace_is_mirror=is_mirror_name(namespace),
+        namespace_is_reserved=is_reserved_name(namespace),
         max_namespaces=settings.knowledge_vector_index_max_namespaces_per_org,
         min_chunks=settings.knowledge_vector_index_min_chunks,
         fleet_ready=await fleet_at(get_client(), vi.VECTOR_INDEX_MIGRATION),

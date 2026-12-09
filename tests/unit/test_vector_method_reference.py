@@ -21,7 +21,7 @@ def _row(chunks: int, dims: int) -> reference.ReferenceRow:
 
 def _facts(**over: object) -> rules.Facts:
     eligible = {
-        "namespace_is_mirror": False,
+        "namespace_is_reserved": False,
         "max_namespaces": 4,
         "min_chunks": 200_000,
         "fleet_ready": True,

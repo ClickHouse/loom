@@ -43,9 +43,9 @@ REASON_DISABLED: Final = "disabled"
 DISABLED: Final = "The HNSW index is turned off for this deployment."
 FLEET: Final = "Every server must run this release before an index can be built."
 VERSION_UNREAD: Final = "The version of every ClickHouse replica could not be read."
-MIRROR: Final = (
-    "An access mirror's searches are filtered for each reader, and a filtered search "
-    "does not use the index."
+RESERVED: Final = (
+    "This namespace is an access mirror or a code store, which Loom keeps for its own "
+    "rows. It takes no index."
 )
 RETENTION: Final = (
     "A chunk retention applies to this namespace. The index table has no expiry, so a "
@@ -88,7 +88,9 @@ class Facts(NamedTuple):
     """What decides whether `hnsw` may be set for a namespace now. None is a fact that
     could not be read."""
 
-    namespace_is_mirror: bool
+    # An access mirror's or a code store's name: a mirror's searches are filtered for
+    # each reader, and a filtered search does not use the index.
+    namespace_is_reserved: bool
     # `knowledge_vector_index_max_namespaces_per_org` and `knowledge_vector_index_min_chunks`.
     max_namespaces: int
     min_chunks: int
@@ -126,7 +128,7 @@ def size(count: int) -> str:
 def refusal(facts: Facts) -> str:
     """Why `hnsw` may not be set for the namespace now, as one sentence; '' when it
     may. The first reason that holds, in this order: the option is off, the fleet, the
-    ClickHouse release, an access mirror, the namespace's size, a retention, the org's
+    ClickHouse release, a reserved name, the namespace's size, a retention, the org's
     cap, the index cache."""
     if facts.max_namespaces == 0:
         return DISABLED
@@ -140,8 +142,8 @@ def refusal(facts: Facts) -> str:
             f"ClickHouse {facts.clickhouse_version} is older than {floor}, the oldest "
             "release the index is tested on."
         )
-    if facts.namespace_is_mirror:
-        return MIRROR
+    if facts.namespace_is_reserved:
+        return RESERVED
     if facts.chunks_live < facts.min_chunks:
         return (
             f"This namespace has {facts.chunks_live:,} chunks. The index is offered "

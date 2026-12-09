@@ -114,7 +114,7 @@ sentence, while the deployment cannot serve an index of the namespace:
 | the index is turned off for the deployment                                        | an operator raises `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` |
 | a server below this release is live                                               | the rolling upgrade is over, and an hour has passed since it stopped    |
 | a ClickHouse replica runs a release older than 26.4, or its release is unread     | ClickHouse is upgraded                                                  |
-| the namespace is an access mirror                                                 | never: a mirror's documents are searched by the scan                    |
+| the namespace is an access mirror or a code store                                 | never: Loom keeps those for its own rows                                |
 | the namespace has fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | it grows; below the minimum the scan is as fast                         |
 | chunks expire by a retention on the deployment or the namespace                   | the retention is removed                                                |
 | the org already has as many indexed namespaces as it may                          | one of them is set to `brute_force`                                     |
