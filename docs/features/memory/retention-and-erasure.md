@@ -396,11 +396,12 @@ store: a run in progress, a census that could not run or left a store uncounted,
 written by a build that keeps no census. The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
-  names, `pg:<table>` for the Postgres authority, `objects.document_originals` for the
-  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a provider
-  rebuild's copies, 0 when none exists (counted deployment-wide when a copy has no org
-  column). A count is the rows the census counts as residue in this scope: live rows, or
-  every row when the saga purges or the table keeps no tombstone ([the census
+  names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
+  `loom authority migrate` pre-copy while one exists, `objects.document_originals` for the
+  document bucket in a namespace scope, and `provider_rebuild_copies` summed over a
+  provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
+  no org column). A count is the rows the census counts as residue in this scope: live
+  rows, or every row when the saga purges or the table keeps no tombstone ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   `objects.document_originals` counts a first listing page, so it reads as "at least".
 - `purge`: the scope's delete-or-tombstone mode (a single namespace's is tombstone
