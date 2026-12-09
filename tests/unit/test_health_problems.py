@@ -838,7 +838,10 @@ def test_with_auth_off_stale_token_state_raises_the_assistant_problem(
         return
     found = _by_code(problems, "assistant_service_failing")
     assert found.severity == "warn" and found.message.endswith(reason)
-    assert "loom.revoked_tokens or loom.signing_keys" in found.fix
+    assert "revocation_list_unready clears once this process next reads loom.revoked_tokens" in (
+        found.fix
+    )
+    assert "signing_keyring_unready once it reads loom.signing_keys" in found.fix
 
 
 @pytest.mark.parametrize(("live", "shown"), [(True, None), (False, "warn")])

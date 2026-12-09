@@ -306,6 +306,10 @@ Access patterns where vector-only memory falls down.
 - Ingest: `code_search_stage_latency.py`.
 - `code_ask_cache_threshold/` — re-measures the `code.ask` answer-cache
   threshold for the served embedder.
+- **`stale_recall_loom.py`** — exposure adapter for stale-recall-bench. Stores each
+  note with `memory.set` and prints it while any code link is not `missing`. No model
+  call. The dose, the score and the command are in
+  [stale recall](../docs/benchmarks/running.md#stale-recall-of-code-linked-notes).
 
 ## Design rationale
 

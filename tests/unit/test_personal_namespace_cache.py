@@ -229,7 +229,7 @@ def test_a_delegated_answer_token_predicts_no_personal_namespace(ch: _CH, no_gra
     assert asyncio.run(caller_home._provisioned(descendant, "o")) == ""
 
 
-def test_an_end_user_token_predicts_no_personal_namespace(
+def test_an_end_user_is_predicted_and_given_no_personal_namespace(
     ch: _CH, no_grants: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the gate counts an admin grant on a personal namespace for an end user
@@ -248,9 +248,9 @@ def test_an_end_user_token_predicts_no_personal_namespace(
     async def _admit(*_a: Any, **_k: Any) -> None:
         return None
 
+    # The tenancy and role checks are stubbed: only first-contact provisioning is under test.
     monkeypatch.setattr("server.auth.tenancy.acted_for_and_held", _admit)
     monkeypatch.setattr(member_writes, "authorize_op", _admit)
-    monkeypatch.setattr(gates, "_admitted", _admit)
     end_user = AuthInfo(
         subject="user:42", org="o", namespaces=(), roles=(), is_service_account=False
     )
