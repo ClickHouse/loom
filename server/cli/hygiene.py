@@ -477,7 +477,7 @@ async def _gc_run(
 def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
     instead the `completed` ones verified since then: the orphan row links and the rows
-    of the history of shared copies a rollout left (rules 14 and 150 of
+    of the history of shared copies a rollout left (rules 14 and 151 of
     docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
     census (docs/architecture/read-receipts.md).
 

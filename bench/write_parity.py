@@ -39,8 +39,8 @@ round's database is created from the template.
 - The budget: `memory.redact` of a promoted version takes no ratio bar and no noise
   limit, since it scrubs one more table on build B than on a base without the history
   of shared copies. Each build's p50 and p95 are reported, as the median over its
-  rounds, and build B's must be inside the op's declared latency budget
-  (`OP_BUDGETS_P99_MS`).
+  rounds, and the p99 of build B's calls, pooled over its rounds, must be inside the
+  op's declared latency budget (`OP_BUDGETS_P99_MS`).
 - The cross-check: the ratios of the same pairs from the server side, from the summed
   duration of each request's statements in `system.query_log`, read in microseconds.
   Where the two medians differ by more than 0.02 the op is `inconclusive` and the run
@@ -244,10 +244,17 @@ def verdict(
     return out
 
 
+def _pooled(order: str, rounds: list[Round], slot: str, build: str) -> list[float]:
+    """The latency of every call of `slot` over the rounds of `build`, in ms."""
+    return [
+        ms for b, r in zip(order, rounds, strict=True) if b == build for ms in r[slot].get("ms", [])
+    ]
+
+
 def budgeted(order: str, rounds: list[Round], slot: str) -> dict[str, Any]:
     """A slot with no ratio bar: each build's client-side p50 and p95 in ms, as the
-    median over its rounds, and whether build B's are inside the declared latency
-    budget of the slot's op."""
+    median over its rounds, build B's p99 over its pooled calls, and whether that p99
+    is inside the declared latency budget of the slot's op, which is a p99."""
     budget = float(OP_BUDGETS_P99_MS[BUDGETED[slot]])
     builds = {
         build: {
@@ -264,8 +271,13 @@ def budgeted(order: str, rounds: list[Round], slot: str) -> dict[str, Any]:
         }
         for build in sorted(set(order))
     }
-    inside = all(builds["B"][stat] <= budget for stat in STATS)
-    return {"budget_ms": budget, "builds": builds, "verdict": "pass" if inside else "fail"}
+    p99 = summary(_pooled(order, rounds, slot, "B"))["p99"]
+    return {
+        "budget_ms": budget,
+        "builds": builds,
+        "p99_ms": p99,
+        "verdict": "pass" if p99 <= budget else "fail",
+    }
 
 
 def _figures(rounds: list[Round]) -> list[Round]:
@@ -308,15 +320,7 @@ def _compared(order: str, rounds: list[Round]) -> dict[str, Any]:
         client, server = pair_ratios(pairs, slot, "client"), pair_ratios(pairs, slot, "server")
         out["ratios"][slot] = {"client": client, "server": server}
         out["verdicts"][slot] = verdict(slot.split("/")[0], client, server)
-        pooled = {
-            build: [
-                ms
-                for b, r in zip(order, rounds, strict=True)
-                if b == build
-                for ms in r[slot].get("ms", [])
-            ]
-            for build in "AB"
-        }
+        pooled = {build: _pooled(order, rounds, slot, build) for build in "AB"}
         out["pooled_p99"][slot] = {b: summary(ms)["p99"] for b, ms in pooled.items() if ms}
     return out
 
@@ -377,7 +381,7 @@ def verdict_lines(report: dict[str, Any], authority: str) -> list[str]:
             )
             lines.append(
                 f"{part} {slot} {authority}: budget {held['budget_ms']:.0f} ms, no ratio bar: "
-                f"{figures}: {held['verdict']}"
+                f"{figures}; build B p99 {held['p99_ms']:.3f} ms: {held['verdict']}"
             )
         for slot, ms in report.get(part, {}).get("unbarred", {}).items():
             lines.append(
@@ -397,7 +401,8 @@ class RoundFailed(RuntimeError):
 def plan(keys: int, divisor: int) -> list[tuple[str, int, list[dict[str, Any]]]]:
     """The calls of one round as (slot, concurrency, bodies), the same for every round:
     the keys and texts come from one seeded generator. A call's `n` is the number of
-    its stored key (`request_body` makes the op's body). No key is written twice, and
+    its stored key (`request_body` makes the op's body). No measured call writes a key
+    another call wrote, but the redactions that end the round do (`_redactions`), and
     the keys promoted are ones the round has set: a delete makes Loom refuse the
     deleted value, and the generated store repeats its values over keys."""
     rng = random.Random(SEED)

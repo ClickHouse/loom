@@ -190,23 +190,29 @@ def test_the_plan_ends_with_the_redactions() -> None:
     }
 
 
-def _both(redact: tuple[float, float], promoted: tuple[float, float]) -> dict[str, Any]:
-    """A round of the two redaction slots, each with its p50 and p95."""
+def _both(
+    redact: tuple[float, float], promoted: tuple[float, float], p99: float | None = None
+) -> dict[str, Any]:
+    """A round of the two redaction slots, each with its p50 and p95. The promoted
+    slot's 100 calls have that p50 and p95 and, when given, that p99."""
+    p50, p95 = promoted
+    slow = [p95] * 6 if p99 is None else [p95] * 4 + [p99] * 2
     return {
         "memory.redact/sequential": _round(*redact)[SLOT],
-        "memory.redact/promoted": _round(*promoted)[SLOT],
+        "memory.redact/promoted": {**_round(p50, p95)[SLOT], "ms": [p50] * 94 + slow},
     }
 
 
 def test_a_redaction_of_a_promoted_version_is_held_to_the_budget() -> None:
     # Fails when the promoted slot is held to a ratio bar or a noise limit, when a
-    # build B over the op's budget passes, or when memory.redact of a version never
-    # promoted is held to the hot-path bar.
+    # build B whose p99 is over the op's budget passes on a p50 and a p95 inside it, or
+    # when memory.redact of a version never promoted is held to the hot-path bar.
     budget = float(write_parity.OP_BUDGETS_P99_MS["memory.redact"])
     slot = "memory.redact/promoted"
+    quiet = _both((100.0, 120.0), (100.0, 120.0))
     # The promoted slot is three times slower on B and noisy on A: neither fails it.
-    a = [_both((100.0, 120.0), (100.0, 120.0))] * 11 + [_both((100.0, 120.0), (160.0, 200.0))]
-    b = [_both((120.0, 140.0), (300.0, 360.0))] * 6
+    a = [quiet] * 11 + [_both((100.0, 120.0), (160.0, 200.0))]
+    b = [_both((120.0, 140.0), (300.0, 360.0), budget - 50)] * 6
     report = compare(_Rounds(a, b))
     part = report["comparison"]
     assert report["noise"]["valid"] is True and report["exit_code"] == 0
@@ -215,18 +221,30 @@ def test_a_redaction_of_a_promoted_version_is_held_to_the_budget() -> None:
     assert part["budgeted"][slot] == {
         "budget_ms": budget,
         "builds": {"A": {"p50": 100.0, "p95": 120.0}, "B": {"p50": 300.0, "p95": 360.0}},
+        "p99_ms": budget - 50,
         "verdict": "pass",
     }
     lines = write_parity.verdict_lines(report, "clickhouse")
     assert any(
         line.startswith(f"comparison {slot} clickhouse: budget {budget:.0f} ms")
-        and "build B p50 300.000 ms, p95 360.000 ms: pass" in line
+        and f"build B p50 300.000 ms, p95 360.000 ms; build B p99 {budget - 50:.3f} ms: pass"
+        in line
         for line in lines
     )
-    over = [_both((120.0, 140.0), (300.0, budget + 1))] * 6
-    report = compare(_Rounds([_both((100.0, 120.0), (100.0, 120.0))] * 12, over))
+    # The budget is a p99: a p95 under it does not pass calls whose p99 is over it.
+    over = [_both((120.0, 140.0), (300.0, budget - 20), budget + 200)] * 6
+    report = compare(_Rounds([quiet] * 12, over))
+    assert report["comparison"]["budgeted"][slot]["p99_ms"] == budget + 200
     assert report["comparison"]["budgeted"][slot]["verdict"] == "fail"
     assert report["exit_code"] == 1
+    # The p99 is of build B's calls pooled over its rounds: one slow round in six is 2
+    # calls in 600, under the 1% a p99 leaves out, and four slow rounds are over it.
+    inside = _both((120.0, 140.0), (300.0, 360.0))
+    slow = _both((120.0, 140.0), (300.0, 360.0), budget + 200)
+    report = compare(_Rounds([quiet] * 12, [slow] + [inside] * 5))
+    assert report["comparison"]["budgeted"][slot]["verdict"] == "pass"
+    report = compare(_Rounds([quiet] * 12, [slow, slow, inside] * 2))
+    assert report["comparison"]["budgeted"][slot]["verdict"] == "fail"
 
 
 def _statement(shape: str, **settings: str) -> dict[str, Any]:
