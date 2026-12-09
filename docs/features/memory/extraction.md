@@ -39,7 +39,7 @@ flowchart LR
    | `loom.fetch_namespace_categories` | Loads the namespace's categories, so extracted tags use that taxonomy.                                                                                                          |
    | `loom.fetch_existing_memories`    | Shows the extractor the nearest existing memories, so it does not repeat them.                                                                                                  |
    | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each.                                                                                                   |
-   | `loom.drop_recall_echoes`         | Drops facts that restate a memory the session was served (`recalled_keys`) or named.                                                                                            |
+   | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                             |
    | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`).                                                                              |
    | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                                                                                               |
    | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.                                                                               |
@@ -84,8 +84,9 @@ its own is dropped, and that memory gets one `evidence` usage event instead. A l
 stays when an earlier fact the step keeps has its key, so the write sees both statements
 of that key. Every fact the step keeps goes on to the
 [write-time conflict check](conflicts-and-refusal.md).
-A fact the extractor gave a `valid_at`, a `valid_to` or a `foresight` window is compared
-with no stored memory, and an `append_only` namespace skips this read.
+A fact with a `valid_at`, a `valid_to` or a `foresight` window is compared with no stored
+memory. A `valid_at` equal to the time of the latest timestamped turn the fact cites does
+not count: that fact is compared. An `append_only` namespace skips this read.
 
 **Coding captures** are requests whose `extra_tags` carry `source:claude-code`,
 `source:codex` or `source:cursor` (the plugins tag every capture), or a trajectory replay
@@ -136,6 +137,15 @@ left out too. An empty fact list from a session capture is an answer: the extrac
 asked again, and the coverage sweep reads the capture only when the namespace or the call
 turns it on. `loom.verify_durable` judges what remains by the same rules. A trajectory
 replay is extracted under its own instructions and verified without the codebase rules.
+
+The extractor's `constraint` tag is not stored on a fact of a session capture or of a
+trajectory replay, whether the fact is what the session worked out or a rule the user
+stated in it: the tag marks a rule that `memory.for_file` prints whole and first for its
+files, and only a caller's tag makes a row one. A rule for a file is written with
+`memory.set` and the tag, and a tag the caller sends in the capture's `extra_tags` is
+kept. A `constraint` tag the extractor was asked for through a namespace category or the
+request's `extraction_instructions` is dropped too: only a tag in `extra_tags` is the
+caller's.
 
 **The model calls of a session capture** are these:
 
@@ -711,18 +721,22 @@ request's `(org, namespace, agent)`:
 session's support of one. A failed queue
 write is named in `pipeline_errors` and the rule is dropped.
 
-## Echoes: `recalled_keys` and `session_values`
+## Echoes: `session_values`
 
 Most junk in session captures is the session repeating what Loom already told it. Two
-fields let the pipeline drop it:
+steps drop it:
 
-| Field            | Limit | Content                                                                                                                         |
-| ---------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `recalled_keys`  | 200   | Keys the session's Loom tools served. A fact whose key carries a served key's subject words is an echo.                         |
-| `session_values` | 100   | Text the session's Loom calls carried (values written, queries, results). Not in the MCP schema. A fact quoting one is an echo. |
+- `loom.drop_recall_echoes` drops a fact whose value names another memory key of the
+  namespace ("You live in Ujjain, saved in Loom as `where_i_live`"): the assistant recalling
+  that memory. A fact that names its own key is that key's rewrite and is kept.
+- `loom.drop_session_echoes` drops a fact that quotes `session_values`: up to 100 strings
+  of text the session's Loom calls carried (values written, queries, results). The field
+  is not in the MCP schema.
 
-The Claude Code and Codex plugins send both at `SessionEnd`. A custom client should too;
-otherwise a session that asked "what do I drink?" writes the answer back as a new fact.
+The Claude Code and Codex plugins send `session_values` with a capture. A custom
+client should too; otherwise a session that asked "what do I drink?" writes the answer
+back as a new fact. A coding capture's fact that a stored memory already states is dropped
+by `loom.verify_durable`, which reinforces that memory.
 See [Claude Code](../integrations/claude-code.md).
 
 ## Fact quality on the read side
@@ -958,7 +972,6 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                 |
 | `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                    |
 | `valid_at`                     | Fallback validity time for facts the extractor did not anchor.                                                                              |
-| `recalled_keys`                | Keys the session was served ([echoes](#echoes-recalled_keys-and-session_values)).                                                           |
 | `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                    |
 | `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on. |
 
@@ -1007,13 +1020,12 @@ curl -sX POST http://localhost:7777/v1/memory.set_from_messages \
   -H "Authorization: Bearer $LOOM_API_KEY" -H "Content-Type: application/json" \
   -d '{"org":"acme","namespace":"support","agent":"triage-bot","user_id":"u-42",
        "messages":[{"role":"user","content":"Our on-call rotation changes to weekly."}],
-       "recalled_keys":["team/oncall/rotation"],
        "defer":true}'
 # → {"deferred": true, "queue_id": "...", "written": [], ...}
 ```
 
-The SDK's `set_from_messages` does not expose `recalled_keys`, `session_values` or
-`pipeline_steps`; send those over HTTP or MCP.
+The SDK's `set_from_messages` does not expose `session_values` or `pipeline_steps`; send
+those over HTTP or MCP.
 
 ## Settings
 

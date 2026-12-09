@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from server.core.past_time import Coverage
+from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
@@ -439,8 +440,8 @@ class NamespaceJoinInput(BaseModel):
     # not restricted (by its directory row or its repository config) is active at once, and
     # a join for more than the caller holds waits for an admin's grants.approve. A closed
     # namespace takes none, nor does a restricted one from a caller with no grant or request
-    # there, unless it is a repository whose rule resolves to approval. The creator is
-    # auto-granted admin at register time.
+    # there, unless it is a repository (a code directory row) whose rule resolves to
+    # approval. The creator is auto-granted admin at register time.
     role: GrantRoleStr = "writer"
     # Dev-mode override; ignored when a JWT is present.
     subject: str | None = None
@@ -811,6 +812,13 @@ class NamespaceRollbackOutput(BaseModel):
     sample: list[dict[str, Any]] = Field(default_factory=list)
     # When the rollback was written; None on a dry run or when no key differed.
     applied_at: datetime | None = None
+    # Up to 50 reinstated keys a required regression suite holds, in plan order, each as
+    # the 409 `CHECKS_REQUIRED` lists it; `content_sha256` is '' for a row graded `high`.
+    # An apply with any is refused whole: record passing results for each hash, lift the
+    # requirement, or narrow the rollback with `memory_keys`.
+    held: list[ChecksHeld] = Field(default_factory=list)
+    # How many reinstated keys are held, listed or not.
+    held_total: int = 0
 
 
 # ------------------------------------------------------------------

@@ -140,14 +140,14 @@ async def acted_for_and_held(
     await ensure_held(org, auth if principal else None)
 
 
-def refused_because(e: PermissionError) -> str:
-    """Why `acted_for_and_held` refused, for the caller, read from the refusal's kind
-    rather than its text."""
-    from server.auth.authz import ActedForRefused
+def refused_because(e: PermissionError, auth: AuthorizationClaims | None) -> str:
+    """Why `acted_for_and_held` refused `auth`, for the caller, read from the refusal's
+    kind rather than its text."""
+    from server.auth import authz
 
-    if isinstance(e, ActedForRefused):
+    if isinstance(e, authz.ActedForRefused):
         return "the subject this token acts for is refused there"
-    return "the token is for another org"
+    return authz.unwielded_note("the token is for another org", authz.wielding_admits(auth))
 
 
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
@@ -243,12 +243,24 @@ _ANSWERED = {
 }
 
 
+async def records_new_orgs() -> bool:
+    """Whether `ensure_held` records a new org here: the cell is in `recording` and its
+    directory answers that it is `attaching`."""
+    return cell.mode() == "recording" and not await _why_not_attaching()
+
+
+async def _why_not_attaching() -> str:
+    """Why the directory does not answer that this cell is `attaching`, or ""."""
+    answer = await cell_router.directory_answer()
+    if answer == cell_router.ATTACHING:
+        return ""
+    missing = cell_router.unset()
+    return f"{', '.join(missing)} unset" if missing else _ANSWERED[answer]
+
+
 async def _require_attaching(org: str) -> None:
     """Refuse (503) a new org's recording unless the directory answers `attaching`."""
-    answer = await cell_router.directory_answer()
-    if answer != cell_router.ATTACHING:
-        missing = cell_router.unset()
-        why = f"{', '.join(missing)} unset" if missing else _ANSWERED[answer]
+    if why := await _why_not_attaching():
         raise BackendUnavailableError(
             f"org {org!r} is new to this cell, which records new orgs only while the "
             f"directory answers that it is attaching ({why})",

@@ -31,6 +31,7 @@ from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store.pg_publish import ClaimExpired
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key
+from tests.unit.memory_store import heads_from
 from tests.unit.test_memory_verify import _row as _memory_head
 
 
@@ -1957,61 +1958,28 @@ async def test_a_parked_page_reads_on_past_stale_rows_and_resumes_after_the_last
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("historical_expiry", ["2000-01-01T00:00:00", "2098-01-01T00:00:00"])
-async def test_an_as_of_replay_page_returns_since_edited_hits_without_live_guidance(
+async def test_a_page_parked_for_a_date_filter_answers_as_expired(
     monkeypatch: pytest.MonkeyPatch,
-    historical_expiry: str,
 ) -> None:
+    """A page marked `replay` holds today's rows filtered by a date. No search serves
+    that, so the page answers as an expired one and reads no head."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import search_pages
     from server.memory.app.search import guidance, output, pg_validation
-    from server.memory.store.history import HistoryTarget
 
-    edited = _hit("edited", version=5)
-    edited.content_excerpt = "historical text from the search cut"
-    current = _hit("unchanged", version=5)
     payload = _parked_page(
-        [edited, current], replay=True, first_page=[_hit("first"), _hit("second")]
+        [_hit("edited", version=5), _hit("unchanged", version=5)],
+        first_page=[_hit("first"), _hit("second")],
     )
 
-    async def _flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
-        raise AssertionError("replay does not run live version validation")
-
-    async def heads(keys):
-        return {
-            key: {
-                "version": 8 if key[-1] == "edited" else 5,
-                "status": "active",
-                "expires_at": "2099-01-01T00:00:00",
-                "memory_id": key[-1],
-                "verified_by": "human:reviewer",
-                "content_sha256": "a" * 64,
-                "verified_sha256": "a" * 64,
-            }
-            for key in keys
-        }
-
-    async def history(org, memory_id, version):
-        assert (org, memory_id, version) == ("o", "edited", 5)
-        return HistoryTarget(
-            org=org,
-            namespace="n",
-            agent="a",
-            user_id="u",
-            session_id="s",
-            memory_key="edited",
-            version=version,
-            memory_id=memory_id,
-            content_sha256="b" * 64,
-            expires_at=historical_expiry,
-        )
+    async def _unread(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("an expired page reads nothing")
 
     async def _load(*a: Any, **kw: Any) -> dict[str, Any]:
         return payload
 
-    monkeypatch.setattr(pg_validation, "stale_flags", _flags)
-    monkeypatch.setattr(guidance, "guidance_heads", heads)
-    monkeypatch.setattr(guidance, "find_history_target", history)
+    monkeypatch.setattr(pg_validation, "stale_flags", _unread)
+    monkeypatch.setattr(guidance, "guidance_heads", _unread)
     monkeypatch.setattr(search_pages, "load_page", _load)
     monkeypatch.setattr(output, "get_client", lambda: None)
     page = MemorySearchInput(
@@ -2021,17 +1989,10 @@ async def test_an_as_of_replay_page_returns_since_edited_hits_without_live_guida
         top_k=2,
         page=search_pages.make_handle("page/" + "b" * 16, 0),
     )
+    payload["replay"] = True
     out = await output._serve_parked_page(page)
-    expired = historical_expiry.startswith("2000")
-    assert [h.memory_key for h in out.results] == (
-        ["unchanged"] if expired else ["edited", "unchanged"]
-    )
-    if not expired:
-        assert out.results[0].content_excerpt == "historical text from the search cut"
-    assert out.stale_dropped == int(expired)
-    assert all(
-        h.use_guidance is not None and h.use_guidance.review == "unknown" for h in out.results
-    )
+    assert (out.results, out.abstain, out.abstain_code) == ([], True, "page_expired")
+    assert out.next_page == ""
 
 
 @pytest.mark.parametrize("namespace", ["*", ""])
@@ -2475,14 +2436,9 @@ async def test_a_trace_leaves_out_the_candidates_the_authority_no_longer_serves(
         )
         for k in ("kept", "gone")
     ]
-    out = await trace._served(SimpleNamespace(org="o", namespace="n", as_of=None), hits)
+    out = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
     assert [h.memory_key for h in out] == ["kept"]
     assert [(h._row_identity, h.version) for h in seen] == [(("a", "u", "s"), 7)] * 2
-    # a replay (as_of) is served as it read: no authority check
-    seen.clear()
-    anchored = SimpleNamespace(org="o", namespace="n", as_of=datetime(2026, 1, 1))
-    assert await trace._served(anchored, hits) == hits
-    assert seen == []
 
 
 @pytest.mark.asyncio
@@ -3667,7 +3623,7 @@ async def test_a_copy_writer_commits_only_over_the_version_it_read(
     async def _publish(committed: Any, **_: Any) -> None:
         return None
 
-    monkeypatch.setattr(lifecycle, "get_by_id", _get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get_by_id))
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _publish)
     from server.memory.store.rows import build_memory_version_row
@@ -4868,7 +4824,7 @@ async def test_a_by_id_write_under_postgres_is_confirmed_unless_overtaken(
 
     identity = {"namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(lifecycle, "get_by_id", _row)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_row))
     monkeypatch.setattr(
         lifecycle,
         "build_memory_version_row",
@@ -5479,7 +5435,7 @@ async def test_a_cascade_draws_its_version_once_every_row_is_read(
     async def _noop(*_: Any, **__: Any) -> None:
         return None
 
-    monkeypatch.setattr(lifecycle, "get_by_id", _row)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_row))
     monkeypatch.setattr(lifecycle, "next_version", _version)
     monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda e, **kw: dict(kw))
     monkeypatch.setattr(lifecycle, "memory_change", lambda e, v: {"version": v})
@@ -5564,7 +5520,7 @@ def _sweep_heads(
     async def _records(org: str, ns: str, keys: list[str], **_: Any) -> None:
         retired.extend(keys)
 
-    monkeypatch.setattr(lifecycle, "get_by_id", _row)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_row))
     monkeypatch.setattr(
         lifecycle, "build_memory_version_row", lambda e, **kw: {"memory_id": e.memory_id, **kw}
     )

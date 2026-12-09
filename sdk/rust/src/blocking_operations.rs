@@ -2660,6 +2660,57 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::QueryHistoryRemoveOutput>, crate::CallFailure> {
         self.call("knowledge.query_history.remove", &request, options)
     }
+    /// Call `knowledge.schema_checks.set`.
+    pub fn knowledge_schema_checks_set(
+        &self,
+        request: crate::SchemaCheckSetInput,
+    ) -> Result<crate::SchemaCheckSetOutput, crate::Error> {
+        self.knowledge_schema_checks_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.schema_checks.set` with per-request options and metadata.
+    pub fn knowledge_schema_checks_set_with_options(
+        &self,
+        request: crate::SchemaCheckSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SchemaCheckSetOutput>, crate::CallFailure> {
+        self.call("knowledge.schema_checks.set", &request, options)
+    }
+    /// Call `knowledge.schema_checks.get`.
+    pub fn knowledge_schema_checks_get(
+        &self,
+        request: crate::SchemaCheckGetInput,
+    ) -> Result<crate::SchemaCheckGetOutput, crate::Error> {
+        self.knowledge_schema_checks_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.schema_checks.get` with per-request options and metadata.
+    pub fn knowledge_schema_checks_get_with_options(
+        &self,
+        request: crate::SchemaCheckGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SchemaCheckGetOutput>, crate::CallFailure> {
+        self.call("knowledge.schema_checks.get", &request, options)
+    }
+    /// Call `knowledge.schema_checks.list`.
+    pub fn knowledge_schema_checks_list(
+        &self,
+        request: crate::SchemaCheckListInput,
+    ) -> Result<crate::SchemaCheckListOutput, crate::Error> {
+        self.knowledge_schema_checks_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.schema_checks.list` with per-request options and metadata.
+    pub fn knowledge_schema_checks_list_with_options(
+        &self,
+        request: crate::SchemaCheckListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SchemaCheckListOutput>, crate::CallFailure> {
+        self.call("knowledge.schema_checks.list", &request, options)
+    }
     /// Call `help.search`.
     pub fn help_search(
         &self,
@@ -4174,6 +4225,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::NamespaceWorklistOutput>, crate::CallFailure> {
         self.call("namespace.worklist", &request, options)
+    }
+    /// Call `namespace.findings_history`.
+    pub fn namespace_findings_history(
+        &self,
+        request: crate::NamespaceFindingsHistoryInput,
+    ) -> Result<crate::NamespaceFindingsHistoryOutput, crate::Error> {
+        self.namespace_findings_history_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.findings_history` with per-request options and metadata.
+    pub fn namespace_findings_history_with_options(
+        &self,
+        request: crate::NamespaceFindingsHistoryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceFindingsHistoryOutput>, crate::CallFailure> {
+        self.call("namespace.findings_history", &request, options)
     }
     /// Call `mentor.brief`.
     pub fn mentor_brief(

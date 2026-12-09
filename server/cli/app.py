@@ -103,7 +103,7 @@ _SPLIT_PARSERS: tuple[Any, ...] = (
 def _add_module_parsers(sub: Any) -> None:
     """Subcommands registered by their own modules: code, decisions, knowledge,
     okf, up, ch-setup, participant, deployment, settings, secrets, signing-key,
-    provider-lock, export-analytics, sql-access and instance."""
+    provider-lock, export-analytics, sql-access, instance and workers."""
     from server.cli.code import register_code_cli
 
     register_code_cli(sub)
@@ -163,6 +163,10 @@ def _add_module_parsers(sub: Any) -> None:
     from server.cli.instance import register_instance_cli
 
     register_instance_cli(sub)
+
+    from server.cli.workers_cmd import register_workers_cli
+
+    register_workers_cli(sub)
 
 
 def _add_claim_release_parser(sub: Any) -> None:

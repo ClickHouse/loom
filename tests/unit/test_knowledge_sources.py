@@ -340,9 +340,11 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
     # The pending count is shown, never the mined documents' addresses.
     # The fields only a source assigned to a worker subject fills stay empty.
-    assigned_only = {"reason", "verified_at", "copies_expired_at", "next_due_at"}
+    assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only)
+    # A source that is not assigned is in neither of the list's counts.
+    assert listed.copy_counts.model_dump() == {"expired_sources_week": 0, "silent_sources": 0}
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.documents[0].source_uri == "https://x/1"

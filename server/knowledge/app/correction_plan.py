@@ -421,21 +421,26 @@ async def _resolved(
     person: str | None,
 ) -> set[str]:
     """Check 5. Each report an item resolves is among the correction's inputs or the
-    item's supports, and is about a row a `revise` item of the plan revises or the
-    procedure a `procedure` item revises. Answers the reports' filers. A report the
-    caller cannot read resolves nothing."""
+    item's supports, and the plan holds the item that fixes it
+    (`rules.publishing_item`): the `revise` or `procedure` item on the reported row, or
+    for a report with no target an `add` item for the whole namespace that lists it. A
+    breach names the item and the entry's index. Answers the reports' filers. A report
+    the caller cannot read resolves nothing."""
     opened_on = set(rules.report_ids([i["ref"] for i in json.loads(row["inputs"])]))
-    wanted = list(dict.fromkeys(ident for item in plan.items for ident in item["resolves"]))
+    wanted = rules.named_reports(plan.items)
     reports = await report_refs.readable_reports(
         row["org"], row["namespace"], wanted, admin=admin, person=person
     )
-    revised = [t for item, t in zip(plan.items, targets, strict=True) if item["action"] != "add"]
+    placed = [{**item, "target": t} for item, t in zip(plan.items, targets, strict=True)]
     for item in plan.items:
         allowed = opened_on | set(rules.report_ids(item["supports"]))
-        for ident in item["resolves"]:
+        for n, ident in enumerate(item["resolves"]):
             report = reports.get(ident)
-            if ident not in allowed or report is None or not rules.resolves(report, revised):
-                raise _refused(rules.refuse_unresolved(item["item"]))
+            fixed = report is not None and rules.publishing_item(report, placed) is not None
+            if ident not in allowed or not fixed:
+                refusal = _refused(rules.refuse_unresolved(item["item"]))
+                refusal.extra["index"] = n
+                raise refusal
     return {str(report["reporter"]) for report in reports.values()}
 
 

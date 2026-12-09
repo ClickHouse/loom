@@ -83,8 +83,7 @@ async def pending_to_decide(
     org: str,
     subjects: list[str],
     *,
-    without_admin: bool,
-    claim: list[str],
+    claim: list[str] | None,
     after: PendingCursor | None = None,
     limit: int = 500,
     ch: _CHClient | None = None,
@@ -92,9 +91,10 @@ async def pending_to_decide(
     """The pending requests (a join, or an elevation on an existing grant) that
     `subjects`, one person's spellings, may be asked to decide, newest first and never
     their own: those in the namespaces where they hold an active admin grant
-    (`has_admin`) and, with `without_admin`, those in the namespaces where nobody does,
-    on an active directory row the directory does not restrict and, when `claim` names
-    namespaces, one of them. One pass over the org's grants serves the approvals bell.
+    (`has_admin`) and those in the namespaces where nobody does, on an active directory
+    row the directory does not restrict, that `claim` reaches: every one for None, the
+    ones it names for a list, none for []. One pass over the org's grants serves the
+    approvals bell.
 
     Returns the window and, when it is full, the cursor the next window starts `after`."""
     ch = ch or _default_client()
@@ -136,7 +136,7 @@ async def pending_to_decide(
         ) AS n ON n.namespace = r.namespace
         WHERE (r.has_admin
                OR (n.active AND n.classification != 'restricted'
-                   AND (empty({claim:Array(String)}) OR r.namespace IN {claim:Array(String)})))
+                   AND (NOT {named:Bool} OR r.namespace IN {claim:Array(String)})))
           AND (NOT {paged:Bool}
                OR (toUnixTimestamp(r.since), r.namespace, r.subject)
                   < ({since_s:UInt32}, {after_ns:String}, {after_subject:String}))
@@ -146,8 +146,9 @@ async def pending_to_decide(
         params={
             "org": org,
             "subs": subjects,
-            "without": without_admin,
-            "claim": claim,
+            "without": claim != [],
+            "named": claim is not None,
+            "claim": claim or [],
             "paged": after is not None,
             "since_s": since_s,
             "after_ns": after_ns,

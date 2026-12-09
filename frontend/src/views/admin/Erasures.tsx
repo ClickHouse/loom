@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -17,7 +17,7 @@ import {
 } from "../../api";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasAdminClaim, hasOrgAdminClaim, hasWriterClaim } from "../../lib/role";
-import { needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
 import { ApiError } from "../../lib/errors";
@@ -67,16 +67,21 @@ export function ErasuresPanel() {
   const [details, setDetails] = useState<string | null>(null);
 
   const orgWide: ScopeKind[] = hasOrgAdminClaim(whoami) ? ["user_id"] : [];
-  const eraseScopes: ScopeKind[] = [
-    ...(role === "admin" && hasWriterClaim(whoami) ? ["namespace" as const] : []),
-    ...orgWide,
-  ];
-  const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) ? ["namespace" as const] : []), ...orgWide];
+  // With no namespace picked there is no namespace to name: only the org-wide scope is left.
+  const here: ScopeKind[] = identity.namespace ? ["namespace"] : [];
+  const eraseScopes: ScopeKind[] = [...(role === "admin" && hasWriterClaim(whoami) ? here : []), ...orgWide];
+  const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) ? here : []), ...orgWide];
   // Both stay in view for whoever reaches no scope, with what the token or the role lacks:
   // export gates on the token's flat claim alone, erasure on admin here and a writer claim.
   // Before whoami is read neither is known, and export never turns on a namespace role.
   const exportReason =
-    exportScopes.length > 0 ? null : !whoami ? ACCESS_LOADING : "Exporting data needs a token with an admin claim.";
+    exportScopes.length > 0
+      ? null
+      : !whoami
+        ? ACCESS_LOADING
+        : hasAdminClaim(whoami)
+          ? NO_NAMESPACE_PICKED
+          : "Exporting data needs a token with an admin claim.";
   // erasure.request names no namespace to the transport, which refuses a token scoped per
   // namespace outright (`_check_scoped_without_target`): its line is the flat claim's, never
   // the server-decides one roleGap gives such a token.
@@ -86,6 +91,8 @@ export function ErasuresPanel() {
     if (eraseScopes.length > 0) return null;
     if (!whoami) return ACCESS_LOADING;
     if (rolesUnseen(whoami)) return writerClaim;
+    // Picking a namespace helps only a token that may erase: admin there is what is left.
+    if (!ns) return hasWriterClaim(whoami) ? NO_NAMESPACE_PICKED : writerClaim;
     const gap = roleGap(roleRead, whoami, ns);
     if (gap) return gap;
     if (role === "admin") return writerClaim;
@@ -93,8 +100,12 @@ export function ErasuresPanel() {
     return `Erasing data needs admin on ${ns} and a token with a writer claim or above.`;
   };
   const eraseReason = eraseNeeds();
-  // A reason that appears while its dialog is open closes it, so nothing is sent below the gate.
+  // A reason that appears while its dialog is idle closes it (and its open confirm), so nothing
+  // is sent below the gate. A dialog whose request runs stays: its answer or refusal lands
+  // there, and no second request can start over it.
+  const running = useRef(false);
   useEffect(() => {
+    if (running.current) return;
     if ((dialog === "request" && eraseReason) || (dialog === "export" && exportReason)) setDialog(null);
   }, [dialog, eraseReason, exportReason]);
 
@@ -152,6 +163,9 @@ export function ErasuresPanel() {
         <ScopeDialog
           mode={dialog}
           scopes={dialog === "request" ? eraseScopes : exportScopes}
+          onRunning={(r) => {
+            running.current = r;
+          }}
           onClose={(changed) => {
             setDialog(null);
             if (changed) setReload((n) => n + 1);
@@ -240,26 +254,46 @@ const SCOPE_LABEL: Record<ScopeKind, string> = {
 function ScopeDialog({
   mode,
   scopes,
+  onRunning,
   onClose,
 }: {
   mode: "request" | "export";
   scopes: ScopeKind[];
+  /** Whether a request is running: the panel's gate keeps a running dialog open. */
+  onRunning: (running: boolean) => void;
   onClose: (changed: boolean) => void;
 }) {
   const identity = useIdentity();
   const namespace = identity.namespace;
   const requester = useStore((s) => s.whoami?.subject) || "dashboard";
-  const [kind, setKind] = useState<ScopeKind>(scopes[0]);
+  const [pickedKind, setPickedKind] = useState<ScopeKind>(scopes[0]);
+  // The scope a running request was sent for: the dialog shows it until the answer lands,
+  // whatever is offered by then. Idle, it shows the scope still offered: a namespace that
+  // empties while the dialog is open (Back) leaves the org-wide one.
+  const [sent, setSent] = useState<ErasureScope | null>(null);
+  const busy = sent !== null;
   const [userId, setUserId] = useState("");
   const [purge, setPurge] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Closed by the gate, the dialog dismisses its open confirm, so nothing is sent below it.
+  const gone = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const leaving = new AbortController();
+    gone.current = leaving;
+    return () => leaving.abort();
+  }, []);
 
   const user = userId.trim();
+  const idleKind = scopes.includes(pickedKind) ? pickedKind : scopes[0];
+  const scope: ErasureScope = sent ?? {
+    scope_type: idleKind,
+    scope_value: idleKind === "namespace" ? namespace : user,
+  };
+  const kind = scope.scope_type;
   const userError = kind === "user_id" && userId !== "" && ["-", "*"].includes(user) ? "Name one user" : null;
-  const scope: ErasureScope = { scope_type: kind, scope_value: kind === "namespace" ? namespace : user };
-  const ready = scope.scope_value !== "" && !userError && !busy;
-  const target = kind === "namespace" ? `namespace ${namespace}` : `user ${user}`;
+  // A refusal that lands once the gate has a reason leaves the dialog open with no scope offered.
+  const ready = !busy && scopes.includes(kind) && scope.scope_value !== "" && !userError;
+  const target = kind === "namespace" ? `namespace ${scope.scope_value}` : `user ${scope.scope_value} across the org`;
   const erase = mode === "request";
   // Only a user's erasure purges; a namespace's tombstones whatever is asked.
   const purges = erase && kind === "user_id" && purge;
@@ -274,10 +308,12 @@ function ScopeDialog({
           : "Memories can be restored for 14 days from Memories → Recently deleted; everything else, external backends included, is gone.",
         confirmLabel: "Erase",
         danger: true,
+        signal: gone.current?.signal,
       });
       if (!ok) return;
     }
-    setBusy(true);
+    setSent(scope);
+    onRunning(true);
     setError(null);
     const signal = AbortSignal.timeout(LONG_CALL_MS);
     try {
@@ -303,8 +339,11 @@ function ScopeDialog({
         onClose(true);
         return;
       }
-      setError(humanizeError(e));
-      setBusy(false);
+      // The dialog may show another scope once idle: the refusal names the one it was for.
+      setError(`Couldn't ${erase ? "erase" : "export"} ${target}: ${humanizeError(e, { bare: true })}`);
+      setSent(null);
+    } finally {
+      onRunning(false);
     }
   };
 
@@ -331,22 +370,29 @@ function ScopeDialog({
             <ChoiceGroup
               label="Scope"
               value={kind}
-              onChange={setKind}
+              onChange={setPickedKind}
               options={scopes.map((s) => ({ value: s, label: SCOPE_LABEL[s] }))}
+              disabled={busy}
             />
           )}
-          {kind === "namespace" ? (
+          {/* A single scope is still said: one user's spans the org. */}
+          {(scopes.length === 1 || kind === "namespace") && (
             <MetaList>
-              <MetaRow label="Namespace">
-                <span className="font-mono">{namespace}</span>
-              </MetaRow>
+              {scopes.length === 1 && <MetaRow label="Scope">{SCOPE_LABEL[kind]}</MetaRow>}
+              {kind === "namespace" && (
+                <MetaRow label="Namespace">
+                  <span className="font-mono">{scope.scope_value}</span>
+                </MetaRow>
+              )}
             </MetaList>
-          ) : (
+          )}
+          {kind === "user_id" && (
             <TextField
               id="erasure-user-id"
               label="User id"
               value={userId}
               onChange={setUserId}
+              disabled={busy}
               {...fieldError("erasure-user-id-error", userError)}
             />
           )}
@@ -355,6 +401,7 @@ function ScopeDialog({
               label="Purge: hard-delete with no restore window"
               checked={purge}
               onCheckedChange={(c) => setPurge(c === true)}
+              disabled={busy}
             />
           )}
           {error && <Alert role="alert" state="danger" text={error} />}

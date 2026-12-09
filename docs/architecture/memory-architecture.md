@@ -534,7 +534,7 @@ the later of two statements of one attribute in a batch retires the earlier.
 | `loom.fetch_namespace_categories` | Loads the namespace's tag taxonomy.                                                                                                                                        |
 | `loom.fetch_existing_memories`    | Shows the extractor the nearest stored memories so it does not repeat them.                                                                                                |
 | `loom.llm_extract`                | The extraction call; long transcripts are split and merged.                                                                                                                |
-| `loom.drop_recall_echoes`         | Drops facts that restate memories the session was served (`recalled_keys`).                                                                                                |
+| `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                        |
 | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote or read.                                                                                                  |
 | `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                                                                                                                  |
 | `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping and plans.                                                                                                           |
@@ -1719,20 +1719,30 @@ the step again.
 
 The step also resets the index it empties
 ([the index row is written first](clickhouse.md#the-index-row-is-written-first)). For a
-user it writes a `reset` row to `loom.chunk_vector_state` for each namespace before the
-drop, waits what is left of 120 s since the namespace's last fill statement started,
-drops the partitions and writes a second `reset`. The first row says the drop is
+user it first waits out every fill statement of the org's index builds, so a namespace
+whose build was copying the user's chunks holds their rows when the step reads which
+namespaces to drop. It then writes a `reset` row to `loom.chunk_vector_state` for each namespace before the
+drop, waits 31 s, drops the partitions and writes a second `reset`. The 31 s are for
+the searches: one that read the state before the first `reset` may still read the
+index, and none returns a chunk of the user, which `chunks.supersede` retired. The step
+does not wait for a fill again: a fill
+statement that is still running began after the erasure reached the user's chunks and
+copies none of them. The first row says the drop is
 pending, so a saga that stopped between the two finds the namespace again on its resume,
 when no row of the user is left in the table to name it; no other writer's `reset`
-replaces a pending one. For a namespace it waits and
-drops the same way, then deletes the namespace's state rows, which the census lists
+replaces a pending one. For a namespace it waits what is left of 120 s since the
+namespace's last fill statement started, drops the partitions, then deletes the
+namespace's state rows, which the census lists
 under `STEP_ONLY_TABLES`. A write that finds its document erased, whether an add, a
 move or a restore, withdraws its chunks and reads the state again, since index rows the
 write inserted first may remain: it writes a `reset` for the namespace when the
 namespace has an index, and drops the namespace's partitions of `loom.chunk_vectors`
 when it has none, as after the erasure of the namespace itself. After such a drop it
 reads the state once more, and writes the `reset` when the namespace has an index by
-then.
+then. A namespace whose method was turned off and whose index the build has still to
+drop keeps its partitions for that drop, which waits until no search reads the index.
+The write drops nothing there and writes a `reset`, so an index whose method is turned
+on again before that drop is built again from an empty partition.
 
 The user saga's `documents.tombstone` step also writes before it deletes: before the
 user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for on another

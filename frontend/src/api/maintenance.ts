@@ -116,11 +116,27 @@ export async function expireAdapterFacts(
   return post("/v1/facts.expire_by_adapter", { org: id.org, namespace: id.namespace, adapter_name: adapter });
 }
 
-/** Mirrors `server/identity/api/models.py::NamespaceRollbackOutput` (the counts). */
+/** A memory a required regression suite holds. Mirrors
+ *  `server/memory/api/models_common.py::ChecksHeld` (what the panel shows). */
+export interface ChecksHeld {
+  memory_key: string;
+  suite: string;
+  revision: number;
+  /** "" for a token narrowed below the namespace. */
+  state?: string;
+  /** "" for a memory graded `high`. */
+  content_sha256?: string;
+}
+
+/** Mirrors `server/identity/api/models.py::NamespaceRollbackOutput` (the counts, and
+ *  the reinstated memories a required regression suite holds). A server that answers
+ *  no `held` holds none. */
 export interface Rollback {
   reinstate: number;
   remove: number;
   truncated: boolean;
+  held?: ChecksHeld[];
+  held_total?: number;
 }
 
 /** POST /v1/namespace.rollback: every memory head back to its version at `asOf` (ISO). */
@@ -159,13 +175,17 @@ export interface ProjectionFailure {
 
 export const FAILURE_LIST_LIMIT = 100;
 
+/** The projection failure ops take an optional namespace: with none picked they read and
+ *  retry the org's, so a blank one is left out rather than sent. */
+const namespaceIfPicked = (id: Scope) => (id.namespace ? { namespace: id.namespace } : {});
+
 export async function listProjectionFailures(
   id: Scope,
   opts: RequestOpts = {},
 ): Promise<{ rows: ProjectionFailure[] }> {
   return post(
     "/v1/ops.projection_failures.list",
-    { org: id.org, namespace: id.namespace, limit: FAILURE_LIST_LIMIT },
+    { org: id.org, ...namespaceIfPicked(id), limit: FAILURE_LIST_LIMIT },
     opts.signal,
   );
 }
@@ -189,7 +209,7 @@ export const RETRY_LIMIT = 50;
 export async function retryProjectionFailures(
   id: Scope,
 ): Promise<{ results: ProjectionRetry[]; retried: number; resolved: number; abandoned: number }> {
-  return post("/v1/ops.projection_failures.retry", { org: id.org, namespace: id.namespace, limit: RETRY_LIMIT });
+  return post("/v1/ops.projection_failures.retry", { org: id.org, ...namespaceIfPicked(id), limit: RETRY_LIMIT });
 }
 
 export async function resolveProjectionFailures(org: string, ids: string[]): Promise<{ resolved: number }> {

@@ -150,8 +150,9 @@ Rules:
 - While self-service is off, a revoke on an operator entry sees no branch added here,
   so a copy there of the revoked grant stays when self-service is switched back on:
   revoke it on that branch.
-- A restricted repository is never `open`: `code.repo.add` sets `approval`. Widening a
-  restricted index to standard needs `confirm` equal to the namespace.
+- `code.repo.add` and `code.repo.set_access` never make a restricted repository `open`
+  (`code.repo.add` sets `approval`). Widening a restricted index to standard needs
+  `confirm` equal to the namespace.
 - A private repository's token is stored encrypted with a key derived from
   `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
   unusable until a maintainer enters them again.
@@ -241,23 +242,55 @@ reads. Three switches change ordinary namespace access:
 | `LOOM_CODE_REPO_PUBLIC=true`, or the entry's `public`             | the namespace registers `join_policy=open` and discoverable, so any org member joins as a reader at once; otherwise the policy is `approval` |
 | `classification: "restricted"` (entry, or `code.repo.set_access`) | never org-readable or public; ordinary readers need maintainer approval, a token naming the namespace and a live direct grant                |
 
+A restricted repository is listed (`code.repos`, `namespace.browse`) to a person who may
+not read it and has no grant or request there, and takes their join as a request, only
+when its rule is `approval` and its directory row is a repository's. `code.repos` also
+lists any repository, whatever its rule, to its members and requesters; to a caller who
+may not read it, it lists none whose directory row is missing, deleted or unread. Over
+MCP, a code or tracker tool that names a restricted repository the caller may not read,
+by its namespace, its repository or a near name, gets `UNKNOWN_NAMESPACE` unless
+`code.repos` lists it to the caller. A name that does not exist gets the same answer,
+except for a token whose claim covers every namespace or names that one, whose call on a
+name that does not exist runs. A
+repository's entry restricts it before an ingest pass writes `restricted` to its directory
+row.
+
+An entry's directory row is written by `loom code init`, the first ingest pass that finds
+its mirror cloned, `code.repo.add` and `code.repo.add_branch`, and by `code.repo.set_access`
+on a branch added here that has none. A repository registered `open` keeps that rule when
+its entry later restricts it, until `code.repo.set_access` sets `approval`. A row first
+registered as a memory namespace stays one until an admin of it calls `namespace.register`
+with `kind: "code"`.
+
+`namespace.delete` keeps a repository's directory row, inactive: `namespace.browse` and
+`namespace.join` skip it, and `code.repos` lists it only to a caller who may read it. No
+ingest pass, `loom code init` or `code.repo.*` call makes it active again, an add over the
+deleted name included. An admin of the namespace reactivates it with `namespace.register`
+and `active: true`.
+
+Both `namespace.register` calls send `tags` and `owner_email` as `namespace.get` returns
+them (`["code"]` and empty for a row the registry wrote). On a restricted row, each takes
+the token and grant any change to its row takes
+([restricted namespaces](../../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)).
+
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.
 
 ## Failure modes
 
-| Symptom                                           | Cause and fix                                                                                                                                                                                                                                                          |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A configured entry never indexes                  | no `git_head` watermark: run `loom code init` and `loom code backfill`; or the namespace was added from the page (removed since or not), and the log says the entry is skipped: list it under another namespace                                                        |
-| Adding a repository answers `SANDBOX_UNAVAILABLE` | this deployment cannot run the sandbox: list the repository in `LOOM_CODE_REPOS_JSON` instead (unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which skips those too), or see the [sandbox requirements](../../operations/code-index-operations.md#repository-job-sandbox) |
-| Adding a repository answers `AUTH_INSUFFICIENT`   | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                      |
-| A self-service card stays at `error`              | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                  |
-| A private self-service repository stops fetching  | `LOOM_JWT_SECRET` was rotated; re-enter the token                                                                                                                                                                                                                      |
-| An entry is missing from `code.repos`             | check `loom.code.repos_config_errors`; `code.repos` lists only what the caller may read, plus permitted request-only and adoption rows with `readable: false`                                                                                                          |
-| Revoking or lowering an admin answers busy        | a revoke on a code namespace first re-reads `loom.code_repos`, so it sees the branches added here from another process, and answers busy while that read fails; retry once the read succeeds                                                                           |
-| A restricted branch added here has no admin       | its admins were all copies from branches added here, which the sync revokes; grant admin on one of the repository's operator entries (with none, the operator lists a branch of it in `LOOM_CODE_REPOS_JSON` first)                                                    |
-| A new maintainer lacks the other branches         | the admin grant was made before this process read `loom.code_repos` (that process logs `not synced` the first time); the next admin grant or approval on a branch of the repository, or a branch added, copies it; or grant it again                                   |
-| Answers are lexical only                          | the entry has not reached `LOOM_CODE_READY_EMBED_COVERAGE` ([freshness](freshness.md))                                                                                                                                                                                 |
+| Symptom                                                  | Cause and fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A configured entry never indexes                         | no `git_head` watermark: run `loom code init` and `loom code backfill`; or the namespace was added from the page (removed since or not), and the log says the entry is skipped: list it under another namespace                                                                                                                                                                                                                                                                                                                 |
+| Adding a repository answers `SANDBOX_UNAVAILABLE`        | this deployment cannot run the sandbox: list the repository in `LOOM_CODE_REPOS_JSON` instead (unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which skips those too), or see the [sandbox requirements](../../operations/code-index-operations.md#repository-job-sandbox)                                                                                                                                                                                                                                                          |
+| Adding a repository answers `AUTH_INSUFFICIENT`          | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                                                                                                                                                                                                                                                                               |
+| A self-service card stays at `error`                     | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                                                                                                                                                                                                                                                                           |
+| A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated; re-enter the token                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| An entry is missing from `code.repos`                    | check `loom.code.repos_config_errors`; `code.repos` lists only what the caller may read, plus permitted request-only and adoption rows with `readable: false`. To a caller who may not read it, an entry is listed only once its namespace has an active directory row and, to a caller with no grant or request there, its rule is not `closed` (a flat admin still sees a standard one); a restricted one only as [who can read](#who-can-read) says. A directory read that fails hides the entry until a later read succeeds |
+| A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and nothing the code index runs makes it active again: an admin of the namespace reactivates it with `namespace.register` ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                 |
+| Revoking or lowering an admin answers busy               | a revoke on a code namespace first re-reads `loom.code_repos`, so it sees the branches added here from another process, and answers busy while that read fails; retry once the read succeeds                                                                                                                                                                                                                                                                                                                                    |
+| A restricted branch added here has no admin              | its admins were all copies from branches added here, which the sync revokes; grant admin on one of the repository's operator entries (with none, the operator lists a branch of it in `LOOM_CODE_REPOS_JSON` first)                                                                                                                                                                                                                                                                                                             |
+| A new maintainer lacks the other branches                | the admin grant was made before this process read `loom.code_repos` (that process logs `not synced` the first time); the next admin grant or approval on a branch of the repository, or a branch added, copies it; or grant it again                                                                                                                                                                                                                                                                                            |
+| Answers are lexical only                                 | the entry has not reached `LOOM_CODE_READY_EMBED_COVERAGE` ([freshness](freshness.md))                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ## Related
 

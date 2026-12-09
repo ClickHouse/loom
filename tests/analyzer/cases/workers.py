@@ -136,6 +136,8 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
+    # What one worker's passes of 28 days counted: its own range of the sort key.
+    await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store

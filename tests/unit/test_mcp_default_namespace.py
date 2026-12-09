@@ -315,13 +315,15 @@ def _bind(
     scope: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """`arguments` as the MCP transport fills them for `auth`, whose default is
-    `o/alice`, on a connection whose code scope is `scope`."""
+    `o/alice` (`o` is the sign-up org), on a connection whose code scope is `scope`."""
     import server.transport.mcp_call as mcp_call
     from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
 
     async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
         return {"org": "o", "namespace": "alice", "agent": "a"}
 
+    monkeypatch.setattr(settings, "self_signup_org", "o")
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     monkeypatch.setattr(mcp_call, "current_code_scope", lambda: scope)
     op = OPERATIONS_BY_NAME[op_name]
@@ -427,6 +429,128 @@ def test_a_call_naming_another_org_and_no_namespace_fails_validation_naming_it(
     body = result["structuredContent"]
     assert body["code"] == "VALIDATION_FAILED"
     assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]
+
+
+# What each tracker op's stand-in handler answers.
+_TRACKER_OUTPUTS: dict[str, dict[str, Any]] = {
+    "tracker.item": {"items": [], "unknown": []},
+    "tracker.source.list": {},
+    "tracker.contract": {"database": "d"},
+}
+
+
+def _tracker_call(
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: dict[str, Any],
+    op_name: str = "tracker.item",
+    tracker_org: str = "acme",
+    auth: AuthInfo | None = None,
+    signup_org: str = "o",
+) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """A call of the tracker op `op_name` over MCP from `auth` (default `_platform_admin`),
+    whose default is `<signup_org>/alice`, on a deployment whose tracker org is
+    `tracker_org`, whose sign-up org is `signup_org` and that sets no code org: its result,
+    and the (org, namespace) its handler ran in ("" for an op that takes no namespace)."""
+    import dataclasses
+
+    import server.transport.mcp_call as mcp_call
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+    from tests.unit.ch_fake import RecordingCH
+
+    op = OPERATIONS_BY_NAME[op_name]
+    ran: list[tuple[str, str]] = []
+
+    async def _handler(inp: Any) -> Any:
+        ran.append((inp.org, getattr(inp, "namespace", "")))
+        return op.output_model(**_TRACKER_OUTPUTS[op_name])
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": signup_org, "namespace": "alice", "agent": "a"}
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(settings, "tracker_org", tracker_org)
+    monkeypatch.setattr(settings, "code_org", "")
+    monkeypatch.setattr(settings, "self_signup_org", signup_org)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    params = {"name": op.mcp_tool_name, "arguments": arguments}
+    answer = asyncio.run(mcp_call._call_tool(1, params, auth=auth or _platform_admin()))
+    return answer["result"], ran
+
+
+def test_a_tracker_call_naming_no_org_runs_in_the_tracker_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As over HTTP (`gates.org_for_op`): no default fills in the caller's org."""
+    result, ran = _tracker_call(monkeypatch, {"namespace": "tracker-acme", "numbers": [1]})
+    assert result["isError"] is False, result
+    assert ran == [("acme", "tracker-acme")]
+
+
+@pytest.mark.parametrize(
+    ("tracker_org", "who"),
+    [("acme", "platform_admin"), ("o", "platform_admin"), ("", "org_wide_writer")],
+)
+def test_a_tracker_call_naming_no_namespace_gets_no_default(
+    monkeypatch: pytest.MonkeyPatch, tracker_org: str, who: str
+) -> None:
+    """A tracker call's namespace names a tracker index, and the default is a memory
+    namespace: one naming none fails validation naming it, as over HTTP, whether it acts in
+    another org, in the caller's, or (no tracker or code org set) in its sign-up org."""
+    auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
+    result, ran = _tracker_call(monkeypatch, {"numbers": [1]}, tracker_org=tracker_org, auth=auth)
+    assert result["isError"] and not ran
+    body = result["structuredContent"]
+    assert body["code"] == "VALIDATION_FAILED"
+    assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]
+
+
+def test_with_no_plane_org_an_org_wide_tokens_tracker_call_runs_in_its_sign_up_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deployment that sets neither a tracker nor a code org leaves the gate only the
+    token's own org, which an org-wide token does not have: the caller's org, its sign-up
+    org, fills in."""
+    arguments = {"namespace": "tracker-x", "numbers": [1]}
+    result, ran = _tracker_call(monkeypatch, arguments, tracker_org="", auth=_org_wide_writer())
+    assert result["isError"] is False, result
+    assert ran == [("o", "tracker-x")]
+
+
+@pytest.mark.parametrize("op_name", ["tracker.source.list", "tracker.contract"])
+def test_a_tracker_op_whose_org_is_required_runs_in_the_callers_org(
+    monkeypatch: pytest.MonkeyPatch, op_name: str
+) -> None:
+    """MCP hides `org` from the tool's schema and help, so a call cannot name the org a
+    required field asks for: the caller's fills it in, not the tracker org."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.mcp_schemas import _HIDDEN_IDENTITY_PROPS
+
+    assert OPERATIONS_BY_NAME[op_name].input_model.model_fields["org"].is_required()
+    assert "org" in _HIDDEN_IDENTITY_PROPS
+    result, ran = _tracker_call(monkeypatch, {}, op_name)
+    assert result["isError"] is False, result
+    assert ran == [("o", "")]
+
+
+@pytest.mark.parametrize("op_name", ["tracker.source.list", "tracker.contract"])
+def test_with_no_sign_up_org_an_org_wide_tokens_required_org_is_not_filled(
+    monkeypatch: pytest.MonkeyPatch, op_name: str
+) -> None:
+    """An org-wide token has no org of its own, and with no sign-up org no default fills a
+    required one: the call fails validation naming `org`, as over HTTP, and never takes the
+    tracker org the op gate would read."""
+    auth = _org_wide_writer()
+    result, ran = _tracker_call(monkeypatch, {}, op_name, auth=auth, signup_org="")
+    assert result["isError"] and not ran
+    body = result["structuredContent"]
+    assert body["code"] == "VALIDATION_FAILED"
+    assert [list(e["loc"]) for e in body["errors"]] == [["org"]]
 
 
 @pytest.mark.parametrize("org", ["acme", " acme "])

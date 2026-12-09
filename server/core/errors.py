@@ -221,14 +221,20 @@ class UnknownBranchError(LoomServerError):
 
 
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that
-    landed while a `namespace.restore` ran, or a copy rule saved with another source or
-    past the 100 its namespace holds. A mismatch returns the live hash so the caller can
-    retry without a separate read; for `approved_sha256`, show the current text again
-    and approve that, never resend the returned hash unseen. An allow of two definitions
-    (`conflicts.resolve`) returns the second one's live hash as `peer_current_sha256`. A
-    copy rule's refusal carries no hash: delete the rule and save another, or delete a
-    rule first. A category register's refusal carries no hash: list the categories again.
+    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a
+    `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or
+    its schedule's revision. A schedule is refused when it is sent with a save that
+    stores a new revision, or for a revision the rule is not at, and with `reason:
+    "unverified"` on a deployment that does not require sign-in, which no retry
+    changes. A mismatch returns the live hash so the caller can retry without a
+    separate read; for `approved_sha256`, show the current text again and approve
+    that, never resend the returned hash unseen.
+    An allow of two definitions (`conflicts.resolve`) returns the second one's live hash
+    as `peer_current_sha256`. A copy rule's refusal carries no hash: delete the rule and
+    save another, or delete a rule first; for a schedule, save the rule without one
+    when the message says its revision is not stored, preview the revision the message
+    names, then consent to it. A category register's refusal carries no hash: list the
+    categories again.
     `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
@@ -269,8 +275,9 @@ class ChecksRequiredError(LoomServerError):
     succeeds. A token narrowed below the namespace reads `state` as '' and no counts.
     `content_sha256` is '' for a row graded `high` whose value the request did not carry:
     read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
-    key's newest version with `memory.history`. Resending the write alone changes
-    nothing."""
+    key's newest version with `memory.history`, or, when a namespace rollback is refused,
+    the key's newest version at or before the rollback's instant with `memory.history`
+    (`until`). Resending the write alone changes nothing."""
 
     code = "CHECKS_REQUIRED"
     status_code = 409
@@ -280,6 +287,11 @@ class ChecksRequiredError(LoomServerError):
     # A restore's key holds no live row, so `memory.get_by_id` answers nothing for it.
     LIVE_ROW_READ = "the row with memory.get_by_id"
     DELETED_ROW_READ = "the key's newest version with memory.history"
+    # A rollback holds an earlier version: the live row holds another text and hash.
+    ROLLED_BACK_ROW_READ = (
+        "the key's newest version at or before the rollback's instant with "
+        "memory.history (its `until`)"
+    )
 
     def __init__(self, held: Sequence[Any], *, narrowed: bool = False) -> None:
         super().__init__("")

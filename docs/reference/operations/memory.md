@@ -74,6 +74,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `skipped_pinned` | `list[str]` | Keys whose live row is pinned: skipped (result version=0) rather than overwritten, since overwriting would also unpin (entries default pinned=False). |
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
+| `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
@@ -98,7 +99,7 @@ One scope grammar for every write that can touch more than one row.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `target` | `ApplyTarget` | required | Which rows: exactly one of `keys` (up to 500), `filter` (predicates, ANDed) or `search` (a query, optional `min_score`). |
+| `target` | `ApplyTarget` | required | Which rows: exactly one of `keys` (up to 500), `filter` (predicates, ANDed; its `pinned`, `verified` and `has_files` only narrow what the others select) or `search` (a query, optional `min_score`). |
 | `action` | `Literal['delete', 'expire', 'lock', 'label', 'demote']` | required | What to do to each row; every action but `delete` needs its block below. |
 | `reason` | `str` | required | Why (1..512 chars, and for `expire` not starting with `blacklist.sweep:`); stored as lock_reason / expire_reason where the action has such a column. |
 | `limit` | `int \| None` | `None` | Row cap for a `filter` or `search` target, where it is required; unused for `keys`. |
@@ -120,7 +121,8 @@ One scope grammar for every write that can touch more than one row.
 | `noop` | `int` | Rows already in the asked state: nothing was written for them. |
 | `failed` | `int` | Rows whose write failed; each row's `detail` is the error's kind or a Loom error's code and message, never a driver's text. |
 | `truncated` | `bool` | more of the caller's rows may match than `limit` |
-| `rows` | `list[ApplyRow]` | One entry per matched row: its identity, status, new version and detail. |
+| `protected` | `ApplyProtected` | How many of `rows` are pinned, verified or carry file rules. |
+| `rows` | `list[ApplyRow]` | One entry per matched row: its identity, status, new version and detail, and whether it is `pinned`, `verified` or carries file rules (`has_files`). |
 
 ## `memory.ask`
 
@@ -156,8 +158,10 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `summary_cap` | `int \| None` | `None` | Digest rows admitted to the synthesis window; None = the deployment setting, 0 = unbounded. |
 | `rrf_adaptive_lexical` | `bool \| None` | `None` | Forwarded to memory.search only when pinned. |
 | `personalization` | `Literal['full', 'none']` | `'full'` | Same semantics as memory.search.personalization; the retrieval leg of an ask runs with it so the answer can be compared with and without priors. |
-| `as_of` | `datetime \| None` | `None` | As-of temporal anchor. |
-| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | Which time axis `as_of` replays: "valid_time" (default) = state true as of the anchor; "knowledge_time" = only what loom had learned by the anchor (created_at cutoff, incremental-ingest knowledge-cutoff semantics). |
+| `known_as_of` | `datetime \| None` | `None` | Record time: answer from the text that was recorded at that instant, searched as memory.search searches it with the same field, with a `coverage` block. |
+| `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), answer from those whose content held on that date, and synthesis treats that date as "now". |
+| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
+| `stated_dates_only` | `bool` | `False` | With a time field: leave out a memory whose world start was not stated by its writer (the coverage counts it). |
 | `include_superseded` | `bool` | `False` | Forwarded to the retrieval leg; the retired rows then stay in the synthesis window, each line labelled `[superseded <date>; replaced by <key>]`, so the answer can say what a value was before and what replaced it. |
 | `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape when the synthesis window is byte-identical (same keys, same content hashes) to the one it was written from; no LLM call. |
 | `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache: every synthesis-path call is read from loom.llm_response_cache by the sha256 of its full prompt before the provider is called. |
@@ -187,6 +191,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `answer` | `str` | The synthesized answer; empty when the ask abstained or ran retrieval_only. |
+| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `source` | `Literal['synthesized', 'retrieval_only', 'abstained', 'record', 'precedent']` | "record": answered from an exact record (the GitHub-items index or the tracker) instead of LLM synthesis. "precedent": the earlier synthesized answer to this question+shape, served because its evidence is byte-identical. |
 | `abstain` | `bool` | True when retrieval abstained and no record answered: `answer` is empty. |
 | `abstain_reason` | `str` | Carries the retrieval abstain reason, or "budget_capped" when synthesis was skipped because the namespace is over its cost cap. |
@@ -397,6 +402,7 @@ Insert many memory entries in one batched CH insert.
 | `skipped_pinned` | `list[str]` | Keys whose live row is pinned: skipped (result version=0) rather than overwritten, since overwriting would also unpin (entries default pinned=False). |
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
+| `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
@@ -483,6 +489,7 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `clusters_found` | `int` | Clusters of two or more rows found. |
 | `clusters_failed` | `int` | Clusters not merged: the merge LLM call failed or returned an unparseable or incomplete JSON object, the merge guard refused it, a merged row changed since the read, the summary's keys were taken, or the summary could not be embedded. |
 | `clusters_refused_lossy` | `int` | Of the failed clusters, those the merge guard refused because the merged text lost a date, quantity, identifier, name or negation one source carried; the sources stay as they were. |
+| `clusters_checks_required` | `int` | Clusters left as they are because a required regression suite covers one of their keys: left out before the merge model is asked (recorded with status='skipped'), or refused when the model named such a key for the summary (also counted in… |
 | `skipped_in_flight` | `int` | Always 0: rows newer than `min_age_seconds` are left out of the read, not counted. |
 | `tokens_in` | `int` | Prompt tokens of the merge LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the merge LLM calls. |
@@ -556,7 +563,7 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 
 ## `memory.copy_rule.set`
 
-Save a copy rule in the namespace it writes into; a field left out stores its default.
+Save a copy rule in the namespace it writes into, or consent to its schedule; a field left out stores its default, except `schedule_hours`, which keeps the schedule.
 
 `POST /v1/memory.copy_rule.set` · not served over MCP · role `writer` · idempotent · audited
 
@@ -568,6 +575,8 @@ Save a copy rule in the namespace it writes into; a field left out stores its de
 | `from_namespace` | `str` | required | The namespace of the same org to read; the caller must be able to read it, and a saved rule keeps it. |
 | `conditions` | `CopyRuleConditions` | required | What the rule selects: every condition given must hold, and one of `memory_type`, `key_prefix`, `tags_all`, `tags_any`, `pinned` or `verified` is given; `updated_within_days` and `agent` only narrow it. |
 | `enabled` | `bool` | `False` | A rule is saved paused unless this is true. |
+| `schedule_hours` | `int \| None` | `None` | Hours between unattended runs, 1 to 720, sent with `schedule_revision`; 0 turns the schedule off, and left out keeps the stored one unless the save changes the conditions. |
+| `schedule_revision` | `int \| None` | `None` | The rule's revision the caller previewed and consents to run unattended; required with `schedule_hours` of 1 to 720 and refused without it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -711,7 +720,7 @@ Names whose current definitions differ; none is preferred, so show both or ask w
 | `disputes` | `list[DefinitionDispute]` | By each dispute's first name. |
 | `compared` | `int` | Live namespace-wide definitions whose names were compared. |
 | `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, labelled `high`, or one that changed before it was read. |
-| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, or names past the request's bound. |
+| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, names past the request's bound, or one whose names row was gone when read. |
 | `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it when its definitions fit the bound. |
 
 ## `memory.definitions.list`
@@ -1262,7 +1271,7 @@ Split a curated markdown doc into sections, write each via handle_memory_set, re
 | `rows` | `list[MemoryImportCuratedRow]` | One entry per heading section: its key, verdict and bytes written. |
 | `written` | `int` | Sections written as memories. |
 | `merged` | `int` | Sections the write marked as duplicates of an existing memory. |
-| `rejected` | `int` | Sections refused because their key holds a pinned memory. |
+| `rejected` | `int` | Sections refused: their key holds a pinned memory, or a required regression suite holds their text. |
 | `skipped` | `int` | Sections not written: an empty body or another write error. |
 
 ## `memory.import_evidence`
@@ -2136,12 +2145,15 @@ Semantic search over the agent's own memory.
 | `rerank` | `str` | `''` | Per-request reranker override. |
 | `retrieval_budget` | `Literal['fast', 'standard', 'deep']` | `'standard'` | Cost posture. "standard" stages cheap recall first, spending expensive LLM/graph/rerank legs only when the planner or fallback gates justify them. "fast" makes no LLM call (as recipe "fast"); "deep" allows upfront expensive recall. |
 | `hyde` | `bool` | `True` | HyDE: embed an LLM-generated hypothetical answer instead of the raw query to close the question/stored-phrasing vocabulary gap. |
-| `as_of` | `datetime \| None` | `None` | As-of replay filter (coalesce(valid_at, created_at) <= as_of), denormalized onto memory_embeddings so vector_search applies it without joining loom.memory. |
-| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | Which time axis `as_of` replays: "valid_time" (default; what was true as of then) or "knowledge_time" (what loom had learned by then — created_at only, ignoring valid_at; the incremental-ingest knowledge cutoff). |
+| `known_as_of` | `datetime \| None` | `None` | Record time: search the text that was recorded at that instant, from the version history of the addressed namespace, with a `coverage` block. |
+| `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), keep the hits whose content held on that date. |
+| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
+| `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
+| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: <step>] (type) excerpt")… |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`; empty otherwise. |
@@ -2269,8 +2281,10 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `rerank` | `str` | `''` | Per-request reranker override. |
 | `retrieval_budget` | `Literal['fast', 'standard', 'deep']` | `'standard'` | Cost posture. "standard" stages cheap recall first, spending expensive LLM/graph/rerank legs only when the planner or fallback gates justify them. "fast" makes no LLM call (as recipe "fast"); "deep" allows upfront expensive recall. |
 | `hyde` | `bool` | `True` | HyDE: embed an LLM-generated hypothetical answer instead of the raw query to close the question/stored-phrasing vocabulary gap. |
-| `as_of` | `datetime \| None` | `None` | As-of replay filter (coalesce(valid_at, created_at) <= as_of), denormalized onto memory_embeddings so vector_search applies it without joining loom.memory. |
-| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | Which time axis `as_of` replays: "valid_time" (default; what was true as of then) or "knowledge_time" (what loom had learned by then — created_at only, ignoring valid_at; the incremental-ingest knowledge cutoff). |
+| `known_as_of` | `datetime \| None` | `None` | Record time: search the text that was recorded at that instant, from the version history of the addressed namespace, with a `coverage` block. |
+| `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), keep the hits whose content held on that date. |
+| `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
+| `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2378,7 +2392,6 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `messages` | `list[_Message]` | required | 400, not 100: an unattended session or a grouped batch of sessions is longer than a chat turn, and topic segmentation exists to split exactly that into topic-sized extraction calls. |
 | `extra_tags` | `list[str]` | *(computed)* | Applied to every extracted fact, merged with the LLM-extracted tags. |
-| `recalled_keys` | `list[str]` | *(computed)* | The memory keys the session's Loom tools SERVED (the plugin's hooks stash them). |
 | `session_values` | `list[str]` | *(computed)* | The text the session's own Loom tool calls carried — the values they wrote, the queries they asked, the results they got (the plugin reads them from the transcript at SessionEnd). |
 | `changed_files` | `list[_ChangedFile] \| None` | `None` | The files of the checkout that differ from their state when the session began, with the time each was last written (the plugin reads them from git at SessionEnd). |
 | `max_tokens` | `int` | `4096` | Ceiling on the extraction call; default gives headroom for ~40+ facts. |
@@ -2399,7 +2412,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `written` | `list[_BulkSetResult]` | Key and version of each extracted fact written; empty on a deferred call. |
-| `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, or a value its writer deleted), with the verdict; not in `written` or the counts. |
+| `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, a value its writer deleted, or a key a required regression suite covers), with the verdict; not in `written` or the… |
 | `tokens_in` | `int` | Prompt tokens of the extraction LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the extraction LLM calls. |
 | `llm_provider` | `str` | The LLM provider that ran the extraction; '' when deferred. |

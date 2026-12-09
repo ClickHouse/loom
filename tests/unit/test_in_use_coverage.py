@@ -40,6 +40,7 @@ EXEMPT: dict[str, str] = {
     "loom.memory_doc_stats": _DERIVED,
     "loom.entity_canonical_map": _DERIVED,
     "loom.namespace_calibration_result": _DERIVED,
+    "loom.namespace_finding_counts": _DERIVED,
     "loom.namespace_write_marks": _DERIVED,
     "loom.memory_code_links": _DERIVED,
     "loom.memory_code_link_queue": _DERIVED,
@@ -88,9 +89,13 @@ EXEMPT: dict[str, str] = {
     "loom.memory_schema_fields": _CONFIG,
     "loom.profile_schemas": _CONFIG,
     "loom.memory_copy_rules": (
-        "a rule a later owner of the name finds is inert: only its owner runs it, with the "
-        "roles a copy by hand needs, it writes proposals the namespace's administrators "
-        "decide, and any administrator deletes it"
+        "a rule a later owner of the name finds is inert: it runs only on its owner's "
+        "authority, with the roles a copy by hand needs, it writes proposals the "
+        "namespace's administrators decide, and any administrator deletes it"
+    ),
+    "loom.memory_copy_rule_runs": (
+        "the last unattended run of a rule: times, counts and codes, read only beside a "
+        "live rule of the name, and a run that started before its rule was saved is ignored"
     ),
     # the code index
     **{

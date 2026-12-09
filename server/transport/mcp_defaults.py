@@ -102,8 +102,12 @@ def coerce_search_arguments(arguments: dict[str, Any]) -> None:
     except (TypeError, ValueError):
         top_k = 5
     arguments["top_k"] = max(1, min(100, top_k))
+    # A search at another time reads one namespace: with a time field an unset scope is
+    # `this`, and a scope the caller named is kept for the op to refuse.
+    timed = arguments.get("known_as_of") is not None or arguments.get("as_of") is not None
+    unset = "this" if timed else "all_mine"
     arguments["namespace_scope"] = (
-        "this" if arguments.get("namespace_scope", "all_mine") == "this" else "all_mine"
+        "this" if arguments.get("namespace_scope", unset) == "this" else "all_mine"
     )
     raw_tags = arguments.get("tags") or []
     arguments["tags"] = [str(t) for t in raw_tags if t] if isinstance(raw_tags, list) else []

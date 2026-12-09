@@ -700,6 +700,9 @@ class AuthSettings(BaseModel):
     # Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule
     # change within it.
     policy_cache_ttl_seconds: int = 30
+    # Seconds before a process recounts a namespace's live rows (a breadth fraction's
+    # denominator); the old count is served up to twice this while the recount runs.
+    policy_namespace_rows_ttl_seconds: Annotated[int, LIVE] = Field(default=300, gt=0)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -6839,6 +6842,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.query_history.add": 30000,
     "knowledge.query_history.list": 250,
     "knowledge.query_history.remove": 1000,
+    # The fleet read twice, the namespace's lease, the registration, one head, the
+    # target's newest row, the namespace's attached checks for a new target, the erasure
+    # ledger and one waited insert under the writer lease: about twelve statements.
+    "knowledge.schema_checks.set": 800,
+    # The target's newest definition row and one head.
+    "knowledge.schema_checks.get": 300,
+    # One aggregate over the namespace's rows and the heads of up to 500 targets.
+    "knowledge.schema_checks.list": 1500,
     "knowledge.gaps.list": 300,
     # server/knowledge/app/reports.py: a write takes the report's claim (Keeper round trips),
     # reads it with FINAL and inserts synchronously; submit and get add the target's read
@@ -7132,6 +7143,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.browse": 120,
     "namespace.cancel_request": 80,
     "namespace.delete": 60,
+    # One FINAL read of the namespace's stored days: at most 91 rows of one key prefix.
+    "namespace.findings_history": 300,
     "namespace.get": 30,
     "namespace.guide_get": 40,
     "namespace.guide_history": 60,
@@ -7165,7 +7178,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # not cluster-sized.
     "namespace.validate": 1500,
     # Two FINAL reads of the namespace's rows without their values (the waiting rows,
-    # the served copies) joined to the window's served rows; namespace-sized.
+    # the served copies) joined to the window's served rows, and the stewardship
+    # derivation over at most 500 items (their heads and their stewards' grants);
+    # namespace-sized.
     "namespace.worklist": 3000,
     "observe.crystallize": 2000,
     # Hot path: single insert, no LLM/embedding.

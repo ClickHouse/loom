@@ -12,11 +12,14 @@ newest pass did, how many of the questions people keep asking it drafted an answ
 how many a shared document could answer and why not the others, what the curator spent
 of its share of the namespace's daily cost cap, and one line per opinion: whether the
 model read the pending proposal as fitting the namespace's guide, why, and the
-proposal's key. The last lines count the items under stewardship that wait, by state,
+proposal's key, and one line per drafted answer that waits for review: its key, whether
+its question is still kept and whether its quotes stand in the document it cites. The
+last lines count the items under stewardship that wait, by state,
 and say which task inbox receives the weekly reminder, or that reminders are off or not
-posted, with the week and the status of the newest reminder. No fact's value and no
-question is printed. `--json` prints the
-operation's answer, which holds each write's arguments. The caller is a namespace admin.
+posted, with the week and the status of the newest reminder. No fact's value, no
+question and no passage of a document is printed. `--json` prints the
+operation's answer, which holds each write's arguments and, for a drafted answer, its
+question and the passage it quotes. The caller is a namespace admin.
 
 `loom curator mode`: whether the curator's scheduled pass reads a namespace.
 
@@ -40,9 +43,20 @@ from typing import Any
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 
 # The sections in the order they are printed; `proposals` and `primer` are counts,
-# `opinions` lists the model's answers, `stewardship` counts the items that wait and
-# names the reminder's inbox, the others list findings.
-_SECTIONS = ("proposals", "opinions", "flagged", "stale", "primer", "pin", "unpin", "stewardship")
+# `opinions` lists the model's answers, `drafts` the drafted answers that wait for
+# review, `stewardship` counts the items that wait and names the reminder's inbox, the
+# others list findings.
+_SECTIONS = (
+    "proposals",
+    "opinions",
+    "drafts",
+    "flagged",
+    "stale",
+    "primer",
+    "pin",
+    "unpin",
+    "stewardship",
+)
 # The stewardship states that wait for a person, in the order the server lists them; a
 # state this build does not know is printed after them.
 _WAITING_STATES = (
@@ -395,6 +409,28 @@ def _opinion(item: Mapping[str, Any]) -> str:
     )
 
 
+def _drafts(section: Mapping[str, Any]) -> list[str]:
+    """The drafted answers that wait for review, against the most that may: one line a
+    draft with its key, whether its question is still kept and the verdict of the quote
+    check, with the reason of one that is not `found`. A namespace with none prints no
+    line. The question and the passage are left to `--json`."""
+    items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
+    waiting = _count(section.get("open"))
+    if not waiting and not items:
+        return []
+    out = [f"drafts: {waiting} of {_count(section.get('cap'))} waiting for review"]
+    for item in items:
+        evidence = item.get("evidence")
+        checked = evidence if isinstance(evidence, Mapping) else {}
+        reason = f" ({_line(checked['reason'])})" if checked.get("reason") else ""
+        out.append(
+            f"  {_line(item.get('memory_key'))}: question "
+            f"{_line(item.get('question_state') or 'unknown')}, evidence "
+            f"{_line(checked.get('verdict') or 'unchecked')}{reason}"
+        )
+    return out
+
+
 def _proposals(section: Mapping[str, Any]) -> list[str]:
     out = [
         f"proposals: {section.get('pending', 0)} pending, oldest "
@@ -490,6 +526,9 @@ def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
             continue
         if name == "proposals":
             out += _proposals(section)
+            continue
+        if name == "drafts":
+            out += _drafts(section)
             continue
         items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
         if name == "opinions":

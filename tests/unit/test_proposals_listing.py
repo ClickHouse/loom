@@ -12,11 +12,16 @@ from pydantic import ValidationError
 
 from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.memory.api.models_proposals import MemoryProposalsInput, MemoryProposalsOutput
+from server.memory.api.models_proposals import (
+    MemoryProposalsInput,
+    MemoryProposalsOutput,
+    ProposalCitationCheck,
+)
 from server.memory.app import proposals, proposals_ops
 from server.memory.domain.proposal_advice import REASON_TITLES
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.store import proposals as store
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
@@ -449,6 +454,40 @@ async def test_a_high_row_is_located_and_never_fetched(listing: Any) -> None:
     out = await listing(ch, graded={})
     assert [(p.memory_key, p.value_preview) for p in out.proposals] == [("secret", "")]
     assert ch.statements(_PAIRS) == []
+
+
+async def test_a_located_row_the_fetch_does_not_answer_reads_unavailable(listing: Any) -> None:
+    """Fails when a located row that is not `high` and whose text the fetch did not
+    answer is served as a proposal that cites nothing: `citation_check` null and no
+    degradation."""
+    read, unread = _located(_DEPLOY, "read", 7), _located(_TEA, "unread", 9)
+    secret = _located(_SECRET, "secret", 8, sensitivity="high")
+    ch = (
+        RecordingCH()
+        .on("FROM loom.knowledge_suites ", [])
+        .on("FROM loom.memory FINAL", [read, unread, secret])
+        # The version located for `unread` is not among the rows the fetch reads.
+        .on(_PAIRS, [{"mid": _DEPLOY, "version": 7, "preview": _text_of(_DEPLOY, 7)}])
+    )
+    degradations.begin()
+    out = await listing(ch, graded={})
+    [fetch] = ch.statements(_PAIRS)
+    assert fetch.params["pairs"] == [(_DEPLOY, 7), (_TEA, 9)]
+    assert {p.memory_key: (p.value_preview, p.citation_check) for p in out.proposals} == {
+        # Read, and it cites nothing.
+        "read": (_text_of(_DEPLOY, 7), None),
+        "unread": ("", ProposalCitationCheck(checked=False, reason="unavailable")),
+        # A `high` row is never fetched: no text and no check, by contract.
+        "secret": ("", None),
+    }
+    assert [note for note in degradations.current() if "citations_unread" in note] == [
+        "memory.proposals: citations_unread (1 listed proposal's text was not read)"
+    ]
+
+    # Every located row read: no degradation.
+    degradations.begin()
+    await listing(_pending(read, unread, secret), graded={})
+    assert not any("citations_unread" in note for note in degradations.current())
 
 
 async def test_both_statements_stay_inside_the_callers_scope(listing: Any) -> None:

@@ -69,17 +69,40 @@ PAGE_BRANCH = ("o", "code-widgets-25-3")
 
 def _directory() -> RecordingCH:
     """The directory rows the listing and the gate read: `code-vault` is closed, the
-    caller reads `code-gears-25-8` by grant, and nobody maintains `code-gears`."""
+    entries the caller may ask to join have a rule, the caller reads `code-gears-25-8` by
+    grant, and nobody maintains `code-gears`."""
     ch = RecordingCH(strict=False)
     ch.on(
         "toString(join_policy) AS join_policy",
         [
-            {"org": "o", "namespace": "code-vault", "join_policy": "closed"},
-            {"org": "o", "namespace": "code-widgets", "join_policy": "open"},
+            {
+                "org": "o",
+                "namespace": "code-vault",
+                "kind": "code",
+                "join_policy": "closed",
+                "classification": "standard",
+            },
+            {
+                "org": "o",
+                "namespace": "code-widgets",
+                "kind": "code",
+                "join_policy": "open",
+                "classification": "standard",
+            },
+            *(
+                {
+                    "org": "o",
+                    "namespace": ns,
+                    "kind": "code",
+                    "join_policy": "approval",
+                    "classification": "standard",
+                }
+                for ns in ("code-gears", "code-safe", "code-widgets-25-3")
+            ),
         ],
     )
     ch.on(
-        "WHERE subject IN",
+        "WHERE lower(subject) IN",
         [{"org": "o", "namespace": "code-gears-25-8", "status": "active", "role": "viewer"}],
     )
     ch.on(
@@ -429,8 +452,11 @@ async def test_the_rename_plan_derives_the_configured_entries_once_for_its_memor
 
 def _suggestable(monkeypatch: pytest.MonkeyPatch, *named: str) -> list[str]:
     """The namespaces a refusal may name to a person of org `o` whose token names
-    `named`; no tracker namespace is configured."""
-    monkeypatch.setattr(tracker_namespaces, "configured_namespaces", lambda: {})
+    `named`; one tracker namespace is configured, whose classification is asked too."""
+    tracker = tracker_namespaces.TrackerNamespace(org="o", namespace="tracker-widgets")
+    monkeypatch.setattr(
+        tracker_namespaces, "configured_namespaces", lambda: {"tracker-widgets": tracker}
+    )
     caller = principal(Role.VIEWER, org="o", namespaces=named, subject=ME, service_account=False)
     return namespace_resolve.suggestable("o", caller.can_access)
 
@@ -443,20 +469,25 @@ async def test_a_refusal_names_a_restricted_namespace_only_to_a_token_that_names
     await namespace_classification.restricted_set("o")
     namespace_classification.note_restricted("o", "code-gears")
     standard = ["code-widgets-26-1", "code-widgets", "code-widgets-26-2", "code-gears-25-8"]
-    assert _suggestable(monkeypatch, "personal") == [*standard, "code-widgets-25-3"]
+    assert _suggestable(monkeypatch, "personal") == [
+        *standard,
+        "code-widgets-25-3",
+        "tracker-widgets",
+    ]
     assert _suggestable(monkeypatch, "personal", "code-gears", "code-safe") == [
         *standard,
         "code-gears",
         "code-safe",
         "code-widgets-25-3",
+        "tracker-widgets",
     ]
 
 
 async def test_the_namespaces_a_refusal_may_name_derive_the_configured_entries_once(
     derivations: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each entry of the org that its configuration does not restrict is asked whether
-    its directory row does."""
+    """Each entry of the org that its configuration does not restrict, and each tracker
+    namespace, is asked whether its directory row does."""
     _suggestable(monkeypatch, "personal")
     assert derivations == [1], f"one listing derived the operator's entries {derivations[0]} times"
 

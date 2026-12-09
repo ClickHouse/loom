@@ -11,8 +11,11 @@ Files are dealt heaviest first to the lightest part. A file's weight is the seco
 functions times the seconds a recorded test function takes on average (one second
 each when nothing is recorded). The weights only balance the parts: every process
 given the same files and weights computes the same split, and each file lands in
-exactly one part. `python -m tests._shards <junit xml>...` rewrites the weights
-from a run's JUnit reports.
+exactly one part. `python -m tests._shards <junit xml>...` merges a run's JUnit
+reports into the weights: the seconds of each file the reports name, the recorded
+seconds of the rest, and no entry for a file that no longer exists. A run of one
+suite, or one with a part that wrote no report, therefore keeps the other files'
+weights.
 """
 
 from __future__ import annotations
@@ -182,7 +185,21 @@ def _module_file(classname: str) -> str | None:
     return None
 
 
+def merge(recorded: Mapping[str, float], measured: Mapping[str, float]) -> dict[str, float]:
+    """The weights after a run, in name order: the `measured` seconds of the files
+    its reports name, the `recorded` seconds of the rest, and no entry for a file
+    that no longer exists."""
+    merged = {**recorded, **measured}
+    return {name: merged[name] for name in sorted(merged) if (ROOT / name).is_file()}
+
+
+def rewrite(reports: list[Path], weights: Path = WEIGHTS) -> None:
+    """Merge the seconds of JUnit `reports` into the `weights` file."""
+    merged = merge(json.loads(weights.read_text()), record(reports))
+    weights.write_text(json.dumps(merged, indent=2) + "\n")
+
+
 if __name__ == "__main__":
     if not sys.argv[1:]:
         sys.exit("usage: python -m tests._shards <junit xml>...")
-    WEIGHTS.write_text(json.dumps(record([Path(p) for p in sys.argv[1:]]), indent=2) + "\n")
+    rewrite([Path(p) for p in sys.argv[1:]])

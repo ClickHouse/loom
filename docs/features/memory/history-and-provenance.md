@@ -39,6 +39,62 @@ or code the claim describes. A fresh link alone leaves an unreviewed claim a lea
 A reported conflict calls for investigation. When dispute evidence is unavailable,
 `dispute` is `unknown`. Optional unknown dispute coverage appears in the reasons.
 
+A `memory.search` hit that is a definition says whether another live definition of its
+namespace holds one of its names with different text. The hit must be a whole
+`definition` row under a `definition/` key in the namespace the search addresses, and
+governed, shared or saved for the whole namespace. Its `dispute` reads:
+
+- `unresolved`: another definition of the name says something else and nothing
+  separates the two. `next_step` is `clarify_dispute`.
+- `none`: no other definition holds its names with different text, or each one that
+  does applies to another team or product or was recorded as applying too.
+- `unknown`: the comparison was not made or could not prove the answer.
+
+When another definition holds one of its names with different text, the hit also
+carries `use_guidance.definition_dispute`:
+
+| Field        | Holds                                                                                                                                                                                                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `state`      | `suspected`, `alternatives` or `allowed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                            |
+| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                    |
+| `applies_to` | The team or product the served definition declares.                                                                                                                                                                                                                                        |
+| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text. |
+| `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (a response carries at most twenty), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                            |
+
+The object prefers no definition: a later date does not make one replace another. Each
+definition listed in `others` is recorded as a row the read served. A hit reads
+`unknown`, with no object, when it is not such a definition (a definition saved for
+one agent, user or session, a hit of another namespace, a chunk), on a search with
+`as_of` or a replayed page, for a token bounded to one user or session, when the
+revision served is no longer the one that was compared, when the namespace holds more
+definitions than one read compares and the hit is in no dispute found, and when the
+comparison failed or took longer than 0.2 seconds. The response's `degraded` then names
+`dispute_mark_unread`. A hit served with another body than its guidance was built on
+carries no `use_guidance`.
+
+The comparison locates the definitions saved for the whole namespace, up to
+`memory_shared_definitions_max` of them, by key, id and version, with whether each is
+redacted, at every search: about 38 KiB at 500 definitions of 4 KB. A server process
+keeps the names it read for them, and reads them again only for a namespace one of whose
+definitions was written or redacted since: about 2.1 MiB at that size. Where ClickHouse
+is the memory authority it keeps the definitions it compared the same way; under the
+[Postgres authority](../../architecture/storage-authority.md) it reads them from Postgres
+at every search. A process keeps these for 256 namespaces, in memory only, so a restart
+or another process reads them once. The pairs recorded as applying together are read at
+every search. Searches of one namespace that run at once in one server process share
+the first read. On a server too busy to finish the comparison in its 0.2 seconds the hit
+reads `unknown`, never `none`.
+`pytest tests/integration/test_dispute_mark_search.py -m slow -s` prints, at that size
+and at one, two, five and fifty searches at once, how many hits read `unknown` and the
+time of each statement.
+
+The object travels with the search's hit. `memory.ask` returns the hits in `results`,
+`search.query` returns them in its memory section, and `context.pack` lists the guidance
+of each hit it printed in `use_guidance`, so all three carry the object. A read that
+builds its guidance from the rows it read and not from a search (`memory.stack`,
+`memory.for_file`, `procedure.match`, `knowledge.search`) carries none, and a definition
+reads `unknown` there.
+
 Hosts can validate leads against other sources and follow applicable instructions
 under their own policy. They choose the answer's audience before retrieval and enforce
 the permitted actions. Guidance adds no model call and changes neither publication nor
@@ -129,8 +185,8 @@ deletion is listed with `withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
-For search over another time, use `as_of` on `memory.search` and `memory.ask`
-([validity time](./writing.md#validity-time-valid_at-and-valid_to)).
+To search what was recorded at another time, send the same fields on `memory.search`,
+`search.query` or `memory.ask` ([search and ask](./past-time-reads.md#search-and-ask)).
 
 ### Bringing an earlier version back
 
@@ -454,12 +510,32 @@ versions, so it can be undone the same way.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
 - An `as_of` older than the namespace's history, or in the future, is refused.
+- Where a [regression suite is required](../regression-suites.md#require-passing-results),
+  the dry run lists in `held` the reinstated keys the suite holds, up to 50 in the plan's
+  order, each with its suite, revision, state and the `content_sha256` to record results
+  under, and counts them all in `held_total`. A key is held when the version it goes
+  back to would serve text the key does not serve now and the suite has no passing
+  results for that text at its current revision. A version that comes back as a
+  deletion, a redacted version, a version whose text the key already serves and every
+  removal are never held.
+- `dry_run=false` with any held key answers 409 `CHECKS_REQUIRED` with the same `held`
+  and `held_total`, and writes nothing: no memory, no audit row. Three ways on: record
+  passing results for each listed hash with `knowledge.suites.submit_results`, turn the
+  suite's requirement off, or roll back the keys that are not held by naming them in
+  `memory_keys`. The hash of a memory graded `high` is not listed (`""`): read it from
+  the key's newest version at or before the instant, with `memory.history` and its
+  `until`. The key's live row holds another text and another hash.
+- A requirement published while a rollback is being applied stops it at the batch of
+  500 keys that holds a covered key, with the same 409. The batches before it stay, the
+  audit row records what was written with `completed: false`, and the same rollback can
+  be sent again: its dry run lists the held key.
+- When the suites cannot be read, the dry run and the apply answer 503.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/namespace.rollback \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org":"dev","namespace":"local","as_of":"<YYYY-MM-DD>T09:00:00Z"}' \
-  | jq '{reinstate, remove, truncated, sample}'
+  | jq '{reinstate, remove, truncated, sample, held, held_total}'
 ```
 
 ## Snapshots: `namespace.snapshot` and `namespace.restore`
@@ -475,6 +551,16 @@ It is idempotent on `snapshot_id` (a rerun answers `restored=false`). It restore
 fresh namespace (the caller becomes admin; refused for a name with no row that already
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
+
+A restore into a namespace with a
+[required regression suite](../regression-suites.md#require-passing-results) is refused
+whole, with 409 `CHECKS_REQUIRED`, while the suite has no passing results for a text the
+payload would newly serve under a covered key. The refusal lists up to 50 held keys in
+`held`, each with the hash to record results under, a memory graded `high` included,
+counts them all in `held_total`, and changes nothing: no memory is written, a
+soft-deleted target stays inactive, no grant is written and the `snapshot_id` is not
+recorded. Record the results and send the same payload again. Text a key already serves
+is not held, and a namespace the restore creates has no suite.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).
@@ -674,9 +760,8 @@ checkpoints chain the log. See [audit](../observability/audit.md).
   scrubbed either way.
 - **History is only as complete as the mirror.** A column added to `loom.memory` must be
   added to `loom.memory_versions` and its view in the same migration.
-- **Validity is valid-time only.** `knowledge_time` replays `created_at` against the
-  retirement (`invalid_at`) and deletion (`tombstoned_at`) stamps; there is no separate
-  transaction-time table.
+- **The record clock is the version history.** A read or a search at a record time
+  reads `loom.memory_versions`; there is no separate transaction-time table.
 - **`thread_exists=false` is not an error.**
 - **A rollback does not restore hard-deleted keys** (`skipped_no_head`).
 

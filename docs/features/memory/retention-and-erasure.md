@@ -46,6 +46,13 @@ days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace`
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
 [schema reference](../../reference/schema.md) lists every table's TTL.
 
+`loom.namespace_finding_counts` keeps 400 days of the
+[finding counts](../../architecture/curator.md#the-finding-counts) a curator pass stores:
+how many findings each rule counted in a namespace on a day. A row holds rule codes,
+kind names, counts, severities and rule versions, and no key, value, user, agent or
+sample, so no erasure removes it: the rows of a deleted or erased namespace stay until
+they are 400 days old.
+
 A code search trace row (`loom.code_search_trace`) holds the first 2,000 characters of the
 query a code read op was sent, the ids and paths it returned and the `user_id` the request
 named (`-` when it named none), under the repository's code namespace. A coding-agent
@@ -100,6 +107,39 @@ worker then applies the writer's `on_expire` as a new version:
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expired`
 (admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
 keeps a live expiry.
+
+`memory.apply` expires every row a filter selects, up to `limit`. Its dry run marks each
+row that is pinned, verified or carries file rules and totals them in `protected`, and
+`pinned: false` with `verified: false` in the filter leaves pinned and verified rows out
+of the change:
+
+```bash
+loom memory apply --namespace team --agent bot --tag old --pinned no --verified no \
+  --action expire --expire-ttl-seconds 86400 --reason "old notes"
+```
+
+The command prints the totals first (`10 match: 2 pinned, 1 verified, 1 with file rules`
+without the two flags), then a line a row, and writes nothing until it is given `--apply`.
+It sends this `memory.apply` body with the session's org, and `dry_run: false` under `--apply`:
+
+```json
+{
+  "namespace": "team",
+  "agent": "bot",
+  "target": {
+    "filter": { "tags_all": ["old"], "pinned": false, "verified": false }
+  },
+  "action": "expire",
+  "expire": { "ttl_seconds": 86400 },
+  "reason": "old notes",
+  "limit": 100,
+  "dry_run": true
+}
+```
+
+The enforcing call selects again: a row pinned or verified after the preview is left
+out, and a row that matches since is taken in. A pin does not refuse a delete or an
+expiry that names the row; [`memory.lock`](./writing.md#changing-and-retiring-facts) does.
 
 ### Configured retention
 

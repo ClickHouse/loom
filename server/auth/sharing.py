@@ -351,7 +351,7 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     """The gate for a collection: PermissionError unless the request holds
     `required_role` there. A platform admin (an operator's erasure or export)
     passes."""
-    from server.auth.authz import may_act_in_org, with_unwielded_note
+    from server.auth import authz
     from server.auth.fail_closed import note_unreadable
 
     if auth.has_role(Role.PLATFORM_ADMIN):
@@ -359,10 +359,11 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     # The same words whether or not the collection exists, so they confirm nothing.
     # "collection" comes from the reserved prefix this gate runs on, not from a lookup.
     words = f"principal {auth.subject!r} cannot access the collection {org}/{namespace}"
-    bare = PermissionError(with_unwielded_note(words, auth))
+    noted = authz.wielding_admits(auth)  # it passes any collection wielded
+    bare = PermissionError(authz.unwielded_note(words, noted))
     # Another org's caller, and someone else's personal collection (which takes no grant),
     # get the short refusal: the advice below could not work for them.
-    if not may_act_in_org(auth, org):
+    if not authz.may_act_in_org(auth, org):
         raise bare
     try:
         have = await role(auth, org, namespace)
@@ -392,11 +393,11 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     if auth.creator:
         notes.append(f"its creator must hold at least {role_name} there too")
     raise PermissionError(
-        with_unwielded_note(
+        authz.unwielded_note(
             # The gate knows no transport: the MCP screen says how its connection reaches
             # the op.
             f"{words}: {', and '.join(notes)}; collection.list (or the dashboard's Library) "
             "lists the ones you can read",
-            auth,
+            noted,
         )
     )

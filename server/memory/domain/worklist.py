@@ -58,6 +58,20 @@ KINDS: tuple[Kind, ...] = (
         settle_role="writer",
     ),
     Kind(
+        kind="review",
+        reason=(
+            "The item is under stewardship and its review needs a person: no review is "
+            "recorded, the content changed since the last one, the last one asked for a "
+            "correction or for evidence, the review ran out, or the item is unavailable. A "
+            "signed-in person who can write the namespace records a review; an agent's "
+            "token cannot. An unavailable item leaves the list when it is live again or an "
+            "admin ends its stewardship."
+        ),
+        settle_op="stewardship.review",
+        settle_role="writer",
+        row=False,
+    ),
+    Kind(
         kind="proposal",
         reason=(
             "The row was written as a proposal and waits for a person to accept or reject "

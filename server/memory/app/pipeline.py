@@ -28,6 +28,7 @@ from server.memory.api.models_bulk import (
 from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
+from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.extracted_facts import (
     _disambiguate_key,
     _merge_extractions,
@@ -532,23 +533,12 @@ async def _step_drop_recall_echoes(
     tokens: set[str] = set()
     for fact in facts:
         tokens.update(key_tokens(str(fact.get("value") or "")))
-    # The keys the session itself named ("saved under `coffee_type`")
-    # — a paraphrased fact under a wider key is the same recall echoed.
-    said: set[str] = set()
-    for m in [*(state.messages or []), *(state.last_messages or [])]:
-        if str(m.get("role") or "") == "assistant":
-            said.update(key_tokens(str(m.get("content") or "")[:4000]))
-    # What the session's tools SERVED counts as named too — a session that
-    # answered "Espresso." without naming the key would still write
-    # `user_coffee_type` back.
-    said.update(k.strip() for k in (state.recalled_keys or []) if k and k.strip())
-    tokens |= said
     if not tokens:
         return state
     existing = await _existing_keys_named(state, tokens)
     if not existing:
         return state
-    drop = set(recall_echoes(facts, existing, recalled_keys=existing & said))
+    drop = set(recall_echoes(facts, existing))
     if drop:
         state.extracted_facts = [f for i, f in enumerate(facts) if i not in drop]
         state.skipped_recall_echo = len(drop)
@@ -617,7 +607,7 @@ async def _step_drop_activity_narration(
         log.info(
             "set_from_messages: dropped %d activity-narration fact(s) %s",
             len(dropped),
-            [str(f.get("memory_key") or "") for f in dropped][:6],
+            [str(f.get("key") or "") for f in dropped][:6],
         )
     return state
 
@@ -740,13 +730,17 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
     user's in any session, of the capture's repository when its tags name one: what an
     earlier session may already have stored of this capture's claims. One `embed_many`
     call for the capture, and the reads bounded like the conflict checks of the write
-    that follows. None for a fact that carries `valid_at`, `valid_to` or `foresight`:
-    the verifier compares text and sees no validity. The call's own `valid_at` default
-    is not read: a fact that takes its start from it is still compared. None under
+    that follows. None for a fact that carries `valid_to`, `foresight` or a `valid_at`
+    other than the time of the latest timestamped turn it cites (`cited_turn_iso`): the
+    verifier compares text and sees no validity. A start equal to that turn's time says
+    when the fact was said, and the call's own `valid_at` default is not read: a fact
+    with either is still compared. None under
     `append_only`, where every write is its own event, or under a policy that could not
     be read. Fail-open: with none, no fact is dropped as already stored."""
     import server.memory.store as memory_repo
     from server.embedding import get_embedder
+    from server.memory.app.extract import _message_stamp
+    from server.memory.app.extract.dates import cited_turn_iso
     from server.memory.app.handlers import nearest_existing_rows
     from server.memory.app.restore import served_now
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
@@ -761,11 +755,14 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
         session_id=state.session_id,
     )
     tags = _repository_tags(state)
-    dated = ("valid_at", "valid_to", "foresight")
-    texts = [
-        "" if any(f.get(k) for k in dated) else str(f.get("value") or "").strip()[:1024]
-        for f in facts
-    ]
+    stamps = [_message_stamp(m) for m in state.messages or []]
+
+    def _dated(f: dict[str, Any]) -> bool:
+        said_at = cited_turn_iso(f.get("source_message_indices"), stamps)
+        own_start = f.get("valid_at") and f.get("valid_at") != said_at
+        return bool(own_start or f.get("valid_to") or f.get("foresight"))
+
+    texts = ["" if _dated(f) else str(f.get("value") or "").strip()[:1024] for f in facts]
     wanted = list(dict.fromkeys(t for t in texts if t))
     sem = asyncio.Semaphore(int(settings.bulk_conflict_check_concurrency))
 
@@ -1031,12 +1028,16 @@ async def _step_bulk_write(
     entries: list[_BulkSetEntry] = []
     facts, forget_keys, keep = await _forget_plan(state, facts)
     batch_user_names = user_names_in(facts, state.existing_memories)
+    # Only a caller's tag makes a coding capture's row a rule for its files; the
+    # extractor's word for a claim never does.
+    coding = _is_coding_capture(state)
     for fact in facts:
         # Merge extracted tags with caller's extra_tags
         seen: set[str] = set()
         merged: list[str] = []
         role_tags = _source_role_tags(state.messages, fact)
-        for t in list(fact.get("tags") or []) + list(state.extra_tags) + role_tags:
+        own_tags = [t for t in fact.get("tags") or [] if not (coding and t == CONSTRAINT_TAG)]
+        for t in own_tags + list(state.extra_tags) + role_tags:
             ts = str(t)
             if ts and ts not in seen:
                 seen.add(ts)

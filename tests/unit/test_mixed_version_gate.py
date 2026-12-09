@@ -115,6 +115,68 @@ def test_past_time_get_across_checks_what_each_build_answers(
     assert scenario.failures[0].startswith("N answers a read at another time")
 
 
+def _time_field(body: dict) -> str:
+    return "known_as_of" if "known_as_of" in body else "as_of"
+
+
+def _date_filter(op: str, body: dict) -> bool:
+    """Whether a build with no search at another time reads the field as a date filter."""
+    return _time_field(body) == "as_of" and op != "search.query"
+
+
+def _names_the_field(op: str, body: dict) -> dict:
+    """A build with no time-field refusal: it names a field it has no argument for."""
+    return {"results": []} if _date_filter(op, body) else {"ignored_args": [_time_field(body)]}
+
+
+def _refuses_the_field(op: str, body: dict) -> dict:
+    if _date_filter(op, body):
+        return {"results": []}
+    raise AssertionError(f"{op}: 422 PAST_TIME_UNSUPPORTED")
+
+
+def _drops_the_field(_op: str, _body: dict) -> dict:
+    return {"results": []}
+
+
+def _refuses_for_another_reason(op: str, _body: dict) -> dict:
+    raise AssertionError(f"{op}: 422 BAD_CONFIG")
+
+
+@pytest.mark.parametrize(
+    ("old_answer", "failures"),
+    [
+        pytest.param(_names_the_field, 0, id="named-in-ignored-args"),
+        pytest.param(_refuses_the_field, 0, id="refused-as-a-time-field"),
+        pytest.param(lambda _op, _body: {"coverage": {"complete": True}}, 0, id="answers-as-N"),
+        # Today's rows for `known_as_of` on the three ops and for `as_of` on
+        # search.query, with nothing that says the time was not applied.
+        pytest.param(_drops_the_field, 4, id="dropped-silently"),
+        pytest.param(_refuses_for_another_reason, 6, id="refused-for-another-reason"),
+    ],
+)
+def test_past_time_search_across_checks_what_each_build_answers(
+    monkeypatch: pytest.MonkeyPatch, old_answer, failures: int
+) -> None:
+    """Fails when a base build that serves today's rows for a time field it has no
+    argument for passes without naming the field, or when one that names it fails."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+
+    class _Old:
+        def call(self, _token: str, op: str, body: dict) -> dict:
+            return dict(old_answer(op, body))
+
+    new = _Build({"coverage": {"complete": True}})
+    scenario = mixed_version.Scenario(_Old(), new, new, 0)  # type: ignore[arg-type]
+    scenario.past_time_search_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [(op, _time_field(body)) for op, body in new.calls] == [
+        (op, field)
+        for op in ("memory.search", "memory.ask", "search.query")
+        for field in ("known_as_of", "as_of")
+    ]
+
+
 @pytest.mark.parametrize(
     ("answers", "failures"),
     [
@@ -477,3 +539,100 @@ def test_the_gate_waits_for_every_build_to_stop_naming_the_column_it_dropped(
     assert scenario.failures == []
     drop = "ALTER TABLE loom.memory DROP COLUMN gate_probe"
     assert steps[-3:] == ["sleep 1", drop, "acks"], steps
+
+
+_TABLE = "157_knowledge_schema_checks.sql"
+_COLUMN = "158_query_history_sources_query_log.sql"
+_REFUSED = {
+    ("N", "knowledge.schema_checks.set"): (503, 30),
+    ("N-1", "knowledge.schema_checks.set"): (404, None),
+    ("N", "knowledge.query_history.add"): (503, 30),
+}
+
+
+@pytest.mark.parametrize(
+    ("carried", "answers", "asked", "failures"),
+    [
+        pytest.param((), {}, 3, 0, id="older"),
+        pytest.param((_TABLE, _COLUMN), {}, 0, 0, id="base-carries-both"),
+        pytest.param((_TABLE,), {}, 1, 0, id="base-carries-the-table"),
+        pytest.param((), {("N", "knowledge.schema_checks.set"): (200, None)}, 3, 1, id="written"),
+        pytest.param((), {("N", "knowledge.schema_checks.set"): (503, 1)}, 3, 1, id="busy"),
+        pytest.param(
+            (), {("N-1", "knowledge.schema_checks.set"): (503, 30)}, 3, 1, id="base-knows-the-op"
+        ),
+        pytest.param(
+            (), {("N", "knowledge.query_history.add"): (422, None)}, 3, 1, id="source-probed"
+        ),
+    ],
+)
+def test_n_refuses_schema_checks_while_a_base_build_without_the_migration_serves(
+    tmp_path,
+    carried: tuple[str, ...],
+    answers: dict[tuple[str, str], tuple[int, int | None]],
+    asked: int,
+    failures: int,
+) -> None:
+    """Fails when N writes a check or registers a source for checks only beside a
+    replica of N-1, when either refusal is not the 30-second one, or when the check
+    runs against a base build that carries the migration N waits for."""
+    from types import SimpleNamespace
+
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in ("156_instance_transfers.sql", *carried):
+        (migrations / name).write_text("SELECT 1;\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    bodies: list[tuple[str, str, dict[str, object]]] = []
+
+    def refusal(build: str, op: str, body: dict[str, object]) -> tuple[int, int | None]:
+        bodies.append((build, op, body))
+        return {**_REFUSED, **answers}[build, op]
+
+    scenario.refusal = refusal  # type: ignore[method-assign]
+    scenario.schema_checks_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert len(bodies) == asked
+    for _, op, body in bodies:
+        assert body["org"] == "org" and body["namespace"] == "mixed"
+        if op == "knowledge.query_history.add":
+            assert body["query_log"] is False
+        else:
+            assert body["objects"] == []
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "read"),
+    [
+        pytest.param(503, {"detail": {"retry_after_s": 30}}, (503, 30), id="refused"),
+        pytest.param(200, {"changed": False, "item": None}, (200, None), id="written"),
+        pytest.param(404, {"detail": "unknown operation"}, (404, None), id="unknown-op"),
+    ],
+)
+def test_a_refusal_reads_the_status_and_the_retry_of_any_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    answer: dict[str, object],
+    read: tuple[int, int | None],
+) -> None:
+    """Fails when an answer that is no refusal, such as the output of a write N served,
+    raises out of the gate where the check would record its failure."""
+    from types import SimpleNamespace
+
+    sent: dict[str, object] = {}
+
+    def post(url: str, **kwargs: object) -> SimpleNamespace:
+        sent.update(kwargs, url=url)
+        return SimpleNamespace(status_code=status, json=lambda: answer)
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N": SimpleNamespace(url="http://n")}  # type: ignore[dict-item]
+    scenario.token = "token"
+    assert scenario.refusal("N", "knowledge.schema_checks.set", {"objects": []}) == read
+    assert sent["url"] == "http://n/v1/knowledge.schema_checks.set"
+    assert sent["json"] == {"objects": []}
+    assert sent["headers"] == {"Authorization": "Bearer token"}

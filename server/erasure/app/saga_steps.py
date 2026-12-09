@@ -34,7 +34,12 @@ from server.erasure.store.mutations import current_saga, namespaces_of, purge_sc
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app import vector_index_state
 from server.knowledge.app.sources import retire_sources_of
-from server.knowledge.domain.vector_index import DROP_DONE, DROP_PENDING, RESET_ERASURE
+from server.knowledge.domain.vector_index import (
+    DROP_DONE,
+    DROP_PENDING,
+    RESET_ERASURE,
+    SEARCH_HOLD_SECONDS,
+)
 from server.memory.app import run_feedback
 from server.memory.app.code_links import queue_lease
 from server.workers.registry import DEADLINE_CAP_SECONDS
@@ -219,6 +224,12 @@ async def _step_delete_reminder_tasks_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_scrub_schema_checks_by_user(org: str, user_id: str) -> int:
+    """The user as the principal that wrote a schema-check row, under every spelling the
+    directory ties to them. The rows stay."""
+    return await ledger_steps.scrub_schema_checks_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     """Every grant naming the user as a principal, `user:<user_id>`, revoked
     (which moves the watermark) and then deleted; then the user's id off the
@@ -335,10 +346,11 @@ _INDEX_RESET_ACTOR = "process:erasure"
 _Sleep = Callable[[float], Awaitable[None]]
 
 
-async def _wait_out_fill(org: str, namespaces: Sequence[str], sleep: _Sleep) -> None:
-    """Wait until no fill statement of these namespaces' index builds can still commit:
-    one that read a chunk before `chunks.supersede` ended would write its vector back
-    after the drop. Nothing, unless a build filled inside the statement's time limit."""
+async def _wait_out_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
+    """Wait until no fill statement of these namespaces' index builds can still commit,
+    or of every namespace of the org for None: one that read a chunk before
+    `chunks.supersede` ended would write its vector back after the drop. Nothing,
+    unless a build filled inside the statement's time limit."""
     wait_s = await vector_index_state.fill_wait_seconds(org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
@@ -351,7 +363,18 @@ async def _step_drop_chunk_vectors_by_user(
     built again before the drop and after it. The first request stops the build's
     fill and marks the drop as to come; the second makes a build that overlapped the
     drop one no search may use. A saga that stopped between the two finds its
-    namespaces by the first request when it resumes."""
+    namespaces by the first request when it resumes. Before it reads which namespaces
+    hold the user's vectors it waits out every fill statement of the org: one that
+    read the user's chunks before `chunks.supersede` ended has then committed, so the
+    namespace it filled is among them, and one that started later copies no chunk of
+    the user. That is the step's one wait for a fill, a fill time limit at most: a
+    statement that commits after the drop holds no vector of the user, and the build
+    the second request starts drops what it wrote. Between the first request and the
+    drop the step waits `SEARCH_HOLD_SECONDS`: a search that read the state before
+    that request may still read the index, and a dropped partition would answer it
+    with none of the other users' chunks. The user's own chunks are superseded by
+    then, so no search returns one meanwhile."""
+    await _wait_out_fill(org, None, sleep)
     namespaces = sorted(
         {
             *await chunk_vector_steps.namespaces_of_user(org, user_id),
@@ -363,7 +386,7 @@ async def _step_drop_chunk_vectors_by_user(
     await vector_index_state.request_reset(
         org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
     )
-    await _wait_out_fill(org, namespaces, sleep)
+    await sleep(SEARCH_HOLD_SECONDS)
     dropped = await chunk_vector_steps.drop_partitions_by_namespace(org, namespaces)
     await vector_index_state.request_reset(
         org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
@@ -384,10 +407,27 @@ async def _step_drop_chunk_vectors_by_ns(
 
 async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     """The index rows of a namespace that has no index: what a write left that put its
-    rows in after the step above, or under a method that was turned off since. No
-    search reads them and no build fills them, so there is no wait, and no reset
-    unless the caller finds the method turned on once the drop is done."""
+    rows in after the step above, or under a method that was turned off and whose
+    index the build has dropped since. No search reads them and no build fills them,
+    so there is no wait, and no reset unless the caller finds the method turned on
+    once the drop is done. The caller leaves an index the build has still to drop to
+    the build (`vector_index.drop_to_come`): a search may still read that one."""
     return await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
+
+
+async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
+    """Every partition of the namespace in the index table, for the index build: before
+    it copies the namespace's chunks again, once the method is turned off, and for a
+    namespace that holds index rows and no method row. The build waits out its own
+    fill statements before it calls this; the rows are copies of chunks `loom.chunks`
+    still holds."""
+    return await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
+
+
+async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
+    """The `build` row of a namespace that holds no `method` row: what an index build
+    left that wrote it after an erasure deleted the namespace's state."""
+    await ledger_steps.delete_chunk_vector_build_row(org, namespace)
 
 
 UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]
@@ -414,6 +454,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("learnings_queue.delete", ledger_steps.delete_learnings_queue_by_namespace),
     ("namespace_guides.delete", ledger_steps.delete_namespace_guides_by_namespace),
     ("stewardship.delete", ledger_steps.delete_stewardship_by_namespace),
+    ("schema_checks.delete", ledger_steps.delete_schema_checks_by_namespace),
     ("skills.delete", ledger_steps.delete_skills_by_namespace),
     ("knowledge_suites.delete", ledger_steps.delete_knowledge_suites_by_namespace),
     ("tasks.delete", ledger_steps.delete_tasks_by_namespace),
@@ -520,6 +561,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
+    # A definition written after the step can name the user again: the census counts
+    # that row, and a resumed saga runs the step again.
+    ("schema_checks.scrub", _step_scrub_schema_checks_by_user),
     # The reminder tasks whose brief names the user. A transition a person makes after
     # the step can write a row version that still holds the brief: the census counts it,
     # and a resumed saga runs the step again.

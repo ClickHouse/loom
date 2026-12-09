@@ -8,6 +8,7 @@ user, session) behind an `assistant_turn` rule, with that user's quotes.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
@@ -92,6 +93,43 @@ async def open_curator_drafts(
             params={"org": org, "ns": namespace, "kind": CURATOR_DRAFT_KIND, "lim": int(limit)},
         )
     return int(row["n"]) if row else 0
+
+
+async def pending_curator_drafts(
+    org: str,
+    namespace: str,
+    *,
+    limit: int,
+    candidate_ids: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The curator's drafted answers of the namespace that wait for review, newest
+    first, at most `limit`: the rows `open_curator_drafts` counts, so a candidate of
+    another kind, a decided draft and one an erasure blanked are not among them. With
+    `candidate_ids`, only those of them; an empty list names none."""
+    if candidate_ids is not None and not candidate_ids:
+        return []
+    narrowed = "" if candidate_ids is None else " AND candidate_id IN {ids:Array(UUID)}"
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "kind": CURATOR_DRAFT_KIND,
+        "lim": int(limit),
+    }
+    if candidate_ids is not None:
+        params["ids"] = list(candidate_ids)
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT candidate_id, memory_key, proposed_value, source_resource_id, evidence
+        FROM loom.learnings_queue FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND source_kind = {{kind:String}} AND status = 'pending'
+          AND proposed_value != ''{narrowed}
+        ORDER BY proposed_at DESC, candidate_id
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
 
 
 async def quality_by_namespace(

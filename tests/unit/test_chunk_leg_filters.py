@@ -7,7 +7,6 @@ and neighbour windows share the predicates; session-only chunks remain eligible.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 import pytest
@@ -75,24 +74,6 @@ async def test_hard_tags_gate_both_stages_through_the_parent() -> None:
     assert "FROM loom.memory_chunks AS c\n" in sql1 and "JOIN" not in sql1
 
 
-@pytest.mark.asyncio
-async def test_as_of_with_tags_replays_the_parent() -> None:
-    at = datetime(2026, 8, 25, 12, 0, 0)
-    (sql1, p1), (_sql2, _p2) = await _both_stages(_q(tags=["workflow:w"], as_of=at))
-    assert _PARENT_IN in sql1 and "{as_of:DateTime}" in sql1
-    assert p1["as_of"] == at and p1["tags"] == ["workflow:w"]
-
-
-@pytest.mark.asyncio
-async def test_as_of_alone_excludes_parents_not_valid_then_and_keeps_orphans() -> None:
-    at = datetime(2026, 8, 25, 12, 0, 0)
-    (sql1, p1), (sql2, _p2) = await _both_stages(_q(as_of=at))
-    for sql in (sql1, sql2):
-        assert _PARENT_NOT_IN in sql and "NOT (" in sql and "{as_of:DateTime}" in sql
-        assert "hasAny(tags" not in sql
-    assert p1["as_of"] == at
-
-
 def test_cross_agent_read_has_no_agent_term() -> None:
     from server.memory.app.retrieval.chunks import _chunk_parent_pred
 
@@ -136,7 +117,6 @@ async def test_no_session_bound_leaves_the_leg_unsessioned() -> None:
         {"user_id": "u1"},
         {"session_id": "s1", "session_ids": ["s1", "s2"]},
         {"run_id": "r1", "tags": ["t"]},
-        {"as_of": datetime(2020, 1, 1)},
     ],
 )
 def test_the_neighbour_fallback_binds_every_parameter_its_predicate_names(
@@ -188,12 +168,3 @@ async def test_hard_tag_lookup_cannot_replace_the_known_parents_status_gate() ->
     for sql in (sql1, sql2):
         assert _PARENT_NOT_IN in sql
         assert _PARENT_IN in sql
-
-
-def test_knowledge_time_replays_retirement_and_deletion_of_the_known_parent() -> None:
-    from server.memory.app.retrieval.chunks import _chunk_parent_pred
-
-    pred = _chunk_parent_pred(_q(as_of=datetime(2020, 1, 1), as_of_basis="knowledge_time"), {})
-    assert _PARENT_NOT_IN in pred
-    assert "invalid_at > {as_of:DateTime}" in pred
-    assert "tombstoned_at > {as_of:DateTime}" in pred

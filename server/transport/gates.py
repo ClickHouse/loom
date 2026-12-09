@@ -174,8 +174,9 @@ def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None
     The handler, and a validator that reads the org (an inbox's webhook secret
     names it), then see the tenant the gate authorizes, never the literal "-"
     every token reaches or a padded name an erasure of the org would miss. The
-    gate checks no namespace for a blank one, so a required namespace fails
-    validation naming it and an optional one runs without one. A copy:
+    gate checks no namespace for a blank one, so an op that requires one answers
+    VALIDATION_FAILED naming it; one where it is optional runs without it, except
+    a `code.*` op, which takes the code namespace (`with_target`). A copy:
     validation, and its own refusal row, read it; every later refusal's ledger
     row reads the arguments as admitted (over HTTP, after the single-user fill
     and the `@me` mapping). A missing, null or non-string value is left for
@@ -202,12 +203,15 @@ async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool
     org-readable code rule and the restricted two-factor check, decided by
     `check_authorized` alone — and, for a refusal, whether it was made
     because a read it needed failed (server.auth.fail_closed): still
-    refused, but the server's failure."""
-    from server.auth.authz import check_authorized
+    refused, but the server's failure. A refused subject (`ActedForRefused`) is
+    raised: it is no answer about the namespace."""
+    from server.auth.authz import ActedForRefused, check_authorized
     from server.operations.base import Role
 
     try:
         await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
+    except ActedForRefused:
+        raise  # the subject's refusal, not the namespace's: answered as the op gate's
     except PermissionError as e:
         return False, bool(getattr(e, "unverified", False))
     except IdentityIncompleteError:
@@ -222,7 +226,9 @@ async def with_branch_name(
     namespace>@<branch>` replaced by the namespace that indexes that branch
     (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
     the gate authorizes the namespace it names, as it authorizes any other. A name
-    that is not that form, or names no repository, is left for the gate to refuse.
+    that is not that form, or names no repository, is left for the gate to refuse; a
+    restricted repository the caller is kept from (`namespace_resolve.kept_from`) counts
+    as none.
     Raises UnknownBranchError for a branch the caller cannot read, and the gate's
     PermissionError, marked `unverified`, when a read check could not run. A copy."""
     name = args.get("namespace")
@@ -236,7 +242,10 @@ async def with_branch_name(
     async def readable(ns: str) -> tuple[bool, bool]:
         return (True, False) if auth is None else await may_read(auth, org, ns)
 
-    resolved = await nr.resolve_branch(org, name.strip(), readable)
+    async def hidden(ns: str) -> tuple[bool, bool]:
+        return (False, False) if auth is None else await nr.kept_from(auth, org, ns)
+
+    resolved = await nr.resolve_branch(org, name.strip(), readable, hidden)
     return {**args, "namespace": resolved} if resolved else args
 
 

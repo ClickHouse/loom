@@ -360,11 +360,16 @@ async def require_admin_of_existing(
     # check for it — a flat admin whose claim is `*`, the auto-registered owner and an
     # inherited grant do not qualify — and it never becomes public.
     if str(existing.get("classification") or "standard") == "restricted":
-        from server.auth.authz import restricted_allows
+        from server.auth.authz import UnwieldedRefusal, restricted_refusal, unwielded_note
         from server.core.errors import AuthInsufficientError
 
-        if auth is not None and not await restricted_allows(auth, Role.ADMIN, org, namespace):
-            raise AuthInsufficientError(f"{caller!r} cannot update {org}/{namespace}")
+        if auth is not None and (
+            refused := await restricted_refusal(auth, Role.ADMIN, org, namespace)
+        ):
+            # Where wielding a held platform_admin would pass, the gate says so.
+            noted = isinstance(refused, UnwieldedRefusal)
+            refusal = f"{caller!r} cannot update {org}/{namespace}"
+            raise AuthInsufficientError(unwielded_note(refusal, noted)) from refused
         if visibility == "public":
             raise AuthInsufficientError(
                 f"{org}/{namespace} is restricted and cannot be made public"
@@ -380,7 +385,7 @@ async def require_admin_of_existing(
         )
     )
     if not owner_completes and not await _is_admin(auth, org, namespace, caller):
-        raise registration.not_admin_error(org, namespace, caller)
+        raise await registration.not_admin_error(org, namespace, caller)
 
 
 def refuse_sso_name(namespace: str) -> None:
@@ -448,7 +453,7 @@ async def handle_namespace_register(
         else:
             refuse_sso_name(input.namespace)
             if await registration.refused_as_in_use(input.org, input.namespace, ch=ch):
-                raise registration.not_admin_error(input.org, input.namespace, caller)
+                raise await registration.not_admin_error(input.org, input.namespace, caller)
 
         await _refuse_foreign_inboxes(input)
         now = naive_utc_now_seconds()
@@ -825,11 +830,12 @@ async def handle_namespace_browse(
 
     Discoverable rows are `visibility = public` plus every standard code namespace (a code
     index is joined, not inherited, so it must be findable even where an operator left the
-    row private). A `closed` row is omitted unless `include_closed`; a restricted row is not
-    listed (its existence is part of what is kept), except a restricted repository whose
-    rule resolves to approval, which a person may find and ask for. Each row carries the
-    resolved join policy and the caller's standing on it, so a client can render Join /
-    Request / Pending without a second call. Member counts come from a LEFT JOIN against
+    row private). A `closed` row is omitted unless `include_closed`; a restricted namespace
+    (by its directory row or its repository config) is not listed (its existence is part of
+    what is kept), except a restricted repository (a `code` directory row) whose rule
+    resolves to approval, which a person may find and ask for. Each row carries the resolved
+    join policy and the caller's standing on it, so a client can render Join / Request /
+    Pending without a second call. Member counts come from a LEFT JOIN against
     `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
     where = [

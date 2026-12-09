@@ -36,9 +36,14 @@ class _MemoryClaim:
         self.claims = claims
         self.name = name
         self.renewed_at = time.monotonic()
+        self.expiring = False
+
+    def let_expire(self) -> None:
+        self.expiring = True  # held until its TTL: a release deletes nothing
 
     async def release(self) -> None:
-        self.claims.held.discard(self.name)
+        if not self.expiring:
+            self.claims.held.discard(self.name)
 
 
 def memory_claims(monkeypatch: Any) -> MemoryClaims:

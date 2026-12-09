@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput, MemorySetInput
+from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.namespace_shapes import HOOK_READ_KEYS
 from server.memory.domain.provenance import source_class_for
 from server.operations import read_projection
@@ -37,6 +38,8 @@ def test_a_row_hooks_requests_and_reply_match_the_memory_wire_models(name: str) 
     stored = MemorySetInput.model_validate(put)
     # The row names no file to the server: an empty list, where an unset one is detected.
     assert stored.files == []
+    # The row names its own entities, so the entity worker asks no model for them.
+    assert canonical_entities(stored.entities)
     # A class a request body may declare.
     assert source_class_for(default="asserted", requested=stored.source_class) == "external"
 

@@ -333,3 +333,20 @@ def test_a_payload_stored_before_scopes_replays_namespace_wide():
 def test_a_stored_scope_that_is_not_complete_never_replays(stored):
     with pytest.raises(ValueError):
         replayed_read_scope(stored)
+
+
+def test_a_narrowed_token_is_refused_schema_checks():
+    """Fails when a token bounded to one user or session can set, get or list a schema
+    check: a check is the namespace's record, and its target is content the namespace
+    shares."""
+    from server.identity.domain.read_scope import honours_read_scope
+    from server.knowledge.api.ops_schema_checks import OPERATIONS
+
+    assert [op.name for op in OPERATIONS] == [
+        "knowledge.schema_checks.set",
+        "knowledge.schema_checks.get",
+        "knowledge.schema_checks.list",
+    ]
+    for op in OPERATIONS:
+        assert not honours_read_scope(op.name)
+    assert honours_read_scope("knowledge.search")

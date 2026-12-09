@@ -16,6 +16,7 @@ import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { invalidateShared } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
+import { must } from "../../test/must";
 import { ReviewQueue } from "./ReviewQueue";
 import { ApiError } from "../../lib/errors";
 import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
@@ -100,7 +101,7 @@ import { hasAutoResolved } from "../../api/audit";
 import { countSkillDrafts } from "../../api/skillDrafts";
 import { listStewardship } from "../../api/stewardship";
 import { getReport, listReports } from "../../api/reports";
-import { curatorStatus } from "../../api/curator";
+import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { allowBoth, listDefinitionDisputes, listDefinitions } from "../../api/definitions";
 import { confirmAction } from "../../components/ConfirmDialog";
 import {
@@ -518,9 +519,9 @@ describe("ReviewQueue", () => {
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    // After Definitions, before Reports and Curator.
+    // After Definitions, before Reports, Curator and Corrections.
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-    expect(tabs.slice(-4)).toEqual(["Definitions", "Stewardship", "Reports", "Curator"]);
+    expect(tabs.slice(-5)).toEqual(["Definitions", "Stewardship", "Reports", "Curator", "Corrections"]);
     expect(listStewardship).not.toHaveBeenCalled();
     await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
     expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
@@ -560,7 +561,7 @@ describe("ReviewQueue", () => {
       render(<ReviewQueue />);
       await screen.findByText("value of city", {}, WAIT);
       const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-      expect(tabs.slice(-3)).toEqual(["Stewardship", "Reports", "Curator"]);
+      expect(tabs.slice(-4)).toEqual(["Stewardship", "Reports", "Curator", "Corrections"]);
       expect(listReports).not.toHaveBeenCalled();
       await user.click(screen.getByRole("tab", { name: /Reports/ }));
       if (role) {
@@ -610,6 +611,25 @@ describe("ReviewQueue", () => {
     await userEvent.click(screen.getByRole("tab", { name: /Reports/ }));
     await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
     expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+  });
+
+  // Fails when the item a link marked on the Stewardship tab stays in the address of
+  // another tab, so a later return to the tab marks it again.
+  it("drops the item the Stewardship tab marks when the tab is left", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listStewardship).mockClear();
+    const item = "target_kind=memory&target_key=refund_window&target_agent=docs";
+    window.history.replaceState(null, "", `${QUEUE}?tab=stewardship&${item}`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(1), WAIT);
+    selected(/Stewardship/);
+    // The keys are the page's: the address keeps them while the tab is open.
+    expect(address()).toBe(`${QUEUE}?tab=stewardship&${item}`);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+    await userEvent.click(screen.getByRole("tab", { name: /Stewardship/ }));
+    expect(address()).toBe(`${QUEUE}?tab=stewardship`);
   });
 
   it("shows Definitions to every role, its list read for an admin and its differing names for a reader", async () => {
@@ -673,8 +693,13 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     selected(/Curator/);
-    // The last tab of the row, after the tabs that hold decisions.
-    expect(screen.getAllByRole("tab").at(-1)).toHaveTextContent("Curator");
+    // After the tabs that hold decisions; Corrections, the record of investigations, is last.
+    expect(
+      screen
+        .getAllByRole("tab")
+        .slice(-2)
+        .map((t) => t.textContent),
+    ).toEqual(["Curator", "Corrections"]);
     // Read when the tab opens, for the namespace on screen.
     expect(await screen.findByRole("region", { name: "Proposals" }, WAIT)).toBeInTheDocument();
     expect(curatorStatus).toHaveBeenCalledTimes(1);
@@ -1710,6 +1735,33 @@ describe("ReviewQueue", () => {
     expect(table).not.toHaveTextContent("↔");
   });
 
+  it("shows which exceptions apply to any text", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAllowlist).mockResolvedValue({
+      rows: [
+        { ...exception("k/bound", "k/z"), bound: true },
+        { ...exception("k/by-key", "k/z"), bound: false },
+        exception("k/older-server", "k/z"), // a server that sends no `bound`
+      ],
+    });
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Exceptions/ }, WAIT));
+    const table = await screen.findByRole("table", { name: "Allowed exceptions" }, WAIT);
+    await within(table).findByText("k/bound", {}, WAIT);
+    expect(within(table).getByRole("columnheader", { name: "Applies to" })).toBeTruthy();
+    const [, bound, byKey, older] = within(table).getAllByRole("row");
+    expect(bound).toHaveTextContent("Only the text it was allowed for");
+    expect(byKey).toHaveTextContent("Any text");
+    expect(older).toHaveTextContent("Any text");
+    expect(byKey).not.toHaveTextContent("Only the text");
+    expect(
+      screen.getByText(
+        "An exception for any text stays until it is removed. Removing an exception makes the next write of either memory be checked again.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("keeps every decision in view below admin, unavailable with why, and sends none", async () => {
     vi.mocked(resolveConflict).mockClear();
     vi.mocked(reviewLearning).mockClear();
@@ -2652,4 +2704,293 @@ describe("ReviewQueue", () => {
     expect(within(queue).queryByText("Loading data")).toBeNull();
     expect(within(queue).getByRole("status", { name: "Loading conflicts" })).toBeInTheDocument();
   });
+});
+
+// A curator's drafted answer in the Learnings tab: the list row and the curator's report
+// are two reads of one candidate, and the review is drawn from both.
+describe("ReviewQueue: a curator draft in Learnings", () => {
+  const SHA = "d".repeat(64);
+  const QUESTION = "what is the refund window for annual plans";
+  const ANSWER = "An annual plan is refunded within thirty days of purchase.";
+  // A passage that holds markup and a link: it is text, and is shown as written.
+  const PASSAGE =
+    'Plans: <b>annual</b> plans are refunded within thirty days. See <a href="https://example.com">terms</a>.';
+  const QUOTED = "<b>annual</b> plans are refunded within thirty days";
+  const start = PASSAGE.indexOf(QUOTED);
+
+  const entry = (over: Partial<LearningEntry> = {}): LearningEntry => ({
+    ...learning("curator/gap/3f9a1c20b7d4"),
+    candidate_id: "candidate-1",
+    proposed_value: ANSWER,
+    supporter_count: 0,
+    source_kind: "curator_draft",
+    content_sha256: SHA,
+    ...over,
+  });
+  const drafted = (over: Partial<CuratorDraft> = {}): CuratorDraft => ({
+    candidate_id: "candidate-1",
+    memory_key: "curator/gap/3f9a1c20b7d4",
+    content_sha256: SHA,
+    question: QUESTION,
+    question_state: "current",
+    source_uri: "kb://refunds.md",
+    revision: 3,
+    source_actor: "human:dana",
+    source_class: "human",
+    source_ingested_at: "2026-09-19T08:00:00.000Z",
+    run_id: "cur-1799999940",
+    evidence: { verdict: "found", reason: "", passage: PASSAGE, quote_spans: [[start, start + QUOTED.length]] },
+    ...over,
+  });
+
+  /** The Learnings tab of an admin, over one pending draft and the report's entry for it. */
+  async function open(draft: CuratorDraft | null, row: LearningEntry = entry(), role: "admin" | "writer" = "admin") {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listLearnings).mockResolvedValue({ rows: [row] });
+    vi.mocked(curatorStatus).mockResolvedValue(
+      draft ? { drafts: { open: 1, cap: 20, items: [draft], unavailable: "" } } : {},
+    );
+    vi.mocked(reviewLearning).mockResolvedValue({
+      candidate_id: "candidate-1",
+      new_status: "promoted",
+      promoted_to_shared: true,
+    } as Awaited<ReturnType<typeof reviewLearning>>);
+    seed("ns-a", role);
+    // No review is open in the address a render before this one left.
+    window.history.replaceState(null, "", QUEUE);
+    // A person, as a server that states it answers `whoami`.
+    act(() => useStore.setState({ whoami: { ...person, is_service_account: false } }));
+    const user = userEvent.setup();
+    const view = render(<ReviewQueue />);
+    await user.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
+    return { user, ...view };
+  }
+  const opener = () => screen.findByRole("button", { name: "curator/gap/3f9a1c20b7d4" }, WAIT);
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", QUEUE);
+    for (const mock of [listConflicts, listLearnings, listAutoResolved, curatorStatus, reviewLearning])
+      vi.mocked(mock).mockReset();
+    vi.mocked(confirmAction).mockClear();
+    vi.mocked(listAllowlist).mockResolvedValue({ rows: [] });
+    vi.mocked(listAutoResolved).mockResolvedValue(page([]));
+    vi.mocked(hasAutoResolved).mockResolvedValue(false);
+    resetNamespaceRoleCache();
+    invalidateShared();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.mocked(curatorStatus).mockReset();
+    vi.mocked(curatorStatus).mockResolvedValue({});
+  }, 20_000);
+
+  // Fails when the draft is drawn as an ordinary candidate, when its key opens nothing,
+  // when the report is asked for more than the drafts in the list, or when a server without
+  // the section loses the row.
+  it("labels a curator draft and keeps its key as the opener", async () => {
+    const { user, container } = await open(drafted());
+    const key = await opener();
+    expect(key).toHaveAttribute("aria-expanded", "false");
+    const row = must(key.parentElement?.parentElement?.parentElement, "the draft's row");
+    expect(within(row).getByText("Curator draft")).toBeInTheDocument();
+    // The question is one line under the key; the answer and the passage wait for the review.
+    expect(within(row).getByText(QUESTION)).toBeInTheDocument();
+    expect(screen.queryByText(ANSWER)).toBeNull();
+    expect(screen.queryByText("Quote found in the document")).toBeNull();
+    // One read of the report, for the `drafts` section and the drafts in the list alone.
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(curatorStatus).mock.calls[0][1]).toMatchObject({
+      sections: ["drafts"],
+      candidateIds: ["candidate-1"],
+    });
+
+    await user.click(key);
+    expect(key).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText(ANSWER, {}, WAIT)).toBeInTheDocument();
+    expect(screen.getByText("kb://refunds.md")).toBeInTheDocument();
+    expect(screen.getByText(/Revision 3 · written by human:dana \(human\)/)).toBeInTheDocument();
+    expect(new URLSearchParams(window.location.search).get("candidate")).toBe("candidate-1");
+    expect(await axeViolations(container)).toEqual([]);
+    await user.click(key);
+    expect(screen.queryByText(ANSWER)).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("candidate")).toBeNull();
+
+    // The address that names the candidate opens its review.
+    cleanup();
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    window.history.replaceState(null, "", `${QUEUE}?tab=learnings&candidate=candidate-1`);
+    render(<ReviewQueue />);
+    await waitFor(() => {
+      expect(screen.getByText(ANSWER)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "curator/gap/3f9a1c20b7d4" })).toHaveAttribute("aria-expanded", "true");
+    }, WAIT);
+
+    // A server without the section: the draft is an ordinary private candidate.
+    cleanup();
+    await open(null);
+    expect(await screen.findByText("Drafted by the curator from a shared document", {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText("Curator draft")).toBeNull();
+    expect(screen.queryByRole("button", { name: "curator/gap/3f9a1c20b7d4" })).toBeNull();
+  }, 20_000);
+
+  // Fails when a draft whose report was not read offers a Promote that sends no hash, which
+  // the server refuses.
+  it("offers no acceptance of a draft whose evidence was not read", async () => {
+    const { user } = await open(null);
+    const promote = await screen.findByRole("button", { name: "Promote" }, WAIT);
+    expect(promote).toHaveAttribute("aria-disabled", "true");
+    expect(promote).toHaveAccessibleDescription(
+      "The evidence of this curator draft has not been read, so it cannot be accepted here.",
+    );
+    await user.click(promote);
+    expect(reviewLearning).not.toHaveBeenCalled();
+    // A rejection sends no hash, so it stays.
+    expect(screen.getByRole("button", { name: "Reject" })).not.toHaveAttribute("aria-disabled");
+  }, 20_000);
+
+  // Fails when the quote is not the marked text, when the passage's markup is drawn as
+  // elements or its link can be followed, or when a question that is no longer kept shows
+  // stale text.
+  it("marks the quoted span in the passage as plain text", async () => {
+    const { user } = await open(drafted());
+    await user.click(await opener());
+    const heading = await screen.findByText("Quote found in the document", {}, WAIT);
+    const passage = must(heading.parentElement?.querySelector("p"), "the passage");
+    expect(passage.textContent).toBe(PASSAGE);
+    const marks = [...passage.querySelectorAll("mark")];
+    expect(marks.map((m) => m.textContent)).toEqual([QUOTED]);
+    // The markup is text: no element of the passage's own, and no link to follow.
+    expect(passage.querySelector("b, a")).toBeNull();
+    expect(screen.queryByRole("link", { name: "terms" })).toBeNull();
+
+    // Spans count code points: a passage with a character outside the basic plane.
+    cleanup();
+    const wide = "𝒜 plan is refunded within thirty days.";
+    await open(drafted({ evidence: { verdict: "found", passage: wide, quote_spans: [[2, 6]] } }));
+    await userEvent.click(await opener());
+    await screen.findByText("Quote found in the document", {}, WAIT);
+    expect(must(document.querySelector("mark"), "the marked quote").textContent).toBe("plan");
+
+    cleanup();
+    await open(drafted({ question: null, question_state: "expired" }));
+    await userEvent.click(await opener());
+    expect((await screen.findAllByText("The question is no longer kept", {}, WAIT)).length).toBe(2);
+    expect(screen.queryByText(QUESTION)).toBeNull();
+  }, 20_000);
+
+  // Fails when Accept sends a hash while the report read other text, when the reason is not
+  // the control's description, when agreeing hashes do not send the list's hash, or when a
+  // service account may accept.
+  it("makes accept unavailable with the reason when the hashes differ", async () => {
+    const { user } = await open(drafted({ content_sha256: "e".repeat(64) }));
+    await user.click(await opener());
+    const accept = await screen.findByRole("button", { name: "Accept" }, WAIT);
+    expect(accept).toHaveAttribute("aria-disabled", "true");
+    expect(accept).toHaveAccessibleDescription(
+      "The draft changed since its evidence was read. Close and open it again.",
+    );
+    await user.click(accept);
+    expect(reviewLearning).not.toHaveBeenCalled();
+    // Closing it reads the list and the report again.
+    const reads = vi.mocked(listLearnings).mock.calls.length;
+    vi.mocked(curatorStatus).mockResolvedValue({
+      drafts: { open: 1, cap: 20, items: [drafted()], unavailable: "" },
+    });
+    await user.click(await opener());
+    await waitFor(() => expect(vi.mocked(listLearnings).mock.calls.length).toBeGreaterThan(reads), WAIT);
+    await user.click(await opener());
+    await waitFor(
+      () => expect(screen.getByRole("button", { name: "Accept" })).not.toHaveAttribute("aria-disabled"),
+      WAIT,
+    );
+    await user.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(
+      () =>
+        expect(reviewLearning).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, "candidate-1", "promote", "", SHA),
+      WAIT,
+    );
+
+    // A service account administers the namespace and is no person.
+    cleanup();
+    vi.mocked(reviewLearning).mockClear();
+    await open(drafted());
+    act(() => useStore.setState({ whoami: { ...person, is_service_account: true } }));
+    await userEvent.click(await opener());
+    const refused = await screen.findByRole("button", { name: "Accept" }, WAIT);
+    expect(refused).toHaveAttribute("aria-disabled", "true");
+    expect(refused).toHaveAccessibleDescription("A human administrator must review the draft.");
+    await userEvent.click(refused);
+    expect(reviewLearning).not.toHaveBeenCalled();
+  }, 20_000);
+
+  // Fails when a draft is rejected with no reason, when the field's hint does not say one is
+  // needed, when a second dialog asks for it, or when the reason is not sent.
+  it("needs a reason to reject a draft", async () => {
+    const { user } = await open(drafted());
+    await user.click(await opener());
+    const reject = await screen.findByRole("button", { name: "Reject" }, WAIT);
+    expect(reject).toHaveAttribute("aria-disabled", "true");
+    expect(reject).toHaveAccessibleDescription("Give a reason for rejecting a curator draft.");
+    await user.click(reject);
+    expect(reviewLearning).not.toHaveBeenCalled();
+    const field = screen.getByRole("textbox", { name: "Reason for the decision" });
+    expect(field).toHaveAccessibleDescription("Required to reject a curator draft. Recorded in the audit trail.");
+    expect(screen.getByText("A rejection cannot be undone.")).toBeInTheDocument();
+
+    await user.type(field, "The handbook is out of date.");
+    const ready = screen.getByRole("button", { name: "Reject" });
+    expect(ready).not.toHaveAttribute("aria-disabled");
+    await user.click(ready);
+    await waitFor(
+      () =>
+        expect(reviewLearning).toHaveBeenCalledWith(
+          { org: ORG, namespace: "ns-a" },
+          "candidate-1",
+          "reject",
+          "The handbook is out of date.",
+        ),
+      WAIT,
+    );
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  }, 20_000);
+
+  // Fails when a draft whose quote is gone still shows a passage or no advice, when a
+  // changed document is not warned about, or when a check that could not run reads as safe.
+  it("suggests rejecting when the evidence is gone", async () => {
+    const gone = "The quoted text is no longer in the document this draft cites. Reject the draft.";
+    for (const evidence of [
+      { verdict: "not_in_cited_revision", reason: "" },
+      { verdict: "unchecked", reason: "missing" },
+    ]) {
+      const { container } = await open(drafted({ evidence, source_actor: "", source_ingested_at: null }));
+      await userEvent.click(await opener());
+      // The lead-in is strong text in the alert, not a heading inside the list's row.
+      const lead = await screen.findByText("The evidence is gone.", {}, WAIT);
+      expect(lead.tagName).toBe("STRONG");
+      expect(screen.getByText(gone)).toBeInTheDocument();
+      expect(within(must(lead.closest<HTMLElement>('[role="status"]'), "the alert")).queryByRole("heading")).toBeNull();
+      expect(screen.queryByText("Quote found in the document")).toBeNull();
+      expect(document.querySelector("mark")).toBeNull();
+      if (evidence.reason === "missing") expect(await axeViolations(container)).toEqual([]);
+      cleanup();
+    }
+
+    await open(drafted({ evidence: { verdict: "unchecked", reason: "superseded" } }));
+    await userEvent.click(await opener());
+    const changed = await screen.findByText("The document changed since the draft.", {}, WAIT);
+    expect(
+      within(must(changed.closest<HTMLElement>('[role="status"]'), "the alert")).queryByRole("heading"),
+    ).toBeNull();
+    expect(screen.queryByText("The evidence is gone.")).toBeNull();
+    cleanup();
+
+    // Any other reason is said in the server's word, and the review says it was not checked.
+    await open(drafted({ evidence: { verdict: "unchecked", reason: "too_large" } }));
+    await userEvent.click(await opener());
+    const unchecked = await screen.findByText("The evidence could not be checked.", {}, WAIT);
+    const alert = must(unchecked.closest<HTMLElement>('[role="status"]'), "the alert");
+    expect(within(alert).queryByRole("heading")).toBeNull();
+    expect(within(alert).getByText("Reason: too_large")).toBeInTheDocument();
+  }, 30_000);
 });

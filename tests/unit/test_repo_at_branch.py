@@ -33,6 +33,8 @@ from server.transport import namespace_resolve as nr
 from tests.unit.code_fixtures import repo_config
 
 ORG = "acme"
+# The read check both transports make, which the probe replaces.
+GATE_MAY_READ = gates.may_read
 
 
 def _entry(ns: str, repo: str, branch: str, **kw: Any) -> repos.RepoConfig:
@@ -66,6 +68,11 @@ def _readable(unreadable: set[str] = frozenset(), unchecked: set[str] = frozense
     return may_read
 
 
+async def _never_hidden(ns: str) -> tuple[bool, bool]:
+    """`kept_from` for a caller kept from no repository."""
+    return False, False
+
+
 def _resolve(name: str, unreadable: set[str] = frozenset()) -> str | None:  # type: ignore[assignment]
     return _resolved(name, unreadable)[0]
 
@@ -75,7 +82,7 @@ def _resolved(name: str, unreadable: set[str] = frozenset()) -> tuple[str | None
 
     async def run() -> tuple[str | None, Any]:
         nr.RESOLVED.set(None)
-        got = await nr.resolve_branch(ORG, name, _readable(unreadable))
+        got = await nr.resolve_branch(ORG, name, _readable(unreadable), _never_hidden)
         return got, nr.RESOLVED.get()
 
     return asyncio.run(run())
@@ -128,9 +135,12 @@ def test_a_configured_namespace_that_holds_an_at_sign_is_the_name_it_spells(
 def test_the_branches_of_another_org_never_resolve() -> None:
     from server.core.errors import UnknownBranchError
 
-    assert asyncio.run(nr.resolve_branch("elsewhere", "kj@master", _readable())) == "code-kj"
+    assert (
+        asyncio.run(nr.resolve_branch("elsewhere", "kj@master", _readable(), _never_hidden))
+        == "code-kj"
+    )
     with pytest.raises(UnknownBranchError) as e:  # that org indexes the repository's trunk only
-        asyncio.run(nr.resolve_branch("elsewhere", "kj@26.7", _readable()))
+        asyncio.run(nr.resolve_branch("elsewhere", "kj@26.7", _readable(), _never_hidden))
     assert e.value.extra["branches"] == ["master"]
 
 
@@ -162,13 +172,19 @@ def test_a_check_that_could_not_run_is_the_servers_failure_never_an_unknown_bran
     unverified, and no list of branches is given from a partial check."""
     for asked in ("kj@26.7", "kj@26.9"):
         with pytest.raises(PermissionError) as e:
-            asyncio.run(nr.resolve_branch(ORG, asked, _readable(unchecked={"code-kj-26-7"})))
+            asyncio.run(
+                nr.resolve_branch(ORG, asked, _readable(unchecked={"code-kj-26-7"}), _never_hidden)
+            )
         assert getattr(e.value, "unverified", False) is True, asked
     with pytest.raises(PermissionError):  # no branch could be checked
         everything = {"code-kj", "code-kj-26-7", "code-kj-26-10"}
-        asyncio.run(nr.resolve_branch(ORG, "kj@26.7", _readable(unchecked=everything)))
+        asyncio.run(
+            nr.resolve_branch(ORG, "kj@26.7", _readable(unchecked=everything), _never_hidden)
+        )
     # The branch asked for was checked and is readable: it resolves.
-    got = asyncio.run(nr.resolve_branch(ORG, "kj@26.10", _readable(unchecked={"code-kj-26-7"})))
+    got = asyncio.run(
+        nr.resolve_branch(ORG, "kj@26.10", _readable(unchecked={"code-kj-26-7"}), _never_hidden)
+    )
     assert got == "code-kj-26-10"
 
 
@@ -458,6 +474,36 @@ def test_a_check_that_could_not_run_is_refused_as_the_servers_failure_on_both(
     ]
 
 
+def _subject_refused(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The gate's read check refuses the subject the call acts for; the message."""
+    from server.auth import authz
+
+    message = "subject 'alice' is deprovisioned"
+
+    async def refused(*_a: Any, **_k: Any) -> None:
+        raise authz.ActedForRefused(message)
+
+    monkeypatch.setattr(gates, "may_read", GATE_MAY_READ)
+    monkeypatch.setattr(authz, "check_authorized", refused)
+    return message
+
+
+def test_a_refused_subject_on_a_branch_name_is_the_op_gates_refusal_over_http(
+    probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No index reason and no retry: the subject is refused, not the branch's index, and
+    the refusal is the caller's."""
+    message = _subject_refused(monkeypatch)
+    rows = _ledger_rows(probe, monkeypatch)
+    r = _http(probe, "alice", "kj@26.7")
+    detail = r.json()["detail"]
+    assert r.status_code == 403 and detail == {"code": "AUTH_INSUFFICIENT", "message": message}
+    assert [(e.transport, e.error_code, e.status_class) for e in rows] == [
+        ("http", "AUTH_INSUFFICIENT", "client")
+    ]
+    assert probe["authz"] == [] and probe["ran"] == []
+
+
 def test_a_name_that_is_no_branch_form_reaches_the_gate_as_given(probe: dict[str, Any]) -> None:
     for name in ("code-kj", "nosuch@master"):
         _http(probe, "alice", name)
@@ -488,6 +534,8 @@ def test_only_a_code_op_reads_the_form() -> None:
 class _Auth:
     org = ORG
     subject = "sa:agent-x"
+    # What a refusal reads to say whether a role is held without being wielded: none is.
+    roles = wielded_roles = ()
 
     def can_access(self, org: str, ns: str) -> bool:
         return True
@@ -556,6 +604,34 @@ def test_the_mcp_screen_refuses_a_check_that_could_not_run_as_the_servers_failur
     assert refused is not None
     assert refused["result"]["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
     assert args["namespace"] == "kj@26.7" and faults == [True]
+
+
+def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.transport import mcp_auth
+
+    message = _subject_refused(monkeypatch)
+    ledgered: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        mcp_auth,
+        "_ledger_refusal",
+        lambda *a, **k: ledgered.append((k["error_code"], k.get("server_fault", False))),
+    )
+    args = {"namespace": "kj@26.7", "query": "q"}
+    params = {"name": "loom_code_search", "arguments": args}
+    req = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params}
+    refused = asyncio.run(mcp_auth._screen_tool_call(req, _Auth()))  # type: ignore[arg-type]
+    assert refused is not None
+    body = refused["result"]["structuredContent"]
+    # The op gate's refusal over MCP (`_authorize_call`), with no index reason.
+    assert body == {
+        "error": f"role check failed for code.search: {message}",
+        "code": "AUTH_INSUFFICIENT",
+        "required_role": "VIEWER",
+    }
+    assert ledgered == [("AUTH_INSUFFICIENT", False)]
+    assert args["namespace"] == "kj@26.7"
 
 
 def test_the_mcp_screen_leaves_a_tracker_tool_alone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -748,3 +824,9 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
     # the screen then reads the namespace it resolved to: in that org too, never the token's
     assert reads[: len(http_reads)] == http_reads and reads[-1] == (plane, "code-pl-26-7")
     assert {org for org, _ in reads} == {plane}
+
+    # a name that is no branch is read in the code plane's org as well
+    reads.clear()
+    req["params"]["arguments"] = {"namespace": "code-pl", "query": "q"}
+    assert asyncio.run(mcp_auth._screen_tool_call(req, _Auth())) is None  # type: ignore[arg-type]
+    assert reads == [(plane, "code-pl")]

@@ -27,6 +27,7 @@ from server.core.cursors import (
     sent_instant,
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
+from server.core.errors import ChecksRequiredError
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -74,7 +75,7 @@ from server.memory.domain.past_time import is_correction, retirement_time, world
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
-from server.memory.domain.temporal_sql import status_predicate
+from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
 from server.memory.store.rows import MemoryRow
@@ -605,7 +606,7 @@ async def fetch_timeline(
         # the only thing that says it is gone.
         "tombstoned_at IS NULL",
         "(expires_at IS NULL OR expires_at > now())",
-        status_predicate(),
+        served_status_sql(),
     ]
     params: dict[str, Any] = {
         "org": org,
@@ -1126,6 +1127,19 @@ async def handle_memory_import_curated(
 
         try:
             result = await handle_memory_set(set_input)
+        except ChecksRequiredError as e:
+            # The other sections are still written; this one waits for the suite's results.
+            rows.append(
+                MemoryImportCuratedRow(
+                    memory_key=memory_key,
+                    section_heading=heading,
+                    bytes_written=0,
+                    verdict="rejected_checks_required",
+                    rejection_reason=e.message,
+                )
+            )
+            rejected += 1
+            continue
         except HTTPException as e:
             detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
             code = (detail or {}).get("code") if isinstance(detail, dict) else None

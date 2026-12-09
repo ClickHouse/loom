@@ -278,6 +278,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
         assert {k["kind"]: k["total"] for k in totals["kinds"]} == {
             "conflict": 10,
             "stale_verification": 0,
+            "review": 0,
             "proposal": 0,
         }
 

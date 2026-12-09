@@ -28,6 +28,7 @@ import {
   isMemoryNamespace,
   landingTarget,
   needsMemoryNamespace,
+  needsNamespace,
   reachableNamespaces,
   roleWord,
 } from "./lib/namespace";
@@ -241,6 +242,9 @@ export default function App() {
     [identity, inspectedAgent, inspectedOwner, inspectedScope],
   );
   const inspect = useStore((s) => s.inspect);
+  // A memory is read in a namespace: with none picked and none named by how it was opened,
+  // there is none to read it in (memory.get requires one), and the drawer stays closed.
+  const inspecting = !!inspectedKey && !!inspectorIdentity?.namespace && !denied;
   const setAuthed = useStore((s) => s.setAuthed);
   const gateReason = useStore((s) => s.gateReason);
   const sessionExpired = useStore((s) => s.sessionExpired);
@@ -263,9 +267,9 @@ export default function App() {
   } | null>(null);
 
   // Escape closes the memory inspector from anywhere on the page. Bound only while it is
-  // open, so it does not take the key (and preventDefault it) from a view or a component
+  // mounted, so it does not take the key (and preventDefault it) from a view or a component
   // that handles Escape itself.
-  useKeyboard({ Escape: () => inspect(null) }, authed && !!inspectedKey);
+  useKeyboard({ Escape: () => inspect(null) }, authed && inspecting);
 
   // Browser back/forward: the view from the URL, then the place the entry remembers — the
   // scroll of <main>, the memory in the drawer, the focused element. A move inside one
@@ -714,7 +718,7 @@ export default function App() {
           panel and its chunk, so it is live from the first paint and never inert. */}
       <p id="loom-assistant-status" role="status" aria-live="polite" aria-atomic="true" className="sr-only" />
 
-      {inspectedKey && inspectorIdentity && !denied && (
+      {inspecting && inspectedKey && inspectorIdentity && (
         <Suspense fallback={null}>
           <MemoryInspector
             identity={inspectorIdentity}
@@ -748,7 +752,7 @@ export default function App() {
   );
 }
 
-function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view"] }) {
+export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view"] }) {
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
   const denied = useStore((s) => s.deniedNamespace);
@@ -763,6 +767,9 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
   if (needsMemoryNamespace(view) && view !== "knowledge" && !isMemoryNamespace(namespace, mine)) {
     return <MemoryScopeMissing view={view} />;
   }
+  // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
+  // each of its ops requires a namespace, and a blank one is refused.
+  if (!namespace && needsNamespace(view)) return <MemoryScopeMissing view={view} />;
   switch (view) {
     case "memories":
       return <Recent />;

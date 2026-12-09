@@ -95,9 +95,13 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
 class _Auth:
     org = "clickhouse"
     subject = "sa:agent-x"
+    # What a refusal reads to say whether a role is held without being wielded: none is.
+    roles = wielded_roles = ()
+    ns_roles = ()
 
     def __init__(self, readable: set[str]) -> None:
         self.readable = readable
+        self.namespaces = tuple(readable)  # the claim names what it reads
 
     def can_access(self, org: str, ns: str) -> bool:
         return ns in self.readable
@@ -129,7 +133,7 @@ def test_the_gate_resolves_a_repository_name(_known: None) -> None:
     async def one_request() -> tuple[Any, Any]:
         # the gate and the tool call run in one task: the note reaches the result
         got, _ = await mcp_auth._plane_namespace(
-            "loom_tracker_duplicate_check", _Auth({"code-clickhouse"}), "clickhouse"
+            "loom_tracker_duplicate_check", _Auth({"code-clickhouse"}), "clickhouse", "clickhouse"
         )
         return got, nr.RESOLVED.get()
 
@@ -141,7 +145,9 @@ def test_the_gate_names_an_unknown_namespace_instead_of_refusing_access(_known: 
     from server.transport import mcp_auth
 
     got, _ = asyncio.run(
-        mcp_auth._plane_namespace("loom_tracker_duplicate_check", _Auth(set()), "nosuch")
+        mcp_auth._plane_namespace(
+            "loom_tracker_duplicate_check", _Auth(set()), "nosuch", "clickhouse"
+        )
     )
     assert isinstance(got, dict) and got["structuredContent"]["code"] == nr.UNKNOWN_NAMESPACE
 
@@ -150,7 +156,9 @@ def test_an_existing_namespace_keeps_the_real_refusal(_known: None) -> None:
     from server.transport import mcp_auth
 
     got, _ = asyncio.run(
-        mcp_auth._plane_namespace("loom_code_search", _Auth(set()), "code-example-private")
+        mcp_auth._plane_namespace(
+            "loom_code_search", _Auth(set()), "code-example-private", "clickhouse"
+        )
     )
     assert got is None, "the namespace exists: the caller refuses with the claim text as before"
 
@@ -158,7 +166,9 @@ def test_an_existing_namespace_keeps_the_real_refusal(_known: None) -> None:
 def test_a_resolution_the_caller_cannot_read_is_refused_on_the_real_namespace(_known: None) -> None:
     from server.transport import mcp_auth
 
-    got, _ = asyncio.run(mcp_auth._plane_namespace("loom_code_search", _Auth(set()), "clickhouse"))
+    got, _ = asyncio.run(
+        mcp_auth._plane_namespace("loom_code_search", _Auth(set()), "clickhouse", "clickhouse")
+    )
     assert isinstance(got, dict) and got["structuredContent"]["namespace"] == "code-clickhouse"
 
 
@@ -166,7 +176,9 @@ def test_a_memory_tool_is_untouched(_known: None) -> None:
     from server.transport import mcp_auth
 
     assert (
-        asyncio.run(mcp_auth._plane_namespace("loom_memory_get", _Auth(set()), "clickhouse"))[0]
+        asyncio.run(
+            mcp_auth._plane_namespace("loom_memory_get", _Auth(set()), "clickhouse", "clickhouse")
+        )[0]
         is None
     )
 
@@ -282,7 +294,9 @@ def _gate(
 
     async def one_request() -> tuple[Any, Any]:
         nr.RESOLVED.set(None)
-        got, _ = await mcp_auth._plane_namespace("loom_code_search", _Auth(readable), name)
+        got, _ = await mcp_auth._plane_namespace(
+            "loom_code_search", _Auth(readable), name, "clickhouse"
+        )
         return got, nr.RESOLVED.get()
 
     return asyncio.run(one_request())
@@ -459,7 +473,9 @@ def test_the_gates_own_read_check_decides_which_near_miss_counts(
 
     async def gate() -> tuple[Any, bool, Any]:
         nr.RESOLVED.set(None)
-        got, unverified = await mcp_auth._plane_namespace("loom_code_search", auth, FULL)
+        got, unverified = await mcp_auth._plane_namespace(
+            "loom_code_search", auth, FULL, "clickhouse"
+        )
         return got, unverified, nr.RESOLVED.get()
 
     assert asyncio.run(gate()) == (INDEXED, False, {"from": FULL, "to": INDEXED})

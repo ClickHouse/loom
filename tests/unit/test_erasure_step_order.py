@@ -161,6 +161,14 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("grants.revoke", ((D, "loom.namespace_grants"),)),  # revoked rows of the user, deleted
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     (
+        "schema_checks.scrub",
+        (
+            ("OTHER", "INSERT"),  # the schema checks' write fence
+            (U, "loom.knowledge_schema_checks"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
+    (
         "tasks.reminder_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
     ),
@@ -335,6 +343,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
     ("stewardship.delete", ((D, "loom.stewardship_events"),)),
+    (
+        "schema_checks.delete",
+        (
+            ("OTHER", "INSERT"),  # the schema checks' write fence
+            (D, "loom.knowledge_schema_checks"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     ("skills.delete", ((D, "loom.skills"),)),
     (
         "knowledge_suites.delete",
@@ -374,7 +390,10 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
-    ("copy_rules.delete", ((D, "loom.memory_copy_rules"),)),
+    (
+        "copy_rules.delete",
+        ((D, "loom.memory_copy_rule_runs"), (D, "loom.memory_copy_rules")),
+    ),
 ]
 
 NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
@@ -491,6 +510,14 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
     ("stewardship.delete", ((D, "loom.stewardship_events"),)),
+    (
+        "schema_checks.delete",
+        (
+            ("OTHER", "INSERT"),  # the schema checks' write fence
+            (D, "loom.knowledge_schema_checks"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     ("skills.delete", ((D, "loom.skills"),)),
     (
         "knowledge_suites.delete",
@@ -530,7 +557,10 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
-    ("copy_rules.delete", ((D, "loom.memory_copy_rules"),)),
+    (
+        "copy_rules.delete",
+        ((D, "loom.memory_copy_rule_runs"), (D, "loom.memory_copy_rules")),
+    ),
 ]
 
 
@@ -662,6 +692,14 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
+    (
+        "schema_checks.scrub",
+        (
+            ("OTHER", "INSERT"),  # the schema checks' write fence
+            (U, "loom.knowledge_schema_checks"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     (
         "tasks.reminder_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),

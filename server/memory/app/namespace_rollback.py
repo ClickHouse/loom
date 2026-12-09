@@ -14,8 +14,13 @@ from typing import Any
 
 import server.memory.store as store
 from server.core import pg
-from server.memory.app import webhooks
+from server.core.datetimes import naive_utc_now
+from server.core.error_summary import error_summary
+from server.core.errors import BackendUnavailableError
+from server.memory.app import suite_holds, webhooks
 from server.memory.domain import rollback as svc
+from server.memory.domain import suite_gate
+from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_memory
 from server.memory.store.rows import stored_value_text
@@ -64,6 +69,71 @@ async def change_rows(
         return await store.rollback_change_rows(
             org, namespace, version_at, memory_keys=memory_keys, limit=limit, ch=ch
         )
+
+
+async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch: Any) -> list[Held]:
+    """The keys of `plan` a required regression suite holds, in plan order: each
+    reinstated version that would serve text its key does not serve now, with no
+    satisfied results for that text at the suite's current revision. Read before the
+    first write, so a rollback with a held key writes nothing. A plan that reinstates
+    nothing reads no suite; a namespace with no required suite costs the one cover read.
+    Only the historical rows and heads of the covered keys are read, a slice at a time.
+    Suites that cannot be read raise 503: a plan that cannot say what is held is not
+    answered."""
+    if not plan.reinstate:
+        return []
+    try:
+        cover = await suite_holds.required_cover(org, namespace, ch=ch)
+    except Exception as e:  # noqa: BLE001 — an unread suite must refuse the plan, not pass it
+        log.warning("required-suite read failed for %s/%s: %s", org, namespace, error_summary(e))
+        raise BackendUnavailableError(suite_gate.SUITES_UNREAD) from None
+    if not cover:
+        return []
+    covered = [a for a in plan.reinstate if cover.covers(a.memory_key)]
+    # The apply stamps its own time; the stamp is no part of the content the suites judge.
+    stamp = naive_utc_now()
+    held: list[Held] = []
+    for start in range(0, len(covered), _INSERT_BATCH):
+        part = covered[start : start + _INSERT_BATCH]
+        # The version read answers in its own order; the answer keeps the plan's.
+        place = {(a.agent, a.user_id, a.session_id, a.memory_key): i for i, a in enumerate(part)}
+        reinstated = sorted(
+            (
+                (h, head)
+                for h, head in await _reinstated(org, namespace, part, ch=ch)
+                if head is not None  # erased since the plan: the apply leaves it too
+            ),
+            key=lambda pair: place[
+                (pair[0].agent, pair[0].user_id, pair[0].session_id, pair[0].memory_key)
+            ],
+        )
+        held += await suite_holds.held_now(
+            [_reinstate_row(h, head, stamp) for h, head in reinstated],
+            {store.identity_key(head): head for _, head in reinstated},
+            ch=ch,
+        )
+    return held
+
+
+def _reinstate_row(
+    historical: store.MemoryRow, head: store.MemoryRow, updated_at: datetime
+) -> dict[str, Any]:
+    """The row that makes `historical` its key's head again, above the key's `head`
+    now, a delete included: one whose writer's clock runs ahead does not outrank the
+    reinstated version. The suite check and the apply pass both build it here, so the
+    check hashes what the apply writes."""
+    return store.build_memory_version_row(
+        historical,
+        version=store.version_over(head),
+        updated_at=updated_at,
+        # A tombstone as it was at T, a sweep's or a delete_version's marker too
+        # (the builder drops them from every other version).
+        **(
+            {"expire_reason": historical.expire_reason, "source_trace": historical.source_trace}
+            if historical.tombstoned_at
+            else {}
+        ),
+    )
 
 
 async def apply_rollback(
@@ -171,21 +241,8 @@ async def apply_rollback(
         for h, head in reinstated:
             if head is None:
                 continue  # erased since the plan: a rollback never brings it back
-            # Above the key's head now, a delete included: one whose writer's clock runs
-            # ahead does not outrank the reinstated version.
-            new_version = store.version_over(head)
-            row = store.build_memory_version_row(
-                h,
-                version=new_version,
-                updated_at=applied_at,
-                # A tombstone as it was at T, a sweep's or a delete_version's marker too
-                # (the builder drops them from every other version).
-                **(
-                    {"expire_reason": h.expire_reason, "source_trace": h.source_trace}
-                    if h.tombstoned_at
-                    else {}
-                ),
-            )
+            row = _reinstate_row(h, head, applied_at)
+            new_version = int(row["version"])
             # A version the authority holds redacted serves no search document.
             embedded = is_embedded(h.memory_type, h.sensitivity) and h.redacted_at is None
             held, mark = marks.get(store.identity_key(h), ("", None))

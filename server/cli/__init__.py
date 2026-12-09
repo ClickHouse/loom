@@ -50,6 +50,7 @@ module and registers its own subcommands:
   tracker        tracker-probe, tracker-contract-check, tracker-dupcheck-fit,
                  tracker-embed-reset
   up             up
+  workers_cmd    workers
 
 Imports run one way: `app` imports the family modules; a family module never
 imports `app`. `dispatch` imports neither, and both may import it.

@@ -22,8 +22,10 @@ from server.operations.toolsets import (
     ASSISTANT_NAMED_AGENT_OPS,
     MCP_ASSISTANT_OPS,
     MCP_TOOLSETS,
+    assistant_ops,
     is_assistant,
     is_toolset,
+    op_toolsets,
 )
 from server.settings import settings
 from server.transport import mcp_call, mcp_op, mcp_primer
@@ -206,6 +208,27 @@ def test_the_hidden_plane_searches_open_on_the_assistant_toolset_only(
     with pytest.raises(_Stop):
         _call(search, {"query": "q"})
     assert len(bound) == 1
+
+
+def test_findings_history_is_on_no_assistant_roster() -> None:
+    """Fails when the stored counts join the assistant's roster or a curated one, or
+    stop being callable by name: the assistant reads the live reports, and a table of 90
+    days is not a tool result it can cite."""
+    op = OPERATIONS_BY_NAME["namespace.findings_history"]
+    assert op.name not in MCP_ASSISTANT_OPS
+    assert op.name not in {o.name for o in assistant_ops()}
+    assert op_toolsets(op.name) == []
+    for toolset in ("core", "all", "readonly"):
+        assert mcp_op.reachable(op, toolset), toolset
+    req = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_op", "arguments": {"op": op.name, "arguments": {"days": 7}}},
+    }
+    routed, answered = mcp_op.route(req, toolset="core", auth=None)
+    assert answered is None
+    assert routed["params"] == {"name": op.mcp_tool_name, "arguments": {"days": 7}}
 
 
 def test_loom_op_is_not_routed_on_the_assistant_toolset() -> None:
@@ -583,6 +606,7 @@ def test_an_assistant_read_naming_no_agent_keeps_the_ops_default(
         return {"org": "o", "namespace": "ns", "agent": "claude-code", "user_id": "-"}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
     arguments: dict[str, Any] = {"query": "when is the deploy window?"}
     set_assistant_call(on_assistant)
     try:
@@ -614,6 +638,7 @@ def test_an_assistant_read_of_one_writers_rows_needs_the_writer_named(
         return {"org": "o", "namespace": "ns", "agent": "claude-code", "user_id": "-"}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
     op = OPERATIONS_BY_NAME[op_name]
     arguments: dict[str, Any] = {"memory_key": "k", "agg_func": "count"}
     set_assistant_call(True)
