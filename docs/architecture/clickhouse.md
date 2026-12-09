@@ -133,40 +133,45 @@ two groups:
   first write, the `conversation_embeddings` rows (`conversation.append`,
   `conversation.save_message`, `conversation.compact`; under the width rule below), the
   `agent_events` flush, `memory_webhook_outbox`, `memory_evidence`, `memory_belief_sources`,
-  `policy_decisions`, `operator_edges`, `session_briefs` (with the
-  `session_brief_revisions` rows its view writes) and the `memory_exposures` row a read
-  writes after its answer. `memory_webhook_attempts` stays committed: one worker writes
-  it twice a pass, one insert after the other, so batching would save no parts.
-- **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the
-  policy witness's `agent_events` and `memory_exposures` rows,
-  `memory_projection_failures`, the graph Undo markers, the `namespace_write_marks`
-  flush, the usage-event flush, the carry-acknowledgement publish and withdraw, every
-  waited entity-graph insert (`memory.set`, `memory.bulk_set`; `graph_insert_settings`
-  with `wait=True`) and the `entity_edge_rows` and `entity_triple_rows` row links those
-  writes send before their edges and triples, a follow plan's successor inserts
-  (`entity_triple_memories`, `entity_triple_rows`, `entity_triples`), the
-  `memory_served_daily` rows of an agent read, and the `read_receipts` sender, which
-  sends one insert each half second per process and so holds one connection whatever
-  the read rate
-  ([read receipts](read-receipts.md#cost)).
+  `policy_decisions`, `operator_edges` and `session_briefs` (with the
+  `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
+  committed: one worker writes it twice a pass, one insert after the other, so batching
+  would save no parts.
+- **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the policy
+  witness's `agent_events` and `memory_exposures` rows, `memory_projection_failures`, the
+  graph Undo markers, the `namespace_write_marks` flush, the usage-event flush, the
+  carry-acknowledgement publish and withdraw, every waited entity-graph insert
+  (`memory.set`, `memory.bulk_set`; `graph_insert_settings` with `wait=True`) and the
+  `entity_edge_rows` and `entity_triple_rows` row links those writes send before their edges
+  and triples, a follow plan's successor inserts (`entity_triple_memories`,
+  `entity_triple_rows`, `entity_triples`), the `memory_served_daily` rows of an agent read,
+  and the `read_receipts` sender, which sends one insert each half second per process and so
+  holds one connection whatever the read rate ([read receipts](read-receipts.md#cost)).
+
+The `memory_exposures` row a read writes after its answer stays fire-and-forget
+(`wait_for_async_insert = 0`, `server/memory/app/exposure_ledger.py`). Its insert starts
+after the answer, so waiting for it cannot order the row before an erasure the caller asks
+for next: waited or not, a row that lands between the erasure's delete and its residue
+census fails the erasure. Waiting would hold a pooled connection for every read that returns
+memories. Measured on one node at 200 single-row inserts a second, the waited insert made 17
+parts a second and held 7 connections on average on the request window, and 5 parts and 25
+connections on the background window; fire-and-forget made 5 parts and held under one.
 
 ClickHouse collects the concurrent inserts into one table in one part per partition and
-answers each once those parts are written. On return the row is as durable and as
-visible as a committed insert's, and a caller's next insert lands in a later part, so
-the order of one caller's writes holds. The buffer is ClickHouse's, so a Loom process
-that stops loses nothing it acknowledged. A flush that fails as a whole fails every
-insert waiting on it; a retry of any of them lands once, under its own token. Each
-insert waits between `ch_batched_insert_wait_min_ms` (writes are sparse) and
-`ch_batched_insert_wait_max_ms` (under load) for others to join it, and holds its pooled
-connection for the wait. The insert sends `async_insert_use_adaptive_busy_timeout = 1`
-so these bounds hold whatever the server profile sets; with it off, every flush waits
-the full maximum. Under steady load a table gets about 1000 /
-`ch_batched_insert_wait_max_ms` parts a second per ClickHouse node, insert shape
-(ClickHouse keeps one buffer per column list and settings) and partition written: more
+answers each once those parts are written. On return the row is as durable and as visible as
+a committed insert's, and a caller's next insert lands in a later part, so the order of one
+caller's writes holds. The buffer is ClickHouse's, so a Loom process that stops loses
+nothing it acknowledged. A flush that fails as a whole fails every insert waiting on it; a
+retry of any of them lands once, under its own token. Each insert waits between
+`ch_batched_insert_wait_min_ms` (writes are sparse) and `ch_batched_insert_wait_max_ms`
+(under load) for others to join it, and holds its pooled connection for the wait. The insert
+sends `async_insert_use_adaptive_busy_timeout = 1` so these bounds hold whatever the server
+profile sets; with it off, every flush waits the full maximum. Under steady load a table
+gets about 1000 / `ch_batched_insert_wait_max_ms` parts a second per ClickHouse node, insert
+shape (ClickHouse keeps one buffer per column list and settings) and partition written: more
 when a buffer fills before the wait ends, at most one per insert when writes are sparse.
-Measured on one node with the default bounds, single-row inserts into one table made
-about one part each at 25 a second, 10 to 47 parts a second at 50 and about 17 at 200,
-so writes count as sparse up to a few dozen a second. The insert also sends
+Measured on one node with the default bounds, single-row inserts into one table made about
+one part each at 25 a second and about 17 parts a second at 200. The insert also sends
 `async_insert_max_query_number = 10000`, so at high rates the window, not ClickHouse's
 default of 450 statements, decides the flush.
 
@@ -175,38 +180,38 @@ Two windows: the usage-event flusher and shutdown drain, the write-mark flush, t
 `ch_batched_insert_background_wait_max_ms` (200 ms, ClickHouse's own default), so they
 collect more rows per part. Every other batched or waited async insert waits at most
 `ch_batched_insert_wait_max_ms` (50 ms), the `agent_events` timer flush included
-(`flush_now` waits for a flush in flight), and so does a usage-event flush a request
-makes because the buffer is full. The two windows are two insert shapes, so they fill
-separate buffers.
+(`flush_now` waits for a flush in flight), and so does a usage-event flush a request makes
+because the buffer is full. The two windows are two insert shapes, so they fill separate
+buffers.
 
-ClickHouse's own target is about one insert, one part, a second per table, with 1,000
-rows or more per insert. These windows stay well short of it; they cut the part rate
-from one per insert to the rate above. Batching trades latency for parts: each waited
-insert adds up to its window, and holds its pooled connection meanwhile. A sustained
-R_request request-path and R_background background batched inserts a second therefore
-hold at least R_request × `ch_batched_insert_wait_max_ms` / 1000 + R_background ×
-`ch_batched_insert_background_wait_max_ms` / 1000 connections: 100 `conversation.append`
-a second, two batched inserts each, hold at least 100 × 2 × 50 / 1000 = 10. That is a
-lower bound: a waiting insert holds its connection for the window and then the flush
-and part write, which queue up and grow under load. A `memory.set` waits on eight or
-more: the audit row, the outbox row (webhook namespaces), the `entity_edges` and
-`entity_edge_memories` inserts after their `entity_edge_rows` links, the `entity_triples`
-and `entity_triple_memories` inserts after their `entity_triple_rows` links, plus
-`carry_acks` on a carried write; `memory.set_from_messages` waits on about ten. The
-entity-graph inserts of both are waited async inserts, so `ch_batched_inserts = false`
-leaves them holding connections: a process taking mostly memory or bulk writes sizes its
-pool for them either way, or lowers `ch_batched_insert_wait_max_ms`. A read that returns
-memories sends its `memory_exposures` row after the answer, one more batched insert per
-read. One process taking 200 writes a second, two batched inserts each
-(`bench/write_rate.py --target client`), refused 3,367 of 12,000 writes with 503
+ClickHouse's own target is about one insert, one part, a second per table, with 1,000 rows
+or more per insert. These windows stay well short of it; they cut the part rate from one per
+insert to the rate above. Batching trades latency for parts: each waited insert adds up to
+its window, and holds its pooled connection meanwhile. A sustained R_request request-path
+and R_background background batched inserts a second therefore hold at least R_request ×
+`ch_batched_insert_wait_max_ms` / 1000 + R_background ×
+`ch_batched_insert_background_wait_max_ms` / 1000 connections: 100 `conversation.append` a
+second, two batched inserts each, hold at least 100 × 2 × 50 / 1000 = 10. That is a lower
+bound: a waiting insert holds its connection for the window and then the flush and part
+write, which queue up and grow under load. A `memory.set` waits on its audit row, the outbox
+row in a webhook namespace and `carry_acks` on a carried write. A revision that names two or
+more entities also waits on its entity-graph projection, whose two legs run side by side:
+the `entity_edge_rows` links when the write's result names its row, then the `entity_edges`
+and `entity_edge_memories` inserts; and the `entity_triple_rows` links, then the
+`entity_triples` and `entity_triple_memories` inserts. A first write projects after its
+answer. `memory.set_from_messages` waits on about ten. The entity-graph inserts are waited
+async inserts, so `ch_batched_inserts = false` leaves them holding connections: a process
+taking mostly memory or bulk writes sizes its pool for them either way, or lowers
+`ch_batched_insert_wait_max_ms`. One process taking 200 writes a second, two batched inserts
+each (`bench/write_rate.py --target client`), refused 3,367 of 12,000 writes with 503
 `OVERLOADED` at `ch_pool_maxsize = 20`, the formula's bound, and none at 40 or 64; that is
 one run on one host, so read it as an order of magnitude. Size `ch_pool_maxsize` at three
 times the bound or more, plus the process's other statements: the default 64 holds three
 times the bound for about 300 request-path batched inserts a second, with about 20
-connections left for other statements. A
-process above that rate either raises `ch_pool_maxsize` or sets
-`ch_batched_inserts = false`; lowering `ch_batched_insert_wait_max_ms` also frees
-connections ([troubleshooting](../operations/troubleshooting.md)).
+connections left for other statements. A process above that rate either raises
+`ch_pool_maxsize` or sets `ch_batched_inserts = false`; lowering
+`ch_batched_insert_wait_max_ms` also frees connections
+([troubleshooting](../operations/troubleshooting.md)).
 
 `ch_batched_inserts` (live, on by default) switches batching off for the first group
 above: off, those inserts are committed, one part each. The second group waits on the

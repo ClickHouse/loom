@@ -1263,9 +1263,8 @@ and shared duplicate selection by phrase completion.
    linked code changed, was not found again or is gone moves down within them (`output.move_stale`,
    `code_change.rank_down`); the verdict has already been read, so a move never decides
    whether the search abstains.
-   Trace and query-node rows are inserted directly, fire-and-forget. The exposure row is a
-   batched insert after the answer, and one a breadth rule counts is a waited insert
-   before it.
+   Trace, exposure and query-node rows are inserted directly, fire-and-forget (an exposure a
+   breadth rule counts is a waited insert before the answer).
 
 Search pages use a versioned payload. A build accepts only its own page version, so a
 build that cannot enforce governed-hit freshness cannot read a page that carries one.

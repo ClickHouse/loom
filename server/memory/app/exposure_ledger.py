@@ -9,10 +9,11 @@ subject, the returned keys and a query digest — never the query text, which is
 the trace log off — so it can stay on by default, and a materialized view keeps that
 metric (distinct keys per actor per hour) current.
 
-Written after the answer as a batched insert that returns once the row is written, so
-a row never lands after an erasure that ran after its insert returned. Observability
-only, never read by retrieval; a failed write is logged and swallowed. Gated by
-`LOOM_MEMORY_EXPOSURE_LEDGER_ENABLED` (default on).
+Fire-and-forget: observability only, never read by retrieval; a failed
+write is logged and swallowed. The insert starts after the answer, so waiting for it
+would not order the row before an erasure the caller asks for next, and would hold a
+pooled connection on every read (docs/architecture/clickhouse.md#batched-inserts).
+Gated by `LOOM_MEMORY_EXPOSURE_LEDGER_ENABLED` (default on).
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import hashlib
 import logging
 from typing import Any
 
-from server.core.ch_writes import batched_insert_settings, encodable_row
+from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
 
 log = logging.getLogger(__name__)
@@ -140,7 +141,11 @@ def record_exposure(
         try:
             from server.core.ch import get_client
 
-            await get_client().insert(TABLE, [row], settings=batched_insert_settings())
+            await get_client().insert(
+                TABLE,
+                [row],
+                settings={"async_insert": 1, "wait_for_async_insert": 0},
+            )
         except Exception as e:  # noqa: BLE001 — telemetry never fails a read
             log.warning("exposure-ledger write failed (non-fatal): %s", e)
 

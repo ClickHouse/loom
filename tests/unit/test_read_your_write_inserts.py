@@ -159,7 +159,6 @@ BATCHED_TABLES = [
     ("server/memory/app/ops.py", "loom.operator_edges", "switched"),
     ("server/memory/app/digest_chain.py", "loom.operator_edges", "switched"),
     ("server/memory/app/trajectory_notes.py", "loom.operator_edges", "switched"),
-    ("server/memory/app/exposure_ledger.py", "loom.memory_exposures", "switched"),
     ("server/core/rmt_carry.py", "loom.carry_acks", "request"),
     ("server/auth/attempts.py", "loom.auth_attempts", "request"),
     ("server/memory/app/projection_failures.py", "loom.memory_projection_failures", "request"),
