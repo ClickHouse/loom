@@ -276,8 +276,10 @@ setting.
 The list is designed for a namespace at the ceiling whose checks run hourly for a year:
 500 attached checks over 4,380,000 rows. It is one statement over the namespace's range
 of the sort key, grouped by target, that keeps the targets whose newest `define` or
-`remove` row is a `define` and reads each one's newest result beside it. The statement
-reads neither `objects` nor `evidence`, the
+`remove` row is a `define` and reads each one's newest result beside it. The result rows
+are most of that range, so the statement aggregates in the order of the sort key instead
+of hashing every row, and it picks a target's newest result by `at` alone, which no two
+results of one target share. The statement reads neither `objects` nor `evidence`, the
 two wide columns, and returns at most 501 rows; the heads of the listed targets are two
 more reads, one for the memories and one for the documents. The list is whole: it has
 no page and no cursor, and a result that reaches the statement's bound fails the call

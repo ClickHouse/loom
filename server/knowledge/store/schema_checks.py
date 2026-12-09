@@ -113,7 +113,11 @@ async def attached(
     `define`: that definition (`d`) and the target's newest result (`r`, whose id is
     the zero UUID for a target with no result), read over the (org, namespace) prefix
     without `objects` or `evidence`. At most `cap` rows; the caller treats a result
-    that reaches the cap as a failure, never as the whole list."""
+    that reaches the cap as a failure, never as the whole list.
+
+    The result rows are most of the range, so the statement aggregates in the order of
+    the sort key and picks the newest result by `at` alone: a target's results never
+    share an `at`, because each run writes one past the newest."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         """
@@ -121,9 +125,8 @@ async def attached(
                argMaxIf((toString(event), event_id, at, target_sha256, target_version,
                          source_name),
                         (at, event_id), event IN ('define', 'remove')) AS d,
-               argMaxIf((event_id, at, definition_id, target_sha256, toString(outcome),
-                         toString(reason)),
-                        (at, event_id), event = 'result') AS r
+               argMaxIf((event_id, at, definition_id, target_sha256, outcome, reason),
+                        at, event = 'result') AS r
         FROM loom.knowledge_schema_checks
         WHERE org = {org:String} AND namespace = {ns:String}
           AND event IN ('define', 'remove', 'result')
@@ -131,6 +134,7 @@ async def attached(
         HAVING tupleElement(d, 1) = 'define'
         ORDER BY target_kind, target_key, agent
         LIMIT {cap:UInt32}
+        SETTINGS optimize_aggregation_in_order = 1
         """,
         params={"org": org, "ns": namespace, "cap": cap},
     )
