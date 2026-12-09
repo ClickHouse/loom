@@ -6851,6 +6851,8 @@ async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_
             "WHERE org = $1",
             org,
         )
+        # Every refused attempt queued the window too: only a later requeue row is the retry's.
+        (before,) = await ch.query_all("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
         await pg_conn.execute(
             "UPDATE loom.audit_outbox SET attempts = 0, due_at = now() WHERE org = $1", org
         )
@@ -6859,7 +6861,9 @@ async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_
         # Its 2026-01-01 window, which the verifier may have passed, was queued.
         queued = await ch.query_all(
             "SELECT subject FROM loom.audit_log WHERE org = '-' AND namespace = '-' "
-            "AND event_type = 'audit.verify_requeue' AND ts >= now() - INTERVAL 1 HOUR"
+            "AND event_type = 'audit.verify_requeue' "
+            "AND toUnixTimestamp64Milli(ts) >= {ms:Int64}",
+            params={"ms": before["ms"]},
         )
         assert any(1767225600 in json.loads(r["subject"])["starts"] for r in queued)
     finally:

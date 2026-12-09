@@ -296,6 +296,8 @@ async def insert_audit_rows(
         rows = [r for r in rows if r["row_hash"] not in stored]
     if not rows:
         return
+    if start_by is not None and time.monotonic() > start_by:
+        raise ClaimExpired
     await _queue_late_windows(rows, ch)
     if start_by is not None and time.monotonic() > start_by:
         raise ClaimExpired

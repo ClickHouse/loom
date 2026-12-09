@@ -396,8 +396,9 @@ one:
 UPDATE loom.audit_outbox SET attempts = 0, due_at = now() WHERE …
 ```
 
-An audit row retried by either statement keeps the time of its first commit, in a window
-the audit verifier may have passed: its publisher queues that window to be verified again
+An audit row retried by the `loom.memory_deliveries` or the `loom.audit_outbox`
+statement keeps the time of its first commit, in a window the audit verifier may have
+passed: its publisher queues that window to be verified again
 ([verifier](../features/observability/audit.md#the-verifier-worker)).
 
 ## Vacuum and wraparound

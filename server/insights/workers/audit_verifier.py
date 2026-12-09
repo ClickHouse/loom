@@ -193,14 +193,15 @@ def _check_page(
     breaks: list[dict[str, Any]] = []
     per_window: dict[int, int] = {}
     used = 0
+    last = None  # the key of the `room`th break's row, once it is found
     for r in page:
-        if len(breaks) >= room and _row_key(r) != _row_key(page[used - 1]):
+        if last is not None and _row_key(r) != last:
             break
         used += 1
         epoch = int(_epoch(r["ts"]))
         start = epoch - epoch % window_seconds
         per_window[start] = per_window.get(start, 0) + 1
-        if row_matches_hash(r) or len(breaks) >= room:
+        if last is not None or row_matches_hash(r):
             continue
         breaks.append(
             {
@@ -212,6 +213,8 @@ def _check_page(
                 "reason": "row_hash mismatch",
             }
         )
+        if len(breaks) >= room:
+            last = _row_key(r)
     return breaks, per_window, used
 
 
