@@ -40,6 +40,7 @@ _DATA_TABLES = frozenset(
         "loom.code_coverage_watches",
         "loom.code_doc_stats",
         "loom.code_edges",
+        "loom.code_file_corpus_revision",
         "loom.code_files",
         "loom.code_gh_items",
         "loom.code_index_state",

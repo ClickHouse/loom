@@ -305,6 +305,21 @@ class SymbolsMixin(CodeRepoBase):
         merged, _ = await self.name_candidate_views(org, ns, names)
         return merged
 
+    async def symbol_resolution_revision(self, org: str, ns: str) -> str:
+        """Live definition inputs, independent of editorial spans and publication versions."""
+        row = await self._ch.query_one(
+            """
+            SELECT hex(SHA256(arrayStringConcat(arraySort(groupArray(SHA256(toString(
+                tuple(tier, qualified_name, symbol_id, name, kind, signature, return_type, path)
+            ))))))) AS revision
+            FROM loom.code_symbols FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+            """,
+            {"org": org, "ns": ns},
+        )
+        assert row is not None  # an aggregate with no GROUP BY answers one row
+        return str(row["revision"])
+
     async def name_candidate_views(
         self, org: str, ns: str, names: list[str]
     ) -> tuple[NameCandidates, NameCandidates]:

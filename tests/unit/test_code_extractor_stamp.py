@@ -518,6 +518,9 @@ class _Repo:
     async def live_file_hashes(self, org, ns):
         return {p: "h" for p in self.paths}
 
+    async def symbol_resolution_revision(self, org, ns):
+        return "symbols"
+
     async def file_corpus_revision(self, org, ns):
         if self.paths != self._corpus_paths:
             self._corpus_paths = list(self.paths)

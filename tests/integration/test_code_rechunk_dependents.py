@@ -26,9 +26,9 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize("round_files", [0, 2])
-@pytest.mark.parametrize("empty_commits", [False, True])
+@pytest.mark.parametrize("commits", ["unchanged", "empty", "content"])
 async def test_successive_partial_dependency_pages_bind_every_caller(
-    env, monkeypatch, round_files, empty_commits
+    env, monkeypatch, round_files, commits
 ):
     from server.code.app.index import dependents, ingest, ingest_pass, rechunk_dependents
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
@@ -74,13 +74,17 @@ async def test_successive_partial_dependency_pages_bind_every_caller(
 
     async def paced_ingest(*args, path, **kwargs):
         stats = await original(*args, path=path, **kwargs)
-        started.append(path)
-        clock.now += 1
+        if kwargs.get("edges_only"):
+            started.append(path)
+            clock.now += 1
         return stats
 
     monkeypatch.setattr(ingest, "ingest_file", paced_ingest)
     for index, path in enumerate([*callers, definer]):
-        if empty_commits:
+        if commits == "content":
+            head = _commit(work, {definer: _LIB_HELPER + f"// comment {index}\n".encode()})
+            await _index(repo, cfg, embedder, head, [definer])
+        elif commits == "empty":
             process = await asyncio.create_subprocess_exec(
                 "git",
                 "-C",
@@ -110,6 +114,66 @@ async def test_successive_partial_dependency_pages_bind_every_caller(
             assert await _declined(repo, cfg, caller) == []
     assert state["extractor_stamp"]["value"] == current
     assert not rechunk_dependents.pending(state)
+
+
+@pytest.mark.parametrize("completed", [False, True])
+async def test_ordinary_definition_edits_reopen_the_completed_prefix(env, monkeypatch, completed):
+    from server.code.app.index import dependents, ingest_pass, rechunk_dependents
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp
+    from server.settings import settings
+    from tests.integration.test_code_reconcile_dependents import _LIB
+
+    repo, cfg, work, embedder = env
+    caller, definer = "src/a/caller.cpp", "src/b/lib.cpp"
+    head = _commit(
+        work, {caller: b"namespace DB { int run() { return helper(); } }\n", definer: _LIB_HELPER}
+    )
+    await _index(repo, cfg, embedder, head, [caller, definer])
+    helper = await _helper_id(repo, cfg)
+    current = extractor_stamp.extractor_stamp()
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        "extractor_stamp",
+        current,
+        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
+    )
+    for stage, stamp in extractor_stamp.stage_stamps().items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", False)
+    original = dependents.reextract_paths
+    visited = []
+
+    async def reextract(*args, **kwargs):
+        visited.extend(args[3])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(dependents, "reextract_paths", reextract)
+
+    async def step():
+        result = CodeIngestResult()
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+        assert not result.errors
+
+    await step()
+    if completed:
+        await step()
+    assert len(await _edges_to(repo, cfg, caller, helper)) == 1
+    marker = rechunk_dependents.name_revision(await repo.all_state(cfg.org, cfg.namespace))
+    head = _commit(work, {definer: _LIB})
+    await _index(repo, cfg, embedder, head, [definer])
+    assert rechunk_dependents.name_revision(await repo.all_state(cfg.org, cfg.namespace)) == marker
+    await step()
+    assert visited == [caller] + ([definer] if completed else []) + [caller]
+    assert await _edges_to(repo, cfg, caller, helper) == []
+    assert await _declined(repo, cfg, caller)
+    await step()
+    assert not rechunk_dependents.pending(await repo.all_state(cfg.org, cfg.namespace))
 
 
 @pytest.mark.parametrize("completed", [False, True])

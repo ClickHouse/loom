@@ -494,8 +494,18 @@ async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _maintained_entries(ch, [(ORG, NS), (ORG, f"{NS}-26-1")])
 
 
+async def _symbol_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
+    await _repo(ch).symbol_resolution_revision(ORG, NS)
+
+
 def cases() -> list[Case]:
     return [
+        Case(
+            "code_repo.symbol_resolution_revision",
+            MODULE,
+            _symbol_revision,
+            rows=lambda *_: [{"revision": "symbols"}],
+        ),
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
         Case(
             "code_repo.search",

@@ -50,6 +50,10 @@ def file_revision(hashes: dict[str, str]) -> str:
     return sha256(json.dumps(sorted(hashes.items())).encode()).hexdigest()
 
 
+def prefix_revision(hashes: dict[str, str], through: str) -> str:
+    return file_revision({p: h for p, h in hashes.items() if p <= through})
+
+
 async def refresh_completed(repo: Any, cfg: Any, state: Any, detail: dict[str, Any]) -> None:
     from server.settings import settings
 
@@ -60,10 +64,15 @@ async def refresh_completed(repo: Any, cfg: Any, state: Any, detail: dict[str, A
     )
     if not pending(state) and detail.get("corpus_revision") == corpus and not due:
         return
+    symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
     files = file_revision(await repo.live_file_hashes(cfg.org, cfg.namespace))
-    if pending(state) or detail.get("file_revision") != files:
+    if (
+        pending(state)
+        or detail.get("file_revision") != files
+        or detail.get("symbol_revision", symbols) != symbols
+    ):
         detail.update(phase="edges", through="", completed=False)
-    detail.update(corpus_revision=corpus, corpus_checked_at=checked_at)
+    detail.update(corpus_revision=corpus, corpus_checked_at=checked_at, symbol_revision=symbols)
     await write(repo, cfg, detail)
 
 
@@ -122,23 +131,33 @@ async def repair(
 
     state = await repo.all_state(cfg.org, cfg.namespace)
     revision = name_revision(state)
+    symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
     # The final definition page may have changed file rows after the caller's read.
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
     checked_at = time.time()
     hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
     files = file_revision(hashes)
     paths = sorted(hashes)
-    if detail.get("file_revision") != files or detail.get("name_revision") != revision:
-        detail.update(file_revision=files, name_revision=revision, through="")
+    through = str(detail.get("through") or "")
+    if (
+        detail.get("name_revision") != revision
+        or detail.get("symbol_revision") != symbols
+        or (through and detail.get("prefix_revision") != prefix_revision(hashes, through))
+    ):
+        through = ""
+    detail.update(
+        file_revision=files,
+        name_revision=revision,
+        symbol_revision=symbols,
+        through=through,
+        prefix_revision=prefix_revision(hashes, through),
+    )
     detail["head"] = head
     detail["phase"] = "edges"
     detail.update(corpus_revision=corpus, corpus_checked_at=checked_at)
     await write(repo, cfg, detail)
-    through = str(detail.get("through") or "")
     cursor = bisect.bisect_right(paths, through) if through else 0
     batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
-    if not batch:
-        return True
     forget_index_reads()  # definitions may have been repaired by another process
     result.files_planned += len(batch)
     repaired = await reextract_paths(
@@ -158,24 +177,33 @@ async def repair(
     result.files_done += repaired.reingested + repaired.skipped
     if repaired.errors:
         raise RuntimeError(f"dependency repair failed for {repaired.errors} files")
-    # A concurrent definition or content repair invalidates the entire edge walk.
+    retry_paths = set(repaired.retry_paths)
+    completed = next((i for i, path in enumerate(batch) if path in retry_paths), len(batch))
+    candidate = batch[completed - 1] if completed else through
+    # Only changed resolution inputs or covered paths invalidate durable work.
     after = await repo.all_state(cfg.org, cfg.namespace)
+    after_symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
     checked_at = time.time()
+    after_hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
+    prefix = prefix_revision(hashes, candidate)
     if (
         name_revision(after) != revision
-        or file_revision(await repo.live_file_hashes(cfg.org, cfg.namespace)) != files
+        or after_symbols != symbols
+        or prefix_revision(after_hashes, candidate) != prefix
     ):
         detail["through"] = ""
         await write(repo, cfg, detail)
         return False
-    detail.update(corpus_revision=corpus, corpus_checked_at=checked_at)
-    retry_paths = set(repaired.retry_paths)
-    completed = next((i for i, path in enumerate(batch) if path in retry_paths), len(batch))
-    if completed:
-        detail["through"] = batch[completed - 1]
-        await write(repo, cfg, detail)
+    detail.update(
+        corpus_revision=corpus,
+        corpus_checked_at=checked_at,
+        file_revision=file_revision(after_hashes),
+        through=candidate,
+        prefix_revision=prefix,
+    )
+    await write(repo, cfg, detail)
     if repaired.retry_paths:
         result.cut(f"{cfg.namespace}:rechunk-dependents@{cursor + completed}/{len(paths)}", cfg=cfg)
         return False
-    return cursor + len(batch) >= len(paths)
+    return not any(path > candidate for path in after_hashes)

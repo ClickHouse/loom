@@ -125,6 +125,25 @@ async def test_completed_metadata_change_refreshes_revision_without_repair(walk,
 
 
 @pytest.mark.asyncio
+async def test_periodic_validation_finds_a_symbol_only_publication(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    for _ in range(6):
+        await walk.step()
+    detail = repair.read(walk.repo.state)
+    detail["corpus_checked_at"] = 100
+    await repair.write(walk.repo, _cfg(), detail)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 110))
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 10)
+    monkeypatch.setattr(walk.repo, "symbol_resolution_revision", AsyncMock(return_value="changed"))
+    edges = list(walk.edges)
+    await walk.step()
+    assert walk.edges == [*edges, ["a.cpp"]]
+    assert not repair.read(walk.repo.state)["completed"]
+    assert not walk.result.errors
+
+
+@pytest.mark.asyncio
 async def test_cheap_passes_do_not_delay_validation_of_a_lost_notification(walk, monkeypatch):
     from unittest.mock import AsyncMock
 
@@ -295,6 +314,31 @@ async def test_branch_tip_changes_preserve_an_unchanged_dependency_prefix(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("round_files", [0, 2])
+async def test_suffix_content_edits_between_pages_preserve_progress(
+    partial_walk, monkeypatch, round_files
+):
+    walk = partial_walk
+    hashes = {p: "h" for p in walk.repo.paths}
+
+    async def live_file_hashes(*_):
+        return dict(hashes)
+
+    monkeypatch.setattr(walk.repo, "live_file_hashes", live_file_hashes)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    for index, path in enumerate(walk.repo.paths):
+        hashes[walk.repo.paths[-1]] = f"comment-{index}"
+        await walk.step(
+            head=f"content-commit-{index}", budget=SimpleNamespace(stop_after=walk.now + 0.5)
+        )
+        assert walk.started == walk.durable == walk.repo.paths[: index + 1]
+        assert repair.read(walk.repo.state)["through"] == path
+        assert not walk.result.errors
+    assert repair.read(walk.repo.state)["completed"]
+    assert walk.repo.state["extractor_stamp"]["value"] == "new"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["content", "added-path"])
 async def test_changed_files_invalidate_the_dependency_prefix(partial_walk, monkeypatch, change):
     walk = partial_walk
@@ -333,6 +377,75 @@ async def test_files_changed_during_a_page_cannot_advance_its_prefix(partial_wal
     assert walk.started == walk.durable == ["a.cpp"]
     assert repair.read(walk.repo.state)["through"] == ""
     assert not repair.read(walk.repo.state).get("completed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["content", "added-path"])
+async def test_suffix_changed_during_a_page_keeps_its_completed_prefix(
+    partial_walk, monkeypatch, change
+):
+    walk = partial_walk
+    original = walk.repo.live_file_hashes
+    reads = 0
+
+    async def live_file_hashes(*args):
+        nonlocal reads
+        reads += 1
+        hashes = await original(*args)
+        if reads > 2:
+            if change == "content":
+                hashes["c.py"] = "changed"
+            else:
+                hashes["z.cpp"] = "new"
+        return hashes
+
+    monkeypatch.setattr(walk.repo, "live_file_hashes", live_file_hashes)
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.started == walk.durable == ["a.cpp"]
+    assert repair.read(walk.repo.state)["through"] == "a.cpp"
+    for _ in range(3 if change == "added-path" else 2):
+        await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert walk.started == ["a.cpp", "b.cpp", "c.py"] + (
+        ["z.cpp"] if change == "added-path" else []
+    )
+    assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+async def test_a_pending_receipt_without_a_prefix_digest_replays_once(walk):
+    for _ in range(3):
+        await walk.step()
+    detail = repair.read(walk.repo.state)
+    detail.pop("prefix_revision", None)
+    await repair.write(walk.repo, _cfg(), detail)
+    await walk.step()
+    assert walk.edges == [["a.cpp"], ["a.cpp"]]
+    await walk.step()
+    assert walk.edges[-1] == ["b.cpp"]
+
+
+@pytest.mark.asyncio
+async def test_a_suffix_added_on_the_last_page_delays_completion(walk, monkeypatch):
+    from server.code.app.index import dependents
+
+    for _ in range(4):
+        await walk.step()
+    original = dependents.reextract_paths
+
+    async def publish_suffix(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if args[3] == ["c.py"]:
+            walk.repo.paths.append("z.cpp")
+        return result
+
+    monkeypatch.setattr(dependents, "reextract_paths", publish_suffix)
+    await walk.step()
+    assert repair.read(walk.repo.state)["through"] == "c.py"
+    assert not repair.read(walk.repo.state).get("completed")
+    assert walk.repo.state["extractor_stamp"]["value"] == "old"
+    await walk.step()
+    assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"], ["z.cpp"]]
+    assert repair.read(walk.repo.state)["completed"]
 
 
 @pytest.mark.asyncio
@@ -788,17 +901,45 @@ async def test_completed_symbol_walk_without_a_receipt_gets_repaired(walk):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["files", "fixed-head-definition"])
-async def test_changed_definitions_restart_the_dependency_walk(walk, change):
+async def test_changed_definitions_restart_the_dependency_walk(walk):
     for _ in range(3):
         await walk.step()
-    if change == "fixed-head-definition":
-        await walk.repo.set_state("o", "n", "name_table", "head", detail='{"revision": 9}')
-    else:
-        walk.repo.paths.append("d.cpp")
+    await walk.repo.set_state("o", "n", "name_table", "head", detail='{"revision": 9}')
     await walk.step()
     assert walk.edges == [["a.cpp"], ["a.cpp"]]
     assert repair.read(walk.repo.state)["through"] == "a.cpp"
+
+
+@pytest.mark.asyncio
+async def test_ordinary_definition_changes_restart_without_a_name_table_marker(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    revision = SimpleNamespace(value="before")
+    monkeypatch.setattr(
+        walk.repo,
+        "symbol_resolution_revision",
+        AsyncMock(side_effect=lambda *_: revision.value),
+        raising=False,
+    )
+    for _ in range(3):
+        await walk.step()
+    before = repair.name_revision(walk.repo.state)
+    revision.value = "after"
+    await walk.step()
+    assert repair.name_revision(walk.repo.state) == before
+    assert walk.edges == [["a.cpp"], ["a.cpp"]]
+    assert repair.read(walk.repo.state)["through"] == "a.cpp"
+
+
+@pytest.mark.asyncio
+async def test_a_new_suffix_path_joins_the_remaining_dependency_walk(walk):
+    for _ in range(3):
+        await walk.step()
+    walk.repo.paths.append("d.cpp")
+    for _ in range(3):
+        await walk.step()
+    assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"], ["d.cpp"]]
+    assert repair.read(walk.repo.state)["completed"]
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,44 @@ async def corpus(ch_client):
         await client.disconnect()
 
 
+@pytest.mark.parametrize("change", ["span", "kind", "signature", "return_type", "tombstone"])
+async def test_symbol_resolution_revision_ignores_only_editorial_changes(corpus, change):
+    repo, cfg = corpus
+    row = build_row(
+        "code_symbols",
+        org=cfg.org,
+        namespace=cfg.namespace,
+        path="a.cpp",
+        tier="treesitter",
+        qualified_name="DB::helper",
+        symbol_id="helper",
+        name="helper",
+        kind="function",
+        signature="helper()",
+        return_type="int",
+        start_line=1,
+        end_line=2,
+    )
+    empty = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    await repo.insert_rows("code_symbols", [row])
+    before = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    assert before != empty
+    changed = {**row, "version": row["version"] + 1}
+    if change == "span":
+        changed.update(start_line=5, end_line=6, doc_comment="A comment", indexed_commit="new")
+    elif change == "tombstone":
+        changed["tombstoned_at"] = naive_utc_now()
+    else:
+        changed[change] = "changed"
+    await repo.insert_rows("code_symbols", [changed])
+    after = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    assert (after == before) is (change == "span")
+    if change == "tombstone":
+        assert after == empty
+    assert await repo.symbol_resolution_revision(cfg.org, "other") == empty
+    assert await repo.symbol_resolution_revision(unique_org("symbols"), cfg.namespace) == empty
+
+
 async def _settle(repo, cfg):
     revision = await repo.file_corpus_revision(cfg.org, cfg.namespace)
     state = await repo.all_state(cfg.org, cfg.namespace)
