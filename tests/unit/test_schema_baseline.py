@@ -214,6 +214,7 @@ def test_the_journal_files() -> None:
         "165_code_chunks_unpartitioned.sql",
         "166_org_registry_gate.sql",
         "167_captured_conflict_provenance.sql",
+        "168_namespace_restore_progress.sql",
     ]
 
 

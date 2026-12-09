@@ -478,10 +478,13 @@ async def handle_namespace_register(
         row = registry_row(input, existing, now)
         if row["default_conflict_policy"] != "manual_review":
             from server.identity.store import service_accounts as service_accounts_repo
+            from server.memory.app.snapshot_rows import captured_publication_pending
 
-            has_rows = await namespaces_repo.has_live_captured_rows(
-                input.org, input.namespace, ch=ch
-            )
+            # Check queued revisions first. One that lands while the current heads
+            # are read will either be visible there or have been superseded there.
+            has_rows = await captured_publication_pending(
+                input.org, input.namespace
+            ) or await namespaces_repo.has_live_captured_rows(input.org, input.namespace, ch=ch)
             has_credentials = await service_accounts_repo.has_captured_credentials(
                 input.org, input.namespace, ch=ch
             )

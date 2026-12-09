@@ -337,6 +337,7 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "on_expire",
     "expire_reason",
     "capture_origin",
+    "restore_mutation_id",
 )
 
 
@@ -363,6 +364,7 @@ _NON_NULLABLE_STRING_COLS = frozenset(
         "on_expire",
         "expire_reason",
         "capture_origin",
+        "restore_mutation_id",
     }
 )
 
@@ -562,6 +564,7 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "locked_at": None,
     "on_expire": "",
     "expire_reason": "",
+    "restore_mutation_id": "",
 }
 
 

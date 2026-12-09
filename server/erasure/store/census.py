@@ -915,6 +915,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "counts and the source namespace of each snapshot; the payload is returned "
         "to the caller and never stored."
     ),
+    "loom.namespace_restore_progress": (
+        "restore operation IDs, keyed request authentication, and batch counts; no "
+        "per-memory evidence or payload. Retained so an erased batch cannot be re-applied."
+    ),
     "loom.namespace_calibration_result": "calibrated thresholds per namespace; numbers only.",
     "loom.categories": "namespace taxonomy (name, description, summary) authored by the operator",
     "loom.memory_schemas": "admin-authored record schemas.",

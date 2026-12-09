@@ -25,6 +25,11 @@ from server.memory.app import suite_holds
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
+from server.memory.store.restore_progress import (
+    captured_publication_pending as captured_publication_pending,
+)
+from server.memory.store.restore_progress import committed_versions as committed_versions
+from server.memory.store.restore_progress import publication_pending as publication_pending
 from server.memory.store.rows import identity_key
 from server.settings import settings
 
@@ -272,6 +277,48 @@ async def insert_version_rows(
                 "landed while it was restored; restore it again to leave them out"
             ) from None
     return not publish_now
+
+
+def restore_batch_size() -> int:
+    return settings.pg_restore_batch_rows if pg.enabled() else settings.ch_restore_batch_rows
+
+
+async def commit_restore_batch(
+    rows: Sequence[Mapping[str, Any]], *, ch: Any
+) -> pg_memory.Committed | None:
+    """Commit one restore batch. PostgreSQL publication runs after the namespace claim."""
+    from server.memory.app import blacklist_guard
+    from server.memory.store import pg_publish
+
+    policy = await blacklist_guard.enforce_rows(rows)
+    if not pg.enabled():
+        await store.insert_memory_versions(rows, ch=ch)
+        return None
+    store.check_memory_rows(rows)
+    try:
+        return await pg_publish.commit(rows, admission=pg_memory.Admission(generations=policy))
+    except pg_memory.AdmissionMoved:
+        raise pg_memory.AdmissionContendedError(
+            "the write policy changed while it was checked"
+        ) from None
+    except pg_memory.MemoryErased:
+        raise PreconditionFailedError(
+            "an erasure reached memories in this restore batch; retry to leave them out"
+        ) from None
+
+
+async def publish_restore_batch(
+    rows: Sequence[Mapping[str, Any]], committed: pg_memory.Committed | None, *, ch: Any
+) -> None:
+    from server.memory.app.embed_queue import queue_written
+    from server.memory.store import pg_publish
+
+    if committed is not None:
+        try:
+            await pg_publish.publish(committed, ch=ch)
+        except pg_lease.PublicationPending:
+            return  # delivery and embedding both remain owed to the worker
+    await queue_written(rows, ch=ch)
 
 
 def checked_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

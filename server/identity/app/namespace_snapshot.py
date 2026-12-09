@@ -3,17 +3,25 @@ audit rows as one payload, and that payload written back into a namespace."""
 
 from __future__ import annotations
 
+import hmac
 import json
+import time
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import partial
 from typing import Any
+from uuid import uuid4
 
-from server.auth.grant_claims import account_change
-from server.core import grant_cache
+from server.auth.grant_claims import account_change, to_its_end_within_claims
+from server.core import grant_cache, instances, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
 from server.core.grant_sql import LIVE_GRANT
+from server.erasure.app import ledger_reads as erasure_ledger
 from server.erasure.domain.failure_reason import caller_audit_subject
+from server.erasure.domain.scopes import may_cover
 from server.identity.api.models import (
     NamespaceRestoreInput,
     NamespaceRestoreOutput,
@@ -28,10 +36,12 @@ from server.identity.app import namespace as _registry
 from server.identity.app import registration
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
+from server.identity.store import restore_progress as journal
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
 from server.memory.app.provenance import require_capture_resolver_support, writer_actor
 from server.observability import audit
+from server.settings import settings
 
 
 def snapshot_memory_row(r: Mapping[str, Any]) -> _SnapshotMemoryRow:
@@ -174,7 +184,7 @@ async def handle_namespace_snapshot(
 
 
 async def _restore_payload(
-    input: NamespaceRestoreInput, version_base: int
+    input: NamespaceRestoreInput, version_base: int, *, start: int = 0, stop: int | None = None
 ) -> tuple[list[dict[str, Any]], int]:
     """Validate all restored values before the namespace or its grants change."""
     ch = get_client()
@@ -196,175 +206,338 @@ async def _restore_payload(
     origins = json.loads(str(trusted.get("captured_origin_map") or "{}")) if trusted else {}
     if not isinstance(origins, dict):
         origins = {}
-    memories = memory_snapshot.authenticated_capture_origins(input.payload.memories, origins)
-    memories, erased = await memory_snapshot.without_erased(
-        input.org, input.target_namespace, memories
+    memories = memory_snapshot.authenticated_capture_origins(
+        input.payload.memories[start:stop], origins
     )
-    if any(memory.capture_origin for memory in memories):
-        await require_capture_resolver_support()
+    kept, erased = await memory_snapshot.without_erased(input.org, input.target_namespace, memories)
+    kept_ids = {str(memory.memory_id) for memory in kept}
     rows = memory_snapshot.checked_rows(
-        memory_snapshot.restore_rows(
-            memories,
-            org=input.org,
-            target_namespace=input.target_namespace,
-            rebind_agent=input.rebind_agent,
-            version_base=version_base,
-            actor=writer_actor(),
-        )
+        [
+            row
+            for row in memory_snapshot.restore_rows(
+                memories,
+                org=input.org,
+                target_namespace=input.target_namespace,
+                rebind_agent=input.rebind_agent,
+                version_base=version_base + start,
+                actor=writer_actor(),
+            )
+            if str(row["memory_id"]) in kept_ids
+        ]
     )
-    await blacklist_guard.enforce_rows(rows)
-    # Last: a refused restore leaves the target's namespace row, its grants and its
-    # memory as they were, and writes no audit row, so the same snapshot restores later.
-    await memory_snapshot.refuse_held(rows, ch=get_client())
     return rows, erased
 
 
-async def handle_namespace_restore(
-    input: NamespaceRestoreInput,
-) -> NamespaceRestoreOutput:
-    """Apply a snapshot's payload to a target namespace. The target is
-    auto-created if missing and the caller becomes its admin; a collection
-    is refused. One provenance audit row records the source snapshot_id +
-    namespace."""
-    import time as _time
+@dataclass
+class _RestoreRun:
+    input: NamespaceRestoreInput
+    ch: Any
+    caller: str
+    bindings: tuple[str, ...]
+    created_target: bool = False
 
-    from server.auth.authz import identity_write
-    from server.observability import audit as _audit
+    @property
+    def scope(self) -> tuple[str, str]:
+        return self.input.org, self.input.target_namespace
 
-    _registry.refuse_unwritable_name(input.target_namespace)
-    ch = get_client()
-    caller = _registry.resolve_subject()
-    payload = input.payload
-
-    # Existing target, active or soft-deleted (namespace.delete leaves its data in place) ⇒
-    # the admin + restricted check of namespace.register, less its pass for the
-    # auto-registered owner (a restore writes grants), before anything about the
-    # target is read or answered. Fresh target ⇒ caller becomes admin via the auto-grant
-    # below.
-    # Held from the read to the namespace row's write: a release landing between
-    # them must not be written back over.
-    async with account_change(input.org, input.target_namespace):
-        target_existing = await namespaces_repo.fetch_row(input.org, input.target_namespace, ch=ch)
-        if target_existing is None:
-            _registry.refuse_sso_name(input.target_namespace)
-            if await registration.refused_as_in_use(input.org, input.target_namespace, ch=ch):
-                raise await registration.not_admin_error(input.org, input.target_namespace, caller)
-        # A restore's audit row implies its namespace row (rewritten, never deleted), so a
-        # replay below is answered only past this check.
-        if target_existing is not None:
-            await _registry.require_admin_of_existing(
-                target_existing,
-                input.org,
-                input.target_namespace,
-                caller,
-                visibility=None,
-                owner_may_complete=False,
-            )
-
-        # Idempotency: if this snapshot_id already appears as a restore
-        # event on the target namespace's audit log, skip, answering its counts.
-        existing = await ch.query_one(
-            """
-            SELECT subject FROM loom.audit_log
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND event_type = 'namespace.restore'
-              AND lower(JSONExtractString(subject, 'snapshot_id')) = {sid:String}
-            ORDER BY ts
-            LIMIT 1
-            SETTINGS select_sequential_consistency = 1
-            """,
-            params={
-                "org": input.org,
-                "ns": input.target_namespace,
-                "sid": payload.snapshot_id,
-            },
+    async def read(self, event: str, batch: int = 0) -> dict[str, Any] | None:
+        return await journal.read(
+            self.ch, *self.scope, self.input.payload.snapshot_id, event, batch
         )
-        if existing is not None:
-            # Counts the first restore recorded; erased_skipped defaults to 0.
-            done = json.loads(existing["subject"]).get("counts", {})
-            return NamespaceRestoreOutput(
-                restored=False,
-                target_namespace=input.target_namespace,
-                snapshot_id=payload.snapshot_id,
-                counts={"erased_skipped": 0, **done},
-            )
 
-        version_base = _time.time_ns()
-        rows, erased = await _restore_payload(input, version_base)
-        now = naive_utc_now_seconds()
-        restores_captured_rows = any(row.get("capture_origin") for row in rows)
+    async def write(self, event: str, details: dict[str, Any], *, batch: int = 0) -> None:
+        await journal.write(
+            self.ch, *self.scope, self.input.payload.snapshot_id, event, details, batch=batch
+        )
 
-        # Only CREATE the namespace row when absent — an RMT insert over an
-        # existing namespace would reset its config to defaults. Restoring
-        # into an existing namespace touches only the rows below, except a
-        # soft-deleted one, which is reactivated with every other column
-        # carried forward. Reuses the probe above.
-        if target_existing is not None:
-            namespace_update: dict[str, Any] = {}
-            if not bool(target_existing.get("active", False)):
-                namespace_update["active"] = True
-            if (
-                restores_captured_rows
-                and target_existing.get("default_conflict_policy") != "manual_review"
-            ):
-                raise ValidationError(
-                    "Restoring captured rows requires default_conflict_policy=manual_review"
-                )
-            if namespace_update:
-                with identity_write():
-                    await ch.insert(
-                        "loom.namespaces",
-                        [{**target_existing, **namespace_update, "updated_at": now}],
+    async def target(self, *, allow_create: bool = False) -> dict[str, Any] | None:
+        org, namespace = self.scope
+        target = await namespaces_repo.fetch_row(org, namespace, ch=self.ch)
+        if target is not None:
+            # The initial request can finish the namespace it was allowed to create.
+            # A later request must pass the same ADMIN check as any existing target.
+            bootstrapped = (
+                self.created_target
+                and target.get("owner_email") == self.caller
+                and target.get("classification", "standard") == "standard"
+                and (
+                    grant := await grants_repo.find_active_grant(
+                        org, namespace, self.caller, ch=self.ch
                     )
-                await grant_cache.changed(
-                    input.org
-                )  # the claim cap reads account ties from this table
-        elif target_existing is None:
-            with identity_write():
-                await ch.insert(
-                    "loom.namespaces",
-                    [
-                        {
-                            "org": input.org,
-                            "namespace": input.target_namespace,
-                            "owner_email": caller,
-                            "description": (
-                                f"Restored from {payload.org}/{payload.source_namespace}"
-                            ),
-                            "tags": [],
-                            "active": True,
-                            "conflict_threshold": None,
-                            "retention_days": 0,
-                            "warm_days": 0,
-                            "visibility": "private",
-                            **(
-                                {"default_conflict_policy": "manual_review"}
-                                if restores_captured_rows
-                                else {}
-                            ),
-                            "created_at": now,
-                            "updated_at": now,
-                        }
-                    ],
                 )
-        await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
-        # Recheck admission after our grant writes, while settings edits still wait.
-        if restores_captured_rows:
-            pending = await memory_snapshot.insert_version_rows(rows, ch=ch)
+                is not None
+                and grant.role == "admin"
+            )
+            if not bootstrapped:
+                await _registry.require_admin_of_existing(
+                    target, org, namespace, self.caller, visibility=None, owner_may_complete=False
+                )
+        elif not allow_create:
+            raise PreconditionFailedError("The restore target is no longer registered")
+        else:
+            _registry.refuse_sso_name(namespace)
+            if await registration.refused_as_in_use(org, namespace, ch=self.ch):
+                raise await registration.not_admin_error(org, namespace, self.caller)
+        return target
 
-    # Our namespace/grant writes move policy too: the insert rechecks all values and
-    # captures admission after them, so concurrent blacklist changes still refuse.
-    if not restores_captured_rows:
-        pending = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else False
 
-    # Per-type configs.
+def _bindings(input: NamespaceRestoreInput) -> tuple[str, ...]:
+    # An operation-level authenticator, never individual memory fingerprints.
+    body = input.model_dump_json(exclude={"payload": {"audit_tail"}}).encode()
+    authenticated = b"loom.namespace.restore\x00" + body
+    secrets = [str(settings.jwt_secret)]
+    if settings.jwt_secret_previous:
+        secrets.append(str(settings.jwt_secret_previous))
+    return tuple(hmac.digest(secret.encode(), authenticated, "sha256").hex() for secret in secrets)
+
+
+def _check_plan(run: _RestoreRun, plan: dict[str, Any]) -> None:
+    if not any(hmac.compare_digest(str(plan["binding"]), binding) for binding in run.bindings):
+        raise PreconditionFailedError(
+            "This snapshot ID is already bound to a different restore payload"
+        )
+    if bool(plan["postgres"]) != pg.enabled():
+        raise PreconditionFailedError("The storage authority changed during this restore")
+
+
+async def _done_counts(run: _RestoreRun) -> dict[str, int] | None:
+    completed = await run.read("complete")
+    if completed is not None:
+        return dict(completed["counts"])
+    # Existing restores and a failure after the final audit but before its checkpoint
+    # are both recognizable through the existing completion record.
+    recorded = await run.ch.query_one(
+        """
+        SELECT subject FROM loom.audit_log
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND event_type = 'namespace.restore'
+          AND lower(JSONExtractString(subject, 'snapshot_id')) = {sid:String}
+        ORDER BY ts
+        LIMIT 1
+        SETTINGS select_sequential_consistency = 1
+        """,
+        params={
+            "org": run.scope[0],
+            "ns": run.scope[1],
+            "sid": run.input.payload.snapshot_id,
+        },
+    )
+    if recorded is None:
+        return None
+    return {"erased_skipped": 0, **json.loads(recorded["subject"]).get("counts", {})}
+
+
+def _check_capture_policy(target: dict[str, Any] | None) -> None:
+    if target is not None and target.get("default_conflict_policy") != "manual_review":
+        raise ValidationError(
+            "Restoring captured rows requires default_conflict_policy=manual_review"
+        )
+
+
+async def _require_recoverable_restore_fleet(ch: Any) -> None:
+    if not settings.deployment:
+        return
+    try:
+        live = await instances.read_live(ch)
+    except Exception as exc:  # Unknown replica support refuses new batches.
+        raise BackendUnavailableError(
+            "Could not verify namespace restore support", retry_after_s=5
+        ) from exc
+    if not live or any(
+        not str(row.get("instance_id") or "").startswith(
+            instances.NAMESPACE_RESTORE_PROGRESS_MARKER
+        )
+        for row in live
+    ):
+        raise BackendUnavailableError(
+            "Namespace restore is paused while an unsupported replica is live", retry_after_s=5
+        )
+
+
+async def _setup_target(
+    run: _RestoreRun, target: dict[str, Any] | None, *, captured: bool, now: datetime
+) -> None:
+    from server.auth.authz import identity_write
+
+    org, namespace = run.scope
+    if target is None:
+        payload = run.input.payload
+        with identity_write():
+            await run.ch.insert(
+                "loom.namespaces",
+                [
+                    {
+                        "org": org,
+                        "namespace": namespace,
+                        "owner_email": run.caller,
+                        "description": f"Restored from {payload.org}/{payload.source_namespace}",
+                        "tags": [],
+                        "active": True,
+                        "conflict_threshold": None,
+                        "retention_days": 0,
+                        "warm_days": 0,
+                        "visibility": "private",
+                        **({"default_conflict_policy": "manual_review"} if captured else {}),
+                        "created_at": now,
+                        "updated_at": now,
+                    }
+                ],
+            )
+    elif not bool(target.get("active", False)):
+        with identity_write():
+            await run.ch.insert("loom.namespaces", [{**target, "active": True, "updated_at": now}])
+        await grant_cache.changed(org)
+    await _registry.insert_admin_grant(run.ch, org, namespace, run.caller)
+
+
+async def _prepare_restore(
+    run: _RestoreRun,
+) -> tuple[dict[str, Any] | None, dict[str, int] | None]:
+    async with account_change(*run.scope):
+        await run.target(allow_create=True)
+        plan = await run.read("plan")
+        if plan is not None:
+            _check_plan(run, plan)
+        if (done := await _done_counts(run)) is not None:
+            return plan, done
+        if plan is not None and await run.read("setup") is not None:
+            return plan, None
+
+    # Validate the full payload before touching the target. This can span many batches
+    # and does not hold a namespace claim. Each batch repeats write admission.
+    candidate_base = time.time_ns()
+    rows, _ = await _restore_payload(run.input, candidate_base)
+    captured = any(row["capture_origin"] for row in rows)
+    if captured:
+        await require_capture_resolver_support()
+    await blacklist_guard.enforce_rows(rows)
+    await memory_snapshot.refuse_held(rows, ch=run.ch)
+
+    async with account_change(*run.scope):
+        target = await run.target(allow_create=True)
+        plan = await run.read("plan")
+        if plan is not None:
+            _check_plan(run, plan)
+            if await run.read("setup") is not None:
+                return plan, await _done_counts(run)
+        if captured:
+            _check_capture_policy(target)
+        await _require_recoverable_restore_fleet(run.ch)
+        if plan is None:
+            plan = {
+                "binding": run.bindings[0],
+                "mutation": uuid4().hex,
+                "version_base": candidate_base,
+                "batch_size": memory_snapshot.restore_batch_size(),
+                "postgres": pg.enabled(),
+            }
+            await to_its_end_within_claims(run.write("plan", plan), name="namespace.restore.plan")
+        await to_its_end_within_claims(
+            _setup_target(run, target, captured=captured, now=naive_utc_now_seconds()),
+            name="namespace.restore.setup",
+        )
+        run.created_target = target is None
+        await run.write("setup", {})
+        return plan, None
+
+
+async def _refuse_ambiguous_recovery(
+    run: _RestoreRun, target: dict[str, Any], attempt: dict[str, Any], batch: int
+) -> None:
+    org, namespace = run.scope
+    erasures = await erasure_ledger.unfinished_reaching(
+        org,
+        namespace,
+        None,
+        int(attempt["started_s"]),
+        erasure_ledger.LEDGER_CLOCK_MARGIN_S,
+        ch=run.ch,
+    )
+    # In either case the absent version may have committed and then been removed.
+    # Retaining this decision prevents a later retry from recreating it.
+    if (
+        attempt["retention"]
+        or target.get("retention_days")
+        or settings.retention_memory_days
+        or any(may_cover(e["scope_type"], e["scope_value"], namespace) for e in erasures)
+    ):
+        await run.write("blocked", {}, batch=batch)
+        raise PreconditionFailedError(
+            "Erasure or retention may have removed a restore batch's commit evidence"
+        )
+
+
+async def _restore_batch(
+    run: _RestoreRun, plan: dict[str, Any], batch: int, start: int, stop: int
+) -> int:
+    recovered: list[dict[str, Any]] = []
+    async with account_change(*run.scope):
+        target = await run.target()
+        assert target is not None
+        if not target.get("active"):
+            raise PreconditionFailedError("The restore target is no longer active")
+        if (checkpoint := await run.read("batch", batch)) is not None:
+            return int(checkpoint["erased_skipped"])
+        if await run.read("blocked", batch) is not None:
+            raise PreconditionFailedError("A restore batch's commit evidence was removed")
+        if bool(plan["postgres"]) != pg.enabled():
+            raise PreconditionFailedError("The storage authority changed during this restore")
+        rows, erased = await _restore_payload(
+            run.input, plan["version_base"], start=start, stop=stop
+        )
+        attempt = await run.read("attempt", batch)
+        if attempt is not None:
+            present = await memory_snapshot.committed_versions(
+                run.ch,
+                *run.scope,
+                plan["mutation"],
+                [(str(row["memory_id"]), int(row["version"])) for row in rows],
+            )
+            if not plan["postgres"]:
+                recovered = [row for row in rows if row["version"] in present]
+            rows = [row for row in rows if row["version"] not in present]
+            if rows:
+                await _refuse_ambiguous_recovery(run, target, attempt, batch)
+        if rows:
+            await _require_recoverable_restore_fleet(run.ch)
+            if any(row["capture_origin"] for row in rows):
+                _check_capture_policy(target)
+            for row in rows:
+                row["restore_mutation_id"] = plan["mutation"]
+            if attempt is None:
+                await run.write(
+                    "attempt",
+                    {
+                        "started_s": int(time.time()),
+                        "retention": bool(
+                            target.get("retention_days") or settings.retention_memory_days
+                        ),
+                    },
+                    batch=batch,
+                )
+            committed = await to_its_end_within_claims(
+                memory_snapshot.commit_restore_batch(rows, ch=run.ch),
+                name="namespace.restore.commit_batch",
+            )
+        else:
+            committed = None
+        await run.write("batch", {"erased_skipped": erased}, batch=batch)
+    if recovered or rows:
+        await memory_snapshot.publish_restore_batch([*recovered, *rows], committed, ch=run.ch)
+    return erased
+
+
+async def _restore_metadata(run: _RestoreRun, version_base: int) -> None:
+    payload = run.input.payload
+    now = datetime.fromtimestamp(version_base // 1_000_000_000, tz=UTC).replace(tzinfo=None)
+    org, namespace = run.scope
     if payload.types:
-        await ch.insert(
+        await run.ch.insert(
             "loom.namespace_types",
             [
                 {
-                    "org": input.org,
-                    "namespace": input.target_namespace,
+                    "org": org,
+                    "namespace": namespace,
                     "memory_type": t.memory_type,
                     "retention_days": t.retention_days,
                     "dedup_threshold": t.dedup_threshold,
@@ -377,58 +550,84 @@ async def handle_namespace_restore(
             ],
             settings={"async_insert": 0, "wait_for_async_insert": 1},
         )
-
-    # Grants. granted_by = caller so the restore is traceable; the
-    # original granted_by stays in the snapshot payload.
     if payload.grants:
         await grants_repo.insert_rows(
             [
                 {
-                    "org": input.org,
-                    "namespace": input.target_namespace,
+                    "org": org,
+                    "namespace": namespace,
                     "subject": g.subject,
                     "role": g.role,
                     "granted_at": now,
-                    "granted_by": caller,
+                    "granted_by": run.caller,
                     "revoked_at": None,
                     "version": version_base + i,
                 }
                 for i, g in enumerate(payload.grants)
             ],
-            ch=ch,
+            ch=run.ch,
         )
 
-    # The replay check reads this row: written strictly, so a restore that fails here is
-    # retried, not taken for done.
-    await _audit.emit_strict(
-        event_type="namespace.restore",
-        org=input.org,
-        namespace=input.target_namespace,
-        actor=caller,
-        subject={
-            "snapshot_id": payload.snapshot_id,
-            "source_org": payload.org,
-            "source_namespace": payload.source_namespace,
-            "snapshot_created_at": payload.created_at.isoformat(),
-            "counts": {
-                "memories": payload.memory_count,
-                "types": payload.type_count,
-                "grants": payload.grant_count,
-                "erased_skipped": erased,
-            },
-        },
-        request_id=payload.snapshot_id,
-    )
 
-    return NamespaceRestoreOutput(
-        restored=True,
-        publication_pending=pending,
-        target_namespace=input.target_namespace,
-        snapshot_id=payload.snapshot_id,
-        counts={
-            "memories": payload.memory_count,
-            "types": payload.type_count,
-            "grants": payload.grant_count,
+async def _finish_restore(
+    run: _RestoreRun, plan: dict[str, Any], erased: int
+) -> tuple[bool, dict[str, int]]:
+    async with account_change(*run.scope):
+        target = await run.target()
+        if target is None or not target.get("active"):
+            raise PreconditionFailedError("The restore target is no longer active")
+        if (done := await _done_counts(run)) is not None:
+            return False, done
+        await to_its_end_within_claims(
+            _restore_metadata(run, plan["version_base"]), name="namespace.restore.metadata"
+        )
+        payload = run.input.payload
+        counts = {
+            "memories": len(payload.memories),
+            "types": len(payload.types),
+            "grants": len(payload.grants),
             "erased_skipped": erased,
-        },
+        }
+        await audit.emit_strict(
+            event_type="namespace.restore",
+            org=run.scope[0],
+            namespace=run.scope[1],
+            actor=run.caller,
+            subject={
+                "snapshot_id": payload.snapshot_id,
+                "source_org": payload.org,
+                "source_namespace": payload.source_namespace,
+                "snapshot_created_at": payload.created_at.isoformat(),
+                "counts": counts,
+            },
+            request_id=payload.snapshot_id,
+        )
+        await run.write("complete", {"counts": counts})
+        return True, counts
+
+
+async def handle_namespace_restore(input: NamespaceRestoreInput) -> NamespaceRestoreOutput:
+    """Apply a snapshot in independently admitted, recoverable batches."""
+    _registry.refuse_unwritable_name(input.target_namespace)
+    run = _RestoreRun(input, get_client(), _registry.resolve_subject(), _bindings(input))
+    plan, done = await _prepare_restore(run)
+    output = partial(
+        NamespaceRestoreOutput,
+        target_namespace=input.target_namespace,
+        snapshot_id=input.payload.snapshot_id,
+    )
+    if done is not None:
+        return output(restored=False, counts=done)
+    assert plan is not None
+
+    erased = 0
+    step = int(plan["batch_size"])
+    for batch, start in enumerate(range(0, len(input.payload.memories), step)):
+        erased += await _restore_batch(run, plan, batch, start, start + step)
+    restored, counts = await _finish_restore(run, plan, erased)
+    return output(
+        restored=restored,
+        publication_pending=restored
+        and await memory_snapshot.publication_pending(*run.scope, plan["mutation"]),
+        counts=counts,
     )

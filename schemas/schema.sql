@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 216 tables + 5 views + 19 materialized views.
+-- Counts: 217 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (216)
+-- Tables (217)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2817,6 +2817,7 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `value_preview` String MATERIALIZED substring(value, 1, 2048),
     `value_len` UInt32 MATERIALIZED length(value),
     `capture_origin` LowCardinality(String) DEFAULT '',
+    `restore_mutation_id` String DEFAULT '',
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -3610,6 +3611,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `value_preview` String MATERIALIZED substring(value, 1, 2048),
     `value_len` UInt32 MATERIALIZED length(value),
     `capture_origin` LowCardinality(String) DEFAULT '',
+    `restore_mutation_id` String DEFAULT '',
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -3824,6 +3826,20 @@ CREATE TABLE IF NOT EXISTS loom.namespace_policies
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, policy_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.namespace_restore_progress
+CREATE TABLE IF NOT EXISTS loom.namespace_restore_progress
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `snapshot_id` UUID,
+    `event` LowCardinality(String),
+    `batch` UInt32,
+    `details` String
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, snapshot_id, batch, event)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.namespace_snapshots
 CREATE TABLE IF NOT EXISTS loom.namespace_snapshots
@@ -6567,7 +6583,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `locked_at` Nullable(DateTime),
     `on_expire` LowCardinality(String),
     `expire_reason` String,
-    `capture_origin` LowCardinality(String)
+    `capture_origin` LowCardinality(String),
+    `restore_mutation_id` String
 )
 AS SELECT
     org,
@@ -6632,7 +6649,8 @@ AS SELECT
     locked_at,
     on_expire,
     expire_reason,
-    capture_origin
+    capture_origin,
+    restore_mutation_id
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

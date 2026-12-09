@@ -222,6 +222,16 @@ failing accrues `embed_attempts` and is
 marked `embed_failed_at` so it cannot stall the batch. Every vector leg filters
 `embedding_dim > 0`.
 
+**Namespace restore recovery.** The target and its grants are prepared under a namespace
+claim. Each batch takes its own claim, checks current administration and policy, and
+commits its revisions before releasing the claim. PostgreSQL delivers those revisions to
+ClickHouse outside the claim. When a response is lost, the next authorized restore of the
+same payload checks the mutation marker on the exact versions in ClickHouse history or
+the PostgreSQL revision journal. A later revision cannot stand in for that evidence.
+The restore journal keeps operation-level checkpoints and counts without memory IDs or
+per-memory digests. A retry stops when erasure or retention may have removed unconfirmed
+commit evidence. Completed batches remain complete when their memory is later erased.
+
 ## The conflict resolver
 
 A cosine hit says two rows are about the same thing, not whether one replaces the other.

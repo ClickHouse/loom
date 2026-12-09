@@ -6654,7 +6654,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     memory to ClickHouse and leaves nothing owed."""
     from server.core import pg
     from server.core.ch import get_client
-    from server.identity.api.models import _SnapshotMemoryRow
+    from server.identity.api.models import NamespaceSnapshotOutput, _SnapshotMemoryRow
     from server.memory.app import snapshot_rows
     from server.memory.app.pg_delivery import deliver_namespace
     from server.settings import settings
@@ -6689,10 +6689,20 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
         )
         for i in range(5)
     ]
-    rows = snapshot_rows.checked_rows(
-        snapshot_rows.restore_rows(
-            memories, org=org, target_namespace=ns, rebind_agent=None, version_base=1, actor="t"
-        )
+    payload = NamespaceSnapshotOutput(
+        snapshot_id=str(uuid.uuid4()),
+        org=org,
+        source_namespace=ns,
+        created_at=datetime.now(UTC),
+        memory_count=len(memories),
+        type_count=0,
+        grant_count=0,
+        audit_tail_count=0,
+        include_embeddings=False,
+        memories=memories,
+        types=[],
+        grants=[],
+        audit_tail=[],
     )
     from server.memory.store import inserts
 
@@ -6720,7 +6730,33 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ch = get_client()
     await ch.connect()
     try:
-        assert await snapshot_rows.insert_version_rows(rows, ch=ch) is True
+        await ch.insert(
+            "loom.namespace_snapshots",
+            [
+                {
+                    "org": org,
+                    "source_namespace": ns,
+                    "snapshot_id": payload.snapshot_id,
+                    "created_at": payload.created_at,
+                    "captured_origin_map": json.dumps(
+                        {
+                            str(memory.memory_id): {
+                                "origin": "codex",
+                                "row_hash": snapshot_rows.capture_snapshot_hash(memory),
+                            }
+                            for memory in memories
+                        }
+                    ),
+                }
+            ],
+            settings={"async_insert": 0},
+        )
+        response = await call(
+            "namespace.restore",
+            {"target_namespace": ns, "payload": payload.model_dump(mode="json")},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["publication_pending"] is True
         assert failed == [1]
         monkeypatch.setattr(inserts, "insert_memory_versions", real)
         # Only the refused batch may still hold its writer's lease; the rest are due at once.

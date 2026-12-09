@@ -2932,6 +2932,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      separate captured policy. `tests/unit/test_provenance.py` covers credential validation and
      the live resolver gate.
 
+158. **Recoverable namespace restore** (migration `168_namespace_restore_progress.sql`):
+     a restore checks the fleet for the batch protocol before preparing a target and
+     before writing each batch. Builds without the protocol can still finish requests
+     they already accepted, so prepare and retry after they have drained. The mutation
+     marker on a memory version is internal. An older row builder does not write it,
+     and a later version cannot serve as evidence of the restore's exact version.
+     Keep the journal and authoritative revisions together when recovering a deployment.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
