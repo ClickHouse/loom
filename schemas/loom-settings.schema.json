@@ -6050,6 +6050,11 @@
           "type": "integer",
           "description": "Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a column type change) to finish on every replica; past it the file fails unrecorded."
         },
+        "migrate_view_drain_timeout_s": {
+          "default": 900,
+          "type": "integer",
+          "description": "Seconds a migration that changes a refreshable view's query waits, with the view stopped, for a refresh still running on any replica; past it the file fails unrecorded and the view stays stopped until a retry."
+        },
         "model_calls_off_drop_per_pass": {
           "default": 500,
           "minimum": 1,
@@ -6557,22 +6562,22 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Deliveries one delivery pass publishes; also the expired deletion evidence and settled knowledge deliveries one pass sweeps, and the revisions one payload clearing batch checks."
+          "description": "Deliveries one delivery pass publishes, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
         },
         "pg_delivery_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Background delivery of committed memory revisions and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers)."
+          "description": "Background delivery of committed memory revisions and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention sweep workers run whatever it says."
         },
         "pg_delivery_idle_interval_seconds": {
           "default": 10,
           "type": "integer",
-          "description": "Seconds between delivery passes that found nothing."
+          "description": "Seconds between delivery and retention sweep passes that found nothing."
         },
         "pg_delivery_interval_seconds": {
           "default": 2,
           "type": "integer",
-          "description": "Seconds between delivery passes while there is work."
+          "description": "Seconds between delivery and retention sweep passes while there is work."
         },
         "pg_delivery_lease_seconds": {
           "default": 30,
@@ -6672,6 +6677,12 @@
           "minimum": 100,
           "type": "integer",
           "description": "Milliseconds a Postgres statement may run, and a background task may wait for a pooled connection or a dedicated session, before it fails."
+        },
+        "pg_sweep_rescan_seconds": {
+          "default": 600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between a retention sweep's walks from the head of its index, which find the rows left below its cursor (one a concurrent sweep skipped, a job saved with an older time, a delivery settled after its lease)."
         },
         "platform_admins": {
           "default": "",

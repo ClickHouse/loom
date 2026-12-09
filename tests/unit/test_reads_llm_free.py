@@ -340,6 +340,12 @@ async def test_a_read_embeds_its_query_once(search_env, monkeypatch) -> None:
     query = "how many siblings do I have"
     await _run(search_env, query=query)
     assert len(set(embedded)) > 1  # off the setting: the query and its phrases
+    # A pack's read is LLM-free without the setting: it embeds no phrase.
+    embedded.clear()
+    await handle_context_pack(
+        ContextPackInput(org="o", namespace="ns", agent="a", query=query, mode="task")
+    )
+    assert embedded and not [t for t in embedded if t.startswith("has a ")]
     for name, call in (
         ("memory.search", lambda: _run(search_env, query=query)),
         (

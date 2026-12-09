@@ -213,6 +213,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent withdraws its own share and the handler refuses any other caller; "
             "a person revokes a grant from the Sharing page with grants.revoke"
         ),
+        "memory.consolidate_apply": "the Duplicates tab merges through memory.consolidate",
         "memory.import": (
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"
@@ -259,9 +260,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "run.revision_runs": (
             "read through the API, the command line and the SDKs; no dashboard page calls "
             "it until the Served revisions section"
-        ),
-        "knowledge.schema_checks.list": (
-            "Experimental schema checks; the dashboard has no schema check list yet"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

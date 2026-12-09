@@ -40,6 +40,17 @@ The journal, numbering, runner directives and the rules for writing a migration 
   table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot
   instead: the boot takes time in proportion to the table and needs free disk about its
   size ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
+- **Postgres files under a running vacuum.** Under the Postgres authority each file of
+  `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
+  five times, about 35 s in all. A file that changes a table's storage parameters
+  (`023` to `026`, the vacuum settings of the swept tables) waits for a lock an
+  anti-wraparound vacuum of that table holds and does not yield. A process that boots
+  during such a vacuum fails its Postgres migrate after about 35 s, naming the table, and
+  exits; it restarts and fails the same way until the vacuum ends
+  (`pg_stat_progress_vacuum` shows it). The files before it stay applied, so the next
+  boot resumes at the one that failed. During a rolling upgrade the new pods do not
+  become ready and the old build keeps serving. Nothing has to be undone: wait for the
+  vacuum, or retry the boot.
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays
   whatever the ledger lacks. On an empty database that is the whole journal and takes a
   few minutes.

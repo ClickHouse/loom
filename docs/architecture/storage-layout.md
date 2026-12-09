@@ -740,8 +740,9 @@ fails the job, so the rebuild starts again from its snapshot.
   ([storage authority](storage-authority.md#search)). A queue or counter sets
   `autovacuum_vacuum_scale_factor = 0` with an absolute threshold, so vacuum runs by
   dead rows, not by table size; a table that grows with content (`memory_current`) gets
-  a small scale factor instead, in wave 3. `scope_generations` and `idempotency` take a
-  `fillfactor` in the first wave that touches them.
+  a small scale factor instead, in wave 3. `scope_generations` takes a `fillfactor` in
+  the first wave that touches it; `idempotency` has `fillfactor` 90 and is vacuumed as a
+  queue, its TOAST table too (`026_idempotency_vacuum.sql`).
 - **TTLs become sweeps.** A table that moves with a TTL keeps it as a sweep on the same
   expression, run under a lease, unless its row names another retention; a KeeperMap
   expiry (`oauth_signin_state`) becomes an `expires_at` column the same sweep reads.

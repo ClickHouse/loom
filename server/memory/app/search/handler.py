@@ -47,7 +47,7 @@ from server.memory.app.search.plan import (
     _resolve_rerank_endpoint,
     _size_candidate_pool,
 )
-from server.memory.app.search.query_plan import _is_fast_posture, _is_llm_free
+from server.memory.app.search.query_plan import _is_llm_free
 from server.memory.app.search.ranking import (
     _apply_chronological_sort,
     _apply_global_fusion,
@@ -205,10 +205,6 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         fresh_result.top_k_ceiling = _top_k_ceiling
         return fresh_result
 
-    # Fast posture skips set expansion (the fast budget also pins the 1x pool); the LLM
-    # gates read _is_llm_free.
-    fast_posture = _is_fast_posture(input)
-
     embedder = get_embedder()
     actual_work, _clock = await _start_actual_work(input)
     run = _launch_scope_reads(input)
@@ -228,7 +224,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             ),
         ) = await _resolve_query_enrichment(input, actual_work)
 
-        set_expansion_phrases = _collect_set_expansion(input, fast_posture, actual_work)
+        set_expansion_phrases = _collect_set_expansion(input, actual_work)
 
         (
             _derived_aggregate_cache,

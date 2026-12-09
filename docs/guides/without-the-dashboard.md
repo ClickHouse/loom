@@ -91,6 +91,7 @@ are on `agent.account` and `agent.deployment`.
 | Corrections                       | `knowledge.corrections.open --data @open.json`; `loom corrections list`, `show`, `cancel`, `accept` ([corrections](../architecture/corrections.md))  | `agent.client.knowledge.corrections_open(...)`, `.corrections_get(...)`, `.corrections_list(...)`, `.corrections_cancel(...)`, `.corrections_apply(...)` |
 | Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> kinds:='[]'`; `loom worklist` ([what waits for a decision](#what-waits-for-a-decision))                           | `agent.client.namespace.worklist(...)`                                                                                                                   |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                                                |
+| Review queue (merge duplicates)   | `memory.consolidate dry_run:=true`, then `memory.consolidate_apply --data @chosen.json` ([chosen clusters](#merge-chosen-near-duplicates))           | `agent.client.memory.consolidate(...)`, `.consolidate_apply(...)`                                                                                        |
 | Review queue (proposals)          | `loom proposals list`, `show <key>` with citations, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script)) | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                            |
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's team or product: `memory.set` with `applies_to` in its value                | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                             | `agent.client.conflicts.resolve(...)`                                                                                                                    |
@@ -234,6 +235,24 @@ window prints the first answer and writes nothing. After the window, or after a 
 was cut off, it applies the rows not yet changed and reports the others as refused
 (`PRECONDITION_FAILED` or `NOT_FOUND`) or unchanged. When the call does not answer, the
 command says to run it again and exits 1.
+
+## Merge chosen near-duplicates
+
+`memory.consolidate` with `dry_run` previews each cluster of near-duplicates: the text
+the model merged it into, its `members` and a `cluster_hash`.
+`memory.consolidate_apply` writes the clusters chosen from that answer, each as previewed
+and with no model call:
+
+```console
+$ loom call memory.consolidate agent=<agent> dry_run:=true > preview.json
+$ jq '{agent: "<agent>", clusters: [.consolidated[0]]}' preview.json > chosen.json
+$ loom call memory.consolidate_apply --data @chosen.json | jq '.clusters[] | {status, reason, canonical_key}'
+```
+
+Send a chosen entry as it was answered. A cluster whose text, key or members differ from
+the preview, or whose memories changed since, is answered `skipped` with `changed` and
+nothing of it is written; preview again. A cluster answered `not_reached` is sent again
+([what each answer means](../features/memory/conflicts-and-refusal.md#duplicates)).
 
 ## Work the report queue
 
