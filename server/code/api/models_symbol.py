@@ -92,9 +92,9 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
     # docs/features/code-index/operations.md gives the bounds and the files that name no
     # line. Not with `name`, `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
-    # Estimated-token cap on the definitions and candidates of a `diff` or `names`; 0
-    # (default) is no cap. The names past it are listed in `names_not_read`. Not with
-    # `name` or `clues`.
+    # Estimated-token cap on the definitions and candidates of a `diff` or `names`, but
+    # the first read is answered whatever its size; 0 (default) is no cap. The names past
+    # the cap are listed in `names_not_read`. Not with `name` or `clues`.
     token_budget: int = Field(default=0, ge=0, json_schema_extra=MCP_HIDDEN)
 
 

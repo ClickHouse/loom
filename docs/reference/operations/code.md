@@ -597,7 +597,7 @@ Before editing, read source, tests and notes.
 | `include_related_source` | `bool` | `True` | Set false after reading extra bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
 | `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of changed lines in the first `code_edit_context_diff_reads` files, answers the first `code_edit_context_diff_reads` definitions they reach, and lists in… |
-| `token_budget` | `int` | `0` | Estimated-token cap on the definitions and candidates of a `diff` or `names`; 0 (default) is no cap. |
+| `token_budget` | `int` | `0` | Estimated-token cap on the definitions and candidates of a `diff` or `names`, but the first read is answered whatever its size; 0 (default) is no cap. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -317,9 +317,9 @@ the 256 names a response lists.
   reads past it are listed in `names_not_read` with the others. Caller lessons and read
   sources are not counted (`include_related_source: false` leaves the read sources out),
   and every read up to the bound still runs. A `names` batch takes `token_budget` the
-  same way, answers a name past the cut with the definition of a kept name that shares
-  its read, and lists the other names past it in `names_not_read`; with `name` or
-  `clues` it is refused.
+  same way, and is refused with `name` or `clues`. A name past the cut that shares a kept
+  name's read and has no candidates is answered with that read's definitions; the other
+  names past the cut are listed in `names_not_read`.
 
 The batch reads at most eight names, files, git diffs and caller lessons at a time; the
 caller lessons share `LOOM_CODE_ENRICH_TIMEOUT_S` counted from the start of the batch's

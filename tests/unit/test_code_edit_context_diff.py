@@ -481,6 +481,23 @@ def test_a_name_sharing_a_kept_read_is_answered_past_the_cut() -> None:
     assert out.names_not_read == ["pkg/a/x.py:21"]
 
 
+def test_a_name_sharing_a_kept_read_with_candidates_is_cut() -> None:
+    """Each name's target repeats its read's candidates, so a name past the cut that shares
+    a kept read but has candidates is listed, not answered over the budget."""
+    from server.code.api.models_symbol import CodeSymbolOutput
+    from server.code.app.symbol.symbol import _cut_to_budget
+    from server.code.domain.units import estimate_json_tokens
+
+    shared = CodeSymbolOutput(definitions=[], candidates=[{"name": "pkg.Foo.bar"}])
+    other = CodeSymbolOutput(definitions=[], candidates=[{"name": "pkg.Baz.bar"}])
+    names = ["pkg.Foo.bar", "pkg.Baz.bar", "bar"]
+    keys = {"pkg.Foo.bar": "foo", "pkg.Baz.bar": "baz", "bar": "foo"}
+    by_name = {"pkg.Foo.bar": shared, "pkg.Baz.bar": other, "bar": shared}
+    budget = estimate_json_tokens(shared.candidates)
+    kept, unread, reads = _cut_to_budget(names, keys, names, [], by_name, budget)
+    assert (kept, unread, list(reads)) == (["pkg.Foo.bar"], names[1:], ["pkg.Foo.bar"])
+
+
 @pytest.mark.parametrize("one", [{"name": "a.py:1"}, {"clues": ["def f"]}])
 def test_a_token_budget_needs_a_diff_or_names(one) -> None:
     with pytest.raises(ValidationError, match="token_budget caps the answer of a diff or names"):

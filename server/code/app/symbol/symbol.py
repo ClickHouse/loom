@@ -1054,7 +1054,14 @@ async def _edit_context_for_target(
     out = await handle_code_symbol(
         CodeSymbolInput(
             **input.model_dump(
-                exclude={"name", "clues", "names", "include_related_source", "at_commit"}
+                exclude={
+                    "name",
+                    "clues",
+                    "names",
+                    "include_related_source",
+                    "at_commit",
+                    "token_budget",
+                }
             ),
             name=target.name,
             include_history=False,
@@ -1410,13 +1417,10 @@ def _cut_to_budget(
     by_name: dict[str, CodeSymbolOutput],
     token_budget: int,
 ) -> tuple[list[str], list[str], dict[str, CodeSymbolOutput]]:
-    """A batch's `read` names cut to the first whose definitions and candidates fit in
-    `token_budget` estimated tokens, a definition two reads return counted once, as
-    `_placed_definitions` places it once. The answer ends at the first name that does not
-    fit, but the first name is kept whatever its size, so names sent back always get an
-    answer, and so is a later name that shares a kept name's read (`_shared_read_key`),
-    which adds nothing. Returns the names kept, `unread` with the names cut, in the order
-    of `names`, and the reads of the names kept."""
+    """The `read` names whose definitions and candidates fit in `token_budget`, each
+    definition counted once. The first name is always kept, and so is a later name that
+    shares a kept name's read (`_shared_read_key`) and has no candidates. Returns the names
+    kept, `unread` with the cut names in `names` order, and the kept names' reads."""
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
 
     seen: set[str] = set()
@@ -1434,7 +1438,10 @@ def _cut_to_budget(
             fits = max(index, 1)
             break
     kept_keys = {keys[name] for name in read[:fits]}
-    kept = [name for name in read if keys[name] in kept_keys]
+    # each name's target repeats its read's candidates, so only a name without any is free
+    kept = read[:fits] + [
+        name for name in read[fits:] if keys[name] in kept_keys and not by_name[name].candidates
+    ]
     left = set(read) - set(kept) | set(unread)
     return kept, [name for name in names if name in left], {name: by_name[name] for name in kept}
 
@@ -1451,13 +1458,11 @@ async def _read_edit_targets(
     from server.code.app.enrich import share_edit_example_reads
 
     related = _edit_batch_names(input.names)  # once: a diff's batch holds thousands of runs
-    # `token_budget` drops whole reads (`_cut_to_budget`); each read keeps its full bodies
-    whole = input.model_copy(update={"token_budget": 0})
 
     async def read_target(name: str) -> CodeSymbolOutput:
         with code_span("edit_context.target"):
             return await _edit_context_for_target(
-                whole, lookups[name], in_batch=True, related_test_names=related
+                input, lookups[name], in_batch=True, related_test_names=related
             )
 
     first: dict[str, str] = {}
