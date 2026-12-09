@@ -248,9 +248,10 @@ cargo run --manifest-path sdk/rust/Cargo.toml --example agent_memory
 Prints a `Client::probe` report for the required operations and continues even
 when the report lists missing capabilities. Starts a run, writes three travel
 facts under unique keys, recalls by meaning and asks for a grounded seat-and-meal
-answer through the run's client. Completing the run credits the `memory_keys`
-returned by a non-abstaining grounded answer as used. These keys can include
-grounding facts not quoted in the answer.
+answer through the run's client. Completing the run credits a non-abstaining
+grounded answer's keys when its evidence resolves them to memories in the run's
+namespace. Chunk evidence credits its parent memory. Ambiguous keys and answers
+without resolving evidence add no automatic credit.
 
 An abstaining answer adds no automatic credit; the example prints it and completes
 the run. It checks a missing key and HTTP 404 for an unknown operation. It attempts

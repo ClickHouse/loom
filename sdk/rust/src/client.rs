@@ -632,22 +632,43 @@ impl Client {
             sent += 1;
             let mut metadata = CallMetadata::new(&request_id, sent);
             log::debug!(target: "clickhouse_loom", "{op} attempt={attempt} sent={sent} rid={request_id}");
+            let previously_submitted = submission
+                .as_ref()
+                .is_some_and(|submission| submission.load(Ordering::Acquire));
             let received = async {
                 if let Some(submission) = &submission {
                     submission.store(true, Ordering::Release);
                 }
                 let (status, headers, response) = send(request, &mut metadata).await?;
+                // Completion admission refusals are known before reading the body.
+                if matches!(status.as_u16(), 401 | 408 | 429) {
+                    if let Some(submission) = &submission {
+                        submission.store(previously_submitted, Ordering::Release);
+                    }
+                }
                 let bytes = response.bytes().await?;
                 Ok::<_, reqwest::Error>((status, headers, bytes))
             }
             .await;
             let (error, allowed, hint) = match received {
                 Err(error) => {
+                    if error.is_connect() {
+                        if let Some(submission) = &submission {
+                            submission.store(previously_submitted, Ordering::Release);
+                        }
+                    }
                     let allowed = retry.retries_transport(&error, replayable)
                         && (error.is_connect() || idempotent);
                     (Error::Transport(error.without_url()), allowed, None)
                 }
                 Ok((status, headers, bytes)) => {
+                    let api_error = (!status.is_success())
+                        .then(|| ApiError::from_response(status.as_u16(), &headers, &bytes));
+                    if api_error.as_ref().is_some_and(ApiError::handler_never_ran) {
+                        if let Some(submission) = &submission {
+                            submission.store(previously_submitted, Ordering::Release);
+                        }
+                    }
                     self.record_rate_state(op, &headers).await;
                     if status == StatusCode::UNAUTHORIZED && !refreshed {
                         refreshed = true;
@@ -705,7 +726,7 @@ impl Client {
                             }),
                         };
                     }
-                    let mut error = ApiError::from_response(status.as_u16(), &headers, &bytes);
+                    let mut error = api_error.expect("non-success response");
                     error.request_id.get_or_insert_with(|| request_id.clone());
                     // The server answers a 429 before running any operation.
                     if status.as_u16() == 429 && self.pacing {

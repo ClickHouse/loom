@@ -57,17 +57,19 @@ struct Ledger {
 
 pub(crate) struct RunContext {
     run_id: String,
+    namespace: String,
     header: Option<String>,
     ledger: Mutex<Ledger>,
 }
 
 impl RunContext {
-    fn new(run_id: String) -> Self {
+    fn new(run_id: String, namespace: String) -> Self {
         let label = run_id.trim();
         let header = (!label.is_empty() && label.bytes().all(|b| (32..=126).contains(&b)))
             .then(|| label.to_owned());
         Self {
             run_id,
+            namespace,
             header,
             ledger: Mutex::new(Ledger {
                 state: RunState::Active,
@@ -120,11 +122,24 @@ impl RunContext {
             abstain: bool,
             source: String,
             memory_keys: Vec<String>,
+            #[serde(default)]
+            results: Vec<Evidence>,
+        }
+        #[derive(Deserialize)]
+        struct Evidence {
+            memory_key: String,
+            #[serde(default)]
+            namespace: String,
+            #[serde(default)]
+            source: String,
+            #[serde(default)]
+            parent_memory_key: String,
         }
         let Ok(answer) = serde_json::from_slice::<GroundedAnswer>(response) else {
             return;
         };
         if answer.abstain
+            || self.namespace.is_empty()
             || !matches!(
                 answer.source.as_str(),
                 "synthesized" | "precedent" | "record"
@@ -132,11 +147,52 @@ impl RunContext {
         {
             return;
         }
+        let request_namespace = request
+            .get("namespace")
+            .and_then(Value::as_str)
+            .filter(|namespace| !namespace.is_empty())
+            .unwrap_or(&self.namespace);
+        let keys: Vec<&str> = answer
+            .memory_keys
+            .iter()
+            .filter_map(|key| {
+                let key = key.trim();
+                if key.is_empty() {
+                    return None;
+                }
+                let mut resolved = None;
+                for hit in &answer.results {
+                    if hit.memory_key.trim() != key
+                        && (hit.parent_memory_key.is_empty() || hit.parent_memory_key.trim() != key)
+                    {
+                        continue;
+                    }
+                    let namespace = if hit.namespace.is_empty() {
+                        request_namespace
+                    } else {
+                        &hit.namespace
+                    };
+                    let target = match hit.source.as_str() {
+                        "fact" => hit.memory_key.trim(),
+                        "chunk" => hit.parent_memory_key.trim(),
+                        _ => return None,
+                    };
+                    if namespace != self.namespace || target.is_empty() {
+                        return None;
+                    }
+                    if resolved.is_some_and(|prior| prior != target) {
+                        return None;
+                    }
+                    resolved = Some(target);
+                }
+                resolved
+            })
+            .collect();
         let mut ledger = self.ledger();
         // An admitted call may finish after its owner is abandoned.
         if matches!(ledger.state, RunState::Active | RunState::Abandoned) {
-            ledger.used.extend(&answer.memory_keys);
-            ledger.cited.extend(&answer.memory_keys);
+            ledger.used.extend(&keys);
+            ledger.cited.extend(&keys);
         }
     }
 }
@@ -434,12 +490,31 @@ impl Client {
             input: Box::new(input.clone()),
             failure,
         };
+        if input
+            .run_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().bytes().all(|byte| (32..=126).contains(&byte)))
+        {
+            return Err(fail(
+                Error::Input("run ID must contain printable ASCII for request attribution".into())
+                    .into(),
+            ));
+        }
         let _permit = self.run_permit().map_err(fail)?;
         let started = lifecycle
             .run_begin_with_options(input.clone(), call)
             .await
             .map_err(fail)?;
-        let context = Arc::new(RunContext::new(started.data.run_id.clone()));
+        let context = Arc::new(RunContext::new(
+            started.data.run_id.clone(),
+            input.namespace.clone().unwrap_or_default(),
+        ));
+        if context.header.is_none() {
+            return Err(fail(
+                Error::Input("returned run ID cannot be used for request attribution".into())
+                    .into(),
+            ));
+        }
         Ok(RunHandle {
             client: lifecycle.bind_run(context.clone()),
             lifecycle,
@@ -802,7 +877,7 @@ mod tests {
             .api_key("test-token")
             .build()
             .unwrap();
-        let context = Arc::new(RunContext::new("run".into()));
+        let context = Arc::new(RunContext::new("run".into(), "ns".into()));
         RunHandle {
             client: lifecycle.bind_run(context.clone()),
             lifecycle,
@@ -918,7 +993,7 @@ mod tests {
             ("run\u{00e9}", None),
             ("run\u{007f}", None),
         ] {
-            let context = RunContext::new(id.into());
+            let context = RunContext::new(id.into(), "ns".into());
             assert_eq!(context.id(), id);
             assert_eq!(context.header(), header);
         }
@@ -938,7 +1013,7 @@ mod tests {
             run.context.credit("memory.ask", &json!({}), bytes);
         }
         assert!(run.context.ledger().used.order.is_empty());
-        let grounded = br#"{"abstain":false,"source":"record","memory_keys":[" key ","key"," "],"unknown":true}"#;
+        let grounded = br#"{"abstain":false,"source":"record","memory_keys":[" key ","key"," "],"results":[{"memory_key":"key","namespace":"ns","source":"fact"}],"unknown":true}"#;
         run.context.credit("memory.search", &json!({}), grounded);
         assert!(run.context.ledger().used.order.is_empty());
         run.context.credit("memory.ask", &json!({}), grounded);

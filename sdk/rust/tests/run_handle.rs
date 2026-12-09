@@ -27,6 +27,7 @@ struct Request {
 enum Reply {
     Json(u16, Value),
     Hold,
+    Truncated(u16),
     Disconnect,
 }
 
@@ -40,6 +41,10 @@ struct Server {
 impl Server {
     fn new(replies: Vec<Reply>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::with_listener(listener, replies)
+    }
+
+    fn with_listener(listener: TcpListener, replies: Vec<Reply>) -> Self {
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -86,6 +91,13 @@ impl Server {
                             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
                             .unwrap();
                         held.push(socket);
+                    }
+                    Reply::Truncated(status) => {
+                        write!(
+                            socket,
+                            "HTTP/1.1 {status} Test\r\nContent-Length: 100\r\n\r\n"
+                        )
+                        .unwrap();
                     }
                     Reply::Disconnect => drop(socket),
                 }
@@ -172,10 +184,111 @@ fn complete(id: &str, status: &str) -> Reply {
 }
 
 fn answer(source: &str, abstain: bool, keys: Value) -> Reply {
+    let results: Vec<Value> = keys
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|key| json!({
+            "memory_key":key.trim(),"namespace":"ns","source":"fact",
+            "memory_type":"semantic","content_excerpt":"evidence","distance":0.1,"similarity":0.9
+        }))
+        .collect();
     Reply::Json(
         200,
-        json!({"answer":"grounded", "source":source, "abstain":abstain, "memory_keys":keys}),
+        json!({"answer":"grounded", "source":source, "abstain":abstain, "memory_keys":keys,"results":results}),
     )
+}
+
+#[tokio::test]
+async fn grounded_credit_resolves_local_evidence_and_rejects_namespace_collisions() {
+    for scope in [json!({}), json!({"namespace_scope":"all_mine"})] {
+        let mut replies = vec![
+            begin("run"),
+            Reply::Json(
+                200,
+                json!({
+                    "answer":"grounded","source":"synthesized","abstain":false,
+                "memory_keys":["foreign","collision","local","implicit","chunk:1","missing","record","turn:session:1"],
+                    "results":[
+                        {"memory_key":"foreign","namespace":"other","source":"fact"},
+                        {"memory_key":"collision","namespace":"other","source":"fact"},
+                        {"memory_key":"collision","namespace":"ns","source":"fact"},
+                        {"memory_key":"local","namespace":"ns","source":"fact"},
+                        {"memory_key":"implicit","source":"fact"},
+                        {"memory_key":"chunk:1","namespace":"ns","source":"chunk","parent_memory_key":"parent"},
+                    {"memory_key":"record","namespace":"ns","source":"record"},
+                    {"memory_key":"turn:session:1","namespace":"ns","source":"evidence"}
+                    ]
+                }),
+            ),
+            Reply::Json(
+                200,
+                json!({
+                    "answer":"precedent","source":"precedent","abstain":false,
+                    "memory_keys":["unresolved-precedent"],"results":[]
+                }),
+            ),
+            complete("run", "completed"),
+        ];
+        if let Reply::Json(_, body) = &mut replies[1] {
+            for hit in body["results"].as_array_mut().unwrap() {
+                hit["memory_type"] = json!("semantic");
+                hit["content_excerpt"] = json!("evidence");
+                hit["distance"] = json!(0.1);
+                hit["similarity"] = json!(0.9);
+            }
+        }
+        let server = Server::new(replies);
+        let mut run = server.client().start_run("goal").await.unwrap();
+        server.request().await;
+        run.delivered([] as [&str; 0]).unwrap();
+        let mut input = scope;
+        input["query"] = json!("question");
+        if input.get("namespace_scope").is_some() {
+            run.client()
+                .memory_ask(
+                    MemoryAskInput::new("question")
+                        .namespace_scope(clickhouse_loom::MemoryAskInputNamespaceScope::AllMine),
+                )
+                .await
+                .unwrap();
+        } else {
+            let _: CallResult<Value> = run
+                .client()
+                .call("memory.ask", &input, CallOptions::default())
+                .await
+                .unwrap();
+        }
+        server.request().await;
+        let _: CallResult<Value> = run
+            .client()
+            .call("memory.ask", &input, CallOptions::default())
+            .await
+            .unwrap();
+        server.request().await;
+        run.complete("done").await.unwrap();
+        assert_eq!(
+            server.request().await.body["memories_used"],
+            json!(["local", "implicit", "parent"])
+        );
+    }
+}
+
+#[tokio::test]
+async fn non_ascii_run_id_is_refused_before_begin() {
+    let server = Server::new(vec![]);
+    let error = server
+        .client()
+        .start_run_with_options(
+            RunBeginInput::new("goal").run_id("tâche"),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error.failure.error, Error::Input(_)));
+    assert_eq!(error.requested_run_id, "tâche");
+    assert!(server.requests.lock().await.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -709,6 +822,124 @@ async fn completion_disconnect_and_cancel_after_send_are_unknown_and_not_replaye
     assert!(run.cancel().await.is_err());
 }
 
+#[tokio::test]
+async fn completion_connect_refusal_allows_corrected_completion() {
+    let server = Server::new(vec![begin("run")]);
+    let address = server.url.trim_start_matches("http://").to_owned();
+    let client = Client::builder("org", "ns", "agent")
+        .base_url(&server.url)
+        .api_key("token")
+        .retry(RetryPolicy::disabled())
+        .build()
+        .unwrap();
+    let mut run = client.start_run("goal").await.unwrap();
+    server.request().await;
+    drop(server);
+    let error = run.complete("first").await.unwrap_err();
+    assert!(matches!(
+        error,
+        RunFinishError::Call { failure, .. }
+            if matches!(&failure.error, Error::Transport(error) if error.is_connect())
+    ));
+    assert_eq!(run.state(), RunState::Active);
+    assert!(run.pending_completion().is_none());
+    let server = Server::with_listener(
+        TcpListener::bind(address).unwrap(),
+        vec![complete("run", "completed")],
+    );
+    run.complete("corrected").await.unwrap();
+    assert_eq!(server.request().await.body["final_response"], "corrected");
+}
+
+#[tokio::test]
+async fn completion_admission_refusals_allow_corrected_completion() {
+    for (status, code) in [
+        (401, "AUTH_INVALID"),
+        (408, "REQUEST_TIMEOUT"),
+        (429, "RATE_LIMITED"),
+        (503, "AUTH_UNAVAILABLE"),
+    ] {
+        let server = Server::new(vec![
+            begin("run"),
+            Reply::Json(status, json!({"detail":{"code":code}})),
+            complete("run", "completed"),
+        ]);
+        let client = Client::builder("org", "ns", "agent")
+            .base_url(&server.url)
+            .api_key("token")
+            .retry(RetryPolicy::disabled())
+            .pacing(false)
+            .build()
+            .unwrap();
+        let mut run = client.start_run("goal").await.unwrap();
+        server.request().await;
+        assert!(matches!(
+            run.complete("first").await,
+            Err(RunFinishError::Call { failure, .. })
+                if matches!(&failure.error, Error::Api(error) if error.status == status)
+        ));
+        server.request().await;
+        assert_eq!(run.state(), RunState::Active, "{status}");
+        assert!(run.pending_completion().is_none());
+        run.complete("corrected").await.unwrap();
+        assert_eq!(server.request().await.body["final_response"], "corrected");
+    }
+}
+
+#[tokio::test]
+async fn truncated_admission_refusal_body_allows_completion() {
+    for status in [401, 408, 429] {
+        let server = Server::new(vec![
+            begin("run"),
+            Reply::Truncated(status),
+            complete("run", "completed"),
+        ]);
+        let mut run = server.client().start_run("goal").await.unwrap();
+        server.request().await;
+        let error = run.complete("first").await.unwrap_err();
+        let RunFinishError::Call { failure, .. } = error else {
+            panic!("expected body failure");
+        };
+        assert!(matches!(failure.error, Error::Transport(_)));
+        assert_eq!(failure.metadata.unwrap().status, Some(status));
+        server.request().await;
+        assert_eq!(run.state(), RunState::Active, "{status}");
+        run.complete("corrected").await.unwrap();
+        server.request().await;
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_send_after_safe_completion_retry_stays_unknown() {
+    for (status, code) in [(408, "REQUEST_TIMEOUT"), (503, "AUTH_UNAVAILABLE")] {
+        let server = Server::new(vec![
+            begin("run"),
+            Reply::Json(status, json!({"detail":{"code":code}})),
+            Reply::Disconnect,
+        ]);
+        let mut retry = RetryPolicy::default();
+        retry.backoff = Duration::ZERO;
+        retry.backoff_jitter = 0.0;
+        let client = Client::builder("org", "ns", "agent")
+            .base_url(&server.url)
+            .api_key("token")
+            .retry(retry)
+            .build()
+            .unwrap();
+        let mut run = client.start_run("goal").await.unwrap();
+        server.request().await;
+        assert!(run.complete("first").await.is_err());
+        assert_eq!(server.request().await.headers["x-loom-retry-count"], "0");
+        assert_eq!(server.request().await.headers["x-loom-retry-count"], "1");
+        assert_eq!(run.state(), RunState::CompletionUnknown);
+        assert_eq!(
+            run.pending_completion().unwrap().final_response.as_deref(),
+            Some("first")
+        );
+        assert!(run.complete("again").await.is_err());
+    }
+}
+
 struct CredentialsGate {
     fail: AtomicBool,
     pause: AtomicBool,
@@ -717,6 +948,21 @@ struct CredentialsGate {
 }
 
 impl CredentialProvider for CredentialsGate {
+    fn refresh<'a>(&'a self, _rejected: &'a str) -> CredentialFuture<'a> {
+        Box::pin(async {
+            self.entered
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .send(())
+                .unwrap();
+            let release = self.release.lock().unwrap().take().unwrap();
+            release.await.unwrap();
+            self.token().await
+        })
+    }
+
     fn token(&self) -> CredentialFuture<'_> {
         Box::pin(async {
             if self.pause.swap(false, Ordering::SeqCst) {
@@ -731,6 +977,43 @@ impl CredentialProvider for CredentialsGate {
             Ok("test-token".into())
         })
     }
+}
+
+#[tokio::test]
+async fn cancellation_during_rejected_completion_refresh_allows_completion() {
+    let server = Server::new(vec![
+        begin("run"),
+        Reply::Json(401, json!({"detail":{"code":"AUTH_INVALID"}})),
+        complete("run", "completed"),
+    ]);
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let provider = Arc::new(CredentialsGate {
+        fail: AtomicBool::new(false),
+        pause: AtomicBool::new(false),
+        entered: std::sync::Mutex::new(Some(entered_tx)),
+        release: std::sync::Mutex::new(Some(release_rx)),
+    });
+    let client = Client::builder("org", "ns", "agent")
+        .base_url(&server.url)
+        .credential_provider(provider)
+        .build()
+        .unwrap();
+    let mut run = client.start_run("goal").await.unwrap();
+    server.request().await;
+    {
+        let future = run.complete("first");
+        tokio::pin!(future);
+        tokio::select! {
+            _ = &mut future => panic!("refresh should remain pending"),
+            result = entered_rx => result.unwrap(),
+        }
+    }
+    assert_eq!(run.state(), RunState::Active);
+    release_tx.send(()).unwrap();
+    server.request().await;
+    run.complete("corrected").await.unwrap();
+    server.request().await;
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use serde_json::json;
 #[tokio::test]
 #[ignore = "requires the authenticated integration server and disposable tenant tokens"]
 async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_single_finish() {
-    use clickhouse_loom::{RunBeginInput, RunGetInput, RunRelianceInput};
+    use clickhouse_loom::{MemoryDeleteInput, RunBeginInput, RunGetInput, RunRelianceInput};
     let base_url = std::env::var("LOOM_RUST_LIVE_BASE_URL").unwrap();
     let org = std::env::var("LOOM_RUST_LIVE_ORG").unwrap();
     let admin_token = std::env::var("LOOM_RUST_LIVE_ADMIN_TOKEN").unwrap();
@@ -86,7 +86,25 @@ async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_sing
             .unwrap()
             .found
     );
-    root.delete(&key).await.unwrap();
+    let deleted = root
+        .memory_delete(
+            MemoryDeleteInput::new(&key)
+                .user_id("task-user")
+                .session_id("task-session"),
+        )
+        .await
+        .unwrap();
+    assert!(deleted.found);
+    assert!(deleted.tombstoned);
+    let cleaned = root
+        .memory_get(
+            MemoryGetInput::new(&key)
+                .user_id("task-user")
+                .session_id("task-session"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleaned.found, Some(false));
 }
 
 fn client(base_url: &str, org: &str, namespace: &str, token: &str) -> Client {

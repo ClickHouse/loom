@@ -26,6 +26,7 @@ struct Request {
 
 enum Response {
     Json(Value),
+    Refusal(u16, Value),
     Stream(String),
     Hold(Value, Receiver<()>),
     Disconnect,
@@ -79,23 +80,30 @@ fn read_request(socket: &mut TcpStream) -> Request {
 impl Server {
     fn new(responses: Vec<Response>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::with_listener(listener, responses)
+    }
+
+    fn with_listener(listener: TcpListener, responses: Vec<Response>) -> Self {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (sent, requests) = mpsc::channel();
         let thread = thread::spawn(move || {
             for response in responses {
                 let (mut socket, _) = listener.accept().unwrap();
                 sent.send(read_request(&mut socket)).unwrap();
-                let (body, content_type, hold) = match response {
-                    Response::Json(body) => (body.to_string(), "application/json", None),
-                    Response::Hold(body, hold) => {
-                        (body.to_string(), "application/json", Some(hold))
+                let (status, body, content_type, hold) = match response {
+                    Response::Json(body) => (200, body.to_string(), "application/json", None),
+                    Response::Refusal(status, body) => {
+                        (status, body.to_string(), "application/json", None)
                     }
-                    Response::Stream(body) => (body, "text/event-stream", None),
+                    Response::Hold(body, hold) => {
+                        (200, body.to_string(), "application/json", Some(hold))
+                    }
+                    Response::Stream(body) => (200, body, "text/event-stream", None),
                     Response::Disconnect => continue,
                 };
                 write!(
                     socket,
-                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Request-Id: echoed\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} Test\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Request-Id: echoed\r\nConnection: close\r\n\r\n",
                     body.len()
                 )
                 .unwrap();
@@ -420,6 +428,58 @@ fn disconnected_completion_is_unknown_and_is_not_repeated() {
 }
 
 #[test]
+fn completion_connect_refusal_allows_corrected_completion() {
+    let server = Server::new(vec![begin("run")]);
+    let address = server.url.trim_start_matches("http://").to_owned();
+    let mut run = server.client().start_run("task").unwrap();
+    server.request("/v1/run.begin");
+    server.finish();
+    assert!(matches!(
+        run.complete("first"),
+        Err(RunFinishError::Call { failure, .. })
+            if matches!(&failure.error, Error::Transport(error) if error.is_connect())
+    ));
+    assert_eq!(run.state(), RunState::Active);
+    let server = Server::with_listener(
+        TcpListener::bind(address).unwrap(),
+        vec![completed("run", "completed")],
+    );
+    run.complete("corrected").unwrap();
+    assert_eq!(
+        server.request("/v1/run.complete").body["final_response"],
+        "corrected"
+    );
+    server.finish();
+}
+
+#[test]
+fn completion_admission_refusal_allows_corrected_completion() {
+    let server = Server::new(vec![
+        begin("run"),
+        Response::Refusal(429, json!({"detail":{"code":"RATE_LIMITED"}})),
+        completed("run", "completed"),
+    ]);
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("token")
+        .pacing(false)
+        .build()
+        .unwrap();
+    let mut run = client.start_run("task").unwrap();
+    server.request("/v1/run.begin");
+    let error = run.complete("first").unwrap_err();
+    server.request("/v1/run.complete");
+    assert_eq!(run.state(), RunState::Active, "{error:?}");
+    assert!(run.pending_completion().is_none());
+    run.complete("corrected").unwrap();
+    assert_eq!(
+        server.request("/v1/run.complete").body["final_response"],
+        "corrected"
+    );
+    server.finish();
+}
+
+#[test]
 fn runtime_refusal_keeps_run_active_and_failure_has_failed_status() {
     let server = Server::new(vec![begin("run"), completed("run", "failed")]);
     let mut run = server.client().start_run("task").unwrap();
@@ -489,7 +549,11 @@ fn typed_and_generic_grounded_asks_share_credit_but_historical_and_raw_routes_do
     let answer = |key: &str| {
         Response::Json(json!({
             "answer": "answer", "source": "synthesized", "abstain": false,
-            "memory_keys": [key]
+            "memory_keys": [key],
+            "results": [{
+                "memory_key":key,"namespace":"ns","source":"fact",
+                "memory_type":"semantic","content_excerpt":"evidence","distance":0.1,"similarity":0.9
+            }]
         }))
     };
     let server = Server::new(vec![
@@ -540,6 +604,58 @@ fn typed_and_generic_grounded_asks_share_credit_but_historical_and_raw_routes_do
     assert_eq!(
         server.request("/v1/run.complete").body["memories_used"],
         json!(["typed", "generic"])
+    );
+    server.finish();
+}
+
+#[test]
+fn non_ascii_run_id_is_refused_before_begin() {
+    let server = Server::new(vec![]);
+    let error = server
+        .client()
+        .start_run_with_options(
+            RunBeginInput::new("goal").run_id("tâche"),
+            CallOptions::default(),
+        )
+        .unwrap_err();
+    assert!(matches!(error.failure.error, Error::Input(_)));
+    assert_eq!(error.requested_run_id, "tâche");
+    assert!(server.requests.try_recv().is_err());
+    server.finish();
+}
+
+#[test]
+fn grounded_credit_rejects_foreign_and_colliding_evidence() {
+    let server = Server::new(vec![
+        begin("run"),
+        Response::Json(json!({
+            "answer":"grounded","source":"synthesized","abstain":false,
+            "memory_keys":["foreign","collision","local","turn:session:1"],
+            "results":[
+                {"memory_key":"foreign","namespace":"other","source":"fact"},
+                {"memory_key":"collision","namespace":"other","source":"fact"},
+                {"memory_key":"collision","namespace":"ns","source":"fact"},
+                {"memory_key":"local","namespace":"ns","source":"fact"},
+                {"memory_key":"turn:session:1","namespace":"ns","source":"evidence"}
+            ]
+        })),
+        completed("run", "completed"),
+    ]);
+    let mut run = server.client().start_run("task").unwrap();
+    server.request("/v1/run.begin");
+    run.delivered([] as [&str; 0]).unwrap();
+    run.client()
+        .call::<Value>(
+            "memory.ask",
+            &json!({"query":"question","namespace_scope":"all_mine"}),
+            CallOptions::default(),
+        )
+        .unwrap();
+    server.request("/v1/memory.ask");
+    run.complete("done").unwrap();
+    assert_eq!(
+        server.request("/v1/run.complete").body["memories_used"],
+        json!(["local"])
     );
     server.finish();
 }
