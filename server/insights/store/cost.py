@@ -154,7 +154,7 @@ async def summary_rows(
         {("GROUP BY " + group_by_sql) if group_by_sql else ""}
         HAVING ops > 0
         ORDER BY ops DESC
-        LIMIT 5000
+        LIMIT {SUMMARY_LIMIT}
     """
     return list(await ch.query_all(sql, params=params))
 
@@ -176,7 +176,7 @@ _MARKS_SQL = f"""
 """
 
 # Tries before BACKEND_UNAVAILABLE when a refresh lands between the marks read and the scan.
-SUMMARY_ATTEMPTS = 3  # not a setting: past these the call answers retryable
+SUMMARY_ATTEMPTS = 3  # not a setting: the caller's resend is the next try
 SUMMARY_LIMIT = 5000  # not a setting: the row cap the op's wire model states
 _ZERO = datetime(1970, 1, 1, tzinfo=UTC)
 

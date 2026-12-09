@@ -418,6 +418,8 @@ def _handler_drive(module: str):
 _HANDLER_ROWS = rows_by_substring(
     {
         "system.columns": [{"name": "consumer", "n": 1}],
+        # cost.summary: the rollup's marks, so its rollup read and cache totals render after them.
+        "AS this_month": [{"this_month": _DT.date(), "marks": []}],
         "loom.namespace_registry": [
             {
                 "org": ORG,
