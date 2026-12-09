@@ -364,6 +364,8 @@ A publish reads every entry again. A run exists while the run ledger holds it. A
 This revision names evidence that no longer exists (entry 2). Whoever saved it could read every entry then. Ask a contributor (ann@example.com) to save the revision again without that evidence, then publish the new revision.
 ```
 
+On a single-user server the revision names no contributor, and the message says to save it again.
+
 The error's detail holds `reason: "evidence_unavailable"`, `positions` and `contributors`, and neither it nor the message names a namespace or an id: the reviewer needs no grant on a cited namespace and learns nothing about it. The way out is a save on top of the blocked revision, with `--expected-revision` its number and without the gone entry or with its replacement; the text need not change. Erasing a cited namespace, or a user whose memory is cited, blocks the draft the same way and deletes no skill row.
 
 Three limits. A memory merged by a consolidation whose ledger row is no longer kept, or holds no ids, reads as gone. A publish in the moment after a merge, before the run's ledger row is stored, is refused and passes when repeated. A run the run ledger no longer keeps reads as gone. For each the remedy is a save without the entry.

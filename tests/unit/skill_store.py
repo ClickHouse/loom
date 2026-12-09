@@ -420,8 +420,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
 
     async def row_in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
         auth = current_auth()
-        assert auth is not None, "the stand-in answers for a token"
         store.scopes_asked.append(namespace)
+        if auth is None:  # no auth context reads every namespace, as the gate answers
+            return True
         return namespace in auth.namespaces and any(r >= role for r in auth.roles)
 
     async def existing_run_ids(org: str, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:

@@ -253,8 +253,8 @@ class PreconditionFailedError(LoomServerError):
     `reason: "not_eligible"` when `hnsw` may not be set for the namespace: the message
     is the sentence `knowledge.vector_search_status` answers as `refusal`.
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
-    (`reason: "evidence_unavailable"`, with `positions` and `contributors`): save the
-    revision again without those entries."""
+    (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
+    contributor saves the revision again without those entries."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409

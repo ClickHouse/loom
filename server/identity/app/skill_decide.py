@@ -145,11 +145,17 @@ async def _evidence_rule(org: str, target: Revision) -> None:
     if not gone:
         return
     contributors = [str(name) for name in target.row["contributors"]]
+    # No contributor: the publish rule let only the one user of a single-user server
+    # this far, and they make the save themselves.
+    remedy = (
+        f"Ask a contributor ({', '.join(contributors)}) to save the revision again"
+        if contributors
+        else "Save the revision again"
+    )
     raise PreconditionFailedError(
         "This revision names evidence that no longer exists (entry "
         f"{', '.join(str(n) for n in gone)}). Whoever saved it could read every entry then. "
-        f"Ask a contributor ({', '.join(contributors)}) to save the revision again without "
-        "that evidence, then publish the new revision.",
+        f"{remedy} without that evidence, then publish the new revision.",
         reason="evidence_unavailable",
         positions=gone,
         contributors=contributors,

@@ -356,7 +356,7 @@ CITING = principal(
 )
 
 
-async def _save_citing(store: Skills, auth: AuthInfo = CITING) -> str:
+async def _save_citing(store: Skills, auth: AuthInfo | None = CITING) -> str:
     """Save revision 1 naming a run and a memory of `JOURNAL`, which exist; its hash."""
     store.runs.add((JOURNAL, CITED_RUN))
     store.memories.add((JOURNAL, CITED_MEMORY))
@@ -568,6 +568,28 @@ async def test_the_local_single_user_publishes_its_own_drafts(
     assert audited["actor"] == "human:you"
     assert audited["subject"]["single_user"] is True
     assert audited["subject"]["contributors"] == []
+
+
+async def test_the_single_user_is_told_to_save_gone_evidence_again(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails if the 409 of a publish whose evidence is gone tells the one user of a
+    single-user server to ask a contributor: a revision saved without a token names
+    none, and the one user is who saves it again."""
+    serve(monkeypatch)
+    sha = await _save_citing(store, None)
+    store.runs.clear()
+    store.memories.clear()
+    before = _written(store)
+    with from_peer(), pytest.raises(PreconditionFailedError) as refused:
+        await _decide(None, "publish", 1, approved_sha256=sha)
+    assert refused.value.message == (
+        "This revision names evidence that no longer exists (entry 1, 2). Whoever saved it "
+        "could read every entry then. Save the revision again without that evidence, then "
+        "publish the new revision."
+    )
+    assert refused.value.extra["contributors"] == []
+    assert _written(store) == before
 
 
 @pytest.mark.parametrize(
