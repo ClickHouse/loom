@@ -132,9 +132,14 @@ two groups:
   turn, the turn `conversation.save_message` rewrites when deduplication dropped its
   first write, the `conversation_embeddings` rows (`conversation.append`,
   `conversation.save_message`, `conversation.compact`; under the width rule below), the
-  `agent_events` flush, `memory_webhook_outbox`, `memory_evidence` and
-  `memory_belief_sources`. `memory_webhook_attempts` stays committed: one worker writes it
-  twice a pass, one insert after the other, so batching would save no parts.
+  `agent_events` flush, `memory_webhook_outbox`, `memory_evidence`, `memory_belief_sources`,
+  `policy_decisions`, `memory_ask_precedents`, `operator_edges` and `session_briefs` (with
+  the `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
+  committed: one worker writes it twice a pass, one insert after the other, so batching
+  would save no parts. `working_memory`, `user_state` and `namespace_visits` stay committed
+  too: they are partitioned by org or namespace, so a shared flush still makes a part per
+  tenant, and one that spans more than `max_partitions_per_insert_block` partitions fails
+  for every insert in it.
 - **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the
   policy witness's `agent_events` and `memory_exposures` rows,
   `memory_projection_failures`, the graph Undo markers, the `namespace_write_marks`

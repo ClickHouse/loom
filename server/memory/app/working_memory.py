@@ -150,6 +150,8 @@ async def _write_block(
     _trim_to_limit(content, char_limit)
     now = _now()
     version = next_version()
+    # Committed, not batched: the table is partitioned by (org, namespace), so a shared
+    # flush still makes a part per namespace, and one over 100 namespaces fails whole.
     await get_client().insert(
         "loom.working_memory",
         [
@@ -245,6 +247,8 @@ async def handle_working_memory_delete(
     ch = get_client()
     now = _now()
     version = next_version()
+    # Committed, not batched: the table is partitioned by (org, namespace), so a shared
+    # flush still makes a part per namespace, and one over 100 namespaces fails whole.
     await ch.insert(
         "loom.working_memory",
         [

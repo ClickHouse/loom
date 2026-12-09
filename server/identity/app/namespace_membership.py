@@ -974,6 +974,8 @@ async def handle_namespace_mark_seen(
     ch = get_client()
     caller = _registry.resolve_subject(input.subject)
     now = datetime.now(UTC).replace(tzinfo=None)
+    # Committed, not batched: the table is partitioned by org, so a shared flush still
+    # makes a part per org, and one over 100 orgs fails whole.
     await ch.insert(
         "loom.namespace_visits",
         [

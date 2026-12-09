@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
@@ -132,7 +133,7 @@ async def store(
     # namespace write marks against it. Absent = never fast.
     if retrieved_at is not None:
         row["retrieved_at"] = retrieved_at.astimezone(UTC).replace(tzinfo=None)
-    await ch.insert(TABLE, [row])
+    await ch.insert(TABLE, [row], settings=batched_insert_settings())
 
 
 async def touch(
@@ -172,4 +173,4 @@ async def touch(
     fresh_at = retrieved_at or prec.retrieved_at
     if fresh_at is not None:
         row["retrieved_at"] = fresh_at.astimezone(UTC).replace(tzinfo=None)
-    await ch.insert(TABLE, [row])
+    await ch.insert(TABLE, [row], settings=batched_insert_settings())

@@ -154,6 +154,12 @@ BATCHED_TABLES = [
     ("server/memory/store/webhooks.py", "loom.memory_webhook_outbox", "switched"),
     ("server/memory/store/refusals.py", "loom.memory_evidence", "switched"),
     ("server/memory/app/evidence.py", "loom.memory_belief_sources", "switched"),
+    ("server/identity/store/policy.py", "loom.policy_decisions", "switched"),
+    ("server/memory/store/ask_precedents.py", "loom.memory_ask_precedents", "switched"),
+    ("server/memory/store/session_briefs.py", "loom.session_briefs", "switched"),
+    ("server/memory/app/ops.py", "loom.operator_edges", "switched"),
+    ("server/memory/app/digest_chain.py", "loom.operator_edges", "switched"),
+    ("server/memory/app/trajectory_notes.py", "loom.operator_edges", "switched"),
     ("server/core/rmt_carry.py", "loom.carry_acks", "request"),
     ("server/auth/attempts.py", "loom.auth_attempts", "request"),
     ("server/memory/app/projection_failures.py", "loom.memory_projection_failures", "request"),
@@ -295,6 +301,11 @@ COMMITTED_TABLES = [
     ("server", "loom.entity_canonical_map"),
     # One worker writes it twice a pass, in sequence: batching would save no parts.
     ("server/memory/store/webhooks.py", "loom.memory_webhook_attempts"),
+    # PARTITION BY (org, namespace) or org: a part per partition either way, and a
+    # flush across more than 100 of them is refused as a whole.
+    ("server", "loom.working_memory"),
+    ("server", "loom.user_state"),
+    ("server", "loom.namespace_visits"),
 ]
 
 
