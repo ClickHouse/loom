@@ -17,6 +17,7 @@ from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
 from server.core.ch import sequential_reads
 from server.identity.app.restricted_access import note_restricted_access
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain.documents import text_download_filename
 from server.knowledge.store import documents as documents_repo
 from server.operations.base import Role
@@ -81,7 +82,13 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
     from server.knowledge.app import source_access, source_documents, source_downloads
 
     plan = await source_access.prepare(org, [namespace])
-    doc = await documents_repo.get_one(org, namespace, source_uri)
+    # A withheld copy is not read: the download answers as for an address that holds
+    # nothing.
+    doc = (
+        None
+        if await copy_freshness.hidden(org, namespace, source_uri)
+        else await documents_repo.get_one(org, namespace, source_uri)
+    )
     if doc is None and plan.marked:
         checked = await source_documents.get(plan, namespace, source_uri)
         if checked is not None:

@@ -12,6 +12,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeChunkCluster,
     _KnowledgeDocCluster,
 )
+from server.knowledge.app import copy_freshness
 
 
 async def handle_knowledge_dedup_list(
@@ -20,10 +21,14 @@ async def handle_knowledge_dedup_list(
     """List cross-URI doc + optional chunk duplicate clusters."""
     from server.knowledge.store import chunks as knowledge_repo
 
+    # The copies of an assigned source nobody verified within the bound are in no
+    # cluster and in no count.
+    withheld = await copy_freshness.withheld(input.org, [input.namespace])
     doc_rows = await knowledge_repo.find_doc_duplicate_clusters(
         input.org,
         input.namespace,
         limit=input.limit,
+        exclude=withheld.sql,
     )
     doc_clusters = [
         _KnowledgeDocCluster(
@@ -48,6 +53,7 @@ async def handle_knowledge_dedup_list(
             input.org,
             input.namespace,
             limit=input.limit,
+            exclude=withheld.sql,
         )
         chunk_clusters = [
             _KnowledgeChunkCluster(
