@@ -102,8 +102,8 @@ def _refusal(message: str, noted: bool) -> PermissionError:
 
 def _holds_unwielded(auth: AuthorizationClaims | None) -> bool:
     """Whether `auth` holds a `platform_admin` it does not wield
-    (`AuthorizationClaims.wielded_roles`), which `/v1/whoami` lists as minted. With no
-    token (auth off) there is no role to explain."""
+    (`AuthorizationClaims.wielded_roles`), which `/v1/whoami` lists in `roles` and not in
+    `wielded_roles`. With no token (auth off) there is no role to explain."""
     return auth is not None and auth.wielded_roles != auth.roles
 
 
@@ -571,8 +571,9 @@ def _unnamed_message(
     that has no repository entry or grant row, which is how a name that does not exist is
     refused: a delegated token's generic refusal (`_check_delegated`), a scoped token's
     role refusal (`_scoped_refusal`), else the uncovered claim's (`_claims_refusal`), with
-    no join hint. The restricted gate refuses a token whose claim does not cover its
-    namespace in them, so for that token the message does not tell the two apart."""
+    no join hint. The restricted gate, and `_claims_refusal` on a closed repository, refuse
+    a token whose claim does not cover its namespace in them, so for that token the message
+    does not tell the two apart."""
     if auth.creator:
         return _denied_message(auth, org, namespace)
     if auth.has_ns_roles():
@@ -606,10 +607,11 @@ def _claims_refusal(
 
     is_read = required_role.value <= Role.VIEWER.value
     reader = is_read or (member_write and write_ceiling(auth, org, namespace) is not None)
-    join = _access_hint(auth, reader=reader)
+    join = _access_hint(auth, org, namespace, reader=reader)
     # The note offers the role wielded, so it goes only where that admits the call: on a
     # repository at writer or above, the hint names the remedy instead. This refusal tells
-    # a repository by its hint, and a restricted namespace went to its own gate.
+    # a repository by its hint, but for a closed one, which has none (only the note tells
+    # it then: `security.md`), and a restricted namespace went to its own gate.
     noted = wielding_admits(
         auth, required_role, org, namespace, covered=covered, known=True, restricted=False
     )
@@ -637,6 +639,9 @@ def _claims_refusal(
             noted,
         )
     if not covered:
+        # As `namespace.join` and `code.repos` answer it: as a name that does not exist.
+        if _closed_repository(org, namespace):
+            return _refusal(_unnamed_message(auth, required_role, org, namespace), noted)
         # An end user's grant comes from an admin: the join ops are not open to it.
         return _refused(
             _uncovered_message(auth, org, namespace),
@@ -789,7 +794,9 @@ async def _check_delegated(
                 and await _for_wording(_grant()) is None
                 and await _for_wording(_creator_join_admits_member(auth, org, namespace))
             ):
-                raise _refused(denied, org, namespace, hint=_access_hint(auth, reader=True))
+                raise _refused(
+                    denied, org, namespace, hint=_access_hint(auth, org, namespace, reader=True)
+                )
             raise PermissionError(denied)
     grant = await _grant()
     if grant is not None and grant.value >= required_role.value:
@@ -806,7 +813,9 @@ async def _check_delegated(
             and _is_code_namespace(org, namespace)
             and await _for_wording(_creator_join_admits_member(auth, org, namespace))
         )
-        raise _refused(denied, org, namespace, hint=_access_hint(auth, reader=reader))
+        raise _refused(
+            denied, org, namespace, hint=_access_hint(auth, org, namespace, reader=reader)
+        )
     # The creator is a member already: raising their grant is the remedy.
     raise PermissionError(
         f"the account that created this token holds {grant.name} on {org}/{namespace}, "
@@ -1063,7 +1072,7 @@ def _scoped_refusal(
             f"{held.name if held else 'no access'} there.{minted}",
             org,
             namespace,
-            hint=_access_hint(auth, reader=True),
+            hint=_access_hint(auth, org, namespace, reader=True),
         )
     live = rank_role(cap) if cap is not None else None
     if cap is not None and own is not None and (live is None or live < required_role):
@@ -1078,7 +1087,7 @@ def _scoped_refusal(
             namespace,
             # Reached on a repository above viewer only (`_code_namespace_read`), and not for a
             # member's write, which the branch above takes.
-            hint=_access_hint(auth, reader=False)
+            hint=_access_hint(auth, org, namespace, reader=False)
             if live is None and own.value >= required_role.value
             else "",
         )
@@ -1309,26 +1318,13 @@ async def restricted_verdict(
 
 
 async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
-    """Granted role for (org, namespace, subject), or None. The subject matches
-    whatever its case, as the cached grant maps match it (`grant_cache`).
-    Pending grants are excluded: an unapproved writer-request must not elevate."""
-    from server.auth.aliases import lowered, subject_aliases
-    from server.core.ch import get_client
+    """Granted role for (org, namespace, subject), or None, after a failed read too
+    (`read_grant_role`, which raises). The person's login handle and their verified email
+    are one principal: a grant under either spelling, in any case, counts."""
+    from server.auth.aliases import subject_aliases
 
     try:
-        # The person's login handle and their verified email are one principal —
-        # a grant under either spelling, in any case, counts; the highest wins
-        subjects = lowered(await subject_aliases(org, subject))
-        row = await get_client().query_one(
-            """
-            SELECT role FROM loom.namespace_grants FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND lower(subject) IN {subs:Array(String)} AND {live}
-            ORDER BY {rank} DESC
-            LIMIT 1
-            """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
-            params={"org": org, "ns": namespace, "subs": subjects},
-        )
+        return await read_grant_role(org, namespace, await subject_aliases(org, subject))
     except Exception as e:  # noqa: BLE001 — CH glitch treated as no grant (closed)
         # Don't fail auth open on a CH glitch — treat as no grant.
         log.warning(
@@ -1340,9 +1336,29 @@ async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
         )
         note_unreadable()
         return None
-    if row is None:
-        return None
-    return grant_role(row.get("role"))
+
+
+async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Role | None:
+    """The highest live role granted on (org, namespace) under any of a subject's
+    `spellings`, or None; raises where the read fails, for a caller that writes on the
+    answer. A spelling matches whatever its case, as the cached grant maps match it
+    (`grant_cache`). Pending grants are excluded: an unapproved writer-request must not
+    elevate."""
+    from server.auth.aliases import lowered
+    from server.core.ch import get_client
+
+    subjects = lowered(spellings)
+    row = await get_client().query_one(
+        """
+        SELECT role FROM loom.namespace_grants FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND lower(subject) IN {subs:Array(String)} AND {live}
+        ORDER BY {rank} DESC
+        LIMIT 1
+        """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
+        params={"org": org, "ns": namespace, "subs": subjects},
+    )
+    return None if row is None else grant_role(row.get("role"))
 
 
 # Where a grant below the role is the refusal, raising it is the remedy.
@@ -1361,27 +1377,34 @@ _ASK_MAINTAINERS = (
 )
 
 
-def _access_hint(auth: AuthorizationClaims, *, reader: bool) -> str:
+def _access_hint(auth: AuthorizationClaims, org: str, namespace: str, *, reader: bool) -> str:
     """A repository's join as a refusal's remedy: a reader's, or where only a maintainer's
     grant admits the call, a request for it. A delegated token is admitted through its
     creator's grant, so its creator joins. A scoped token cannot call namespace.join, which
     names no namespace for its per-namespace roles (`_check_scoped_without_target`), and its
     subject is most often a bot's or an agent's, which holds no other token: a maintainer's
     grant to the subject admits it, on a closed repository too. grants.create takes any
-    subject's spelling. A closed repository takes no join, and its rule is not read here
-    (`_refused` reads nothing), so each join hint says so."""
+    subject's spelling. A closed repository takes no join, and `namespace.join` and
+    `code.repos` answer it as a name that does not exist to a caller with no grant or
+    request there: it gets no join hint, and the grant's only where the token's claim
+    names it (`_closed_repository`)."""
+    closed = _closed_repository(org, namespace)
     if auth.has_ns_roles() and not auth.creator:
+        if closed and not names_namespace(auth, org, namespace):
+            return ""
         role = "viewer" if reader else "admin"
         return (
             " This is a repository namespace: a maintainer of it can grant the token's "
             f"subject {role} there with grants.create."
         )
+    if closed:
+        return ""
     how = _JOIN_READER if reader else _ASK_MAINTAINERS
     if auth.creator:
         how = f"the account that created this token can {how}"
     elif reader:
         how += ", or call code.repos to see what you can join"
-    return f" This is a repository namespace: unless it is closed, {how}."
+    return f" This is a repository namespace: {how}."
 
 
 def _refused(
@@ -1390,11 +1413,11 @@ def _refused(
     """The refusal for a namespace-bound check. On a repository namespace the refusal also
     says how to get in: the join IS the read, so "no access" on a code namespace is an
     invitation the caller could not see. A refusal a join or grant would not lift passes
-    no hint, or is raised without this. The kind comes from the in-memory repo
-    config this path already consults (`_is_code_namespace`): no directory read, no CH, so
-    the scoped-resolve path stays CH-free. The error class, and so the AUTH_INSUFFICIENT
-    code the transport maps it to, is unchanged; `noted` puts the note before the hint
-    (`UnwieldedRefusal`)."""
+    no hint, or is raised without this, and so does one on a closed repository
+    (`_access_hint`). The kind comes from the in-memory repo config this path already
+    consults (`_is_code_namespace`): no directory read, no CH, so the scoped-resolve path
+    stays CH-free. The error class, and so the AUTH_INSUFFICIENT code the transport maps
+    it to, is unchanged; `noted` puts the note before the hint (`UnwieldedRefusal`)."""
     message = unwielded_note(message, noted)
     if hint and _is_code_namespace(org, namespace):
         message += ("" if message.endswith(".") else ".") + hint
@@ -1404,6 +1427,13 @@ def _refused(
 def _is_code_namespace(org: str, namespace: str) -> bool:
     """True for a configured code-plane entry (no I/O)."""
     return directory().code_entry(org, namespace) is not None
+
+
+def _closed_repository(org: str, namespace: str) -> bool:
+    """A configured repository whose directory row may say `closed`: the org's
+    classification snapshot, which the gate reads before refusing (`may_be_restricted`),
+    lists it, or holds nothing for the org (`may_be_closed`). No I/O."""
+    return _is_code_namespace(org, namespace) and directory().may_be_closed(org, namespace)
 
 
 async def is_org_readable_code_namespace(org: str, namespace: str) -> bool:
@@ -1618,6 +1648,7 @@ __all__ = [
     "may_be_restricted",
     "names_namespace",
     "platform_reach",
+    "read_grant_role",
     "restricted_allows",
     "restricted_refusal",
     "restricted_verdict",

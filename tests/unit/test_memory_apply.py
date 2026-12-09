@@ -9,6 +9,8 @@ detects truncation.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +21,8 @@ from pydantic import ValidationError
 from server.memory.api.models_apply import MemoryApplyInput
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.apply_ops import handle_memory_apply
-from server.memory.store import MemoryRow
+from server.memory.domain.resolved_head import ROW_CHANGED_DETAIL
+from server.memory.store import MemoryRow, key_write_lock
 from server.settings import settings
 
 _NOW = datetime(2026, 9, 12, 12, 0, 0)
@@ -371,6 +374,13 @@ def _stub(monkeypatch: pytest.MonkeyPatch, rows_by_key: dict[str, MemoryRow], ch
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
 
+    @asynccontextmanager
+    async def _no_lease(*_key: str) -> AsyncIterator[None]:
+        yield
+
+    # The versioned delete holds the key's write lock, a lease no test here contends.
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", _no_lease)
+
 
 @pytest.mark.asyncio
 async def test_dry_run_lists_rows_and_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -487,9 +497,268 @@ async def test_enforcing_delete_goes_through_the_handler(monkeypatch: pytest.Mon
         )
     )
     assert out.applied == 1 and out.rows[0].status == "applied" and out.rows[0].version
-    table, rows = next((table, rows) for table, rows in ch.inserts if table == "loom.memory")
-    assert table == "loom.memory" and rows[0]["tombstoned_at"] is not None
-    assert ch.inserts[0][0] == "loom.memory_refusals"
+    # The versioned delete of the resolved head (version 100): its check is recorded,
+    # the value refused, the tombstone written over that version, the check closed.
+    assert [table for table, _ in ch.inserts] == [
+        "loom.delete_version_checks",
+        "loom.memory_refusals",
+        "loom.memory",
+        "loom.delete_version_checks",
+    ]
+    (tombstone,) = _memory_rows(ch)
+    assert tombstone["tombstoned_at"] is not None
+    assert tombstone["source_trace"] == "memory.delete_version:100"
+    assert tombstone["version"] == out.rows[0].version
+    checks = [rows[0] for table, rows in ch.inserts if table == "loom.delete_version_checks"]
+    assert [(c["checked"], c["tombstone"], c["done"]) for c in checks] == [
+        (100, tombstone["version"], 0),
+        (100, tombstone["version"], 1),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_could_not_finish_is_failed_with_its_deferred_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A versioned delete whose tombstone could not be written answers its deferred 503:
+    the row is `failed` with that code and message, and its check stays recorded."""
+
+    class _TombstoneFails(_CH):
+        async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+            if table == "loom.memory":
+                raise RuntimeError("Code: 62. SELECT value FROM loom.memory WHERE org = 'other'")
+            await super().insert(table, rows, **kw)
+
+    ch = _TombstoneFails()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    out = await handle_memory_apply(_enforce("delete"))
+    (row,) = out.rows
+    assert row.status == "failed" and row.detail.startswith("BACKEND_UNAVAILABLE: the delete did")
+    assert "loom.memory" not in row.detail
+    assert [rows[0]["done"] for t, rows in ch.inserts if t == "loom.delete_version_checks"] == [0]
+
+
+# ------------------------------------------------- the head the call resolved
+
+_ACTIONS: dict[str, dict[str, Any]] = {
+    "delete": {},
+    "expire": {"expire": {"ttl_seconds": 3600}},
+    "lock": {"lock": {"mode": "no_delete"}},
+    "label": {"label": {"tags": ["done"]}},
+    "demote": {"demote": {"confidence_factor": 0.5}},
+}
+_EVERY_ACTION = pytest.mark.parametrize("action", list(_ACTIONS))
+
+
+def _enforce(action: str) -> MemoryApplyInput:
+    """An enforcing call of `action` on the key `a`."""
+    return MemoryApplyInput(
+        **_ID, target={"keys": ["a"]}, action=action, reason="r", dry_run=False, **_ACTIONS[action]
+    )
+
+
+def _later_head(
+    monkeypatch: pytest.MonkeyPatch, ch: _CH, later: MemoryRow, *, seen_by_the_handler: bool = True
+) -> None:
+    """`resolve` reads the row `_stub` holds; the key's head is `later` after that. The
+    fenced read of an exact insert finds `later`; a handler's own head read finds it too
+    (None for a tombstone), or with `seen_by_the_handler` False still the resolved row."""
+    import server.memory.store as memory_repo
+    from server.memory.store.rows import build_memory_version_row, identity_key
+
+    resolved = memory_repo.get_by_key
+    ch.heads = {identity_key(later): build_memory_version_row(later)}
+    reads = 0
+
+    async def _get_by_key(identity: Any, key: str, **kw: Any) -> MemoryRow | None:
+        nonlocal reads
+        reads += 1
+        if reads == 1 or not seen_by_the_handler:
+            return await resolved(identity, key, **kw)
+        return None if later.tombstoned_at is not None else later
+
+    monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+
+
+def _memory_rows(ch: _CH) -> list[dict[str, Any]]:
+    """Every version row and tombstone a call wrote."""
+    return [row for table, rows in ch.inserts if table == "loom.memory" for row in rows]
+
+
+@pytest.mark.asyncio
+@_EVERY_ACTION
+async def test_each_action_writes_over_the_head_the_call_resolved(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """Each action names the version `resolve` returned to the write that makes it: the
+    versioned delete, the touch and the lock by `expected_version`, a label and a demote
+    by an exact insert over the resolved row."""
+    import server.memory.store as memory_repo
+    from server.memory.api.models_crud import MemoryDeleteVersionOutput, MemoryTouchOutput
+    from server.memory.api.models_lock import MemoryLockOutput
+
+    row = _row("a", version=4242)
+    ch = _CH()
+    _stub(monkeypatch, {"a": row}, ch)
+    seen: dict[str, Any] = {}
+
+    async def _delete_version(inp: Any) -> MemoryDeleteVersionOutput:
+        seen["delete"] = (inp.memory_key, inp.version)
+        return MemoryDeleteVersionOutput(tombstoned=True, version=4243)
+
+    async def _plain_delete(_: Any) -> None:
+        raise AssertionError("memory.apply deletes through the versioned delete only")
+
+    async def _touch(inp: Any, **kw: Any) -> MemoryTouchOutput:
+        seen["expire"] = (inp.memory_key, kw.get("expected_version"))
+        return MemoryTouchOutput(touched=True, version=4243)
+
+    async def _lock(inp: Any, **kw: Any) -> MemoryLockOutput:
+        seen["lock"] = (inp.memory_key, kw.get("expected_version"))
+        return MemoryLockOutput(locked=True, version=4243)
+
+    insert = memory_repo.insert_versions_over_heads
+
+    async def _insert(rows: Any, read: Any, **kw: Any) -> int:
+        seen[action] = (rows[0]["memory_key"], kw.get("exact") and read[0].version)
+        return await insert(rows, read, **kw)
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_delete_version", _delete_version)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_delete", _plain_delete)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_touch", _touch)
+    monkeypatch.setattr("server.memory.app.lock.handle_memory_lock", _lock)
+    monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _insert)
+
+    out = await handle_memory_apply(_enforce(action))
+    assert [(r.status, r.detail) for r in out.rows] == [("applied", "")]
+    assert seen == {action: ("a", 4242)}
+
+
+@pytest.mark.asyncio
+@_EVERY_ACTION
+async def test_a_head_that_moved_between_resolve_and_write_is_refused_not_failed(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A write that landed on the key after `resolve` is not written over: the row answers
+    `refused`, a status no client retries, with the one detail, and nothing is inserted."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    _later_head(monkeypatch, ch, _row("a", version=200, value="edited since"))
+
+    out = await handle_memory_apply(_enforce(action))
+    assert [(r.status, r.detail) for r in out.rows] == [("refused", ROW_CHANGED_DETAIL)]
+    assert (out.refused, out.applied, out.failed) == (1, 0, 0)
+    assert ROW_CHANGED_DETAIL == "PRECONDITION_FAILED: the row changed during the call"
+    assert ch.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["expire", "lock", "label", "demote"])
+async def test_a_contended_exact_write_answers_refused(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """The head moves after the write's own read of it: the exact insert finds another
+    head under the key's fence and raises `ADMISSION_CONTENDED`. The row is `refused` with
+    the one detail, not a `failed` row whose 503 invites a retry of the same write."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    later = _row("a", version=200, value="edited since")
+    _later_head(monkeypatch, ch, later, seen_by_the_handler=False)
+
+    out = await handle_memory_apply(_enforce(action))
+    assert [(r.status, r.detail) for r in out.rows] == [("refused", ROW_CHANGED_DETAIL)]
+    assert "ADMISSION_CONTENDED" not in out.rows[0].detail
+    assert _memory_rows(ch) == []
+
+
+@pytest.mark.asyncio
+@_EVERY_ACTION
+async def test_a_row_deleted_between_resolve_and_write_is_a_noop_for_delete_and_refused_for_the_rest(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A key that holds no live row at write time is the state a delete asked for; for
+    every other action the row it was to change is gone, so the row is refused."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    _later_head(monkeypatch, ch, _row("a", version=200, tombstoned_at=_NOW))
+
+    out = await handle_memory_apply(_enforce(action))
+    expected = ("noop", "") if action == "delete" else ("refused", ROW_CHANGED_DETAIL)
+    assert [(r.status, r.detail) for r in out.rows] == [expected]
+    assert out.failed == 0 and _memory_rows(ch) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "resolved"),
+    [("label", {"tags": ["done"]}), ("demote", {"confidence": 0.05})],  # 0.05: the floor
+)
+async def test_a_change_the_resolved_head_already_holds_is_a_noop_that_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, action: str, resolved: dict[str, Any]
+) -> None:
+    """A label or a demotion that would leave the resolved head as it is writes nothing,
+    so nothing lands over a write made since: the row answers `noop` for the head the
+    call resolved, as if the call came before that write."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", **resolved)}, ch)
+    _later_head(monkeypatch, ch, _row("a", version=200, tags=["other"], confidence=0.9))
+
+    out = await handle_memory_apply(_enforce(action))
+    assert [(r.status, r.detail) for r in out.rows] == [("noop", "")]
+    assert ch.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_the_single_row_ops_without_an_expected_version_behave_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`memory.touch` and `memory.lock` call their handlers without the keyword: a missing
+    key is an answer, not a 409, and the touch insert is not held to the head it read."""
+    import server.memory.store as memory_repo
+    from server.core.errors import PreconditionFailedError
+    from server.memory.api.models_crud import MemoryTouchInput
+    from server.memory.api.models_lock import MemoryLockInput
+    from server.memory.app.handlers import handle_memory_touch
+    from server.memory.app.lock import handle_memory_lock
+
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    exact: list[bool] = []
+    insert = memory_repo.insert_versions_over_heads
+
+    async def _insert(rows: Any, read: Any, **kw: Any) -> int:
+        exact.append(bool(kw.get("exact")))
+        return await insert(rows, read, **kw)
+
+    monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _insert)
+
+    missing = await handle_memory_touch(MemoryTouchInput(**_ID, memory_key="nope", ttl_seconds=60))
+    assert (missing.touched, missing.version) == (False, None)
+    unlocked = await handle_memory_lock(MemoryLockInput(**_ID, memory_key="nope", reason="r"))
+    assert (unlocked.locked, unlocked.reason) == (False, "not_found")
+
+    touched = await handle_memory_touch(MemoryTouchInput(**_ID, memory_key="a", ttl_seconds=60))
+    assert touched.touched and exact == [False]
+    # With the keyword the same touch is exact, and a missing key is the 409.
+    held = await handle_memory_touch(
+        MemoryTouchInput(**_ID, memory_key="a", ttl_seconds=60), expected_version=100
+    )
+    assert held.touched and exact == [False, True]
+    for call in (
+        handle_memory_touch(
+            MemoryTouchInput(**_ID, memory_key="nope", ttl_seconds=60), expected_version=100
+        ),
+        handle_memory_lock(
+            MemoryLockInput(**_ID, memory_key="nope", reason="r"), expected_version=100
+        ),
+    ):
+        with pytest.raises(PreconditionFailedError, match="the row changed during the call"):
+            await call
+    # The keyword names one key's head: a call with `memory_keys` has none to name.
+    with pytest.raises(ValueError, match="one `memory_key`"):
+        await handle_memory_touch(
+            MemoryTouchInput(**_ID, memory_keys=["a"], ttl_seconds=60), expected_version=100
+        )
 
 
 @pytest.mark.asyncio
@@ -506,11 +775,8 @@ async def test_a_failed_row_reports_the_error_kind_not_its_text(
 
     ch = _Failing()
     _stub(monkeypatch, {"a": _row("a")}, ch)
-    out = await handle_memory_apply(
-        MemoryApplyInput(
-            **_ID, target={"keys": ["a"]}, action="delete", reason="stale", dry_run=False
-        )
-    )
+    # A label: its insert's failure reaches the row as raised (a delete defers with a 503).
+    out = await handle_memory_apply(_enforce("label"))
     (row,) = out.rows
     assert row.status == "failed"
     assert row.detail == "RuntimeError: see the server log, request_id=-"
@@ -522,11 +788,7 @@ async def test_a_failed_row_reports_the_error_kind_not_its_text(
 
     bound = request_id_var.set("req-42")
     try:
-        out = await handle_memory_apply(
-            MemoryApplyInput(
-                **_ID, target={"keys": ["a"]}, action="delete", reason="stale", dry_run=False
-            )
-        )
+        out = await handle_memory_apply(_enforce("label"))
     finally:
         request_id_var.reset(bound)
     assert out.rows[0].detail == "RuntimeError: see the server log, request_id=req-42"
@@ -538,18 +800,14 @@ async def test_a_typed_refusal_is_a_refused_row(monkeypatch: pytest.MonkeyPatch)
 
     class _Refusing(_CH):
         async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
-            raise AuthInsufficientError("this token may not delete here")
+            raise AuthInsufficientError("this token may not write here")
 
     _stub(monkeypatch, {"a": _row("a")}, _Refusing())
-    out = await handle_memory_apply(
-        MemoryApplyInput(
-            **_ID, target={"keys": ["a"]}, action="delete", reason="stale", dry_run=False
-        )
-    )
+    out = await handle_memory_apply(_enforce("label"))
     (row,) = out.rows
     assert (row.status, row.detail) == (
         "refused",
-        "AUTH_INSUFFICIENT: this token may not delete here",
+        "AUTH_INSUFFICIENT: this token may not write here",
     )
 
 
@@ -563,11 +821,7 @@ async def test_a_typed_error_keeps_its_code_and_message(monkeypatch: pytest.Monk
             raise OverloadedError("every connection is busy; retry shortly")
 
     _stub(monkeypatch, {"a": _row("a")}, _Busy())
-    out = await handle_memory_apply(
-        MemoryApplyInput(
-            **_ID, target={"keys": ["a"]}, action="delete", reason="stale", dry_run=False
-        )
-    )
+    out = await handle_memory_apply(_enforce("label"))
     (row,) = out.rows
     assert row.status == "failed"
     assert row.detail == "OVERLOADED: every connection is busy; retry shortly"

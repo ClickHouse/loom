@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import ssl
 import time
 import unittest
 from dataclasses import replace
@@ -235,6 +236,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             signing_key=signing_key,
             grant_seconds=5,
             max_response_bytes=4096,
+            tls=ssl.create_default_context(),
             _transport=httpx.MockTransport(answer),
         )
         self.addAsyncCleanup(channel.close)
@@ -311,6 +313,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             signing_key=signing_key,
             grant_seconds=5,
             max_response_bytes=4096,
+            tls=ssl.create_default_context(),
             _transport=httpx.MockTransport(answer),
         )
         self.addAsyncCleanup(channel.close)
@@ -494,6 +497,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             signing_key=signing_key,
             grant_seconds=5,
             max_response_bytes=4096,
+            tls=ssl.create_default_context(),
             _transport=httpx.MockTransport(answer),
         )
         self.addAsyncCleanup(channel.close)

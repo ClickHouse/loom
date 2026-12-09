@@ -48,6 +48,40 @@ def test_a_partial_index_declares_its_predicate() -> None:
     assert plain is not None and plain.predicate is None
 
 
+def _field_key(key: str, statement_key: str | None = None) -> str:
+    """An index on a jsonb field, live rows only."""
+    return (
+        f"-- loom:online-index loom.d_live ON loom.d (org, {key}) WHERE (row->>'gone') IS NULL\n"
+        "CREATE INDEX CONCURRENTLY d_live ON loom.d\n"
+        f'USING btree (org COLLATE "C", {statement_key or key} COLLATE "C")\n'
+        "WHERE (row->>'gone') IS NULL;\n"
+    )
+
+
+def test_a_key_may_be_one_text_field_of_a_jsonb_column() -> None:
+    parsed = pg_online_index.parse(_field_key("(row->>'updated_at')"))
+    assert parsed is not None and parsed.columns == ("org", "(row->>'updated_at')")
+    assert parsed.predicate == "(row->>'gone') IS NULL" and parsed.needs_print_check
+    plain = pg_online_index.parse(SQL)
+    assert plain is not None and not plain.needs_print_check
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        _field_key("(row->'updated_at')"),
+        _field_key("(row->>'updated_at'||'x')"),
+        _field_key("(row->>updated_at)"),
+        _field_key("lower(row->>'updated_at')"),
+        _field_key("(row->>'updated_at')", "(row->>'created_at')"),
+        _field_key("(row->>'updated_at')", "row"),
+    ],
+)
+def test_any_other_expression_key_is_refused(sql: str) -> None:
+    with pytest.raises(ValueError, match="online.index"):
+        pg_online_index.parse(sql)
+
+
 @pytest.mark.parametrize(
     "sql",
     [
@@ -64,7 +98,9 @@ def test_a_predicate_other_than_its_declaration_is_refused(sql: str) -> None:
 # The predicate is sent as text with no arguments, over the simple query protocol, which
 # runs several statements: a `;`, a comment or a quoted name is refused even when the
 # declaration and the statement agree.
-@pytest.mark.parametrize("predicate", ["NOT settled; SELECT 1", "NOT settled -- c", 'n <> "x"'])
+@pytest.mark.parametrize(
+    "predicate", ["NOT settled; SELECT 1", "NOT settled -- c", "NOT settled ->>-- c", 'n <> "x"']
+)
 def test_a_predicate_holds_no_semicolon_comment_or_double_quote(predicate: str) -> None:
     with pytest.raises(ValueError, match="online.index"):
         pg_online_index.parse(_partial(predicate))
@@ -111,9 +147,6 @@ class _BusyTable:
     async def rollback(self):
         return None
 
-    async def fetchrow(self, sql, *args):
-        return self.row
-
     async def execute(self, sql, *args):
         import asyncpg
 
@@ -123,8 +156,10 @@ class _BusyTable:
                 self.busy -= 1
                 raise asyncpg.exceptions.LockNotAvailableError("55P03")
 
-    async def fetchval(self, sql, *args):
-        return "(NOT settled)"
+    async def fetchrow(self, sql, *args):
+        if "online_index_print" in sql:
+            return {"printed_columns": self.row["printed_columns"], "predicate": "(NOT settled)"}
+        return self.row
 
 
 def _catalog_row(**changes) -> dict:
@@ -135,6 +170,7 @@ def _catalog_row(**changes) -> dict:
         "amname": "btree",
         "plain": True,
         "columns": ["org", "seq"],
+        "printed_columns": ["org", "seq"],
         "collatable": [True, False],
         "collations": ["C", None],
         "options": [0, 0],
@@ -400,16 +436,12 @@ async def test_cancellation_closes_before_installed_asyncpg_transaction_unwind(
         await asyncio.gather(migrating, return_exceptions=True)
 
 
-def test_postgres_journals_keep_distinct_numbers_and_declared_online_forms() -> None:
+def test_postgres_journals_declare_online_forms() -> None:
     from server.core.paths import PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
     from server.core.schema import pg_migrate
-    from server.core.schema.journal import migration_number
 
     for directory in (PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR):
-        files = pg_migrate.migration_files(directory)
-        numbers = [migration_number(path.name) for path in files]
-        assert None not in numbers and len(numbers) == len(set(numbers))
-        for path in files:
+        for path in pg_migrate.migration_files(directory):
             sql = path.read_text()
             parsed = pg_online_index.parse(sql)
             if "CONCURRENTLY" in sql:

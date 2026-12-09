@@ -79,6 +79,11 @@ describe("callReason", () => {
     expect(callReason("memory.pin", read, token(["VIEWER"], ["*"]), "team")).toMatch(/^Needs writer/);
     expect(callReason("memory.pin", read, token(["WRITER"], ["*", "team"]), "team")).toMatch(/^Needs writer/);
     expect(callReason("memory.unpin", read, token(["WRITER"], ["*"]), "team")).toMatch(/^Needs admin/);
+    // A `platform_admin` the token does not wield counts as `writer`, which the `*` claim carries.
+    const held = { ...token(["PLATFORM_ADMIN"], ["*"]), wielded_roles: ["WRITER"] };
+    expect(callReason("memory.pin", read, held, "team")).toBe(SERVER);
+    expect(needsLine("memory.pin", read, held, "team")).toBeNull();
+    expect(callReason("memory.unpin", read, held, "team")).toMatch(/^Needs admin/);
   });
 
   // Fails when the register asks a reader for more than the read needs, or offers a writer

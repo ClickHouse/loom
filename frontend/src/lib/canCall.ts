@@ -6,7 +6,7 @@ import {
   type MyNamespaceEntry,
   type WhoAmI,
 } from "../api";
-import { hasAdminClaim } from "./role";
+import { hasAdminClaim, wieldedRoles } from "./role";
 import type { NamespaceRole } from "./namespaceRole";
 
 /**
@@ -146,7 +146,7 @@ export function canCallOn(op: RowOp, row: RepoRow, whoami: WhoAmI | null): boole
   const min = RANK[OP_MIN_ROLE[op].min];
   const grant = row.my_role ? RANK[row.my_role] : 0;
   if (!whoami || isAuthDisabled()) return row.classification !== "restricted" && grant >= min;
-  const claim = Math.max(0, ...(whoami.roles ?? []).map((r) => CLAIM_RANK[r.toLowerCase()] ?? 0));
+  const claim = Math.max(0, ...wieldedRoles(whoami).map((r) => CLAIM_RANK[r.toLowerCase()] ?? 0));
   const namespaces = whoami.namespaces ?? [];
   const inOrg = whoami.org === "*" || whoami.org === row.org;
   const named = inOrg && namespaces.includes(row.namespace);

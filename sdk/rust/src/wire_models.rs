@@ -2594,6 +2594,8 @@ pub enum DefinitionDisputeDetailState {
     Alternatives,
     #[serde(rename = "allowed")]
     Allowed,
+    #[serde(rename = "confirmed")]
+    Confirmed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18900,6 +18902,8 @@ pub enum ConflictsResolveOutputDecision {
     Contract,
     #[serde(rename = "allow")]
     Allow,
+    #[serde(rename = "confirm")]
+    Confirm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18925,6 +18929,8 @@ pub enum ConflictsResolveInputDecision {
     Contract,
     #[serde(rename = "allow")]
     Allow,
+    #[serde(rename = "confirm")]
+    Confirm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42354,6 +42360,8 @@ pub struct CopyRule {
 pub struct MemoryCopyRuleListOutput {
     #[serde(default = "default_memory_copy_rule_list_output_rules")]
     pub rules: Vec<CopyRule>,
+    #[serde(default = "default_memory_copy_rule_list_output_unattended_runs_enabled")]
+    pub unattended_runs_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42418,6 +42426,15 @@ impl MemoryCopyRuleListInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryCopyRuleRunOutputSourceCounts {
+    #[serde(rename = "served")]
+    Served,
+    #[serde(rename = "withheld")]
+    Withheld,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CopyRuleRowStatus {
     #[serde(rename = "would_apply")]
     WouldApply,
@@ -42453,14 +42470,22 @@ pub struct MemoryCopyRuleRunOutput {
     pub revision: Integer,
     pub from_namespace: String,
     pub conditions_sha256: String,
-    pub matched: Integer,
-    pub would_apply: Integer,
-    pub noop: Integer,
-    pub refused: Integer,
-    pub already_copied: Integer,
-    pub truncated: bool,
+    #[serde(default = "default_memory_copy_rule_run_output_source_counts")]
+    pub source_counts: MemoryCopyRuleRunOutputSourceCounts,
+    #[serde(deserialize_with = "required_nullable")]
+    pub matched: Option<Integer>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub would_apply: Option<Integer>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub noop: Option<Integer>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub refused: Option<Integer>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub already_copied: Option<Integer>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub truncated: Option<bool>,
     #[serde(default = "default_memory_copy_rule_run_output_reasons")]
-    pub reasons: std::collections::HashMap<String, Integer>,
+    pub reasons: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_memory_copy_rule_run_output_rows")]
     pub rows: Vec<CopyRuleRow>,
     #[serde(default = "default_memory_copy_rule_run_output_dry_run")]
@@ -42471,6 +42496,10 @@ pub struct MemoryCopyRuleRunOutput {
     pub failed: Integer,
     #[serde(default = "default_memory_copy_rule_run_output_pending")]
     pub pending: Integer,
+    #[serde(default = "default_memory_copy_rule_run_output_outcome")]
+    pub outcome: Option<String>,
+    #[serde(default = "default_memory_copy_rule_run_output_reason")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43337,6 +43366,8 @@ pub enum DefinitionDisputeState {
     Alternatives,
     #[serde(rename = "allowed")]
     Allowed,
+    #[serde(rename = "confirmed")]
+    Confirmed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43352,6 +43383,17 @@ pub struct DefinitionException {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct DefinitionConfirmation {
+    pub memory_key_a: String,
+    pub memory_key_b: String,
+    pub confirmed_at: String,
+    pub confirmed_by: String,
+    pub reason: String,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DefinitionDispute {
     pub names: Vec<String>,
     pub claims: Vec<DefinitionClaim>,
@@ -43359,6 +43401,8 @@ pub struct DefinitionDispute {
     pub state: DefinitionDisputeState,
     #[serde(default = "default_definition_dispute_exceptions")]
     pub exceptions: Vec<DefinitionException>,
+    #[serde(default = "default_definition_dispute_confirmations")]
+    pub confirmations: Vec<DefinitionConfirmation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80257,7 +80301,14 @@ fn default_copy_rule_next_due() -> Option<String> {
 fn default_memory_copy_rule_list_output_rules() -> Vec<CopyRule> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_memory_copy_rule_run_output_reasons() -> std::collections::HashMap<String, Integer> {
+fn default_memory_copy_rule_list_output_unattended_runs_enabled() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_memory_copy_rule_run_output_source_counts() -> MemoryCopyRuleRunOutputSourceCounts {
+    serde_json::from_str("\"served\"").expect("schema default")
+}
+fn default_memory_copy_rule_run_output_reasons(
+) -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_copy_rule_row_reason() -> String {
@@ -80280,6 +80331,12 @@ fn default_memory_copy_rule_run_output_failed() -> Integer {
 }
 fn default_memory_copy_rule_run_output_pending() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_copy_rule_run_output_outcome() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_copy_rule_run_output_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_copy_to_output_target_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -80351,6 +80408,9 @@ fn default_definition_dispute_state() -> DefinitionDisputeState {
     serde_json::from_str("\"suspected\"").expect("schema default")
 }
 fn default_definition_dispute_exceptions() -> Vec<DefinitionException> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_definition_dispute_confirmations() -> Vec<DefinitionConfirmation> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_definitions_disputes_output_unread_names() -> Vec<String> {
