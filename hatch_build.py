@@ -3,9 +3,9 @@ checkout's layout under `server/_shipped/` (`server.core.paths.SHIPPED_ROOT`), s
 an installed wheel runs on its own.
 
 A file that is absent is left out: the image builds this wheel from `server/` alone
-and runs the server from its own copy of the checkout. A release build sets
-`LOOM_WHEEL_SHIPPED=require`, under which an absent file (an unbuilt dashboard, say)
-fails the build. An editable install reads the checkout in place.
+and runs the server from its own copy of the checkout. A direct wheel build
+(`uv build --wheel`) under `LOOM_WHEEL_SHIPPED=require` fails on an absent file (an
+unbuilt dashboard, say). An editable install reads the checkout in place.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def files(path: Path, *, skipped: frozenset[str] = frozenset(), suffix: str = ""
     return found
 
 
-class ShippedFiles(BuildHookInterface):  # type: ignore[type-arg]
+class ShippedFiles(BuildHookInterface):
     PLUGIN_NAME = "custom"
 
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:

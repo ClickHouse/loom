@@ -203,8 +203,8 @@ COPY schemas ./schemas
 # harness missing, whatever toolchain the image carries.
 COPY scripts/scip_harness ./scripts/scip_harness
 COPY scripts/serve.sh ./scripts/serve.sh
-# code.calibrate reads its probe corpus from bench/fixtures at a path
-# hard-coded relative to the handler — without this COPY the op 422s
+# code.calibrate reads its probe corpus from bench/fixtures
+# (server.core.paths.CODE_CALIBRATION_PROBES): without this COPY the op 422s
 # in-container ("probe corpus missing").
 COPY bench/fixtures ./bench/fixtures
 # mentor.guide serves the agent guide (SKILL.md, reference.md) from here.
