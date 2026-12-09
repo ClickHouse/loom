@@ -373,7 +373,8 @@ async def _rebuild(
     gap = "" if is_open else await _merge_gap(git_dir, sha)
     if gap:  # no build and no marker: a read once a mirror holds the merge builds it
         return _stale_served(stale, gap)
-    # nor here, until placement runs on the PR's files
+    # nor here while a hold stands (placement pending or a refused build), nor until
+    # placement runs on the PR's files
     held_key = (org, ns, pr_number, sha, int(stale.get("v") or 0))
     held = _HELD_REBUILDS.get(held_key)
     if held is not None:
