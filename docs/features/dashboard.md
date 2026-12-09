@@ -1456,7 +1456,9 @@ The suite's page is where the suite is edited. A key or prefix is added in its f
 removed with its own button. **Add case** and a case's id open the case form: the id,
 the kind, the prompt, the expected behaviour or rubric, and for **Must not state** the
 withdrawn statement. The id of a case that a published revision holds is fixed, and the
-origin runs the server served the reader are shown as text. **Remove** in a case's menu
+origin the server served the reader is shown as text, under **Origin runs** and, for a
+case written from a problem report the reader can open, **Origin reports**: each entry
+is a namespace and an id, and neither is a link. **Remove** in a case's menu
 removes it, and **Restore** puts a published case back before the next publish. Removing
 a case that was added or edited in the page asks first, because that text is not
 published and **Restore** cannot bring it back. Each edit is an unpublished change,
@@ -1487,8 +1489,8 @@ behind did not turn the requirement on, or off. After **Publish**:
 
 Below the cases, **Draft cases** lists the suite's pending
 [drafts](regression-suites.md#file-a-draft-case-from-an-agent), the cases agents filed
-for it: each draft's prompt, its kind, who drafted it and when, and the origin runs the
-server served the reader. A suite with none says **Agents file cases here for a
+for it: each draft's prompt, its kind, who drafted it and when, and the origin runs and
+reports the server served the reader. A suite with none says **Agents file cases here for a
 maintainer to take.**, and the list of suites counts each suite's drafts under its cases.
 **Add to suite** on a draft makes it an unpublished **Added** case under the draft's id,
 which is fixed; the case opens in the case form like any other and is sent with

@@ -25,7 +25,7 @@ import asyncio
 import contextvars
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -234,3 +234,17 @@ async def hidden(org: str, namespace: str, source_uri: str, *, ch: Any = None) -
     if not is_copy_address(source_uri):
         return False
     return (await withheld(org, [namespace], ch=ch)).hides(namespace, source_uri)
+
+
+async def served(
+    org: str, namespace: str, source_uris: Iterable[str], *, ch: Any = None
+) -> list[str]:
+    """`source_uris` in order, without the addresses a read of the namespace leaves
+    out: a read that takes its addresses from here answers those as addresses that
+    hold nothing. The sources past the bound are read once for the list, and not at
+    all when no address is a copy address."""
+    uris = list(source_uris)
+    if not any(is_copy_address(uri) for uri in uris):
+        return uris
+    held = await withheld(org, [namespace], ch=ch)
+    return [uri for uri in uris if not held.hides(namespace, uri)]

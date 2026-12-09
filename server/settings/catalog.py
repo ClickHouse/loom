@@ -4458,7 +4458,8 @@ class ModelSettings(BaseModel):
     # The assistant's model, required for real providers. The fake route defaults to fake-echo-1.
     assistant_model: str = ""
     # Price-table model used for assistant route aliases (for example a Bedrock
-    # inference profile). Empty uses assistant_model. The operator verifies its rate.
+    # inference profile). Empty uses assistant_model, or for the `local` provider on a
+    # server off the inference gateway the $0 `local` price. The operator verifies its rate.
     assistant_price_model: str = ""
     # Native streaming provider. Vertex uses Google Application Default Credentials.
     # Empty disables native model admission.
@@ -7016,6 +7017,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One JSONExtract query over loom.memory FINAL; budget covers large group-by
     # cardinality.
     "memory.aggregate": 250,
+    # A revision's reads and checks and one insert of two rows, with no embedding call.
+    "memory.amend": 170,
     # Fresh episodic rows: one Postgres commit, publication and the hash-only audit.
     "memory.append_batch": 300,
     "memory.apply": 3000,
@@ -7304,6 +7307,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # waited audit insert, one waited insert, and a mutation that is queued, not waited
     # for, behind one read of the mutation queue.
     "skill.delete": 600,
+    # A save's cost, and before the claim two sequential reads of the original (its
+    # rows without text, then the served revision's text) and a second pass of the
+    # namespace rule over the files.
+    "skill.fork": 800,
     # The built-in skills are files of the image, read once per process. A namespace's
     # skill is one read of its rows without text and one of a revision's text, each
     # sequential for every reader, so each waits for a Keeper round trip; a listing is

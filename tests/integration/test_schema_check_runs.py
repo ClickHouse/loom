@@ -1,7 +1,8 @@
 """Runs of a schema check against a real source: the test's ClickHouse, reached through
 a relay the test closes, opens again or stalls. The handlers run in the pytest process,
 because the suite's server allows no source on a local address; the recipe and its
-check are written over HTTP, and another tenant's reads go over HTTP too."""
+check are written over HTTP, and another tenant's reads go over HTTP too. A report
+that cites a result as evidence is filed and read over HTTP."""
 
 from __future__ import annotations
 
@@ -13,8 +14,10 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
+import httpx
 import pytest
 import pytest_asyncio
 
@@ -24,7 +27,7 @@ from server.knowledge.api.models_schema_checks import (
     SchemaCheckRunOutput,
 )
 from server.knowledge.domain import schema_checks as rules
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration._schema_checks import CheckedSource
 from tests.integration._spawn import loom_server
 from tests.integration.test_schema_checks import AGENT, ZERO_UUID, _post, _rows, _settled, _Team
@@ -690,3 +693,156 @@ async def test_an_erasure_of_the_runner_during_twenty_runs_leaves_no_actor(
         ("result", "<erased>"),
     ]
     assert not [r for r in rows if user.lower() in json.dumps(r, default=str).lower()]
+
+
+async def _drift_result(checked: _Checked, ch_client: Any) -> str:
+    """The reference to a `drift` result of the recipe: its column is renamed on the
+    source, then the check runs."""
+    ch_client.command(
+        f"ALTER TABLE {checked.source.database}.events RENAME COLUMN user_id TO account_id"
+    )
+    out = await checked.run()
+    assert out.result.outcome == "drift"
+    return f"schema_check:{out.result.result_id}"
+
+
+def _outdated(key: str, *evidence: str) -> dict[str, Any]:
+    """The body of an `outdated` report about the shared memory at `key`."""
+    return {
+        "agent": AGENT,
+        "kind": "outdated",
+        "target_kind": "memory",
+        "target_key": key,
+        "problem": "The recipe groups by a column the table no longer has.",
+        "evidence": list(evidence),
+    }
+
+
+async def _begun_run(team: _Team, token: str) -> str:
+    """The reference to a run the token's holder began in the team's namespace."""
+    begun = await asyncio.to_thread(
+        team.call, "run.begin", token, agent=AGENT, goal="count daily users"
+    )
+    return f"run:{begun['run_id']}"
+
+
+@pytest.mark.asyncio
+async def test_a_report_cites_a_drift_result_and_a_second_tenant_cannot_resolve_it(
+    checked: _Checked, control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when the reporter's report does not serve the reference, when a report of
+    another namespace or about another memory resolves it, or when a refusal names the
+    checked item."""
+    team = checked.team
+    cited = await _drift_result(checked, ch_client)
+    reporter = mint_test_token(
+        org=team.org, namespaces=[team.ns], roles=["writer"], subject="reporter"
+    )
+    call = partial(asyncio.to_thread, team.call)
+    filed = await call("knowledge.reports.submit", reporter, **_outdated(KEY, cited))
+    report = {"report_id": filed["report_id"]}
+    got = await call("knowledge.reports.get", reporter, **report)
+    assert got["found"] and got["report"]["evidence"] == [cited]
+    # The report holds the reference and no word of the result.
+    count = "SELECT count() FROM loom.knowledge_reports FINAL WHERE org = {org:String}"
+    held = ch_client.query(
+        "SELECT evidence, problem, suggested_correction FROM loom.knowledge_reports FINAL"
+        " WHERE org = {org:String} AND report_id = {id:String}",
+        parameters={"org": team.org, "id": filed["report_id"]},
+    ).result_rows
+    assert [list(row[0]) for row in held] == [[cited]]
+    assert "column_missing" not in json.dumps(held)
+
+    run = await _begun_run(team, reporter)
+    await call("knowledge.reports.evidence", reporter, **report, evidence=[run])
+    got = await call("knowledge.reports.get", reporter, **report)
+    assert got["report"]["evidence"] == [cited, run]
+
+    # Another namespace of the organization: its writer's report on its own memory.
+    other = await asyncio.to_thread(
+        _Team, control_plane_url, mint_test_token, ch_client, "checks-run", org=team.org
+    )
+    writer = mint_test_token(org=team.org, namespaces=[other.ns], roles=["writer"], subject="w")
+    await asyncio.to_thread(other.remember, KEY)
+    elsewhere = await asyncio.to_thread(
+        other.refused, "knowledge.reports.submit", writer, **_outdated(KEY, cited)
+    )
+    # Another memory of the result's own namespace.
+    await asyncio.to_thread(team.remember, "recipes/weekly-users")
+    beside = await asyncio.to_thread(
+        team.refused,
+        "knowledge.reports.submit",
+        reporter,
+        **_outdated("recipes/weekly-users", cited),
+    )
+    for refused in (elsewhere, beside):
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["message"] == f"evidence {cited!r} was not found"
+        assert checked.source.database not in refused.text and "user_id" not in refused.text
+    assert await call("knowledge.reports.get", writer, **other.base, **report) == {
+        "found": False,
+        "report": None,
+    }
+    outside = await asyncio.to_thread(team.refused, "knowledge.reports.get", writer, **report)
+    assert outside.status_code == 403 and cited not in outside.text
+    assert ch_client.query(count, parameters={"org": team.org}).result_rows == [(1,)]
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_a_report_whose_check_rows_were_erased_still_reads(
+    checked: _Checked, control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Twenty readers of one report loop while the erasure step of the schema-check
+    table deletes the namespace's rows. Fails when a read answers anything but the
+    report, when a read made after the step returned still serves the check result,
+    or when the run beside it stops being served."""
+    from server.erasure.store import steps_ledgers
+
+    team = checked.team
+    cited = await _drift_result(checked, ch_client)
+    reporter = mint_test_token(
+        org=team.org, namespaces=[team.ns], roles=["writer"], subject="reporter"
+    )
+    run = await _begun_run(team, reporter)
+    filed = await asyncio.to_thread(
+        team.call, "knowledge.reports.submit", reporter, **_outdated(KEY, cited, run)
+    )
+    body = {**team.base, "report_id": filed["report_id"]}
+    headers = {"Authorization": f"Bearer {reporter}"}
+    stop, every_reader_read = asyncio.Event(), asyncio.Event()
+    first_reads = 0
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120.0) as http:
+
+        async def read() -> httpx.Response:
+            return await past_rate_limit(
+                lambda: http.post("/v1/knowledge.reports.get", json=body, headers=headers)
+            )
+
+        async def reader() -> tuple[list[httpx.Response], httpx.Response]:
+            """Every answer until `stop`, and one more read sent after it."""
+            nonlocal first_reads
+            answers = [await read()]
+            first_reads += 1
+            if first_reads == 20:
+                every_reader_read.set()
+            while not stop.is_set():
+                answers.append(await read())
+            return answers, await read()
+
+        readers = [asyncio.create_task(reader()) for _ in range(20)]
+        await asyncio.wait_for(every_reader_read.wait(), timeout=120)
+        # The definition and the result.
+        assert await steps_ledgers.delete_schema_checks_by_namespace(team.org, team.ns) == 2
+        stop.set()
+        read_by = await asyncio.gather(*readers)
+    assert _rows(team.ch, team.org) == []
+    during = [answer for answers, _ in read_by for answer in answers]
+    after = [last for _, last in read_by]
+    for answer in during + after:
+        assert answer.status_code == 200, answer.text
+        served = answer.json()
+        assert served["found"] and run in served["report"]["evidence"], served
+    assert cited in during[0].json()["report"]["evidence"]
+    assert [answer.json()["report"]["evidence"] for answer in after] == [[run]] * 20

@@ -144,6 +144,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::MemoryRestoreOutput>, crate::CallFailure> {
         self.call("memory.restore", &request, options).await
     }
+    /// Call `memory.amend`.
+    pub async fn memory_amend(
+        &self,
+        request: crate::MemoryAmendInput,
+    ) -> Result<crate::MemoryAmendOutput, crate::Error> {
+        self.memory_amend_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.amend` with per-request options and metadata.
+    pub async fn memory_amend_with_options(
+        &self,
+        request: crate::MemoryAmendInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryAmendOutput>, crate::CallFailure> {
+        self.call("memory.amend", &request, options).await
+    }
     /// Call `memory.statuses`.
     pub async fn memory_statuses(
         &self,
@@ -8015,6 +8033,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::SkillSaveOutput>, crate::CallFailure> {
         self.call("skill.save", &request, options).await
+    }
+    /// Call `skill.fork`.
+    pub async fn skill_fork(
+        &self,
+        request: crate::SkillForkInput,
+    ) -> Result<crate::SkillForkOutput, crate::Error> {
+        self.skill_fork_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.fork` with per-request options and metadata.
+    pub async fn skill_fork_with_options(
+        &self,
+        request: crate::SkillForkInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillForkOutput>, crate::CallFailure> {
+        self.call("skill.fork", &request, options).await
     }
     /// Call `skill.delete`.
     pub async fn skill_delete(

@@ -1,0 +1,219 @@
+"""A read of one document answers a copy of an assigned source nobody verified within
+the bound as it answers an address that holds nothing, and never asks the store for it.
+
+Each case gives the reader a store that fails the test when it is asked for the withheld
+address, so a reader that asks the store before `copy_freshness.hidden` fails here.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.knowledge.api.models_knowledge import (
+    KnowledgeGetInput,
+    KnowledgeOutlineInput,
+    KnowledgeReadsInput,
+    _SearchHit,
+)
+from server.knowledge.app import (
+    document_reads,
+    hit_documents,
+    reads,
+    report_refs,
+    source_corpus,
+    source_documents,
+)
+from server.knowledge.store import chunks as chunks_store
+from server.knowledge.store import documents as documents_store
+from server.knowledge.store import source_access as source_access_store
+from server.knowledge.store.documents import DocumentHead, RevisionHead
+from tests.unit.withheld_copies import withhold
+
+ORG, NS = "acme", "team"
+THERE = "notes/there.md"  # an address the fake store holds a document at
+ABSENT = "notes/absent.md"  # an address that holds nothing
+
+
+class Store:
+    """The document store as these readers ask it. It holds one document, at `THERE`,
+    and fails the test when a read names the withheld address."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, withheld: str) -> None:
+        self.withheld = withheld
+        self.asked: list[str] = []
+        monkeypatch.setattr(source_access_store, "active_sources", AsyncMock(return_value=[]))
+        for name in ("get_one", "known_uris", "document_heads", "ordinary_live_source_uris"):
+            monkeypatch.setattr(documents_store, name, getattr(self, name))
+        monkeypatch.setattr(documents_store, "revision_heads", self.revision_heads)
+        monkeypatch.setattr(documents_store, "page_documents", self.page_documents)
+        monkeypatch.setattr(chunks_store, "list_for_doc", self.list_for_doc)
+
+    def _held(self, read: str, uris: list[str]) -> list[str]:
+        assert self.withheld not in uris, f"{read} was asked for a withheld copy"
+        self.asked.extend(uris)
+        return [uri for uri in uris if uri == THERE]
+
+    async def get_one(self, org: str, namespace: str, uri: str, **_: Any) -> None:
+        self._held("get_one", [uri])
+
+    async def list_for_doc(self, org: str, namespace: str, uri: str, **_: Any) -> list[Any]:
+        self._held("list_for_doc", [uri])
+        return []
+
+    async def known_uris(self, org: str, namespace: str, uris: list[str], **_: Any) -> set[str]:
+        return set(self._held("known_uris", uris))
+
+    async def ordinary_live_source_uris(
+        self, org: str, namespace: str, uris: list[str], **_: Any
+    ) -> set[str]:
+        return set(self._held("ordinary_live_source_uris", uris))
+
+    async def document_heads(
+        self, org: str, namespace: str, uris: list[str], **_: Any
+    ) -> dict[str, DocumentHead]:
+        return {uri: DocumentHead(7, "sha", "-") for uri in self._held("document_heads", uris)}
+
+    async def revision_heads(
+        self, org: str, namespace: str, uris: list[str], **_: Any
+    ) -> dict[str, RevisionHead]:
+        return {uri: RevisionHead(3, 30, 10) for uri in self._held("revision_heads", uris)}
+
+    async def page_documents(
+        self, org: str, addresses: list[tuple[str, str]], **_: Any
+    ) -> list[dict[str, Any]]:
+        self._held("page_documents", [uri for _namespace, uri in addresses])
+        return []
+
+
+@pytest.fixture
+def uri() -> str:
+    return withhold(ORG, NS)
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch, uri: str) -> Store:
+    return Store(monkeypatch, uri)
+
+
+def _as_absent(output: Any, uri: str) -> dict[str, Any]:
+    """An answer about `uri`, with its address replaced by the absent one's."""
+    return output.model_dump() | {"source_uri": ABSENT}
+
+
+async def test_a_withheld_copy_answers_as_a_missing_document(store: Store, uri: str) -> None:
+    """Fails when `knowledge.get`, the mining read or a report's read of one document
+    reads a withheld copy, or answers it with a field an absent address does not have."""
+
+    def get(source_uri: str) -> KnowledgeGetInput:
+        return KnowledgeGetInput(org=ORG, namespace=NS, source_uri=source_uri)
+
+    absent = await document_reads.handle_knowledge_get(get(ABSENT))
+    assert not absent.found
+    served = await document_reads.handle_knowledge_get(get(uri))
+    assert _as_absent(served, uri) == absent.model_dump()
+    mined = await document_reads.ordinary_get(get(uri))
+    assert _as_absent(mined, uri) == absent.model_dump()
+    assert await document_reads.document_copy(ORG, NS, uri, publish=False) is None
+    assert await document_reads.document_copy(ORG, NS, uri, "", publish=False) is None
+    assert store.asked == [ABSENT]
+
+
+async def test_the_outline_and_its_section_read_answer_as_for_a_missing_document(
+    store: Store, uri: str
+) -> None:
+    """Fails when the outline, or its read of one section, reads the withheld copy's
+    row or its chunks."""
+
+    def outline(source_uri: str, **kw: Any) -> KnowledgeOutlineInput:
+        return KnowledgeOutlineInput(org=ORG, namespace=NS, source_uri=source_uri, **kw)
+
+    absent = await document_reads.handle_knowledge_outline(outline(ABSENT))
+    assert not absent.found
+    for kw in ({}, {"section_path": ["Intro"], "include_children": True}):
+        out = await document_reads.handle_knowledge_outline(outline(uri, **kw))
+        assert _as_absent(out, uri) == absent.model_dump()
+    assert store.asked == [ABSENT]
+
+
+async def test_the_chunk_head_and_address_reads_leave_a_withheld_copy_out(
+    store: Store, uri: str
+) -> None:
+    """Fails when the chunks handed to synthesis, the heads a review reads, the
+    addresses a report may name or the documents guidance cites include a withheld
+    copy: each answers it as an address that holds nothing and still answers the
+    document beside it."""
+    assert await document_reads.document_chunks(ORG, NS, uri) == []
+    assert await document_reads.document_heads(ORG, NS, [uri, THERE]) == {
+        THERE: DocumentHead(7, "sha", "-")
+    }
+    known = await document_reads.known_documents(ORG, NS, [(uri, ""), (THERE, "")], publish=False)
+    assert known == {(THERE, "")}
+    assert await document_reads.ordinary_source_uris(ORG, NS, {uri, THERE}) == {THERE}
+    assert store.asked == [THERE, THERE, THERE]
+
+
+async def test_synthesis_over_named_documents_sends_a_withheld_copy_to_the_mirrored_leg(
+    store: Store, uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the corpus of a synthesis reads a withheld copy as the namespace's
+    own document: it is looked for among the mirrored copies, as a missing one is."""
+    mirrored = AsyncMock(return_value=None)
+    monkeypatch.setattr(source_documents, "get", mirrored)
+    plan = SimpleNamespace(org=ORG, failed=False, unread=False)
+    corpus = await source_corpus.load(
+        plan, NS, [uri], ordinary_chunks=document_reads.document_chunks, model="fixture"
+    )
+    assert (corpus.chunks, corpus.documents, store.asked) == ([], 0, [])
+    mirrored.assert_awaited_once_with(plan, NS, uri)
+
+
+async def test_the_reads_report_counts_a_withheld_address_as_one_that_holds_nothing(
+    store: Store, uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `knowledge.reads` drops the calls at a withheld address: it counts
+    the `knowledge.get` calls of the event log at any address, so it reports them at an
+    address that holds nothing, and a dropped row would tell the two apart."""
+
+    async def agent_opens(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        row = {"reads": 4, "agents": 2, "last_read_at": "2026-01-02 00:00:00"}
+        return [{"source_uri": uri, **row}, {"source_uri": ABSENT, **row}]
+
+    monkeypatch.setattr(documents_store, "agent_opens", agent_opens)
+    out = await reads.handle_knowledge_reads(KnowledgeReadsInput(org=ORG, namespace=NS))
+    assert [r["source_uri"] for r in out.reads] == [uri, ABSENT]
+
+
+async def test_a_hit_whose_source_passed_the_bound_leaves_the_page(store: Store, uri: str) -> None:
+    """Fails when the page keeps a hit of a copy whose source passed the bound after
+    the legs ranked it, or reads its document row."""
+
+    def hit(source_uri: str) -> _SearchHit:
+        return _SearchHit(
+            source_uri=source_uri,
+            chunk_idx=0,
+            content="text",
+            tags=[],
+            distance=0.1,
+            similarity=0.9,
+            namespace=NS,
+        )
+
+    hits = [hit(uri), hit(THERE)]
+    await hit_documents.fill(ORG, hits)
+    assert [h.source_uri for h in hits] == [THERE] and store.asked == [THERE]
+
+
+async def test_a_reference_to_a_withheld_copy_finds_nothing(store: Store, uri: str) -> None:
+    """Fails when a correction's reader learns the revision of a withheld copy."""
+    now = await report_refs.revisions_now(
+        {"org": ORG, "namespace": NS},
+        [f"document:{uri}", f"document:{THERE}"],
+        admin=False,
+        person=None,
+    )
+    assert now == {f"document:{uri}": None, f"document:{THERE}": 3}
+    assert store.asked == [THERE]

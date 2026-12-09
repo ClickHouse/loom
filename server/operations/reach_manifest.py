@@ -530,6 +530,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.ingest": (
@@ -578,10 +579,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.reports.evidence": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.reports.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.reports.list": (
@@ -590,6 +593,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.reports.submit": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.reports.update": (
@@ -741,6 +745,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "memory.aggregate": ("sdk_method",),
+    "memory.amend": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "memory.append_batch": ("sdk_method",),
     "memory.apply": (
         "sdk_method",
@@ -1308,6 +1317,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "skill.delete": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "skill.fork": (
         "sdk_method",
         "dashboard",
     ),

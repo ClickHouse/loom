@@ -52,6 +52,38 @@ Templated SQL aggregation over typed records in loom.memory.
 | `rows` | `list[_AggregateRow]` | One row per group (a single row when `group_by` is empty). |
 | `sql_executed` | `str` | the exact SQL run, for debugging without trace logs |
 
+## `memory.amend`
+
+Correct what a memory says about a past period that is over.
+
+`POST /v1/memory.amend` · MCP `loom_memory_amend` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_key` | `str` | required | The key to correct, resolved across the namespace unless an identity field below narrows it. |
+| `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The corrected text for the period. |
+| `valid_from` | `datetime` | required | Start of the period, inclusive; a time without an offset is UTC, cut to the second. |
+| `valid_to` | `datetime` | required | End of the period, exclusive: after `valid_from`, not in the future and not after the current text's own end. |
+| `agent` | `str` | `''` | Narrows the key to rows written by this agent; "", "-" or "*" = any agent. |
+| `user_id` | `str` | `''` | Narrows the key to this user's rows; "" or "-" = any user. |
+| `session_id` | `str` | `''` | Narrows the key to this session's rows; "" or "-" = any session. |
+| `reason` | `str` | `''` | Why the period is corrected: lands in the audit row, not on the memory. |
+| `source_trace` | `str` | `''` | Where the corrected text came from, as MemorySetInput.source_trace. |
+| `if_match_sha256` | `str \| None` | `None` | Content hash the current text must still carry, else 409 PRECONDITION_FAILED; unset skips the check. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `amended` | `bool` | True when the correction was written; False with `reason` otherwise. |
+| `reason` | `str` | "" on success; "not_found" when no live row carries the key. |
+| `memory_id` | `str` | Stable id of the corrected memory; "" when not found. |
+| `memory_key` | `str` | The row's key (the asked key when not found). |
+| `correction_version` | `int \| None` | Version of the correction; null when nothing was written. |
+| `head_version` | `int \| None` | Version of the current text's new copy, the key's newest; null when nothing was written. |
+| `content_sha256` | `str` | SHA-256 of the corrected value; "" when nothing was written. |
+| `head_valid_from` | `datetime \| None` | The current text's stated start after the call; null when it states none. |
+
 ## `memory.append_batch`
 
 Append distinct episodic occurrences atomically on the Postgres authority.
