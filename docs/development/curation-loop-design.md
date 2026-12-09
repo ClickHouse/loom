@@ -206,7 +206,7 @@ search](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
   keys, with the two content hash columns of migration `140_conflict_allowlist_hashes.sql`
   and the two confirmed hash columns of migration `163_conflict_allowlist_confirmed.sql`.
   It writes nothing. The memory rows it reads are rows N-1 knows; the four hash columns
-  are not ([rolling upgrades](../architecture/rolling-upgrades.md), rules 105 and 142).
+  are not ([rolling upgrades](../architecture/rolling-upgrades.md), rules 105 and 143).
 
 ## Rolling upgrades
 

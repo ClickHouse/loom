@@ -2610,7 +2610,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
      and the mixed-version gate does not check this rule.
 
-142. **A confirmed disagreement between two definitions** (`decision: "confirm"` on
+143. **A confirmed disagreement between two definitions** (`decision: "confirm"` on
      `conflicts.resolve`, `confirmations` on `memory.definitions.disputes`, migration
      `163_conflict_allowlist_confirmed.sql`): N stores the content hash of each
      definition in `loom.conflict_allowlist.confirmed_sha256_a` and
