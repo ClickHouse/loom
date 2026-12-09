@@ -12,8 +12,8 @@ statements in file order unless the MODIFY QUERY already ran, then starts the
 view again. On a Shared (ClickHouse Cloud) or Replicated database any replica
 may run the refresh, and a plain PAUSE or STOP VIEW reaches only the replica it
 is sent to, so there it stops and starts the view on every replica and waits on
-all of them through `clusterAllReplicas`, or only on the connected server when
-`ch_cluster` is ''.
+all of them through `clusterAllReplicas`, or, on a Shared database whose
+`ch_cluster` is '', on the connected server only.
 
 A retry relies on nothing surviving a restart: each attempt stops, drains and
 reads the view's query again. When the query already outputs the new query's
