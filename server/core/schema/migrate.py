@@ -921,18 +921,20 @@ def _apply_pending(
 
 
 def _apply_under_lease(
-    ch: Client, files: list[Path], to_apply: list[Path], replicated: bool
+    ch: Client, files: list[Path], to_apply: list[Path], bootstrap_replicated: bool
 ) -> int:
     """The non-dry apply path: take the lease, re-read the ledger under it —
     a sibling container may have applied the same files while this process
     waited — then apply what is still pending and release."""
+    from server.settings import settings
+
     for f in to_apply:
         if f.name == LEASE_MIGRATION:
             # On a fresh database the ledger does not exist yet. Its CREATE IF
             # NOT EXISTS depends on nothing: run it first, unrecorded; it is
             # applied again in order below (a no-op) and recorded then.
             print(f"  · {f.name} is pending: creating the migrator's tables first")
-            _apply_file(ch, f, dry=False, replicated=replicated)
+            _apply_file(ch, f, dry=False, replicated=bootstrap_replicated)
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":
         print(
@@ -943,6 +945,12 @@ def _apply_under_lease(
         lease.release()
         return 1
     try:
+        # A sibling may have created the ledger after our bootstrap engine check.
+        try:
+            replicated = ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
+        except ValueError as e:
+            print(f"  ✗ {e}", file=sys.stderr)
+            return 1
         applied = applied_migrations(ch)
         if lease.held:
             still = [f for f in to_apply if f.name not in applied]
@@ -1123,7 +1131,7 @@ def main(
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        return fence(lambda: _apply_under_lease(ch, files, to_apply, replicated=replicated))
+        return fence(lambda: _apply_under_lease(ch, files, to_apply, bootstrap_replicated=replicated))
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1

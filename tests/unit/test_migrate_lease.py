@@ -7,6 +7,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from server.core.schema import migrate as mig
 from server.core.schema.migrate_lease import KeeperRequired, LeaseConfig
 
@@ -68,6 +70,54 @@ def test_main_re_reads_the_ledger_under_the_lease_and_applies_nothing_twice(
     out = capsys.readouterr().out
     assert "1 migration(s) to apply" in out
     assert "applied by another process while this one waited 3.2 s" in out
+
+
+@pytest.mark.parametrize("configured", [None, False])
+def test_sibling_bootstraps_replicated_ledger_before_we_get_lease(
+    monkeypatch, tmp_path, capsys, configured
+):
+    from server.core.schema.replicated_mergetree import (
+        LEDGER_ENGINE_SQL,
+        ledger_uses_replicated_mergetree,
+    )
+    from server.settings import settings
+
+    lease = FakeLease("held")
+    directory, _, recorded = _runner(monkeypatch, tmp_path, applied_reads=[{}], lease=lease)
+    (directory / mig.LEASE_MIGRATION).write_text("-- bootstrap")
+    acquired = False
+    applied = []
+
+    def query(sql):
+        assert sql == LEDGER_ENGINE_SQL
+        rows = [("ReplicatedReplacingMergeTree",)] if acquired else []
+        return SimpleNamespace(result_rows=rows)
+
+    def acquire(ch):
+        nonlocal acquired
+        acquired = True
+        return lease
+
+    def apply_file(ch, path, *, replicated, **kwargs):
+        applied.append((path.name, replicated))
+
+    monkeypatch.setattr(settings, "ch_replicated_mergetree", configured)
+    monkeypatch.setattr(mig, "client", lambda: SimpleNamespace(query=query))
+    monkeypatch.setattr(mig, "ledger_uses_replicated_mergetree", ledger_uses_replicated_mergetree)
+    monkeypatch.setattr(mig, "_acquire_lease", acquire)
+    monkeypatch.setattr(mig, "_apply_file", apply_file)
+
+    rc = mig.main(["--migrations-dir", str(directory)])
+    assert lease.released
+    assert applied[0] == (mig.LEASE_MIGRATION, False)
+    if configured is None:
+        assert rc == 0
+        assert applied[1:] == [(mig.LEASE_MIGRATION, True), ("1999_itest.sql", True)]
+    else:
+        assert rc == 1
+        assert "conflicts with the existing _migrations engine" in capsys.readouterr().err
+        assert len(applied) == 1
+        assert recorded == []
 
 
 def test_main_applies_once_when_it_holds_the_lease_and_renews_between_files(
