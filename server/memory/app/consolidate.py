@@ -375,7 +375,9 @@ SELECT
     m.temporal_confidence,
     m.sensitivity,
     e.embedding,
-    e.entities
+    -- Aliased: `loom.memory` has an `entities` column too, so ClickHouse names the
+    -- unaliased item `e.entities`, which no reader of these rows takes.
+    e.entities AS entities
 FROM loom.memory AS m FINAL
 INNER JOIN loom.memory_embeddings AS e FINAL
         ON m.org = e.org AND m.namespace = e.namespace
@@ -1075,15 +1077,16 @@ async def handle_memory_consolidate(
                 tokens_in += llm_result.tokens_in
                 tokens_out += llm_result.tokens_out
 
-            async def _failed(*, status: str, reason: str, drop: str = "") -> None:
+            async def _failed(*, reason: str, drop: str = "failed") -> None:
                 # Recorded like a written merge, so the Admin UI and the drop ledger see
-                # every cluster examined.
+                # every cluster examined. The run's status is `failed` whatever the cause:
+                # the ledger's column lists no other for one, and `reason` names it.
                 out.clusters_failed += 1
                 record_drop(
                     input.org,
                     input.namespace,
                     "consolidate.merge",
-                    drop or status,
+                    drop,
                     item=",".join(merged_keys),
                     n=len(cluster),
                 )
@@ -1099,7 +1102,7 @@ async def handle_memory_consolidate(
                         llm=llm,
                         llm_result=llm_result,
                         duration_ms=int((_time.monotonic() - cluster_started) * 1000),
-                        status=status,
+                        status="failed",
                         failure_reason=reason,
                         source_memory_ids=[],
                         output_memory_id=None,
@@ -1117,8 +1120,8 @@ async def handle_memory_consolidate(
                 )
                 if refused_lossy:
                     out.clusters_refused_lossy += 1
-                status = "refused_lossy" if refused_lossy else "failed"
-                await _failed(status=status, reason=failure_reason)
+                drop = "refused_lossy" if refused_lossy else "failed"
+                await _failed(reason=failure_reason, drop=drop)
                 return
 
             if input.dry_run:
@@ -1145,7 +1148,7 @@ async def handle_memory_consolidate(
                 log.warning("memory.consolidate: cluster %s not merged: %s", merged_keys, e.drop)
                 if isinstance(e, _ChecksRequired):
                     out.clusters_checks_required += 1
-                await _failed(status="failed", reason=e.reason, drop=e.drop)
+                await _failed(reason=e.reason, drop=e.drop)
                 return
             canonical_key = str(canonical_row["memory_key"])  # the key written
             slots[slot] = MemoryConsolidateResult(
