@@ -422,6 +422,89 @@ async def test_search_items_and_search_keys_include_the_taken_up_hits(world: _Wo
     assert len(read_receipts.search_items(asked, ask)) == 2
 
 
+# --- round trips: what one namespace's read sends, and in which order ---------------
+
+
+class _Statements:
+    """A ClickHouse client that answers the dense read with `rows` and keeps every
+    statement it was sent."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.sent: list[str] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+        self.sent.append(sql)
+        return list(self.rows) if "FROM loom.memory_embeddings AS e" in sql else []
+
+
+async def test_a_taken_up_namespace_is_read_in_one_statement(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of a taken-up namespace sends a statement after its dense
+    read: its rows are ranked by cosine alone, so the reinforcement counts of their keys
+    are not read."""
+    import server.memory.app.retrieval as retrieval
+    from server.memory.app.retrieval.search import vector_search
+    from server.settings import settings
+
+    # the probe of the namespace's key reuse is cached, and is not this read's statement
+    monkeypatch.setattr(settings, "memory_search_key_axis", "off")
+    world.namespace("t1", ("a", 0.9))
+    row = {
+        "memory_key": "a",
+        "memory_type": "semantic",
+        "content_excerpt": "fact about a",
+        "distance": 0.1,
+        "rank_score": 0.9,
+        "version": 1,
+        "content_sha256": _sha("t1/a"),
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+    }
+    ch = _Statements([row])
+    faked = retrieval.vector_search
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        # the real leg for the taken-up namespace, the faked one for the home namespace
+        return await vector_search(q, ch=ch) if q.namespace == "t1" else await faked(q)
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    out = await _search()
+    assert _keys(out) == [("t1", "a")]
+    assert len(ch.sent) == 1 and "FROM loom.memory_embeddings AS e" in ch.sent[0]
+
+
+async def test_the_calibration_of_a_taken_up_namespace_is_read_beside_its_dense_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the calibration of a taken-up namespace is read after its dense read
+    answered, instead of while it runs."""
+    import server.memory.app.embedder_calibration as ec
+    import server.memory.app.retrieval as retrieval
+
+    world.namespace("t1", ("a", 0.9))
+    faked = retrieval.vector_search
+    calibration_asked = asyncio.Event()
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        if q.namespace == "t1":  # answers once the calibration read was sent
+            await calibration_asked.wait()
+        return await faked(q)
+
+    async def _calibration(org: str, ns: str) -> None:
+        if ns == "t1":
+            calibration_asked.set()
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    monkeypatch.setattr(ec, "resolve_calibration", _calibration)
+    monkeypatch.setattr(taken_up, "READ_TIMEOUT_S", 0.05)
+    out = await _search()
+    assert _keys(out) == [("t1", "a")]
+    assert out.namespaces_searched == [HOME, "t1"]
+
+
 # --- chaos: each fails when the search raises or `results` change -------------------
 
 

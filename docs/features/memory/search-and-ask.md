@@ -152,7 +152,8 @@ says what taking a namespace up is).
   `this`. The taken-up hits are answered whether or not the home search abstains.
 - **Its bounds.** The first three taken-up namespaces, in fan-out order, are each read
   once, for three rows, by the dense leg with the request's query vector and filters.
-  No model is called and the query is not embedded again. `namespaces_searched` names
+  The reinforcement boost (`reinforcement_weight`) does not apply to its rows. No model
+  is called and the query is not embedded again. `namespaces_searched` names
   the addressed namespace and then each taken-up namespace whose read completed;
   `namespaces_skipped` names the ones after the third. The three hits with the highest
   similarity are answered.

@@ -107,11 +107,17 @@ async def _read(ctx: SearchContext, taken_up_namespaces: asyncio.Task[list[str]]
     if not read:
         return out
     # The dense leg alone, so a hit's distance is a cosine its namespace's verdict can
-    # judge; the request's query vector and filters, and counters of its own.
+    # judge, and no reinforcement weight: the rows are ranked by that cosine, so the leg
+    # is one statement. The request's query vector and filters, and counters of its own.
     nested = replace(
         ctx,
         input=input.model_copy(
-            update={"search_mode": "semantic", "include_top_n_unmatched": 0, **_ACCEPTED_ONLY}
+            update={
+                "search_mode": "semantic",
+                "include_top_n_unmatched": 0,
+                "reinforcement_weight": 0.0,
+                **_ACCEPTED_ONLY,
+            }
         ),
         search_plan=replace(ctx.search_plan, planes=["fact"]),
         pool_top_k=HITS_PER_NAMESPACE,
@@ -149,7 +155,10 @@ async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchH
     from server.settings import settings
 
     input = nested.input
-    _, leg_hits = await vector_legs._search_one(nested, ns)
+    # The calibration is read while the dense read runs: neither needs the other's answer.
+    (_, leg_hits), calibration = await asyncio.gather(
+        vector_legs._search_one(nested, ns), resolve_calibration(input.org, ns)
+    )
     hits = [
         vector_legs._wire_hit(
             nested,
@@ -161,7 +170,6 @@ async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchH
         )
         for h in leg_hits
     ]
-    calibration = await resolve_calibration(input.org, ns)
     threshold = effective_abstain_threshold(settings.memory_search_abstain_threshold, calibration)
     abstain, _, _ = verdict._finalize_abstain(
         hits,
