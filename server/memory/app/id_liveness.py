@@ -39,9 +39,11 @@ async def live_or_merged(org: str, pairs: Sequence[Pair], *, strong: bool) -> di
     and deleted again), or a longer chain.
 
     At most `MERGE_HOPS_MAX + 1` head reads and `MERGE_HOPS_MAX` ledger reads, however
-    many pairs. A failed read raises: no pair is answered from one. More than
-    `LIVE_HEADS_IDS_MAX` pairs is a ValueError. It authorizes nothing: the caller asks
-    only about namespaces it may read. `strong`: read with sequential consistency."""
+    many pairs: a head read is a statement for every form field of namespaces, a ledger
+    read one for every form field of triples. A failed read raises: no pair is answered
+    from one. More than `LIVE_HEADS_IDS_MAX` pairs is a ValueError. It authorizes
+    nothing: the caller asks only about namespaces it may read. `strong`: read with
+    sequential consistency."""
     if len(pairs) > memory_repo.LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_or_merged reads at most {memory_repo.LIVE_HEADS_IDS_MAX} pairs")
     out = dict.fromkeys(pairs, False)

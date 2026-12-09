@@ -371,20 +371,33 @@ async def live_heads(
     """The head of each key of `org` whose newest row carries one of `ids`, deleted,
     rejected and redacted heads included: a namespace that holds an id under two keys
     answers two. `namespaces`: only heads in these; None reads every namespace of `org`,
-    an empty list none. `strong`: read with sequential consistency. More than
-    `LIVE_HEADS_IDS_MAX` ids is a ValueError."""
+    an empty list none. An id that is no UUID holds no head. `strong`: read with
+    sequential consistency. More than `LIVE_HEADS_IDS_MAX` ids is a ValueError. On
+    ClickHouse the namespaces go a form field a statement."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
+    wanted: set[str] = set()
+    for memory_id in ids:
+        try:
+            wanted.add(str(UUID(memory_id)))
+        except ValueError:
+            continue
+    if not wanted:
+        return []
     if pg.enabled():
-        return await pg_memory.live_heads(org, ids, namespaces)
-    if not ids or (namespaces is not None and not namespaces):
+        return await pg_memory.live_heads(org, sorted(wanted), namespaces)
+    if namespaces is not None and not namespaces:
         return []
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
-    rows = await ch.query_all(
-        _LIVE_HEADS_SQL + (_SEQUENTIAL if sequential else ""),
-        params={"org": org, "ids": list(ids), "namespaces": list(namespaces or [])},
-    )
+    sql = _LIVE_HEADS_SQL + (_SEQUENTIAL if sequential else "")
+    params: dict[str, Any] = {"org": org, "ids": sorted(wanted), "namespaces": []}
+    if namespaces is None:
+        rows = await ch.query_all(sql, params=params)
+    else:
+        # Sorted, so the slices' rows join in the statement's own order.
+        params["namespaces"] = sorted(set(namespaces))
+        rows = await query_all_sliced(ch, sql, params, "namespaces")
     return [
         IdHead(
             namespace=str(r["namespace"]),

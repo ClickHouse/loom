@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from server.core.ch_params import FIELD_BYTES, format_bind_value
+from server.core.naming import NAMESPACE_MAX_LEN
 from server.memory.app import id_liveness
 from server.memory.app.id_liveness import MERGE_HOPS_MAX, live_or_merged
 from server.memory.store import IdHead, consolidation_runs
@@ -171,8 +173,9 @@ async def test_a_rejected_or_redacted_head_is_gone(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.asyncio
 async def test_a_superseded_head_exists(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Superseded and expired heads are not deleted: no status but `rejected` is gone."""
-    stores = _Stores(monkeypatch, [_head(1, status="superseded"), _head(2, status="expired")])
+    """Superseded and proposed heads are not deleted: no status but `rejected` is gone.
+    Expiry is not a status, so an expired head reads as its status does."""
+    stores = _Stores(monkeypatch, [_head(1, status="superseded"), _head(2, status="proposed")])
     assert await _exists(1) and await _exists(2)
     assert stores.ledger.statements == 0
     # one of the id's two keys is deleted, the other live
@@ -272,8 +275,8 @@ async def test_three_merges_deep_exists_and_a_fourth_is_gone(
 @pytest.mark.asyncio
 async def test_a_thousand_ids_get_one_row_each(monkeypatch: pytest.MonkeyPatch) -> None:
     """The reads do not grow with the pairs: a thousand merged ids are judged in two head
-    reads and one ledger read, and the ledger answers one row an id, the run of the
-    lowest id, though two runs name each."""
+    reads and one ledger read, which sends their triples in two form fields, and the
+    ledger answers one row an id, the run of the lowest id, though two runs name each."""
     ids = range(1, 1001)
     summary, second = 5000, 5001
     stores = _Stores(
@@ -289,7 +292,7 @@ async def test_a_thousand_ids_get_one_row_each(monkeypatch: pytest.MonkeyPatch) 
     stores.ledger.statements = 0
     answer = await live_or_merged("o", [("n", _id(n)) for n in ids], strong=True)
     assert len(answer) == 1000 and all(answer.values())
-    assert (len(stores.head_reads), stores.ledger.statements) == (2, 1)
+    assert (len(stores.head_reads), stores.ledger.statements) == (2, 2)
     assert stores.head_reads[1] == ([_id(summary)], ["n"])
 
 
@@ -321,6 +324,36 @@ async def test_merged_into_reads_nothing_for_no_triple() -> None:
             raise AssertionError("no statement is expected")
 
     assert await _MERGED_INTO("o", [], strong=True, ch=_Unread()) == {}  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_a_thousand_triples_of_a_long_namespace_travel_a_form_field_at_a_time() -> None:
+    """A bound list travels as one form field, which ClickHouse refuses past its
+    `http_max_field_value_size`: a thousand triples in a namespace of the longest name
+    are read a field at a time, each statement naming its own namespaces and times, and
+    every triple is answered."""
+    namespace = "n" * NAMESPACE_MAX_LEN
+    triples = [(namespace, _id(n), _T + timedelta(seconds=n % 7)) for n in range(1, 1001)]
+    sent: list[dict[str, Any]] = []
+
+    class _Recording:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            sent.append(params)
+            return [
+                {"namespace": ns, "source_id": source, "output_id": _id(9000)}
+                for ns, source, _ in params["triples"]
+            ]
+
+    merged = await _MERGED_INTO("o", triples, strong=False, ch=_Recording())  # type: ignore[arg-type]
+    parts = [params["triples"] for params in sent]
+    assert len(parts) > 1
+    assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in parts)
+    assert [triple for part in parts for triple in part] == triples
+    for params in sent:
+        assert params["namespaces"] == [namespace]
+        assert params["times"] == sorted({at for _, _, at in params["triples"]})
+        assert params["cap"] == len(params["triples"])
+    assert merged == {(namespace, _id(n)): _id(9000) for n in range(1, 1001)}
 
 
 @pytest.mark.parametrize("failing", ["heads", "ledger"])

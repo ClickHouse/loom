@@ -246,5 +246,39 @@ async def test_live_heads_bounds_its_ids_and_reads_nothing_for_none() -> None:
     assert await reads.live_heads("o", [], strong=False, ch=_Unread()) == []  # type: ignore[arg-type]
     # an empty namespace list is no namespace, not every one
     assert await reads.live_heads("o", [_ID], [], strong=False, ch=_Unread()) == []  # type: ignore[arg-type]
+    assert await reads.live_heads("o", ["not-a-uuid"], strong=False, ch=_Unread()) == []  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="at most 1000 ids"):
         await reads.live_heads("o", [_ID] * (LIVE_HEADS_IDS_MAX + 1), strong=False, ch=_Unread())  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_live_heads_sends_long_namespace_names_a_form_field_at_a_time() -> None:
+    """A bound list travels as one form field, which ClickHouse refuses past its
+    `http_max_field_value_size`: a thousand namespaces of the longest name are read a
+    field at a time, each statement with every id, and the heads keep their order. An id
+    in another spelling or given twice is bound once."""
+    from server.core.ch_params import FIELD_BYTES, format_bind_value
+    from server.core.naming import NAMESPACE_MAX_LEN
+    from server.memory.store import IdHead, reads
+
+    namespaces = [f"{i:04d}".ljust(NAMESPACE_MAX_LEN, "n") for i in range(1000)]
+    sent: list[dict[str, Any]] = []
+
+    class _Recording:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            sent.append(params)
+            head = {"id": _ID, "deleted_at": None, "head_status": "active", "redacted": 0}
+            return [head | {"namespace": ns} for ns in params["namespaces"]]
+
+    asked = [_ID.upper(), "not-a-uuid", _ID]
+    heads = await reads.live_heads("o", asked, namespaces[::-1], strong=False, ch=_Recording())  # type: ignore[arg-type]
+    parts = [params["namespaces"] for params in sent]
+    assert len(parts) > 1
+    assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in parts)
+    assert [ns for part in parts for ns in part] == namespaces
+    assert all(params["ids"] == [_ID] for params in sent)
+    assert heads == [IdHead(ns, _ID, None, "active", False) for ns in namespaces]
+    # every namespace of the org: one statement, with no namespace bound
+    sent.clear()
+    await reads.live_heads("o", [_ID], strong=False, ch=_Recording())  # type: ignore[arg-type]
+    assert [params["namespaces"] for params in sent] == [[]]

@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
+from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
 
@@ -44,19 +45,24 @@ async def merged_into(
     """For each `(namespace, memory id, tombstone time)`, the id of the summary a run
     wrote when it tombstoned that memory at that second, by `(namespace, memory id)`; a
     memory no `written` run names at that second is absent. `strong`: read with
-    sequential consistency."""
+    sequential consistency. The triples go a form field a statement, each statement
+    with the namespaces and times of its own triples."""
     if not triples:
         return {}
     ch = ch or _default_client()
-    sequential = strong and read_your_writes_enabled()
-    rows = await ch.query_all(
-        _MERGED_INTO_SQL + (_SEQUENTIAL if sequential else ""),
-        params={
-            "org": org,
-            "namespaces": sorted({ns for ns, _, _ in triples}),
-            "times": sorted({at for _, _, at in triples}),
-            "triples": [tuple(t) for t in triples],
-            "cap": len(triples),
-        },
-    )
-    return {(str(r["namespace"]), str(r["source_id"])): str(r["output_id"]) for r in rows}
+    sql = _MERGED_INTO_SQL + (_SEQUENTIAL if strong and read_your_writes_enabled() else "")
+    merged: dict[tuple[str, str], str] = {}
+    for part in chunks([tuple(t) for t in triples]):
+        rows = await ch.query_all(
+            sql,
+            params={
+                "org": org,
+                "namespaces": sorted({ns for ns, _, _ in part}),
+                "times": sorted({at for _, _, at in part}),
+                "triples": part,
+                "cap": len(part),
+            },
+        )
+        for r in rows:
+            merged.setdefault((str(r["namespace"]), str(r["source_id"])), str(r["output_id"]))
+    return merged
