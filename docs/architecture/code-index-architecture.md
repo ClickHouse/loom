@@ -598,8 +598,9 @@ against the completed name table, preserving accepted paths' chunks, vectors,
 symbols and file rows. A policy refusal still removes its indexed rows. Failed
 cleanup keeps the file metadata discoverable until its cleanup writes are durable. A failed
 page is replayed before its frontier advances. Content edits beyond the completed
-prefix preserve progress. A changed covered path, a new path before the frontier,
-or a changed definition restarts that dependency frontier.
+prefix preserve progress when they leave its resolution inputs unchanged. A changed
+covered path, a new path before the frontier, or a changed definition restarts that
+dependency frontier.
 
 `code_index_state.extractor_dependents` holds this obligation separately from the
 definition walk's `extractor_stamp.detail.through`. The writer completes the
@@ -612,16 +613,28 @@ Completed passes read `code_file_corpus_revision`, a namespace-scoped count of
 file publications maintained by a materialized view. An unchanged revision skips
 the full file-hash read until `code_reconcile_interval_seconds` elapses. A changed
 revision validates content; metadata-only writes do not restart the frontier.
+When a completed walk's captured head changes, its consulted external Git paths
+are checked even when the publication count is unchanged.
 Active pages read live file hashes and a digest of live symbol identities, names,
 kinds, signatures, return types and paths before work and after buffered writes
 flush. Spans, comments and publication versions do not change the symbol digest.
-The completed prefix is saved only when its file hashes and the definition inputs
-still match. A new suffix remains pending until visited. The receipt records the
+Pages also retain the external text paths used by resolution, including barrels,
+headers and configuration, and compare their indexed hashes and pinned Git blob
+identities. A path-membership query makes the live path set a resolution input;
+a changed set then restarts the walk conservatively. Unconsulted suffix additions
+remain pending until visited. Resolver caches and shared reads are scoped to the
+repair page so cached answers contribute to its input record.
+The completed prefix is saved only when its file hashes, definition inputs and
+captured resolution inputs still match. The receipt records the
 full corpus digest and the revision and time captured before that validation.
 Periodic validation runs even when ordinary reconciliation is disabled and bounds
 discovery of a file write whose view notification failed to the interval plus the
 next successful pass. It also checks symbol-only publications that leave file
-metadata unchanged. Repair then uses its ordinary page budget.
+metadata unchanged. Completed receipts without a resolution input record reopen
+at periodic validation to collect it. Repair then uses its ordinary page budget.
+These checks and completion publication are separate writes, so a concurrent
+change after validation is discovered by a later pass. Indexed file hashes do not
+certify independently rewritten chunk content.
 
 **Lane modules are outside the stamp.** The lane parsers (`lang_typescript.py`,
 `lang_rust.py`, `lang_go.py`, `lane_units.py`, …), their grammars and the file-selection

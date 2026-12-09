@@ -24,7 +24,6 @@ from server.code.app.index.ingest_parse import (
     _statement_records_on,
 )
 from server.code.app.index.ingest_resolve import (
-    _LIVE_PATHS_CACHE,
     _barrel_targets_of,
     _git_blob_paths,
     _git_text,
@@ -33,6 +32,7 @@ from server.code.app.index.ingest_resolve import (
     _package_json_text,
     _py_roots_for,
     _resolve_lane_includes,
+    cached_live_paths,
 )
 from server.code.app.index.ingest_stats import FileIngestStats, error_text
 from server.code.domain.extract import py_member_reads
@@ -362,7 +362,7 @@ async def _angular_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> l
         if cls is None:
             # A template named outside the CLI convention — the component in the same
             # directory whose templateUrl names it
-            live = _LIVE_PATHS_CACHE.get((org, ns))
+            live = cached_live_paths(org, ns)
             here = pf.path.rsplit("/", 1)[0] + "/" if "/" in pf.path else ""
             for ts_path in sorted(
                 p
@@ -722,7 +722,7 @@ async def _reexport_chains(
     outside the TypeScript lane or without the live set."""
     if pf.lang not in TS_LANGS or pf.tree is None:
         return {}
-    live = _LIVE_PATHS_CACHE.get((org, ns))
+    live = cached_live_paths(org, ns)
     if live is None:
         return {}
     from server.code.domain.extract.lang_python import module_scope
@@ -860,7 +860,7 @@ async def _ts_reference_edges(
     # importer, not by its unit — bind through the module
     from server.code.domain.extract.lang_sfc import import_target_edges, import_targets
 
-    live = _LIVE_PATHS_CACHE.get((org, ns))
+    live = cached_live_paths(org, ns)
     present = live[1] if live is not None else set(pf.includes)
 
     async def _text(path: str) -> str:

@@ -20,6 +20,8 @@ from tests.unit.test_code_extractor_stamp import CUR, _cfg, _Repo, _state
 
 @pytest.fixture
 def walk(monkeypatch: pytest.MonkeyPatch) -> Any:
+    from unittest.mock import AsyncMock
+
     repo = _Repo(
         ["a.cpp", "b.cpp", "c.py"],
         _state("old", stages={**CUR, "symbol": "s0"}),
@@ -54,6 +56,10 @@ def walk(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("server.code.app.index.reconcile.heal", heal)
     monkeypatch.setattr("server.code.app.index.dependents.reextract_paths", reextract)
     monkeypatch.setattr("server.code.app.index.denylist.load_denylist", lambda *_: _none())
+    monkeypatch.setattr(
+        "server.code.app.index.gitrepo.blob_ids_at",
+        AsyncMock(side_effect=lambda _g, shas, paths: {s: {} for s in shas}),
+    )
     monkeypatch.setattr(
         "server.embedding.embedder.get_embedder", lambda: SimpleNamespace(model_name="fake")
     )
@@ -336,6 +342,186 @@ async def test_suffix_content_edits_between_pages_preserve_progress(
         assert not walk.result.errors
     assert repair.read(walk.repo.state)["completed"]
     assert walk.repo.state["extractor_stamp"]["value"] == "new"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("round_files", [0, 2])
+@pytest.mark.parametrize("reader", ["manifest", "header"])
+async def test_changed_external_text_reopens_its_consumers(
+    partial_walk, monkeypatch, round_files, reader
+):
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import ingest, ingest_headers, ingest_resolve
+
+    walk = partial_walk
+    external = "z/config.json" if reader == "manifest" else "z/header.hpp"
+    hashes = {**{p: "h" for p in walk.repo.paths}, external: "old"}
+    monkeypatch.setattr(
+        walk.repo, "live_file_hashes", AsyncMock(side_effect=lambda *_: dict(hashes))
+    )
+    monkeypatch.setattr(
+        "server.code.app.index.gitrepo.blob_ids_at",
+        AsyncMock(side_effect=lambda _g, shas, paths: {s: {} for s in shas}),
+    )
+    monkeypatch.setattr(
+        walk.repo, "live_text_for_path", AsyncMock(return_value="{}"), raising=False
+    )
+    monkeypatch.setattr(
+        walk.repo,
+        "chunks_of_path",
+        AsyncMock(return_value=[{"content": "class A {};", "start_line": 1, "end_line": 1}]),
+        raising=False,
+    )
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    original_ingest = ingest.ingest_file
+
+    async def ingest_with_input(reads, *args, **kwargs):
+        if reader == "manifest":
+            await ingest_resolve._package_json_text(reads, "o", "n", external)
+        else:
+            await ingest_headers._header_text(reads, "o", "n", external)
+        return await original_ingest(reads, *args, **kwargs)
+
+    monkeypatch.setattr(ingest, "ingest_file", ingest_with_input)
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert repair.read(walk.repo.state)["through"] == "a.cpp"
+    hashes[external] = "new"
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert not walk.result.errors
+    assert walk.started == ["a.cpp", "a.cpp"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("round_files", [0, 2])
+async def test_new_membership_candidate_reopens_its_consumers(
+    partial_walk, monkeypatch, round_files
+):
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import ingest
+
+    walk = partial_walk
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    monkeypatch.setattr(
+        walk.repo, "live_paths_present", AsyncMock(return_value=set()), raising=False
+    )
+    original = ingest.ingest_file
+
+    async def ingest_with_probe(reads, *args, **kwargs):
+        await reads.live_paths_present("o", "n", ["z/new.py"])
+        return await original(reads, *args, **kwargs)
+
+    monkeypatch.setattr(ingest, "ingest_file", ingest_with_probe)
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    walk.repo.paths.append("z/new.py")
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert not walk.result.errors
+    assert walk.started == ["a.cpp", "a.cpp"]
+
+
+@pytest.mark.asyncio
+async def test_unindexed_external_blob_edit_reopens_a_completed_walk(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import dependents, ingest_resolve
+
+    external = "config/base.json"
+    blobs = {external: "old"}
+    monkeypatch.setattr(
+        "server.code.app.index.gitrepo.blob_ids_at",
+        AsyncMock(side_effect=lambda _g, shas, paths: {s: dict(blobs) for s in shas}),
+    )
+    monkeypatch.setattr(ingest_resolve, "_live_text", AsyncMock(return_value="{}"))
+    original = dependents.reextract_paths
+
+    async def reextract_with_input(*args, **kwargs):
+        await ingest_resolve._package_json_text(walk.repo, "o", "n", external)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(dependents, "reextract_paths", reextract_with_input)
+    for _ in range(6):
+        await walk.step()
+    assert repair.read(walk.repo.state)["completed"]
+    assert external not in await walk.repo.live_file_hashes("o", "n")
+    edges = len(walk.edges)
+    blobs[external] = "new"
+    await walk.step(head="new-head")
+    assert not walk.result.errors
+    assert len(walk.edges) == edges + 1
+    assert walk.edges[-1] == ["a.cpp"]
+    assert not repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+async def test_completed_receipt_without_input_contract_replays_at_periodic_validation(
+    walk, monkeypatch
+):
+    for _ in range(6):
+        await walk.step()
+    detail = repair.read(walk.repo.state)
+    detail.pop("input_revision")
+    checked = detail["corpus_checked_at"]
+    await repair.write(walk.repo, _cfg(), detail)
+    edges = len(walk.edges)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: checked + 1))
+    await walk.step()
+    assert len(walk.edges) == edges
+    monkeypatch.setattr(
+        repair,
+        "time",
+        SimpleNamespace(time=lambda: checked + settings.code_reconcile_interval_seconds + 1),
+    )
+    await walk.step()
+    assert walk.edges[-1] == ["a.cpp"]
+    assert not repair.read(walk.repo.state)["completed"]
+    await walk.step()
+    await walk.step()
+    assert repair.read(walk.repo.state)["completed"]
+    edges = len(walk.edges)
+    await walk.step()
+    assert len(walk.edges) == edges
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("round_files", [0, 2])
+async def test_external_text_changed_by_the_flush_cannot_advance_the_frontier(
+    partial_walk, monkeypatch, round_files
+):
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import ingest, ingest_resolve
+
+    walk = partial_walk
+    external = "z/base.json"
+    hashes = {**{p: "h" for p in walk.repo.paths}, external: "old"}
+    monkeypatch.setattr(
+        walk.repo, "live_file_hashes", AsyncMock(side_effect=lambda *_: dict(hashes))
+    )
+    monkeypatch.setattr(ingest_resolve, "_live_text", AsyncMock(return_value="{}"))
+    monkeypatch.setattr(
+        "server.code.app.index.gitrepo.blob_ids_at",
+        AsyncMock(side_effect=lambda _g, shas, paths: {s: {} for s in shas}),
+    )
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    original = ingest.ingest_file
+    insert = walk.repo.insert_rows
+
+    async def change_at_flush(table, rows):
+        await insert(table, rows)
+        hashes[external] = "new"
+
+    async def ingest_with_input(reads, *args, **kwargs):
+        await ingest_resolve._package_json_text(reads, "o", "n", external)
+        return await original(reads, *args, **kwargs)
+
+    monkeypatch.setattr(walk.repo, "insert_rows", change_at_flush)
+    monkeypatch.setattr(ingest, "ingest_file", ingest_with_input)
+    await walk.step(budget=SimpleNamespace(stop_after=walk.now + 0.5))
+    assert not walk.result.errors
+    assert walk.durable == ["a.cpp"]
+    assert repair.read(walk.repo.state)["through"] == ""
+    assert not repair.read(walk.repo.state).get("completed")
 
 
 @pytest.mark.asyncio

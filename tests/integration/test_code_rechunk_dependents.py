@@ -26,6 +26,92 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize("round_files", [0, 2])
+@pytest.mark.parametrize("transient_failure", [False, True], ids=["indexed-edit", "read-retry"])
+async def test_suffix_reexport_edit_rebinds_an_already_repaired_importer(
+    env, monkeypatch, round_files, transient_failure
+):
+    from server.code.app.index import gitrepo, ingest_pass, rechunk_dependents
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    caller, barrel = "src/a.ts", "src/z/index.ts"
+    paths = [caller, barrel, "src/z/left.ts", "src/z/right.ts"]
+    head = _commit(
+        work,
+        {
+            caller: b'import { helper } from "./z/index";\nexport function run() { return helper(); }\n',
+            barrel: b'export { helper } from "./left";\n',
+            paths[2]: b"export function helper() { return 1; }\n",
+            paths[3]: b"export function helper() { return 2; }\n",
+        },
+    )
+    with git_text_source(cfg.git_dir, head):
+        await _index(repo, cfg, embedder, head, paths[::-1])
+    current = extractor_stamp.extractor_stamp()
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        "extractor_stamp",
+        current,
+        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
+    )
+    for stage, stamp in extractor_stamp.stage_stamps().items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+
+    async def step():
+        result = CodeIngestResult()
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+        assert not result.errors
+        return rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+
+    def targets(edges):
+        return [e["to_qualified_name"] for e in edges if e["edge_kind"] == "calls"]
+
+    first = await step()
+    assert first["through"] == caller
+    edges = await repo.live_edges_for_path(cfg.org, cfg.namespace, caller, "treesitter")
+    assert targets(edges) == ["src.z.left::helper"]
+    symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    head = _commit(work, {barrel: b'export { helper } from "./right";\n'})
+    if transient_failure:
+        show = gitrepo.show_file
+        injected = False
+
+        async def fail_once(git_dir, sha, path, **kwargs):
+            nonlocal injected
+            if path == barrel and not injected:
+                injected = True
+                raise gitrepo.GitError("temporary read failure")
+            return await show(git_dir, sha, path, **kwargs)
+
+        monkeypatch.setattr(gitrepo, "show_file", fail_once)
+        result = CodeIngestResult()
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+        failed = rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+        assert injected and result.errors
+        assert failed["through"] == "" and not failed.get("completed")
+    else:
+        with git_text_source(cfg.git_dir, head):
+            await _index(repo, cfg, embedder, head, [barrel])
+    assert await repo.symbol_resolution_revision(cfg.org, cfg.namespace) == symbols
+    for _ in range(len(paths) + 1):
+        if (await step()).get("completed"):
+            break
+    else:
+        pytest.fail("dependency repair did not finish after the re-export edit")
+    edges = await repo.live_edges_for_path(cfg.org, cfg.namespace, caller, "treesitter")
+    assert targets(edges) == ["src.z.right::helper"]
+
+
+@pytest.mark.parametrize("round_files", [0, 2])
 @pytest.mark.parametrize("commits", ["unchanged", "empty", "content"])
 async def test_successive_partial_dependency_pages_bind_every_caller(
     env, monkeypatch, round_files, commits

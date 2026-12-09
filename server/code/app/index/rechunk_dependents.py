@@ -8,6 +8,8 @@ import time
 from hashlib import sha256
 from typing import Any
 
+from server.code.app.index import rechunk_inputs
+
 KEY = "extractor_dependents"
 
 
@@ -54,7 +56,33 @@ def prefix_revision(hashes: dict[str, str], through: str) -> str:
     return file_revision({p: h for p, h in hashes.items() if p <= through})
 
 
-async def refresh_completed(repo: Any, cfg: Any, state: Any, detail: dict[str, Any]) -> None:
+def input_revision(
+    hashes: dict[str, str], blobs: dict[str, str], paths: set[str], membership: bool
+) -> str:
+    snapshot = {
+        "paths": [(p, hashes.get(p), blobs.get(p)) for p in sorted(paths)],
+        "membership": sorted(hashes) if membership else None,
+    }
+    return sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+
+
+async def input_blobs(cfg: Any, head: str, paths: set[str]) -> dict[str, str]:
+    from server.code.app.index.gitrepo import blob_ids_at
+
+    if not paths or not getattr(cfg, "git_dir", "") or not head:
+        return {}
+    return (await blob_ids_at(cfg.git_dir, (head,), paths))[head]
+
+
+def clear_inputs(detail: dict[str, Any]) -> None:
+    detail.update(through="", input_paths=[], git_input_paths=[], input_membership=False)
+    detail.pop("input_revision", None)
+    detail.pop("input_head", None)
+
+
+async def refresh_completed(
+    repo: Any, cfg: Any, state: Any, detail: dict[str, Any], head: str = ""
+) -> None:
     from server.settings import settings
 
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
@@ -62,16 +90,34 @@ async def refresh_completed(repo: Any, cfg: Any, state: Any, detail: dict[str, A
     due = checked_at - float(detail.get("corpus_checked_at") or 0) >= (
         settings.code_reconcile_interval_seconds
     )
-    if not pending(state) and detail.get("corpus_revision") == corpus and not due:
+    selected = set(detail.get("input_paths", [])) | set(detail.get("git_input_paths", []))
+    changed_head = bool(selected and head != detail.get("input_head"))
+    if (
+        not pending(state)
+        and detail.get("corpus_revision") == corpus
+        and not due
+        and not changed_head
+    ):
         return
     symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
-    files = file_revision(await repo.live_file_hashes(cfg.org, cfg.namespace))
+    hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
+    files = file_revision(hashes)
+    blobs = await input_blobs(cfg, head, selected)
     if (
         pending(state)
         or detail.get("file_revision") != files
         or detail.get("symbol_revision", symbols) != symbols
+        or (due and "input_revision" not in detail)
+        or (
+            "input_revision" in detail
+            and detail["input_revision"]
+            != input_revision(hashes, blobs, selected, bool(detail.get("input_membership")))
+        )
     ):
-        detail.update(phase="edges", through="", completed=False)
+        clear_inputs(detail)
+        detail.update(phase="edges", completed=False)
+    elif "input_revision" in detail:
+        detail["input_head"] = head
     detail.update(corpus_revision=corpus, corpus_checked_at=checked_at, symbol_revision=symbols)
     await write(repo, cfg, detail)
 
@@ -85,6 +131,7 @@ async def prepare(
     action: str,
     stages: frozenset[str],
     legacy: dict[str, Any],
+    head: str = "",
 ) -> dict[str, Any]:
     detail = read(state)
     legacy_target = str(legacy.get("target") or "")
@@ -93,12 +140,13 @@ async def prepare(
         foreign_heal or (detail.get("completed") and action == "heal" and "symbol" in stages)
     ):
         if detail.get("completed"):
-            await refresh_completed(repo, cfg, state, detail)
+            await refresh_completed(repo, cfg, state, detail, head)
         return detail
     # Completed symbol walks from builds without this row still owe an edge walk.
     historical = action == "converged" and legacy.get("completed") and not detail
     if action == "converged" and pending(state):
-        detail.update(target=current, phase="edges", through="", completed=False)
+        clear_inputs(detail)
+        detail.update(target=current, phase="edges", completed=False)
         await write(repo, cfg, detail)
         return detail
     if (action == "heal" and ("symbol" in stages or pending(state))) or historical:
@@ -110,6 +158,55 @@ async def prepare(
         await write(repo, cfg, detail)  # before any definition can change
         return detail
     return {}
+
+
+async def _checkpoint(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    detail: dict[str, Any],
+) -> tuple[dict[str, str], str, str]:
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    revision = name_revision(state)
+    symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    # The final definition page may have changed file rows after the caller's read.
+    corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
+    checked_at = time.time()
+    hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
+    selected = set(detail.get("input_paths", [])) | set(detail.get("git_input_paths", []))
+    blobs = await input_blobs(cfg, head, selected)
+    files = file_revision(hashes)
+    through = str(detail.get("through") or "")
+    if (
+        detail.get("name_revision") != revision
+        or detail.get("symbol_revision") != symbols
+        or (through and detail.get("prefix_revision") != prefix_revision(hashes, through))
+        or "input_revision" not in detail
+        or detail["input_revision"]
+        != input_revision(hashes, blobs, selected, bool(detail.get("input_membership")))
+    ):
+        clear_inputs(detail)
+        selected = set()
+        through = ""
+    detail.update(
+        file_revision=files,
+        name_revision=revision,
+        symbol_revision=symbols,
+        through=through,
+        prefix_revision=prefix_revision(hashes, through),
+        input_paths=detail.get("input_paths", []),
+        git_input_paths=detail.get("git_input_paths", []),
+        input_membership=bool(detail.get("input_membership")),
+        input_revision=input_revision(
+            hashes, blobs, selected, bool(detail.get("input_membership"))
+        ),
+        input_head=head,
+    )
+    detail["head"] = head
+    detail["phase"] = "edges"
+    detail.update(corpus_revision=corpus, corpus_checked_at=checked_at)
+    await write(repo, cfg, detail)
+    return hashes, revision, symbols
 
 
 async def repair(
@@ -129,50 +226,27 @@ async def repair(
     from server.embedding.embedder import get_embedder
     from server.settings import settings
 
-    state = await repo.all_state(cfg.org, cfg.namespace)
-    revision = name_revision(state)
-    symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
-    # The final definition page may have changed file rows after the caller's read.
-    corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
-    checked_at = time.time()
-    hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
-    files = file_revision(hashes)
+    hashes, revision, symbols = await _checkpoint(repo, cfg, head, detail)
     paths = sorted(hashes)
-    through = str(detail.get("through") or "")
-    if (
-        detail.get("name_revision") != revision
-        or detail.get("symbol_revision") != symbols
-        or (through and detail.get("prefix_revision") != prefix_revision(hashes, through))
-    ):
-        through = ""
-    detail.update(
-        file_revision=files,
-        name_revision=revision,
-        symbol_revision=symbols,
-        through=through,
-        prefix_revision=prefix_revision(hashes, through),
-    )
-    detail["head"] = head
-    detail["phase"] = "edges"
-    detail.update(corpus_revision=corpus, corpus_checked_at=checked_at)
-    await write(repo, cfg, detail)
+    through = str(detail["through"])
     cursor = bisect.bisect_right(paths, through) if through else 0
     batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
     forget_index_reads()  # definitions may have been repaired by another process
     result.files_planned += len(batch)
-    repaired = await reextract_paths(
-        repo,
-        cfg.org,
-        cfg.namespace,
-        batch,
-        commit_sha=head,
-        git_dir=cfg.git_dir,
-        show_file=show_file,
-        ingest_file=ingest_file,
-        embedding_model=get_embedder().model_name,
-        denylist=await load_denylist(cfg, head, show_file),
-        stop_after=budget.stop_after if budget is not None else None,
-    )
+    with rechunk_inputs.capture() as inputs:
+        repaired = await reextract_paths(
+            rechunk_inputs.MembershipRepo(repo),
+            cfg.org,
+            cfg.namespace,
+            batch,
+            commit_sha=head,
+            git_dir=cfg.git_dir,
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model=get_embedder().model_name,
+            denylist=await load_denylist(cfg, head, show_file),
+            stop_after=budget.stop_after if budget is not None else None,
+        )
     result.dependents_reingested += repaired.reingested
     result.files_done += repaired.reingested + repaired.skipped
     if repaired.errors:
@@ -186,13 +260,20 @@ async def repair(
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
     checked_at = time.time()
     after_hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
+    text_paths = set(detail["input_paths"]) | inputs.text_paths
+    git_paths = set(detail["git_input_paths"]) | inputs.git_paths
+    selected = text_paths | git_paths
+    membership = detail["input_membership"] or inputs.membership
+    blobs = await input_blobs(cfg, head, selected)
+    inputs_before = input_revision(hashes, blobs, selected, membership)
     prefix = prefix_revision(hashes, candidate)
     if (
         name_revision(after) != revision
         or after_symbols != symbols
         or prefix_revision(after_hashes, candidate) != prefix
+        or input_revision(after_hashes, blobs, selected, membership) != inputs_before
     ):
-        detail["through"] = ""
+        clear_inputs(detail)
         await write(repo, cfg, detail)
         return False
     detail.update(
@@ -201,6 +282,11 @@ async def repair(
         file_revision=file_revision(after_hashes),
         through=candidate,
         prefix_revision=prefix,
+        input_paths=sorted(text_paths),
+        git_input_paths=sorted(git_paths),
+        input_membership=membership,
+        input_revision=inputs_before,
+        input_head=head,
     )
     await write(repo, cfg, detail)
     if repaired.retry_paths:
