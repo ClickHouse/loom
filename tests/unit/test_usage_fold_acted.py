@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -352,7 +353,7 @@ def test_failing_lookups_stop_at_a_quarter_of_the_budget_and_the_fold_runs(
     from server.workers import pass_context
 
     clock = [0.0]
-    monkeypatch.setattr(usage_fold.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(usage_fold, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
     class SlowDown(LookupDown):
         async def query_all(self, sql, params=None):
