@@ -899,10 +899,10 @@ def _plugin_version(name: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", name))
 
 
-def claude_plugin_install(home: Path) -> Path | None:
-    """The user-scope loom plugin directory from Claude Code's own records;
-    None when it is not installed there or user settings disable it. A
-    project-scope install is enabled per project and is not checked.
+def _claude_plugin_record(home: Path) -> tuple[str, Path] | None:
+    """The enabled user-scope install and its id (`clickhouse-loom@loom` or
+    `loom@loom`). None when it is not installed there or user settings disable
+    it. A project-scope install is enabled per project and is not checked.
     `clickhouse-loom@loom` wins when both names are installed."""
     enabled = _claude_settings(home, "enabledPlugins")
     try:
@@ -921,8 +921,31 @@ def claude_plugin_install(home: Path) -> Path | None:
         user = next((i for i in installs if isinstance(i, dict) and i.get("scope") == "user"), None)
         path = user.get("installPath") if user else None
         if path:
-            return Path(path)
+            return plugin_id, Path(path)
     return None
+
+
+def claude_plugin_install(home: Path) -> Path | None:
+    """The user-scope loom plugin directory from Claude Code's own records."""
+    found = _claude_plugin_record(home)
+    return found[1] if found else None
+
+
+def _claude_reinstall(plugin_id: str) -> str:
+    """The command that replaces `plugin_id`. Installing `clickhouse-loom@loom`
+    beside `loom@loom` loads both plugins, so the old id is removed first."""
+    if plugin_id == "loom@loom":
+        return "`claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom`"
+    return (
+        "`claude plugin uninstall clickhouse-loom@loom && "
+        "claude plugin install clickhouse-loom@loom`"
+    )
+
+
+def _claude_status_command(plugin_id: str) -> str:
+    if plugin_id == "loom@loom":
+        return "/loom:loom-status"
+    return "/clickhouse-loom:loom-status"
 
 
 def _launcher_check(sh: str, launcher: Path, env: dict[str, str]) -> tuple[int, str]:
@@ -948,9 +971,9 @@ def node_checks(home: Path, env: dict[str, str]) -> list[Check]:
     under in that client's environment: for Claude Code the `node` on its
     PATH, for Codex what the plugin's own launcher finds."""
     out: list[Check] = []
-    install = claude_plugin_install(home)
-    if install is not None:
-        out.append(_claude_node_check(home, env, install))
+    found = _claude_plugin_record(home)
+    if found is not None:
+        out.append(_claude_node_check(home, env, found[1], found[0]))
     # Like the header helper, take the newest copy with a launcher; with none,
     # the newest copy, so a pre-launcher plugin is named.
     cached = [p for p in _codex_plugin_cache(home).glob("*") if p.is_dir()]
@@ -1001,32 +1024,37 @@ def _hooks_run_node(install: Path) -> bool:
         return True
 
 
-def _claude_node_check(home: Path, env: dict[str, str], install: Path) -> Check:
+def _claude_node_check(home: Path, env: dict[str, str], install: Path, plugin_id: str) -> Check:
     """Claude Code runs hooks and the helper with the `node` on its own PATH,
     its settings `env` applied: this shell's, or a GUI launch's with no
-    profile."""
+    profile. The fix names `plugin_id`: an update or status command for the
+    other id does not reach this install."""
     name = "client:claude-code:node"
     if not install.is_dir():
         return (
             name,
             WARN,
-            f"the installed plugin at {install} is not on disk. Fix: "
-            "`claude plugin uninstall clickhouse-loom@loom && "
-            "claude plugin install clickhouse-loom@loom`.",
+            f"the installed plugin at {install} is not on disk. "
+            f"Fix: {_claude_reinstall(plugin_id)}.",
         )
     if not _hooks_run_node(install):
+        fix = (
+            _claude_reinstall(plugin_id)
+            if plugin_id == "loom@loom"
+            else "`claude plugin update clickhouse-loom@loom`"
+        )
         return (
             name,
             WARN,
             f"the installed plugin at {install} starts its hooks through an older wiring "
-            "this check does not judge. Fix: `claude plugin update clickhouse-loom@loom`.",
+            f"this check does not judge. Fix: {fix}.",
         )
     settings = _claude_settings_env(home)
     code, line = _path_node({**env, **settings})
     if code == 2:
         return (name, WARN, line)
     if code != 0:
-        return (name, FAIL, f"{line} {_NO_NODE} Fix: /clickhouse-loom:loom-status.")
+        return (name, FAIL, f"{line} {_NO_NODE} Fix: {_claude_status_command(plugin_id)}.")
     # Only a macOS Dock launch has the bare system PATH: a Windows GUI app
     # gets the user's PATH, a Linux desktop session its profile's.
     if not DARWIN:

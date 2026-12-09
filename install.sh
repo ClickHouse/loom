@@ -730,8 +730,12 @@ main() {
       # Claude Code's config starts nothing.
       if ! bounded 60 claude plugin list >"$tmp_dir/claude.plugins"; then
         printf 'Claude Code: could not list its plugins (above), so it is left as it is\n'
-      elif grep -Eq '(^|[[:space:]])(clickhouse-loom@loom|loom@loom)$' "$tmp_dir/claude.plugins"; then
+      elif grep -Eq '(^|[[:space:]])clickhouse-loom@loom$' "$tmp_dir/claude.plugins"; then
         printf 'Claude Code: the Loom plugin is installed already; `claude mcp list` shows the server it uses, and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
+        kept=1
+      elif grep -Eq '(^|[[:space:]])loom@loom$' "$tmp_dir/claude.plugins"; then
+        # Installing the renamed plugin beside this one loads both.
+        printf 'Claude Code: loom@loom is installed already and is left as it is. Installing clickhouse-loom@loom beside it loads both; to use this server: claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
         kept=1
       elif grep -q '"loom"[[:space:]]*:' "$claude_config" 2>/dev/null; then
         printf 'Claude Code: a loom MCP server is set up already, for every project or for one (%s), and is left as it is; to use the plugin instead: claude mcp remove loom, then claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_config" "$claude_endpoint"

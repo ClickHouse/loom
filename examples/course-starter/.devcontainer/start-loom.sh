@@ -49,6 +49,10 @@ node "$script_dir/agent-cli/bind-native.cjs" "$script_dir/agent-cli" claude
 sudo ln -sf "$script_dir/agent-cli/node_modules/.bin/claude" /usr/local/bin/claude
 claude plugin marketplace list 2>/dev/null | grep -Eq '[[:space:]]loom$' \
   || claude plugin marketplace add ClickHouse/loom
+# The renamed plugin beside loom@loom loads both.
+if claude plugin list 2>/dev/null | grep -Eq '(^|[[:space:]])loom@loom$'; then
+  claude plugin uninstall loom@loom
+fi
 claude plugin install clickhouse-loom@loom
 
 # The installer printed the dashboard at 127.0.0.1, the codespace's own address.

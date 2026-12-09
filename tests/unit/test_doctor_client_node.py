@@ -175,9 +175,7 @@ def test_an_old_node_on_the_path_fails(home: Path) -> None:
     assert line.startswith(
         f"the `node` on Claude Code's PATH, {old} (v16.20.2), is not Node.js 18+."
     )
-    assert "the MCP entry gets no token" in line and line.endswith(
-        "Fix: /clickhouse-loom:loom-status."
-    )
+    assert "the MCP entry gets no token" in line and line.endswith("Fix: /loom:loom-status.")
 
 
 def test_no_sh_fails_codex(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,6 +239,28 @@ def test_the_renamed_claude_plugin_is_the_install(home: Path) -> None:
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     record.write_text(record.read_text().replace('"loom@loom"', '"clickhouse-loom@loom"'))
     assert dc.claude_plugin_install(home) == launcher.parent.parent
+
+
+def test_a_renamed_install_is_told_its_own_commands(home: Path) -> None:
+    launcher = _install(home, ".claude", "1.2.20")
+    install = launcher.parent.parent
+    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record.write_text(record.read_text().replace('"loom@loom"', '"clickhouse-loom@loom"'))
+    old = _node(home / "old", "v16.20.2")
+    grade, line = _checks(home, PATH=str(old.parent))["client:claude-code:node"]
+    assert grade == dc.FAIL and line.endswith("Fix: /clickhouse-loom:loom-status.")
+    hook = {"type": "command", "command": 'sh "${CLAUDE_PLUGIN_ROOT}/bin/loom-node" x.mjs Stop'}
+    (install / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"Stop": [{"hooks": [hook]}]}})
+    )
+    assert _checks(home)["client:claude-code:node"][1].endswith(
+        "Fix: `claude plugin update clickhouse-loom@loom`."
+    )
+    shutil.rmtree(install)
+    assert _checks(home)["client:claude-code:node"][1].endswith(
+        "Fix: `claude plugin uninstall clickhouse-loom@loom && "
+        "claude plugin install clickhouse-loom@loom`."
+    )
 
 
 def test_a_disabled_claude_code_plugin_gets_no_line(home: Path) -> None:
@@ -308,7 +328,8 @@ def test_a_plugin_with_the_launcher_wiring_is_named(home: Path) -> None:
     assert _checks(home)["client:claude-code:node"] == (
         dc.WARN,
         f"the installed plugin at {install} starts its hooks through an older wiring this "
-        "check does not judge. Fix: `claude plugin update clickhouse-loom@loom`.",
+        "check does not judge. Fix: `claude plugin uninstall loom@loom && "
+        "claude plugin install clickhouse-loom@loom`.",
     )
 
 
@@ -318,7 +339,7 @@ def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
     assert _checks(home)["client:claude-code:node"] == (
         dc.WARN,
         f"the installed plugin at {launcher.parent.parent} is not on disk. Fix: "
-        "`claude plugin uninstall clickhouse-loom@loom && claude plugin install clickhouse-loom@loom`.",
+        "`claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom`.",
     )
 
 

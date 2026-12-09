@@ -1341,11 +1341,29 @@ def test_a_claude_plugin_from_before_is_left_as_it_is(
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
     assert (
-        f'--config "server_url=http://localhost:{port}/mcp?toolset=coding&schema_profile=plugin"` points it here'
+        "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
+        f'--config "server_url=http://localhost:{port}/mcp?toolset=coding&schema_profile=plugin"'
         in result.stdout
     )
+    assert "loads both" in result.stdout
     assert "Connected:" not in result.stdout
     assert "Your agents keep the Loom setup they had." in result.stdout
+
+
+def test_a_clickhouse_loom_plugin_is_left_as_it_is(install, installer_env: dict[str, str]) -> None:
+    """An install of the renamed plugin is reconfigured in place, not removed."""
+    run, _ = install
+    _start_stubs(installer_env)
+    claude = _agent_cli(installer_env, "claude", "  ❯ clickhouse-loom@loom\\n    Status: ✔ enabled")
+    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
+    assert result.returncode == 0, result.stderr
+    assert claude.read_text().splitlines() == ["plugin list"]
+    assert "uninstall" not in result.stdout
+    assert (
+        'claude plugin install clickhouse-loom@loom --config "server_url='
+        'http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"` points it here'
+        in result.stdout
+    )
 
 
 def test_without_a_terminal_or_loom_connect_no_agent_is_changed(
