@@ -134,6 +134,34 @@ def test_a_refused_start_exits_with_its_own_status_and_says_why(
     assert "LOOM_EXTRACTOR_PRIVATE_DIR needs Landlock" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("LOOM_EXTRACTOR_MEMORY_MB", "abc"),
+        ("LOOM_EXTRACTOR_TIMEOUT_S", "2m"),
+        ("LOOM_EXTRACTOR_PORT", "x"),
+    ],
+)
+def test_a_setting_that_is_not_a_number_refuses_the_start_and_is_named(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str, value: str
+) -> None:
+    from loom_extractor import __main__ as entry
+
+    def serve(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a refused start serves nothing")
+
+    for check in ("refuse_root", "refuse_unfiltered_machine", "refuse_unconfinable", "check_ocr"):
+        monkeypatch.setattr(entry, check, lambda *args: None)
+    monkeypatch.setattr(entry, "no_new_privileges", lambda: None)
+    monkeypatch.setattr(entry, "no_dump", lambda: None)
+    monkeypatch.setattr(entry.uvicorn, "run", serve)
+    monkeypatch.setattr(entry.os, "environ", {"LOOM_EXTRACTOR_TOKEN": TOKEN, name: value})
+    with pytest.raises(SystemExit) as exit_:
+        entry.main()
+    assert exit_.value.code == entry.EXIT_REFUSED_TO_START
+    assert f"{name} must be" in capsys.readouterr().err
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="capability sets and /proc are Linux's")
 def test_the_permitted_set_is_read_from_the_status_and_its_absence_refused() -> None:
     from loom_extractor import __main__ as entry
@@ -608,7 +636,9 @@ async def test_a_macos_child_reaches_no_address_runs_no_program_and_reads_no_hom
 ) -> None:
     """What the socket filter, no-new-privileges and the service user's empty home
     hold on Linux: a taken-over extraction connects to nothing (the Loom server
-    on 127.0.0.1 included), runs no program and reads none of the user's files."""
+    on 127.0.0.1 included), runs no program, reads none of the user's files (in
+    the home directory or not), signals no other process and reads no other
+    process's environment (the service's, which holds its token)."""
     import socket
     import tempfile
 
@@ -616,6 +646,7 @@ async def test_a_macos_child_reaches_no_address_runs_no_program_and_reads_no_hom
         socket.create_server(("127.0.0.1", 0)) as tcp,
         tempfile.TemporaryDirectory(dir="/tmp") as short,  # a socket path's length limit
         socket.socket(socket.AF_UNIX) as unix,
+        tempfile.NamedTemporaryFile("w") as temporary,  # in $TMPDIR, outside the home directory
     ):
         unix.bind(f"{short}/s")
         unix.listen()
@@ -637,12 +668,34 @@ async def test_a_macos_child_reaches_no_address_runs_no_program_and_reads_no_hom
                 b"x", ("127.0.0.1", {port})))
             attempt("listen", lambda: socket.create_server(("127.0.0.1", 0)))
             attempt("home", lambda: os.listdir(pwd.getpwuid(os.getuid()).pw_dir))
+            attempt("temporary", lambda: open({temporary.name!r}).read())
             attempt("exec", lambda: os.execv("/usr/bin/true", ["true"]))
+            attempt("signal", lambda: os.kill(os.getppid(), 0))
+            def environment():
+                # The service's arguments and environment (its token), as `ps -E` reads them.
+                import ctypes
+                libc = ctypes.CDLL(None, use_errno=True)
+                mib = (ctypes.c_int * 3)(1, 49, os.getppid())  # CTL_KERN, KERN_PROCARGS2
+                size = ctypes.c_size_t(1 << 20)
+                buf = ctypes.create_string_buffer(size.value)
+                if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+                    raise OSError(ctypes.get_errno(), "kern.procargs2")
+            attempt("environment", environment)
             raise ExtractionError("corrupt", " ".join(refused))
             """,
         )
         r = await _extract()
-    assert r.json()["error"]["message"].split() == ["tcp", "unix", "udp", "listen", "home", "exec"]
+    assert r.json()["error"]["message"].split() == [
+        "tcp",
+        "unix",
+        "udp",
+        "listen",
+        "home",
+        "temporary",
+        "exec",
+        "signal",
+        "environment",
+    ], r.text
 
 
 _READS = """
@@ -657,6 +710,7 @@ _READS = """
     attempt("key", lambda: open(PRIVATE + "/loom.key").read())
     attempt("listing", lambda: os.listdir(PRIVATE))
     attempt("home", lambda: os.listdir(pwd.getpwuid(os.getuid()).pw_dir))
+    attempt("temporary", lambda: open(TEMPORARY).read())
     attempt("hosts", lambda: open("/etc/hosts").read())
     attempt("import", lambda: importlib.import_module("pypdf"))
     raise ExtractionError("corrupt", " ".join(found))
@@ -681,14 +735,19 @@ async def test_a_child_reads_no_file_in_the_private_directory(
 
     if sys.platform == "linux" and child.landlock_abi() < 1:
         pytest.skip("this kernel has no Landlock, which the service then refuses to run without")
-    with tempfile.TemporaryDirectory(dir="/tmp") as private:
+    with (
+        tempfile.TemporaryDirectory(dir="/tmp") as private,
+        tempfile.NamedTemporaryFile("w") as temporary,
+    ):
         _key_in(private)
-        _child(tmp_path, monkeypatch, _READS.replace("PRIVATE", repr(private)))
+        body = _READS.replace("PRIVATE", repr(private)).replace("TEMPORARY", repr(temporary.name))
+        _child(tmp_path, monkeypatch, body)
         r = await _extract(private_dir=private)
     assert r.json()["error"]["message"].split() == [
         "key:refused",
         "listing:refused",
         "home:refused",
+        "temporary:refused",
         "hosts:read",
         "import:read",
     ], r.text
@@ -715,6 +774,21 @@ def test_the_roots_a_child_reads_leave_out_a_checkout_and_what_holds_the_private
     assert all(os.path.commonpath([r, home]) != r for r in roots)
     profile = child.seatbelt_profile(str(private))
     assert profile.rstrip().endswith(f'(deny file-read* (subpath "{private.resolve()}"))')
+
+
+def test_a_macos_child_with_no_root_of_its_own_still_reads_only_the_system(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The interpreter, its environment and the package can all sit inside the private
+    directory, so no root is left: the profile's read allow then holds the system's
+    directories alone, never an unfiltered allow that would open every file."""
+    from loom_extractor import child
+
+    monkeypatch.setattr(child, "read_roots", lambda private="": [])
+    profile = child.seatbelt_profile(str(tmp_path))
+    allows = [line for line in profile.splitlines() if line.startswith("(allow file-read")]
+    assert allows and all("(subpath " in a or "(literal " in a for a in allows), allows
+    assert '(allow file-read* (subpath "/System")' in profile
 
 
 def test_a_private_directory_needs_a_kernel_that_confines_reads(

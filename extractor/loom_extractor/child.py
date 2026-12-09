@@ -138,8 +138,13 @@ def read_roots(private: str = "") -> list[str]:
 
 # What a macOS child is refused (Seatbelt; the kernel applies the last rule that
 # matches): any network use, a new process, a Mach service (the user directory,
-# DNS), writing a file, reading the user's home directory outside the directories
-# Python loads this child from (`read_roots`), and reading the private directory.
+# DNS), writing a file, signalling another process, and reading another process's
+# arguments and environment (sysctl kern.procargs2). A rule filtered to
+# `(target others)` refuses nothing, and the sysctl's deny holds only beside a
+# process-info deny, so both are refused outright and allowed for the child itself.
+# It reads only the system's files (`MACOS_READS`) and the directories Python loads
+# it from (`read_roots`); its working directory, /, and the symbolic links /etc,
+# /var and /tmp resolve.
 _SEATBELT = """(version 1)
 (allow default)
 (deny network*)
@@ -147,9 +152,30 @@ _SEATBELT = """(version 1)
 (deny process-exec)
 (deny mach-lookup)
 (deny file-write*)
-(deny file-read* (subpath {home}))
-(allow file-read* {roots})
+(deny signal)
+(allow signal (target self))
+(deny process-info*)
+(allow process-info* (target self))
+(deny sysctl-read (sysctl-name-prefix "kern.procargs"))
+(deny file-read*)
+(allow file-read* {reads})
+(allow file-read-metadata (literal "/") (literal "/etc") (literal "/var") (literal "/tmp"))
 """
+# What a confined macOS child may read beside `read_roots`: the system's libraries
+# and frameworks (the dyld cache among them), its configuration and time zones, a
+# few devices, and Homebrew's installed software (Tesseract, its models and the
+# libraries they link), not Homebrew's var or etc.
+MACOS_READS = (
+    "/System",
+    "/usr",
+    "/private/etc",
+    "/private/var/db/timezone",
+    "/opt/homebrew/Cellar",
+    "/opt/homebrew/opt",
+    "/opt/homebrew/lib",
+    "/opt/homebrew/share",
+)
+_MACOS_DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom")
 
 
 def _quoted(path: str) -> str:
@@ -159,9 +185,9 @@ def _quoted(path: str) -> str:
 def seatbelt_profile(private: str = "") -> str:
     """The Seatbelt profile `sandbox` applies; the private directory's deny comes
     last, so a root that holds it does not open it."""
-    home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
-    roots = " ".join(f"(subpath {_quoted(r)})" for r in read_roots(private))
-    profile = _SEATBELT.format(home=_quoted(home), roots=roots)
+    reads = [f"(subpath {_quoted(r)})" for r in (*MACOS_READS, *read_roots(private))]
+    reads += [f"(literal {_quoted(d)})" for d in _MACOS_DEVICES]
+    profile = _SEATBELT.format(reads=" ".join(reads))
     if private:
         profile += f"(deny file-read* (subpath {_quoted(os.path.realpath(private))}))\n"
     return profile
@@ -170,11 +196,11 @@ def seatbelt_profile(private: str = "") -> str:
 def sandbox(private: str = "") -> None:
     """macOS: a Seatbelt profile on this process (`seatbelt_profile`), kept for its
     life; an extraction a hostile source takes over reaches no address, starts no
-    process, writes no file, and reads no file in the user's home directory (keys,
-    tokens) or in `private` (the supervisor's data directory, where it keeps its
-    key). Another process's arguments and environment stay readable to it (sysctl),
-    the service's included: the service runs from an environment that holds no
-    secret but its own token (its supervisor starts it so)."""
+    process, writes no file, signals no other process, reads no other process's
+    arguments or environment (the service's token), and reads no file outside the
+    system's and Python's (the user's home directory, temporary files, other
+    volumes), nor any in `private` (the supervisor's data directory, where it keeps
+    its key)."""
     lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
     error = ctypes.c_char_p()
     profile = seatbelt_profile(private).encode()
@@ -188,7 +214,7 @@ def sandbox(private: str = "") -> None:
 _LANDLOCK_CREATE_RULESET, _LANDLOCK_ADD_RULE, _LANDLOCK_RESTRICT_SELF = 444, 445, 446
 _LANDLOCK_CREATE_RULESET_VERSION = 1
 _LANDLOCK_RULE_PATH_BENEATH = 1
-_FS_EXECUTE, _FS_WRITE_FILE, _FS_READ_FILE, _FS_READ_DIR = 1, 1 << 1, 1 << 2, 1 << 3
+_FS_WRITE_FILE, _FS_READ_FILE, _FS_READ_DIR = 1 << 1, 1 << 2, 1 << 3
 _FS_ABI1 = (1 << 13) - 1  # execute, write, read, and every remove and make right
 _FS_TRUNCATE = 1 << 14  # ABI 3
 if sys.platform == "linux":
@@ -220,7 +246,8 @@ def landlock_abi() -> int:
     kernel built or booted without it, or a seccomp profile that refuses the call)."""
     if sys.platform != "linux":
         return 0
-    version = _syscall(_LANDLOCK_CREATE_RULESET, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+    flags = ctypes.c_uint32(_LANDLOCK_CREATE_RULESET_VERSION)
+    version = _syscall(_LANDLOCK_CREATE_RULESET, None, ctypes.c_size_t(0), flags)
     return max(version, 0)
 
 
@@ -279,8 +306,9 @@ def _limit(memory_bytes: int, cpu_s: int) -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (cpu_s, cpu_s + 1))
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    # No process or thread of its own (the kernel holds every user to it but root and
-    # CAP_SYS_RESOURCE or CAP_SYS_ADMIN): nothing a parser starts outlives its extraction.
+    # No process of its own, and on Linux no thread (the kernel holds every user to it
+    # but root and CAP_SYS_RESOURCE or CAP_SYS_ADMIN; macOS counts no threads here):
+    # nothing a parser starts outlives its extraction.
     resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
 
 

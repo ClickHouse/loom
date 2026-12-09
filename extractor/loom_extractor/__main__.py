@@ -14,7 +14,7 @@ import uvicorn
 
 from loom_extractor import ocr
 from loom_extractor.child import landlock_abi, no_dump, no_new_privileges, socket_filter
-from loom_extractor.service import Config, create_app
+from loom_extractor.service import Config, create_app, number
 
 # CAP_SYS_ADMIN and CAP_SYS_RESOURCE: either lifts the limit on new processes.
 _LIFTING_CAPS = (21, 24)
@@ -105,6 +105,7 @@ def _start() -> Config:
 def main() -> None:
     try:
         config = _start()
+        port = number(os.environ, "LOOM_EXTRACTOR_PORT", 8790, int)
     except SystemExit as e:
         if not isinstance(e.code, str):
             raise
@@ -116,7 +117,7 @@ def main() -> None:
     uvicorn.run(
         app,
         host=os.environ.get("LOOM_EXTRACTOR_HOST", "127.0.0.1"),
-        port=int(os.environ.get("LOOM_EXTRACTOR_PORT", "8790")),
+        port=port,
         access_log=False,
     )
 

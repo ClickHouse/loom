@@ -22,8 +22,8 @@ the default; see `Config.concurrency`). On macOS a Seatbelt profile stands for
 those (`child.confine`). With `LOOM_EXTRACTOR_PRIVATE_DIR` (a supervisor sets it to
 its data directory when the extractor runs as the user, with no container
 around it) a child reads only what Python loads it from and the system's own
-files: Landlock on Linux, which the service then requires, and on macOS the
-profile, which also refuses that directory.
+files and nothing in that directory: Landlock on Linux, which the service then
+requires; on macOS the profile holds a child to those reads with or without it.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ctypes
+import functools
 import hmac
 import json
 import math
@@ -69,6 +70,18 @@ _CHILD_MODULE = "loom_extractor.child"
 _LANGUAGES = re.compile(r"[a-z][a-z_]{1,15}(\+[a-z][a-z_]{1,15}){0,7}")
 
 
+def number[N: (int, float)](env: Mapping[str, str], name: str, default: N, kind: type[N]) -> N:
+    """The setting `name` read as `kind`, or `default` when it is unset; a value
+    that is not one raises SystemExit naming the setting."""
+    if name not in env:
+        return default
+    try:
+        return kind(env[name])
+    except ValueError:
+        whole = "a whole number" if kind is int else "a number"
+        raise SystemExit(f"{name} must be {whole}, not {env[name]!r}") from None
+
+
 @dataclass(frozen=True)
 class Config:
     token: str
@@ -99,16 +112,16 @@ class Config:
         d = cls(token=token)
         config = cls(
             token=token,
-            timeout_s=float(env.get("LOOM_EXTRACTOR_TIMEOUT_S", d.timeout_s)),
-            memory_mb=int(env.get("LOOM_EXTRACTOR_MEMORY_MB", d.memory_mb)),
-            concurrency=int(env.get("LOOM_EXTRACTOR_CONCURRENCY", d.concurrency)),
-            max_bytes=int(env.get("LOOM_EXTRACTOR_MAX_BYTES", d.max_bytes)),
-            max_artifact_bytes=int(
-                env.get("LOOM_EXTRACTOR_MAX_ARTIFACT_BYTES", d.max_artifact_bytes)
+            timeout_s=number(env, "LOOM_EXTRACTOR_TIMEOUT_S", d.timeout_s, float),
+            memory_mb=number(env, "LOOM_EXTRACTOR_MEMORY_MB", d.memory_mb, int),
+            concurrency=number(env, "LOOM_EXTRACTOR_CONCURRENCY", d.concurrency, int),
+            max_bytes=number(env, "LOOM_EXTRACTOR_MAX_BYTES", d.max_bytes, int),
+            max_artifact_bytes=number(
+                env, "LOOM_EXTRACTOR_MAX_ARTIFACT_BYTES", d.max_artifact_bytes, int
             ),
             ocr=env.get("LOOM_EXTRACTOR_OCR", "on") != "off",
             ocr_languages=env.get("LOOM_EXTRACTOR_OCR_LANGUAGES", d.ocr_languages),
-            ocr_max_images=int(env.get("LOOM_EXTRACTOR_OCR_MAX_IMAGES", d.ocr_max_images)),
+            ocr_max_images=number(env, "LOOM_EXTRACTOR_OCR_MAX_IMAGES", d.ocr_max_images, int),
             private_dir=env.get("LOOM_EXTRACTOR_PRIVATE_DIR", d.private_dir),
         )
         if config.private_dir and not os.path.isabs(config.private_dir):
@@ -178,13 +191,17 @@ async def _drain(stream: asyncio.StreamReader) -> None:
 _MEMORY_POLL_S = 0.01
 
 
+@functools.cache
+def _libsystem() -> ctypes.CDLL:
+    return ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+
+
 def footprint(pid: int) -> int:
     """A macOS process's physical footprint in bytes (`proc_pid_rusage`, the
     figure the kernel kills on under memory pressure: resident and compressed
     memory), or 0 once it has exited."""
     info = ctypes.create_string_buffer(96)  # struct rusage_info_v0
-    libsystem = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-    if libsystem.proc_pid_rusage(pid, 0, info) != 0:  # RUSAGE_INFO_V0
+    if _libsystem().proc_pid_rusage(pid, 0, info) != 0:  # RUSAGE_INFO_V0
         return 0
     return int(struct.unpack_from("=Q", info, 72)[0])  # ri_phys_footprint
 

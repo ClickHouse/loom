@@ -95,14 +95,17 @@ why to stderr and exits 78 (`EX_CONFIG`), which a supervisor reads as a start th
 [`extractor/README.md`](../../extractor/README.md).
 
 macOS has no seccomp, no-new-privileges or non-dumpable flag, and its kernel takes no address-space limit. There each
-child applies a Seatbelt profile to itself (`sandbox_init`) before it reads the source: it refuses any network use, a new
-process (fork and exec), a Mach service lookup (DNS and the user directory among them), any file write, any read under
-the user's home directory outside the directories Python loads the child from (the same list as Linux's, so not every
-`sys.path` entry: an editable install puts its checkout there), and any read under `LOOM_EXTRACTOR_PRIVATE_DIR`, wherever it is. The CPU, file-size, core-dump and process
-limits hold as on Linux, and the service reads each child's physical footprint every 10 ms and kills one past
-`LOOM_EXTRACTOR_MEMORY_MB`. Another process's arguments and environment stay readable to a child there, so the service
-runs from an environment that holds only its own settings and token, as its supervisor starts
-it.
+child applies a Seatbelt profile to itself (`sandbox_init`) before it reads the source, with or without
+`LOOM_EXTRACTOR_PRIVATE_DIR`: it refuses any network use, a new process (fork and exec), a Mach service lookup (DNS and
+the user directory among them), any file write, a signal to another process, and another process's arguments and
+environment (`kern.procargs2`, where the service's token is). It reads files only under the directories Python loads it
+from (chosen as on Linux, so not every `sys.path` entry: an editable install puts its checkout there), `/System`,
+`/usr`, `/private/etc`, the time zone database, `/dev/null` and the random devices, and Homebrew's installed software
+(its `Cellar`, `opt`, `lib` and `share`, where Tesseract is), and none under `LOOM_EXTRACTOR_PRIVATE_DIR`, wherever it
+is: the user's home directory, temporary files, the shared user folder and other volumes stay closed to it. The CPU,
+file-size and core-dump limits hold as on Linux; the process limit stops a new process but not a thread, which macOS
+does not count there. The service reads each child's physical footprint every 10 ms and kills one past
+`LOOM_EXTRACTOR_MEMORY_MB`.
 
 ## The artifact
 
