@@ -280,11 +280,23 @@ def test_on_chdb_the_copy_of_a_stopped_boot_is_dropped_and_made_again() -> None:
 
 
 @pytest.mark.usefixtures("on_chdb")
-def test_on_chdb_the_old_table_a_stopped_boot_exchanged_out_is_dropped() -> None:
+def test_on_chdb_the_old_table_a_stopped_boot_exchanged_out_is_dropped(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     ch = _CH({"t": ("k, path", "", 7), "t_rebuild": ("path, k", "", 7)})
+    assert tr.preflight(ch, FILE) == {"t": ("matches", 0)}
+    assert "loom.t_rebuild, is dropped" in capsys.readouterr().out
     tr.apply(ch, "t", TARGET)
     assert ch.commands == ["DROP TABLE loom.t_rebuild SYNC"]
     assert ch.tables == {"t": ("k, path", "", 7)}
+
+
+def test_on_a_server_the_old_table_the_tool_exchanged_out_is_kept() -> None:
+    # The tool's state between EXCHANGE and RENAME: the old table, kept for --rollback.
+    ch = _CH({"t": ("k, path", "", 7), "t_rebuild": ("path, k", "", 7)})
+    tr.apply(ch, "t", TARGET)
+    assert ch.commands == []
+    assert "t_rebuild" in ch.tables
 
 
 def test_a_directive_without_its_target_statement_is_an_error() -> None:

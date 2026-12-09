@@ -14,7 +14,8 @@ operator tool (`scripts/ops/table_rebuild.py`) both read it from the file.
 What the runner does with each declared table:
 
 - its live sorting and partition key already match the target (the operator
-  ran the tool first): nothing, and the file records;
+  ran the tool first): nothing, and the file records; on chDB, a `<t>_rebuild`
+  a stopped boot left in the old layout is dropped;
 - it is empty (a fresh install): a twin with the target DDL is exchanged in and
   the old, empty table dropped, which is instant;
 - it holds rows: the file fails, naming the tool. A boot never copies rows,
@@ -254,6 +255,8 @@ def preflight(ch: Any, sql: str) -> dict[str, tuple[str, int]]:
         line = f"    · loom.{t}: " + _STATE_TEXT[s].format(n=n)
         if s == "blocked" and copies:
             line += "; a boot on chDB copies them into the target layout"
+        if s == "matches" and copies and old_twin(ch, t, targets[t]):
+            line += f"; the old table a stopped boot left, loom.{t}{TWIN_SUFFIX}, is dropped"
         print(line)
     blocked = {t: n for t, (s, n) in states.items() if s == "blocked"}
     if blocked and not copies:
@@ -284,6 +287,11 @@ def copies_at_boot() -> bool:
     return settings.storage == "chdb"
 
 
+def old_twin(ch: Any, table: str, stmt: str) -> bool:
+    """Whether `<table>_rebuild` exists in a layout other than the target."""
+    return live_layout(ch, table + TWIN_SUFFIX) not in (None, layout_of(stmt))
+
+
 def apply(ch: Any, table: str, stmt: str) -> None:
     """Bring one declared table to its target layout. Only on chDB does it copy
     rows (`copies_at_boot`)."""
@@ -291,8 +299,9 @@ def apply(ch: Any, table: str, stmt: str) -> None:
     twin = table + TWIN_SUFFIX
     copies = copies_at_boot()
     if kind == "matches":
-        if copies and live_layout(ch, twin) not in (None, layout_of(stmt)):
+        if copies and old_twin(ch, table, stmt):
             # The old table of a boot that stopped after its exchange, with every row.
+            # On a server it is the operator tool's, kept for `--rollback`.
             ch.command(f"DROP TABLE loom.{twin} SYNC")
         return
     if kind == "missing":
