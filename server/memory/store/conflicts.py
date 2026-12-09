@@ -354,6 +354,7 @@ async def settle(
     before a row is written, and the rows go in one insert, committed only over the
     heads read: a head that moves in between answers 503. `skip(head)` raises to refuse
     the write, or leaves a head, which leaves them all: the write is whole or not made.
+    Any `expected_sha256` guards apply to both activation and retirement.
     The ids are the rows' own, as stored.
 
     Returns each tombstoned row's identity tuple, memory_key, memory_id and tombstone
@@ -383,6 +384,7 @@ async def settle(
             strong=True,
             exact=True,
             whole=True,
+            guard_sha256=expected_sha256,
         )
         return [] if written else None
 

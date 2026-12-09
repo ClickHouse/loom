@@ -742,6 +742,81 @@ async def test_bulk_accept_uses_current_resolver_audit_and_is_retry_safe(
     assert int(audit_rows[0]["n"]) == 1
 
 
+@pytest.mark.parametrize("change", ["none", "before_read", "before_commit"])
+async def test_activation_settlement_fences_conflict_links_in_clickhouse(
+    ch: Any, wired, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from server.core.datetimes import naive_utc_now_seconds
+    from server.core.hashing import sha256_value
+    from server.memory.store import conflicts as conflict_store
+    from server.memory.store.pg_memory import AdmissionContendedError
+
+    org, _ = wired
+    await _pair(ch, org, "old", "new", 153, gap=False)
+    rows = await _rows(ch, org)
+    ids = [rows[key]["id"] for key in ("old", "new")]
+    heads = await lifecycle.heads_by_ids(org, NS, ids, ch=ch, strong=True)
+    expected = {mid: heads[mid].content_sha256 for mid in ids}
+    for mid, peer in (ids, ids[::-1]):
+        await lifecycle.write_versions_by_ids(
+            org,
+            [mid],
+            lambda _row, peer=peer: {"status": "conflicted", "conflict_with": [peer]},
+            namespace=NS,
+            ch=ch,
+            exact=True,
+        )
+
+    changed_value = "A revised peer"
+    changed_hash = sha256_value(changed_value)
+
+    async def replace_peer() -> None:
+        await lifecycle.write_versions_by_ids(
+            org,
+            [ids[1]],
+            lambda row: {"value": json.dumps(changed_value), "content_sha256": changed_hash},
+            namespace=NS,
+            ch=ch,
+            exact=True,
+        )
+
+    async def settle() -> Any:
+        return await conflict_store.settle(
+            org,
+            namespace=NS,
+            tombstone=[],
+            activate=ids,
+            audit_note="allow",
+            when=naive_utc_now_seconds(),
+            expected_sha256=expected,
+            unlink={ids[0]: {ids[1]}, ids[1]: {ids[0]}},
+            ch=ch,
+        )
+
+    if change == "before_read":
+        await replace_peer()
+        assert await settle() is None
+    elif change == "before_commit":
+        commit = lifecycle.insert_versions_over_heads
+
+        async def race(*args: Any, **kwargs: Any) -> Any:
+            monkeypatch.setattr(lifecycle, "insert_versions_over_heads", commit)
+            await replace_peer()
+            return await commit(*args, **kwargs)
+
+        monkeypatch.setattr(lifecycle, "insert_versions_over_heads", race)
+        with pytest.raises(AdmissionContendedError):
+            await settle()
+    else:
+        assert await settle() == []
+
+    after = await lifecycle.heads_by_ids(org, NS, ids, ch=ch, strong=True)
+    assert all(after[mid].status == ("active" if change == "none" else "conflicted") for mid in ids)
+    for mid, peer in (ids, ids[::-1]):
+        assert after[mid].conflict_with == ([] if change == "none" else [peer])
+    assert after[ids[1]].content_sha256 == (expected[ids[1]] if change == "none" else changed_hash)
+
+
 @pytest.mark.parametrize(
     ("instance_ids", "expected_origin"),
     [(["legacy"], ""), (["ccp1-current"], "claude-code"), (["ccp1-current", "legacy"], "")],

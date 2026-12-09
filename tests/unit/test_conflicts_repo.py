@@ -217,6 +217,88 @@ async def test_settle_empty_input_short_circuits() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "winner", "peer", "missing", "unguarded"])
+@pytest.mark.parametrize("activate_both", [False, True])
+async def test_activation_settlement_guards_reviewed_heads(
+    monkeypatch: pytest.MonkeyPatch, change: str, activate_both: bool
+) -> None:
+    from server.memory.store import lifecycle
+    from server.memory.store.rows import MemoryRow, identity_key
+
+    now = datetime(2026, 5, 17, tzinfo=UTC)
+    heads = {
+        mid: MemoryRow(
+            memory_id=mid,
+            org="o",
+            namespace="n",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            memory_key=mid,
+            memory_type="semantic",
+            value={"text": mid},
+            confidence=1.0,
+            version=1,
+            pinned=False,
+            created_at=now,
+            status="conflicted",
+            content_sha256=mid,
+            conflict_with=[other],
+        )
+        for mid, other in (("winner", "peer"), ("peer", "winner"))
+    }
+    expected = {mid: head.content_sha256 for mid, head in heads.items()}
+    if change in ("winner", "peer"):
+        heads[change] = heads[change].model_copy(update={"content_sha256": "newer", "version": 2})
+    if change == "missing":
+        del heads["peer"]
+    before = heads.copy()
+    written: list[str] = []
+
+    async def read(_org, _ns, ids, **_kwargs):
+        return {mid: heads[mid] for mid in ids if mid in heads}
+
+    async def commit(rows, sources, *, ch, exact, guard_heads):
+        assert exact
+        assert guard_heads == (
+            {} if change == "unguarded" else {identity_key(row): row for row in before.values()}
+        )
+        for row, source in zip(rows, sources, strict=True):
+            written.append(source.memory_id)
+            heads[source.memory_id] = source.model_copy(
+                update={"status": row["status"], "conflict_with": row["conflict_with"]}
+            )
+
+    async def mirror(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(lifecycle, "heads_by_ids", read)
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", commit)
+    monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
+    ids = ["winner", "peer"] if activate_both else ["winner"]
+    result = await settle(
+        "o",
+        namespace="n",
+        tombstone=[],
+        activate=ids,
+        audit_note="allow",
+        when=now,
+        expected_sha256=None if change == "unguarded" else expected,
+        unlink={mid: set(heads[mid].conflict_with) for mid in ids if mid in heads},
+        ch=StubCH(),
+    )
+
+    if change in ("none", "unguarded"):
+        assert result == [] and written == ids
+        assert all(heads[mid].status == "active" and not heads[mid].conflict_with for mid in ids)
+        if not activate_both:
+            assert heads["peer"] == before["peer"]
+    else:
+        assert result is None and written == []
+        assert heads == before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("trace", "written"),
     [
