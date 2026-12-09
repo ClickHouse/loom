@@ -331,7 +331,9 @@ withhold check keeps, at most once in 30 s for a namespace on a process, and sta
 cannot be read end the namespace's turn as any unread count does: they are never read as
 zero or as every source. The objective words the two as one clause, "2 sources with
 withheld copies (first deletion due 2026-12-14)", the time as a UTC date. A worker that
-verifies after the post changes the following week's task, not the posted one.
+verifies after the post leaves the posted brief as it is: the next pass counts no
+withheld source, and cancels the open reminder (reason `nothing waits`) when nothing
+else waits.
 
 The reads are made side by side, each for the one `(org, namespace)`. A count that
 cannot be read ends the namespace's turn: nothing is posted from a partial read, and a
