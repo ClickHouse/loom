@@ -614,10 +614,14 @@ async def _describe(args: argparse.Namespace) -> int:
     )
     candidates = [str(r["scope_path"]) for r in ranked]
     if prefix or not ranked:
+        everything = await repo.live_paths_under(org, ns, prefix, limit=1_000_000)
+        live = set(everything)
+        # a delete tombstones a file and its chunks but can leave its rank card; drop
+        # dead cards before the --top-pct slice so a live file is not crowded out
+        candidates = [p for p in candidates if p in live]
         # a file without a summary yet (a first index: their worker runs later) follows
         # the ranked ones in path order, so an area is covered whole
         seen = set(candidates)
-        everything = await repo.live_paths_under(org, ns, prefix, limit=1_000_000)
         candidates += [p for p in everything if p not in seen]
     target_paths = candidates[: max(1, int(len(candidates) * args.top_pct / 100.0))]
     if args.suffix:

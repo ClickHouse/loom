@@ -27,8 +27,9 @@ LIVE = ["src/auth/login.py", "src/auth/session.py", "src/auth/token.py", "src/au
 
 
 class _Repo:
-    def __init__(self, live: list[str]) -> None:
+    def __init__(self, live: list[str], ranked: list[str] | None = None) -> None:
         self.live = live
+        self.ranked = RANKED if ranked is None else ranked
         self.prefixes: list[str] = []
         self.described: list[str] = []
 
@@ -36,7 +37,7 @@ class _Repo:
         self, _org: str, _ns: str, _model: str, *, module_prefix: str = "", limit: int = 40
     ) -> list[dict[str, Any]]:
         self.prefixes.append(module_prefix)
-        return [{"scope_path": p} for p in RANKED if p.startswith(module_prefix)]
+        return [{"scope_path": p} for p in self.ranked if p.startswith(module_prefix)]
 
     async def live_paths_under(
         self, _org: str, _ns: str, prefix: str, limit: int = 64
@@ -52,8 +53,8 @@ class _Embedder:
     model_name = "m"
 
 
-def _run(live: list[str] | None = None, **kw: Any) -> _Repo:
-    repo = _Repo(LIVE if live is None else live)
+def _run(live: list[str] | None = None, *, ranked: list[str] | None = None, **kw: Any) -> _Repo:
+    repo = _Repo(LIVE if live is None else live, ranked)
     args = argparse.Namespace(
         top_pct=100.0,
         suffix="",
@@ -125,3 +126,19 @@ def test_prefix_composes_with_suffix_and_a_spend_cap() -> None:
     live = [*LIVE, "src/auth/notes.md"]
     repo = _run(live=live, prefix="src/auth", suffix=".py", max_usd=5.0)
     assert sorted(repo.described) == AREA
+
+
+def test_top_pct_does_not_spend_the_slice_on_a_deleted_rank_card() -> None:
+    # a delete tombstones a file and its chunks but can leave its rank card in
+    # code_summaries: with a dead card first and one live file under the prefix,
+    # --top-pct 50 must describe the LIVE file, not the dead one.
+    dead = "src/auth/deleted.py"
+    live_file = "src/auth/keep.py"
+    repo = _run(
+        live=[live_file],
+        ranked=[dead, live_file],
+        prefix="src/auth/",
+        top_pct=50.0,
+    )
+    assert repo.described == [live_file]
+    assert dead not in repo.described
