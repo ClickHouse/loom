@@ -22,9 +22,13 @@ FINAL_STATES: frozenset[str] = frozenset({"resolved", "dismissed"})
 # Every other state: a report in one of these still waits for an answer.
 OPEN_STATES: tuple[str, ...] = ("open", "taken", "needs_evidence")
 
-# Evidence a report may cite, by prefix: a knowledge gap, a reflection, a graded run.
-EVIDENCE_PREFIXES: tuple[str, ...] = ("gap", "reflection", "run")
+# Evidence a report may cite, by prefix: a knowledge gap, a reflection, a graded run, a
+# result of a schema check.
+EVIDENCE_PREFIXES: tuple[str, ...] = ("gap", "reflection", "run", "schema_check")
 _EVIDENCE_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+# A result id as `knowledge.schema_checks.run` and `.get` serve it. The lookup binds it
+# as a UUID, and one spelling means one result is cited once.
+_RESULT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 MAX_EVIDENCE = 20  # not a setting: a bound on one report's citations, not a capacity
 MAX_RELATED = 20  # not a setting: a bound on one report's links
 
@@ -98,16 +102,21 @@ def check_problem(problem: str) -> str:
 
 
 def check_evidence(refs: list[str]) -> list[str]:
-    """Each reference is `gap:<id>`, `reflection:<id>` or `run:<id>`. Returns them in
-    order with duplicates dropped; a repeat does not count toward `MAX_EVIDENCE`."""
+    """Each reference is `gap:<id>`, `reflection:<id>`, `run:<id>` or
+    `schema_check:<result id>`, whose id is a UUID in lower case with hyphens. Returns
+    them in order with duplicates dropped; a repeat does not count toward
+    `MAX_EVIDENCE`."""
     seen: dict[str, None] = {}
     for ref in refs:
         if ref in seen:
             continue
         prefix, _, ident = ref.partition(":")
-        if prefix not in EVIDENCE_PREFIXES or not _EVIDENCE_ID.match(ident):
+        # fullmatch: `$` would pass a result id that ends in a newline, which is no UUID.
+        fits = _RESULT_ID.fullmatch if prefix == "schema_check" else _EVIDENCE_ID.match
+        if prefix not in EVIDENCE_PREFIXES or not fits(ident):
             raise ReportRefused(
-                f"evidence reference {ref[:40]!r} is not gap:<id>, reflection:<id> or run:<id>"
+                f"evidence reference {ref[:40]!r} is not gap:<id>, reflection:<id>, run:<id>"
+                " or schema_check:<result id>"
             )
         seen[ref] = None
         if len(seen) > MAX_EVIDENCE:

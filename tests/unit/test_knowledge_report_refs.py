@@ -1,7 +1,8 @@
 """A report reference is readable when what it points at exists for the caller: a run of
 the namespace, the reflection memory at that key under the report's identity tuple, and a
 gap of the latest build, for an admin only and while `knowledge.gaps.list` shows it. A
-correction's inputs add a report, a memory by its id and the namespace's own document,
+schema check's result is readable when it is a result of the report's own target, read
+in the report's namespace. A correction's inputs add a report, a memory by its id and the namespace's own document,
 each read with its revision, its hash and the person it belongs to."""
 
 from __future__ import annotations
@@ -15,10 +16,15 @@ import pytest
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app import report_refs
 from server.knowledge.app.report_refs import RefRead
+from server.knowledge.domain.reports import ReportRefused, check_evidence
 from server.memory.app.handlers import ReadableRow
 from server.settings import settings
 
 ROW = {"org": "o", "namespace": "ns", "agent": "a", "user_id": "bob", "session_id": "s1"}
+RESULT_ID = "0b5d1c1e-58a4-4a9e-8d57-6c1f0e2a9b33"
+RESULT = f"schema_check:{RESULT_ID}"
+# The target whose check stored RESULT_ID: a shared memory, and a document at the same key.
+CHECKED_KEY = "recipes/daily-users"
 
 
 @pytest.fixture
@@ -40,22 +46,106 @@ def held(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
         asked.append(("gap", gap_id))
         return {"head": "x"} if gap_id == "g1" else None
 
+    async def result_exists(
+        org: str, namespace: str, target_kind: str, target_key: str, agent: str, result_id: str
+    ) -> bool:
+        asked.append(("result", org, namespace, target_kind, target_key, agent, result_id))
+        return (org, namespace, target_key, result_id) == ("o", "ns", CHECKED_KEY, RESULT_ID)
+
     monkeypatch.setattr("server.tasks.app.run.run_exists", run_exists)
     monkeypatch.setattr("server.memory.app.handlers.readable_version", readable_version)
     monkeypatch.setattr(report_refs.gaps_store, "gap_for_draft", gap_for_draft)
+    monkeypatch.setattr(report_refs.schema_checks_store, "result_exists", result_exists)
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
     monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
     monkeypatch.setattr(gaps_app, "current_capture_level", lambda: "query")
     return asked
 
 
+def _report(target_kind: str = "memory", **fields: Any) -> dict[str, Any]:
+    """A report's row about the checked target: the shared memory row unless `fields`
+    say otherwise."""
+    shared = {"user_id": "-", "session_id": "-", "target_key": CHECKED_KEY, "target_copy": ""}
+    return {**ROW, **shared, "target_kind": target_kind, **fields}
+
+
 def test_each_kind_is_read_as_its_own_op_reads_it(held: list[tuple[str, ...]]) -> None:
     refs = ["run:r1", "run:r2", "reflection:r1", "reflection:r2", "gap:g1", "gap:g2", "x:1"]
-    got = asyncio.run(report_refs.readable(ROW, refs, admin=True))
-    assert got == ["run:r1", "reflection:r1", "gap:g1"]
+    other = "schema_check:11111111-2222-4333-8444-555555555555"
+    got = asyncio.run(report_refs.readable(_report(), [*refs, RESULT, other], admin=True))
+    assert got == ["run:r1", "reflection:r1", "gap:g1", RESULT]
     assert ("run", "o", "ns", "r1") in held
     # The reflection is read under the report's identity tuple, at the reference as its key.
-    assert ("memory", "bob", "s1", "reflection:r1") in held
+    assert ("memory", "-", "-", "reflection:r1") in held
+    of_bob = asyncio.run(report_refs.readable(ROW, ["reflection:r1"], admin=True))
+    assert of_bob == ["reflection:r1"] and ("memory", "bob", "s1", "reflection:r1") in held
+
+
+def test_a_check_result_of_the_reports_target_is_readable(held: list[tuple[str, ...]]) -> None:
+    """Fails when the result is looked up outside the report's namespace and target; a
+    document's check is stored under agent '-' whatever agent the report holds."""
+    assert asyncio.run(report_refs.readable(_report(), [RESULT], admin=False)) == [RESULT]
+    assert held == [("result", "o", "ns", "memory", CHECKED_KEY, "a", RESULT_ID)]
+    held.clear()
+    document = _report("document")
+    assert asyncio.run(report_refs.readable(document, [RESULT], admin=False)) == [RESULT]
+    assert held == [("result", "o", "ns", "document", CHECKED_KEY, "-", RESULT_ID)]
+
+
+def test_a_result_of_another_target_is_not_readable(held: list[tuple[str, ...]]) -> None:
+    """The result is stored under another key of the namespace: fails when it resolves."""
+    report = _report(target_key="recipes/weekly-users")
+    assert asyncio.run(report_refs.readable(report, [RESULT, "run:r1"], admin=True)) == ["run:r1"]
+    assert ("result", "o", "ns", "memory", "recipes/weekly-users", "a", RESULT_ID) in held
+
+
+@pytest.mark.parametrize("scope", [{"user_id": "bob"}, {"session_id": "s1"}])
+def test_a_result_cited_by_one_users_memory_report_is_not_readable(
+    held: list[tuple[str, ...]], scope: dict[str, str]
+) -> None:
+    """A check is attached to the shared row: fails when a lookup is made at all."""
+    assert asyncio.run(report_refs.readable(_report(**scope), [RESULT], admin=True)) == []
+    assert held == []
+
+
+def test_a_mirrored_copys_report_reads_no_check_result(held: list[tuple[str, ...]]) -> None:
+    """A copy at the same address is another item than the namespace's own document."""
+    copy = _report("document", target_copy="c" * 32)
+    assert asyncio.run(report_refs.readable(copy, [RESULT], admin=True)) == []
+    assert held == []
+
+
+def test_a_missing_knowledge_report_cites_no_check_result(held: list[tuple[str, ...]]) -> None:
+    """A report with no target names no item a check is attached to."""
+    missing = _report("", target_key="")
+    assert asyncio.run(report_refs.readable(missing, [RESULT], admin=True)) == []
+    assert held == []
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "schema_check:",
+        f"schema_check:{RESULT_ID.upper()}",
+        f"schema_check:{RESULT_ID.replace('-', '')}",
+        f"{RESULT} ",
+        f"{RESULT}\n",
+        "schema_check:" + "a" * 129,
+    ],
+    ids=["no id", "upper case", "no hyphens", "trailing space", "newline", "129 characters"],
+)
+def test_a_malformed_schema_check_reference_is_refused(
+    held: list[tuple[str, ...]], ref: str
+) -> None:
+    """The id is bound as a UUID in the lookup: any other text is refused before a
+    statement, in the words that name the four kinds."""
+    with pytest.raises(ReportRefused) as refused:
+        check_evidence([ref])
+    assert str(refused.value) == (
+        f"evidence reference {ref[:40]!r} is not gap:<id>, reflection:<id>, run:<id> or"
+        " schema_check:<result id>"
+    )
+    assert held == []
 
 
 def test_read_each_holds_at_most_the_reads_one_request_opens(

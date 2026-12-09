@@ -14,8 +14,9 @@ _NAMES_THE_TABLE = {
     "erasure/store/census.py",
     "erasure/store/steps_ledgers.py",
 }
-# The modules that import the repository: the handler of the op group.
-_IMPORTS_THE_STORE = {"knowledge/app/schema_checks.py"}
+# The modules that import the repository: the handler of the op group, and the reader
+# of a report's references, which asks only whether a result a report cites exists.
+_IMPORTS_THE_STORE = {"knowledge/app/schema_checks.py", "knowledge/app/report_refs.py"}
 
 
 def test_only_the_repository_and_erasure_name_the_table() -> None:
