@@ -343,8 +343,8 @@ class _Hold(NamedTuple):
 
 
 # Rows this process is rebuilding, or whose last rebuild may store later: a read serves
-# the stored brief with the kept cause and notes. A hold lasts as long as `code.impact`
-# keeps the stage read that held a placement, which outlasts any build.
+# the stored brief with the kept cause and notes. By default a hold lasts `code.impact`'s
+# STAGE_READ_TTL_S, which outlasts any build; a failed build's hold is shorter (`_rebuild`).
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], _Hold] = TtlCache(
     STAGE_READ_TTL_S, maxsize=4096
 )
@@ -380,8 +380,8 @@ async def _rebuild(
     finally:
         _HELD_REBUILDS.pop(held_key)
     if hold is not None:  # replaces the running hold popped above
-        # a failed build's only as long as the namespace probe keeps a failed read's
-        # answer that a sooner build would read back
+        # a failed build is held only as long as the namespace probe keeps the failed
+        # read a sooner build would read back
         failed = hold.cause == REBUILD_FAILED
         _HELD_REBUILDS.put(held_key, hold, ttl_s=PROBE_ERROR_TTL_S if failed else None)
     return served
