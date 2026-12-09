@@ -64,8 +64,12 @@ WRITES = [
     "memory.bulk_set",
     "memory.promote",
     "memory.demote",
+    "memory.redact",
+    "memory.redact.promoted",
     "knowledge.add",
 ]
+# A snapshot named for one case of an op, and the op it sends.
+_WIRE_OP = {"memory.redact.promoted": "memory.redact"}
 READS = ["memory.get", "memory.list", "memory.search", "knowledge.search"]
 _NS = "shapes"
 _KEYS = ["first", "second"]
@@ -178,6 +182,25 @@ async def _demote(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     return bodies
 
 
+def _redact(promoted: bool) -> Bodies:
+    """A redaction of the first version of each key, which a second set made history:
+    of a key never promoted, or with `promoted` of one whose first version was."""
+
+    async def bodies(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+        first = await _stored(call, ident, _KEYS)
+        for i, key in enumerate(_KEYS):
+            if promoted:
+                await call("memory.promote", {**ident, "memory_key": key})
+            again = {**ident, "memory_key": key, "memory_type": "semantic", "value": _text(200 + i)}
+            await call("memory.set", again)
+        return [
+            {"org": ident["org"], "memory_id": r["memory_id"], "version": str(r["version"])}
+            for r in first
+        ]
+
+    return bodies
+
+
 async def _knowledge_add(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     scope = {"org": ident["org"], "namespace": ident["namespace"]}
     return [{**scope, "source_uri": f"doc://shapes/{n}", "content": _document(n)} for n in range(2)]
@@ -207,6 +230,8 @@ _BODIES: dict[str, Bodies] = {
     "memory.bulk_set": _bulk_set,
     "memory.promote": _by_key,
     "memory.demote": _demote,
+    "memory.redact": _redact(promoted=False),
+    "memory.redact.promoted": _redact(promoted=True),
     "knowledge.add": _knowledge_add,
     "memory.get": _same_read({"memory_key": _KEYS[0]}),
     "memory.list": _same_read({}),
@@ -317,11 +342,12 @@ async def _sent_once(op: str, http: httpx.AsyncClient, ch_client: Any) -> Counte
         return dict(r.json())
 
     fills_caches, read = await _BODIES[op](call, ident)
-    await call(op, fills_caches)
+    wire_op = _WIRE_OP.get(op, op)
+    await call(wire_op, fills_caches)
     request_id = secrets.token_hex(8)
     sent = time.time()
-    await call(op, read, request_id)
-    rows = await _logged(ch_client, f"{op} {request_id}", sent, time.time())
+    await call(wire_op, read, request_id)
+    rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, time.time())
     failed = [r["query"][:200] for r in rows if r["type"] != "QueryFinish"]
     assert not failed, f"{op}: a statement of the request failed: {failed}"
     return shape_counts(rows, _REFRESH_READS)
