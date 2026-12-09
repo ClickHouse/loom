@@ -54,7 +54,9 @@ tip, and `clone_fetched_at` is when the shipment was applied. It is never stale 
 too, with `stale_reason: shipment_unfinished`, from a shipment's first write to the
 index until that shipment is applied to its end, or for as long as one that failed part
 way is not replaced by a complete snapshot: rows of that shipment's commit are then live
-under `commit`. The block reads that state on every call, cached or not.
+under `commit`. The block reads that state and the entry's head on every call, cached or
+not: once a shipment is applied to its end, the next answer of every replica is at that
+shipment's commit.
 
 - `code.index_status` (one namespace) and `code.repos` (every readable entry) return
   `clone_head`, `clone_fetched_at` and `fetch_overdue` (older than

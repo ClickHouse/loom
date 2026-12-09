@@ -310,6 +310,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     repo = _repo(ch)
     tests_flag = c["variant"]
     await repo.get_state(ORG, NS, "k")
+    await repo.state_rows(ORG, NS, ["git_head", "k"])
     await repo.all_state(ORG, NS)
     await repo.is_registered_repository(ORG, NS)
     await repo.registered_repository_namespaces(ORG)

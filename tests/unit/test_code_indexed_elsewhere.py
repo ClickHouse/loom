@@ -620,8 +620,8 @@ async def test_an_externally_indexed_entry_is_stale_by_its_shipments_lag_not_by_
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
             return state
 
-        async def get_state(self, org: str, ns: str, key: str) -> str:
-            return str((state.get(key) or {}).get("value") or "")
+        async def state_rows(self, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+            return {key: state[key] for key in keys if key in state}
 
         async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
             return dict.fromkeys(pairs, state)

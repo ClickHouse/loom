@@ -187,7 +187,8 @@ def freshness_status(lag: int, stale: bool) -> str:
 # instance indexes the entry). The block is one point read of code_index_state plus a
 # cached rev-list, and a code.search fan-out asks for it once per namespace per call.
 # 30 s per namespace per worker; code.refresh and the ingest pass invalidate it when
-# git_head moves.
+# git_head moves. The head of an entry another Loom instance indexes moves in the
+# process that applies its shipments, so `index_as_of` reads that head on every call.
 _AsOf = tuple[dict[str, Any], str, bool]
 _AS_OF_CACHE: TtlCache[tuple[str, str], _AsOf] = TtlCache(30.0, name="code.as_of", maxsize=2000)
 
@@ -261,20 +262,26 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
     An entry another Loom instance indexes is stale, with `stale_reason:
     shipment_unfinished`, while its state names a shipment whose apply began and has
     not reached its end: rounds of that shipment are live under `commit`, which is
-    another commit. That one row is read on every call, cached block or not, so a
-    replica whose cache is warm says so as soon as the apply begins."""
+    another commit. Another process applies a shipment, so two rows of such an entry
+    are read on every call, cached block or not (`_shipment_marks`): the row that names
+    an unfinished shipment, and the head. A replica whose cache is warm says stale as
+    soon as the apply begins. When the head read is not the cached block's `commit`, a
+    shipment reached its end since the block was built: the block is dropped and built
+    again from the state, so the replica does not go on calling the index fresh at the
+    commit before."""
     try:
-        hit = _AS_OF_CACHE.get((org, ns))
-        if hit is None:
-            hit = await _read_as_of(repo, org, ns)
-            if hit[0]:
-                _AS_OF_CACHE.put((org, ns), hit)
-        block, lag_failure, shipped = dict(hit[0]), hit[1], hit[2]
+        hit = _AS_OF_CACHE.get((org, ns)) or await _built_as_of(repo, org, ns)
+        unfinished = False
+        if hit[0] and hit[2]:
+            unfinished, head = await _shipment_marks(repo, org, ns)
+            if head != hit[0]["commit"]:
+                hit = await _built_as_of(repo, org, ns, sequential=True)
+        block, lag_failure = dict(hit[0]), hit[1]
         if lag_failure:  # each answer served from a failed lag read names it
             degradations.partial("git_mirror", "lag_unknown", lag_failure)
         if not block:
             return block
-        if shipped and await _shipment_unfinished(repo, org, ns):
+        if unfinished:
             block["stale"], block["stale_reason"] = True, "shipment_unfinished"
             block["status"] = freshness_status(block["lag_commits"], True)
         # Freshness on the span wherever as_of is emitted (search, ask, grep):
@@ -286,21 +293,44 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
         return {}
 
 
-async def _shipment_unfinished(repo: CodeRepo, org: str, ns: str) -> bool:
-    """Whether the entry's state names a shipment whose apply began and has not reached
-    its end (`SHIPMENT_UNFINISHED_KEY`). One point read, sequentially consistent: the
-    apply writes the row right before its first write to the index, on another process."""
+async def _built_as_of(repo: CodeRepo, org: str, ns: str, *, sequential: bool = False) -> _AsOf:
+    """What `index_as_of` caches, built from the entry's state and put in the cache in
+    place of what it held; an empty block is not kept. `sequential` reads the state
+    sequentially consistent: the read that found the head moved was, and the block
+    must not be built from a replica that still holds the head before."""
+    from server.core.ch import sequential_reads
+
+    if sequential:
+        with sequential_reads():
+            hit = await _read_as_of(repo, org, ns)
+    else:
+        hit = await _read_as_of(repo, org, ns)
+    if hit[0]:
+        _AS_OF_CACHE.put((org, ns), hit)
+    else:
+        _AS_OF_CACHE.pop((org, ns))
+    return hit
+
+
+async def _shipment_marks(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str]:
+    """(whether the entry's state names a shipment whose apply began and has not reached
+    its end, the entry's head), as one statement reads them, sequentially consistent.
+    The apply writes both on another process: the row that names the shipment right
+    before its first write to the index (`SHIPMENT_UNFINISHED_KEY`), and the head at its
+    end, before it empties that row. Read apart, the two could straddle that end."""
     from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY
     from server.core.ch import sequential_reads
 
     with sequential_reads():
-        return bool(await repo.get_state(org, ns, SHIPMENT_UNFINISHED_KEY))
+        rows = await repo.state_rows(org, ns, [SHIPMENT_UNFINISHED_KEY, "git_head"])
+    unfinished = bool((rows.get(SHIPMENT_UNFINISHED_KEY) or {}).get("value"))
+    return unfinished, str((rows.get("git_head") or {}).get("value") or "")
 
 
 async def _read_as_of(repo: CodeRepo, org: str, ns: str) -> _AsOf:
-    """What `index_as_of` caches, from the entry's state: (the block, the failed lag
-    read's text or "", whether another Loom instance indexes the entry). The block is
-    empty before the entry has a head, and says nothing of an unfinished shipment:
+    """What `index_as_of` caches, read from the entry's state: (the block, the failed
+    lag read's text or "", whether another Loom instance indexes the entry). The block
+    is empty before the entry has a head, and says nothing of an unfinished shipment:
     `index_as_of` reads that row on every call."""
     from server.code.app.index.mirrors import present_dir
     from server.code.domain.index.repos import externally_indexed, repo_for_namespace

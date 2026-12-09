@@ -1405,7 +1405,7 @@ async def test_an_answer_says_the_index_is_stale_while_a_shipment_is_half_applie
     shipment at another commit are live under the head, it says stale, with the reason:
     from a block cached before the apply began, as another replica holds it, and from a
     cold read. Applied to its end, the shipment's commit is the head and the block is
-    fresh. When the row cannot be read the block is empty, and the answer says why."""
+    fresh. When the rows cannot be read the block is empty, and the answer says why."""
     from server.code.app import common
 
     monkeypatch.setattr(settings, "code_ingest_round_files", 1)
@@ -1437,12 +1437,12 @@ async def test_an_answer_says_the_index_is_stale_while_a_shipment_is_half_applie
     cold = await common.index_as_of(env.store, ORG, NS)
     assert cold == warm and states == [NS]
 
-    # the row cannot be read: no block, and the answer names the failed read
-    async def down(org: str, ns: str, key: str) -> str:
+    # the rows cannot be read: no block, and the answer names the failed read
+    async def down(org: str, ns: str, keys: list[str]) -> Any:
         raise ConnectionError("the state did not answer")
 
     with monkeypatch.context() as unread:
-        unread.setattr(env.store, "get_state", down)
+        unread.setattr(env.store, "state_rows", down)
         degradations.begin()
         assert await common.index_as_of(env.store, ORG, NS) == {}
         assert degradations.current() == ["code_index: as_of_unread (ConnectionError)"]
@@ -1452,6 +1452,54 @@ async def test_an_answer_says_the_index_is_stale_while_a_shipment_is_half_applie
     block = await common.index_as_of(env.store, ORG, NS)
     assert (block["commit"], block["stale"], block["status"]) == (B, False, "fresh")
     assert "stale_reason" not in block
+    common.invalidate_index_as_of(ORG, NS)
+
+
+async def test_a_reader_whose_block_stays_cached_follows_a_shipment_applied_elsewhere(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replica that serves reads holds the entry's block for thirty seconds, and the
+    worker that applies a shipment is another process: nothing drops the replica's
+    block. Fresh at A before the shipment, the replica says stale while the shipment
+    at B is half applied, and B, fresh, on its first call after the shipment's end:
+    the head it reads beside the unfinished row is not its block's commit, so it
+    builds the block again. It does not go on serving "fresh at A" over B's rows."""
+    from server.code.app import common
+
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    monkeypatch.setattr(apply, "invalidate_index_as_of", lambda org, ns: None)  # elsewhere
+    common.invalidate_index_as_of(ORG, NS)
+    at_a = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A, remote_head=A, ahead=0)
+    assert await _apply(env, at_a) == "applied"
+    built, all_state = [], env.store.all_state
+
+    async def read_whole(org: str, ns: str) -> Any:
+        built.append(ns)
+        return await all_state(org, ns)
+
+    monkeypatch.setattr(env.store, "all_state", read_whole)
+
+    async def said() -> tuple[str, str, str]:
+        block = await common.index_as_of(env.store, ORG, NS)
+        return block["commit"], block["status"], block.get("stale_reason", "")
+
+    assert await said() == (A, "fresh", "") and built == [NS]  # cached from here on
+    files = [_file(f"src/f{i}.py", f"f{i}", commit=B) for i in range(2)]
+    delta = _ship(env, 2, files, commit_sha=B, base_sha=A, remote_head=B, ahead=0)
+    env.clock.allow(1)
+    assert await _apply(env, delta) == "partial"
+    built.clear()
+    assert await said() == (A, "stale", "shipment_unfinished") and built == []
+    env.clock.allow(float("inf"))
+    assert await _apply(env, delta) == "applied"
+    built.clear()
+    assert await said() == (B, "fresh", "") and len(built) == 1  # built again, once
+    assert await said() == (B, "fresh", "") and len(built) == 1  # and cached at B
+
+    # the namespace's state is gone, as after a purge: no block, and none is kept
+    env.store.state.clear()
+    assert await common.index_as_of(env.store, ORG, NS) == {}
+    assert common._AS_OF_CACHE.get((ORG, NS)) is None
     common.invalidate_index_as_of(ORG, NS)
 
 
@@ -1468,11 +1516,11 @@ async def test_a_row_left_on_an_entry_this_deployment_indexes_is_not_asked(
     await env.store.set_state(ORG, here, "index_shipment_unfinished", _id(1), detail=B)
     asked: list[str] = []
 
-    async def get_state(org: str, ns: str, key: str) -> str:
-        asked.append(key)
-        return _id(1)
+    async def state_rows(org: str, ns: str, keys: list[str]) -> Any:
+        asked.extend(keys)
+        return {}
 
-    monkeypatch.setattr(env.store, "get_state", get_state)
+    monkeypatch.setattr(env.store, "state_rows", state_rows)
     common.invalidate_index_as_of(ORG, here)
     block = await common.index_as_of(env.store, ORG, here)
     assert (block["commit"], block["stale"]) == (A, False) and "stale_reason" not in block

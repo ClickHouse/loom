@@ -747,7 +747,10 @@ delta is refused, and the batch it names goes on. A complete snapshot takes the 
 over as it begins, and at its end empties it whatever batch it names. While the row
 names a batch, the `as_of` block of the entry's answers says `stale`, with
 `stale_reason: shipment_unfinished`: `index_as_of` reads the row on every call, beside
-the block it caches.
+the block it caches. The same statement reads `git_head`. The worker that applies a
+shipment is another process than the replicas that answer, and it drops only its own
+cached block, so a replica builds its block again when the head it reads is not the
+block's commit: its next answer after a shipment's end is at that shipment's commit.
 
 A batch fails, with the reason on its row and the `ingest` tier failing with kind
 `shipment`, when a line is no record, a path is outside the entry's scope, a part is

@@ -455,6 +455,10 @@ class MemoryStore:
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
         return {k: dict(v) for (o, n, k), v in self.state.items() if (o, n) == (org, ns)}
 
+    async def state_rows(self, org: str, ns: str, keys: list[str]) -> dict[str, dict[str, Any]]:
+        held = ((key, self.state.get((org, ns, key))) for key in keys)
+        return {key: dict(row) for key, row in held if row is not None}
+
     def state_of(self, org: str, ns: str) -> dict[str, tuple[str, str]]:
         """key -> (value, detail) of a namespace's state rows."""
         return {
