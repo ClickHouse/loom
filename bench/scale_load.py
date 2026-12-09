@@ -1043,8 +1043,8 @@ def _sampled_run[T](
     samples: list[dict[str, Any]] = []
     sample_errors: list[str] = []
     stop = threading.Event()
-    # a daemon thread: an interrupted run takes its sampler down with it
     sampler = ch_client(env)
+    # a daemon thread: an interrupted run takes its sampler down with it
     watcher = threading.Thread(
         target=_sample_every_second, args=(sampler, stop, samples, sample_errors), daemon=True
     )
@@ -1170,8 +1170,9 @@ def fleet(args: argparse.Namespace) -> None:
     writes a second) and the org's keys published by the end of the settle. The part rates
     cover the parts landed by the last answer: a new key's write answers at its commit, so
     the last flush's parts, and the graph's after them, can land after it."""
-    if int(args.rate * args.seconds) < 1:
-        raise SystemExit("--rate and --seconds send no write: raise either")
+    writes = args.rate * args.seconds
+    if not 1 <= writes < math.inf:
+        raise SystemExit("--rate and --seconds send no write, or no finite count: change either")
     env = _env(args.env)
     ch = ch_client(env)
     _new_org(ch, args.org, env)
@@ -1202,9 +1203,7 @@ def fleet(args: argparse.Namespace) -> None:
             except httpx.HTTPError as e:
                 errors[type(e).__name__] += 1
 
-        skipped, sent_for = await open_loop(
-            int(args.rate * args.seconds), args.rate, args.max_in_flight, one
-        )
+        skipped, sent_for = await open_loop(int(writes), args.rate, args.max_in_flight, one)
         for c in clients:
             await c.aclose()
         return lat, errors, skipped, sent_for

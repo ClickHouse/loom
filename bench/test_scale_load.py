@@ -326,7 +326,7 @@ def test_a_run_writes_only_under_a_new_harness_org(
     for org in ("fleet-r1", "scale-", "scale-x'; DROP", "scale-X", "scale-a_b"):
         with pytest.raises(SystemExit, match="scale-"):
             command(argparse.Namespace(org=org, env=".env", rate=8.0, seconds=1.0))
-    # an org with keys already, one is enough: `published` would count an earlier run's writes
+    # an org with even one key already: `published` would count an earlier run's writes
     monkeypatch.setattr(scale_load, "ch_client", lambda env: _Fixed([[1]]))
     with pytest.raises(SystemExit, match="already has keys"):
         command(argparse.Namespace(org="scale-fleet", env=".env", rate=8.0, seconds=1.0))
@@ -393,6 +393,9 @@ def test_a_fleet_that_would_send_no_write_is_refused_before_it_connects(
     monkeypatch.setattr(scale_load, "ch_client", connect)
     with pytest.raises(SystemExit, match="send no write"):
         fleet(argparse.Namespace(rate=0.5, seconds=1.0, env=".env"))
+    # nor a pair whose product overflows
+    with pytest.raises(SystemExit, match="no finite count"):
+        fleet(argparse.Namespace(rate=1e200, seconds=1e200, env=".env"))
     # one write is enough: the run goes on to connect
     monkeypatch.setattr(scale_load, "_env", lambda path: {})
     with pytest.raises(AssertionError, match="connected"):
@@ -459,18 +462,19 @@ def test_the_backlog_peak_and_merges_count_the_runs_start() -> None:
 
 class _Stores:
     """The ClickHouse `fleet` and `parts` read and write, recording what they send in order:
-    the org's keys (none, then `keys_after`), parts (3 active, then 7), merges, limits and
-    part_log."""
+    the org's keys (none, then `keys_after`), parts (3 active, then 7), merges, limits,
+    part_log and the client's close."""
 
     closed = False
-
-    def close(self) -> None:
-        self.closed = True
 
     def __init__(self, events: list[Any], keys_after: int = 5) -> None:
         self.events = events
         self.published = iter([0, keys_after])
         self.active = iter([3, 7, 7])
+
+    def close(self) -> None:
+        self.closed = True
+        self.events.append(("close", id(self)))
 
     def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
         if "uniqExact(memory_key)" in sql:
@@ -483,7 +487,7 @@ class _Stores:
             return _Rows([])
         if "merge_tree_settings" in sql:
             self.events.append(("limits", sql))
-            return _Rows([["parts_to_delay_insert", 1000]])
+            return _Rows([["parts_to_delay_insert", "1000"]])  # a String column
         self.events.append(("part_log", parameters))
         return _Rows([["memory", 4, 1, 2]])
 
@@ -645,6 +649,9 @@ def test_the_fleet_writes_under_its_org_and_measures_the_writes_window_alone(
     assert ("watcher_daemon", True) in events  # an interrupted run takes it down
     # the sampler on a client of its own: one client's session runs one query at a time
     assert ("watcher_client", id(made[1])) in events and len(made) == 2
+    # its client closed once the sampling stopped; the run's own reads go on after it
+    assert events.index("watcher_done") < events.index(("close", id(made[1])))
+    assert [c.closed for c in made] == [False, True]
     # the sampling goes on through the settle, and the parts are sampled again after it
     settle = events.index(("sleep", 30.0, "sampling"))
     assert settle < events.index("parts", settle)
@@ -848,8 +855,13 @@ def test_the_parts_run_samples_around_its_window_on_clients_of_its_own(
     # time
     assert ("watcher_client", id(made[1])) in events
     assert run.inserted_by == {id(made[2]), id(made[3])} and len(made) == 4
-    # the sampler's and the publishers' clients are closed; the run's own reads on after them
+    # the publishers' clients closed after the window ends, the sampler's once the sampling
+    # stopped; the run's own reads go on after them
     assert [c.closed for c in made] == [False, True, True, True]
+    clock = [i for i, e in enumerate(events) if e == "clock"][1]
+    closes = {c: events.index(("close", id(c))) for c in made[1:]}
+    assert clock < closes[made[2]] and clock < closes[made[3]]
+    assert events.index("watcher_done") < closes[made[1]]
     sleeps = [e[1:] for e in events if isinstance(e, tuple) and e[0] == "sleep"]
     assert sleeps == [(0.25, "sampling"), (30.0, "sampling")]
     settle = events.index(("sleep", 30.0, "sampling"))
@@ -886,7 +898,8 @@ def test_the_parts_publishers_insert_at_their_pace_and_skip_no_key(
 
 
 class _LocalCH:
-    """A ClickHouse client over clickhouse-local whose database is kept under `path`."""
+    """A ClickHouse client over clickhouse-local whose database is kept under `path`. The
+    statements in `setup` run in the next read's process, so no merge runs between them."""
 
     def __init__(self, path: Any) -> None:
         self.path = path
@@ -897,12 +910,14 @@ class _LocalCH:
             ddl("audit_log"),
         ]
         clickhouse_local.run([*clickhouse_local.EMBEDDINGS, *setup], "SELECT 1", path=path)
+        self.setup: list[str] = []
 
     def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
         clickhouse_local.run([sql], "SELECT 1", path=self.path)
 
     def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
-        rows = clickhouse_local.run([], sql, parameters, path=self.path)
+        setup, self.setup = self.setup, []
+        rows = clickhouse_local.run(setup, sql, parameters, path=self.path)
         return _Rows([list(r.values()) for r in rows])
 
 
@@ -978,15 +993,27 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
         path=ch.path,
     )
     assert heads == [{"n": 4, "at_head": 4}]
-    # every loom table's active parts: the batch's one a table, and three audit parts, one a
-    # month's partition so none can merge; no merge is running
-    for ts in ("2026-01-01", "2026-02-01", "2026-03-01"):
-        ch.command(f"INSERT INTO loom.audit_log (org, ts) VALUES ('scale-parts-t', '{ts}')")
+    # each loom table's active parts and no other database's: the batch's one a table, and
+    # audit parts one in each of January, March and April and three in February's (neither
+    # the first partition read nor the last), beside the inactive one the OPTIMIZE left in
+    # January; merges stop before the later inserts, so none runs
+    audit = "INSERT INTO loom.audit_log (org, ts) VALUES ('scale-parts-t', '{}')".format
+    later = ("2026-02-01", "2026-02-02", "2026-02-03", "2026-03-01", "2026-04-01")
+    ch.setup = [
+        audit("2026-01-01"),
+        "OPTIMIZE TABLE loom.audit_log FINAL",
+        "SYSTEM STOP MERGES loom.audit_log",
+        *(audit(ts) for ts in later),
+        "CREATE DATABASE other",
+        "CREATE TABLE other.elsewhere (x UInt8) ENGINE = MergeTree ORDER BY x",
+        "INSERT INTO other.elsewhere VALUES (1)",
+    ]
     sample = _partition_sample(ch)
     assert sample["merges"] == {}
     assert sample["parts"]["memory"] == {"max_in_partition": 1, "active": 1}
     assert sample["parts"]["memory_embeddings"] == {"max_in_partition": 1, "active": 1}
-    assert sample["parts"]["audit_log"] == {"max_in_partition": 1, "active": 3}
+    assert sample["parts"]["audit_log"] == {"max_in_partition": 3, "active": 6}
+    assert "elsewhere" not in sample["parts"]
     # ids from the org and the key number apart: another org's same keys share none, nor do
     # an org's key 10 and key 0 of the org named after it with a 1
     for org, keys_sql in (("u", "numbers(0, 4)"), ("v", "numbers(10, 2)"), ("v1", "numbers(0, 1)")):
@@ -1042,7 +1069,7 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
 ) -> None:
     events: list[Any] = []
     refused: list[bool] = []
-    clients: list[Any] = []
+    connects: list[Any] = []
     made: list[_Stores] = []
     inserted_by: set[int] = set()
 
@@ -1066,8 +1093,8 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
 
     def client(env: Any) -> _Stores:
         # the run's and the sampler's clients connect, then the first publisher's cannot
-        clients.append(env)
-        if len(clients) == 3:
+        connects.append(env)
+        if len(connects) == 3:
             raise ConnectionError("down")
         made.append(_RefusesOnce(events))
         return made[-1]
@@ -1094,7 +1121,7 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
     # the run's own org, pace and batch size, and what the two publishers were offered
     assert (out["org"], out["interval_ms"], out["keys_per_insert"]) == ("scale-parts-r", 50.0, 3)
     assert out["offered_batches_per_s"] == 40.0
-    # the rate sent counts the landed batches alone, not the refused one or the failed connect
+    # the sent rate counts landed batches only, not the refused one or the failed connect
     assert out["seconds"] == 0.5 and out["sent_batches_per_s"] == sent["batches"] / 0.5
     # the publisher that connected went on past its refused insert
     assert sent.pop("connect: ConnectionError") == 1 and sent.pop("TimeoutError") == 1
@@ -1137,8 +1164,8 @@ def test_a_publisher_keeps_its_pace_and_sends_the_ticks_a_slow_insert_missed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """One publisher every 100 ms for 0.45 s on a fake clock, its first insert taking 0.3 s:
-    the three ticks it missed go back to back at 0.3, then it keeps its pace, so it sends a
-    batch a tick (5) of `--keys` keys each."""
+    the two ticks it missed go out at 0.3 with the one due then, and it keeps its pace after,
+    so it sends a batch a tick (5) of `--keys` keys each."""
     events: list[Any] = []
     now = [0.0]  # `time.monotonic`, moved by the slow insert and the publisher's waits
     sent_at: list[float] = []
