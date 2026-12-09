@@ -58,6 +58,13 @@ type View =
  *  and an account an erasure removed without its name. */
 const runner = (checkedBy: string) => stewardName(checkedBy.replace(/^(human|process):/, ""));
 
+/** `more` after `first`, without a result `first` holds: a read and a run, or two reads,
+ *  can each answer the same result. */
+function joined(first: SchemaCheckResult[], more: SchemaCheckResult[]): SchemaCheckResult[] {
+  const held = new Set(first.map((r) => r.result_id));
+  return [...first, ...more.filter((r) => !held.has(r.result_id))];
+}
+
 // Names and types are the source's text: printed as text, never as markup.
 function FindingLine({ finding }: { finding: SchemaCheckFinding }) {
   return (
@@ -199,7 +206,7 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
       setView((cur) => ({
         kind: "check",
         item: ran.item,
-        results: [ran.result, ...(cur.kind === "check" ? cur.results : [])],
+        results: joined([ran.result], cur.kind === "check" ? cur.results : []),
         nextBefore: cur.kind === "check" ? cur.nextBefore : null,
       }));
     } catch (e) {
@@ -230,7 +237,7 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
       if (!mounted.current) return;
       setView((cur) =>
         cur.kind === "check"
-          ? { ...cur, results: [...cur.results, ...(got.results ?? [])], nextBefore: got.next_before ?? null }
+          ? { ...cur, results: joined(cur.results, got.results ?? []), nextBefore: got.next_before ?? null }
           : cur,
       );
     } catch (e) {

@@ -397,6 +397,21 @@ describe("the schema check panel", () => {
     expect(getSchemaCheck).toHaveBeenCalledTimes(2);
   });
 
+  // Fails when a result that a read and a run both answered is listed twice.
+  it("a run's result that the panel already holds is shown once", async () => {
+    vi.mocked(getSchemaCheck).mockResolvedValue(found("passed", [result("r-2"), result("r-1", { outcome: "drift" })]));
+    show();
+    await screen.findByText("Passed");
+    vi.mocked(runSchemaCheck).mockResolvedValue({ item: item("passed"), result: result("r-2") });
+    await act(async () => {
+      fireEvent.click(runButton());
+    });
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    const rows = within(screen.getByRole("list", { name: "Earlier results" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("Drift");
+  });
+
   // Stress: fails when a click during the wait or during a run sends a second run, when the
   // wait never ends, or when the retried run's result is listed twice.
   it("a run that answers a retry and then a result shows one result", async () => {
