@@ -627,12 +627,14 @@ function PastRunsList({ toggle }: { toggle: () => HTMLElement | null }) {
                 // account that asked for one.
                 label: by.authorizer ? (
                   <>
-                    <div className="flex min-w-0">
+                    <div className="flex min-w-0 items-center">
                       <NameBadge name={by.authorizer} quiet />
+                      {/* The comma closes the owner's line: the account's starts with its words. */}
+                      {by.requester !== null && <span className="whitespace-pre text-text-muted">, </span>}
                     </div>
                     {by.requester !== null && (
                       <div className="mt-1 flex min-w-0 items-center text-text-muted">
-                        <span className="whitespace-pre">, requested by </span>
+                        <span className="whitespace-pre">requested by </span>
                         <NameBadge name={by.requester} quiet />
                       </div>
                     )}

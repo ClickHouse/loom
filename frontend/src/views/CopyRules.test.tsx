@@ -1144,6 +1144,12 @@ describe("CopyRules: past runs", () => {
       ["runbooks revision 3", `${OLGA}, requested by svc-sync`, "Requested", "2", "4", "0"],
       ["runbooks revision 3", `${OLGA}, requested by svc-sync`, "Requested", "2", "withheld", "0"],
     ]);
+    // The account is on a line of its own, which starts with its words: the comma closes
+    // the owner's line.
+    const asker = within(await screen.findByRole("table", { name: "Past runs" })).getAllByText(/requested by/)[0];
+    expect(asker.textContent).toBe("requested by ");
+    expect(asker.parentElement?.textContent).toBe("requested by svc-sync");
+    expect(asker.parentElement?.previousElementSibling?.textContent).toBe(`${OLGA}, `);
     expect(await axeViolations(container)).toEqual([]);
   });
 
