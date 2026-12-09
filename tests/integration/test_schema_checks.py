@@ -47,13 +47,14 @@ STORED_ORDERS = [
 RUNS = [{"database": "ops", "table": "runs", "column": "id", "type": "UUID"}]
 # What knowledge.schema_checks.get answers for a target with no attached check.
 _NOT_FOUND = {"found": False, "item": None, "results": [], "next_before": None}
-_LETTERS = str.maketrans("0123456789", "ghijklmnop")
+
+_DIGITS_AS_LETTERS = str.maketrans("0123456789", "ghijklmnop")
 
 
 def _note() -> str:
     """A random note of letters alone: a run of digits in a hex note now and then reads as
-    a card number, and a memory graded sensitive has no hash for a check to bind."""
-    return uuid.uuid4().hex.translate(_LETTERS)
+    a card number, and a memory graded high serves no hash, so its check reads missing."""
+    return uuid.uuid4().hex.translate(_DIGITS_AS_LETTERS)
 
 
 def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
