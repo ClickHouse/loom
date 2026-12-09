@@ -390,6 +390,7 @@
  "read_receipts_enabled",
  "readiness_check_timeout_s",
  "schema_status_ttl_s",
+ "search_scope_ceiling_rows",
  "search_trace_log_enabled",
  "sensitivity_sweep_pages_per_pass",
  "session_brief_llm",
