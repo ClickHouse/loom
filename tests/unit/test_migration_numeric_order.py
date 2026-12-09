@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import re
-from collections import defaultdict
 from pathlib import Path
 
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
@@ -15,8 +13,26 @@ from server.core.schema.journal import (
     through_target,
 )
 
-# The ClickHouse journal's older numbers have gaps; it numbers without one from here on.
-CLICKHOUSE_GAP_FREE_FROM = 148
+# The free numbers in the ClickHouse journal's older files. Nothing takes them; a baseline
+# squash that removes files adds their numbers here.
+CLICKHOUSE_OLD_GAPS = {
+    1,
+    *range(3, 16),
+    *range(46, 54),
+    74,
+    75,
+    116,
+    125,
+    126,
+    127,
+    129,
+    131,
+    136,
+    143,
+    145,
+    146,
+    147,
+}
 
 
 def test_four_digit_prefix_sorts_after_three_digit() -> None:
@@ -58,34 +74,26 @@ def test_target_compares_numbers_not_names() -> None:
     assert through_target([Path("zzz.sql")], 10**6) == []
 
 
-def test_migration_numbers_are_unique() -> None:
-    """Numbers are claimed, not shared: two files with one number apply in the
-    lexical order of their suffix, which is not the order anyone intended."""
-    by_number: dict[str, set[str]] = defaultdict(set)
-    for p in (Path(__file__).resolve().parents[2] / "schemas" / "migrations").glob("*.sql"):
-        m = re.match(r"^(\d{3,4})_", p.name)
-        assert m, f"migration without a 3- or 4-digit prefix: {p.name}"
-        by_number[m.group(1)].add(p.name)
-    dups = {n: sorted(fs) for n, fs in by_number.items() if len(fs) > 1}
-    assert not dups, (
-        f"duplicate migration numbers: {dups} — take the number after origin/main's last; "
-        "of two open pull requests with one number, the one that merges second renumbers"
-    )
-
-
 def test_journals_number_without_gaps() -> None:
-    """A file that later fills a gap sits below the last file of a build that lacks it:
-    pg_migrate.plan refuses that build's boot, and a ClickHouse database that already
-    ran the higher file runs the lower one after it, unlike a fresh install."""
+    """A file that later takes a free number sits below the last file of a build that
+    lacks it: pg_migrate.plan refuses that build's boot, and a ClickHouse database that
+    already ran the higher files runs it after them, unlike a fresh install. Two files
+    with one number apply in the lexical order of their suffixes, which nobody intended."""
     journals = {
-        PG_MIGRATIONS_DIR: 1,
-        ROUTER_MIGRATIONS_DIR: 1,
-        MIGRATIONS_DIR: CLICKHOUSE_GAP_FREE_FROM,
+        PG_MIGRATIONS_DIR: {0},
+        ROUTER_MIGRATIONS_DIR: {0},
+        MIGRATIONS_DIR: CLICKHOUSE_OLD_GAPS,
     }
-    for directory, first in journals.items():
-        numbers = [migration_number(p.name) for p in sorted_migrations(directory.glob("*.sql"))]
-        held = [n for n in numbers if n is None or n >= first]
-        assert held == list(range(first, first + len(held))), (
-            f"{directory.name} numbers {held}: take the number after origin/main's last; "
+    for directory, old_gaps in journals.items():
+        numbers = []
+        for p in directory.glob("*.sql"):
+            n = migration_number(p.name)
+            assert n is not None, f"migration without a number prefix: {p.name}"
+            numbers.append(n)
+        repeated = sorted({n for n in numbers if numbers.count(n) > 1})
+        gaps = set(range(max(numbers))) - set(numbers)
+        assert not repeated and gaps == old_gaps, (
+            f"{directory.name} repeats {repeated}, leaves free {sorted(gaps - old_gaps)}, "
+            f"fills {sorted(old_gaps - gaps)}: take the number after origin/main's last; "
             "of two open pull requests with one number, the one that merges second renumbers"
         )

@@ -30,11 +30,11 @@ name (`server/core/schema/journal.py`, `migration_order`), so `1030_x.sql` runs 
 number, the one that merges second renumbers its file. Two files with one number still
 apply, but in the lexical order of their suffixes, which is not the order anyone
 intended. `tests/unit/test_migration_numeric_order.py` fails on a shared number and on a
-gap: in the Postgres and router journals, and in the ClickHouse journal above 147, its
-last old gap. A file that later takes a free number sits below the last file of a build
-that lacks it: a ClickHouse database that already ran the higher files runs it after
-them, unlike a fresh install, and on Postgres that build refuses the boot
-([Postgres migrations](#postgres-migrations)).
+free number below a journal's last, other than `000` in the Postgres and router journals
+and the old free numbers it pins in the ClickHouse journal. A file that later takes a
+free number sits below the last file of a build that lacks it: a ClickHouse database that
+already ran the higher files runs it after them, unlike a fresh install, and on Postgres
+that build refuses the boot ([Postgres migrations](#postgres-migrations)).
 
 ## Rules for writing a migration
 
@@ -95,7 +95,8 @@ stopped partway: `loom migrate` refuses it (`stranded`) and changes nothing, sin
 the baseline would skip the files it lacks and recording it would claim their schema.
 Apply the missing files with a build from before the squash, then migrate again. Squash at
 a release, not per change; the squash builds the baseline from `schemas/schema.sql`
-(the dump body without the objects the files it keeps create) and proves it on a fresh
+(the dump body without the objects the files it keeps create), adds the numbers it frees
+to the numbering test's pinned set ([Numbering](#numbering)), and proves it on a fresh
 server, on a fully migrated ledger and on a partway one.
 
 The runner also adapts statements at apply time without changing the files or their
@@ -167,8 +168,6 @@ most 5 s for a table lock (`lock_timeout`, then retried), so an `ALTER` never qu
 every query of the table behind a long transaction. A build serves a ledger that holds a
 later build's files, with a warning naming them; a ledger file it does not carry
 numbered at or below its own last file, or one whose checksum changed, refuses the boot.
-A file that later takes a free number sits below the last file of a build that lacks it,
-which refuses the boot, so the numbering test fails on a gap ([Numbering](#numbering)).
 
 Ordinary files run in one transaction, so they build no index on a table that
 already ships: a transactional build blocks writes until it ends. An index on a
