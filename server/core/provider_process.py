@@ -6,6 +6,7 @@ still has a query running.
 """
 
 import ctypes
+import functools
 import os
 import re
 import socket
@@ -48,14 +49,26 @@ _CONTAINER = (
 )
 
 
+@functools.cache
 def _darwin() -> ctypes.CDLL:
-    return ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    lib.proc_pid_rusage.restype = ctypes.c_int
+    lib.sysctlbyname.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
+    lib.sysctlbyname.restype = ctypes.c_int
+    return lib
 
 
 def _start_ticks(pid: int | str) -> str:
     if sys.platform == "darwin":
-        # rusage_info_v0 (96 bytes): ri_proc_start_abstime at offset 80, which no two
-        # processes of one boot share.
+        # rusage_info_v0 (96 bytes): ri_proc_start_abstime at offset 80. A pid reused
+        # in one boot belongs to a later process, so its start differs.
         info = ctypes.create_string_buffer(96)
         target = os.getpid() if pid == "self" else int(pid)
         if _darwin().proc_pid_rusage(target, 0, info) != 0:
@@ -120,7 +133,7 @@ def host_proof() -> str:
 
 def proves_stopped(proof: str) -> bool:
     """Whether the process `proof` names has stopped, judged from this one: same host
-    name and kernel boot, and its pid is free, runs a different birth, or is a
+    name (not on macOS, whose boot session id names the boot) and kernel boot, and its pid is free, runs a different birth, or is a
     single-thread zombie of that birth (same pid namespace). Another namespace or API
     object proves nothing. Sharing a host name or container identity alone does
     not prove death; an uninspectable process is not proven stopped."""
@@ -136,7 +149,9 @@ def proves_stopped(proof: str) -> bool:
         my_boot, my_pidns = _boot_and_pidns()
     except OSError:
         return False
-    if host != socket.gethostname() or boot != my_boot:
+    # A Mac's host name follows its network (DHCP, a VPN's DNS, a `-2` after a clash);
+    # its boot session id is drawn fresh at each boot, so it alone names this boot.
+    if (sys.platform != "darwin" and host != socket.gethostname()) or boot != my_boot:
         return False
     if pidns != my_pidns:
         return False  # namespace identity alone says nothing about old processes

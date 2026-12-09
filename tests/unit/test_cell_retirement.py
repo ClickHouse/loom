@@ -76,6 +76,9 @@ def test_a_macos_process_is_proven_stopped_only_once_reaped_or_reborn():
         child.kill()
         child.wait()
     assert provider_process.proves_stopped("|".join(fields))
+    # A host name the network changed since the write still names this boot.
+    assert provider_process.proves_stopped("|".join(["renamed-on-wifi", *fields[1:]]))
+    assert not provider_process.proves_stopped("|".join([fields[0], "another-boot", *fields[2:]]))
     # A process this one may not inspect (launchd, another user's) proves nothing.
     assert not provider_process.proves_stopped("|".join([*fields[:4], "1", "1", *fields[6:]]))
 
