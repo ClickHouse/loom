@@ -589,9 +589,9 @@ async def _pr_diff(
     """(diff, cut) of the briefed PR, cut at MAX_DIFF_CHARS: the diff the caller posted,
     else the diff of the open head against its merge-base or of the merge commit against
     its first parent, from a mirror already on this host (a read here never starts a
-    clone); (None, False) when it cannot be read here."""
+    clone); (None, False) when it cannot be read here, which is noted
+    (`git_mirror: diff_unread`) unless the caller posted no diff."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.mirrors import present_dir
     from server.code.domain.index.repos import repo_for_namespace
 
     img = po.posted(pr_number) if is_open else None
@@ -605,8 +605,9 @@ async def _pr_diff(
         head = str(payload.get("merge_sha") or "")
         base = f"{head}^1" if head else ""
     try:
-        git_dir = await present_dir(repo_for_namespace(org, ns))
+        git_dir, gap = await history_dir(repo_for_namespace(org, ns), clone=False)
         if not (git_dir and base and head):
+            degradations.partial("git_mirror", "diff_unread", gap or "no revision to diff")
             return None, False
         return await gitrepo.run_bounded(
             git_dir, "diff", "--no-renames", base, head, max_bytes=rb.MAX_DIFF_CHARS, check=True

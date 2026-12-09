@@ -132,9 +132,12 @@ _UNREACHED = (
         (True, "", True),
     ],
 )
+@pytest.mark.parametrize("store", [True, False])
 def test_an_open_brief_is_stored_unless_a_later_read_may_change_it(
-    monkeypatch: pytest.MonkeyPatch, git_ok: bool, note: str, stored: bool
+    monkeypatch: pytest.MonkeyPatch, git_ok: bool, note: str, stored: bool, store: bool
 ) -> None:
+    """A brief built without storing (a posted post-image's) is marked by the same rule."""
+
     async def run(git_dir: str, *args: str) -> str:
         if not git_ok:
             raise gitrepo.GitError("fatal: bad revision")
@@ -164,9 +167,11 @@ def test_an_open_brief_is_stored_unless_a_later_read_may_change_it(
             base_sha="b" * 40,
             changed_paths=["src/a.cpp"],
             call=call,
+            store=store,
         )
     )
-    assert (len(repo.inserted), payload.get("stored", True)) == (int(stored), stored)
+    assert len(repo.inserted) == int(stored and store)
+    assert payload.get("stored", True) is (stored or not store)
     assert payload.get(rb.HELD_BACK, False) is not stored
     if note:
         # stored or not, the brief names the note and is not settled

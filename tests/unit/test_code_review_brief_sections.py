@@ -4213,6 +4213,41 @@ def _trunk_unread(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(memory_links, "trunk_namespace", _raise)
 
 
+def _rationale_without_mirror(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decision names a setting to check, and this host has no mirror to read the diff
+    from."""
+    from server.code.app import memory_links
+    from server.code.app.index import mirrors
+    from server.memory.app import code_plane_reads
+
+    async def _decisions(org: str, trunk: str, paths: Any, **kw: Any) -> Any:
+        row = {
+            "memory_key": "design/new-flag",
+            "tags": ["decision", "constraint"],
+            "pinned": False,
+            "code_state": "fresh",
+            "line": "- design/new-flag [constraint, decision]: Keep `new_flag` off …",
+            "text": "Keep `new_flag` off in the history file: CI randomizes it.",
+        }
+        return code_plane_reads.DecisionRows([row], [])
+
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns)
+    monkeypatch.setattr(code_plane_reads, "decisions_for_paths", _decisions)
+
+    async def _history_dir(cfg: Any, **kw: Any) -> tuple[str, str]:
+        assert kw == {"clone": False}  # a brief read never starts a clone
+        return "", "no_git_mirror: not cloned on this host"
+
+    monkeypatch.setattr(mirrors, "_present", lambda cfg: False)
+    monkeypatch.setattr(h, "history_dir", _history_dir)
+
+
+def _diff_unread(out: CodeReviewBriefOutput, body: dict[str, Any]) -> bool:
+    return out.sections["rationale"]["verdict"] == "unknown" and any(
+        d.startswith("git_mirror: diff_unread") for d in body["degraded"]
+    )
+
+
 def _cap_coverage(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(review_brief_build, "MAX_COVERAGE_SYMBOLS", 1)
 
@@ -4248,6 +4283,7 @@ _PR = {"pr_number": 117354}
             _new_side_unread, {**_PR, "sections": ["paths"]}, False, None, id="failed_unserved"
         ),
         pytest.param(_trunk_unread, _PR, False, None, id="rationale_unread"),
+        pytest.param(_rationale_without_mirror, _PR, False, _diff_unread, id="diff_no_mirror"),
         pytest.param(_cap_coverage, _PR, True, _capped, id="caps_only"),
         pytest.param(None, {**_PR, "token_budget": 50}, True, _truncated, id="token_cut"),
         pytest.param(None, {"pr_number": 1}, False, None, id="missing"),
