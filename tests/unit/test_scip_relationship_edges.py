@@ -126,6 +126,23 @@ def test_only_the_declared_base_survives_when_the_emitter_lists_every_ancestor()
     ]
 
 
+def test_a_symbol_with_several_bases_fails_its_document_on_an_incomplete_ancestor_map() -> None:
+    """An ancestor scan that skipped a document may lack the relation showing that one
+    base reaches another. A method that overrides members of two bases fails its document
+    (the converter lists it as skipped), and one that overrides a single base converts."""
+    mid = "cxx . . $ DB/MergeTreeData#read(a81648bb8024aece)."
+    with pytest.raises(scip_to_delta._AncestorsIncomplete):
+        scip_to_delta._relationship_edges(
+            [_si(OVR_M, mid, BASE_M)], {}, {}, ancestors_complete=False
+        )
+    edges = scip_to_delta._relationship_edges(
+        [_si(OVR_M, BASE_M)], {OVR_M: 7}, {}, ancestors_complete=False
+    )
+    assert [(e["edge_kind"], e["to_qualified_name"]) for e in edges] == [
+        ("overrides", "DB::IStorage::read")
+    ]
+
+
 @pytest.mark.asyncio
 async def test_an_overload_a_location_resolved_reads_the_overrides_edges_of_its_lent_ids() -> None:
     """A location's overload row keeps its parser id and carries its file's compiler ids in

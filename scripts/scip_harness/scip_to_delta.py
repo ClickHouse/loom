@@ -597,10 +597,14 @@ def _line_of(rng) -> int:
 _INHERIT_KINDS = frozenset({"class", "struct", "interface", "type", "enum"})  # incl. struct
 
 
-def _implementation_targets(data: bytes, scip_pb2, skips: _Skips) -> dict[str, set[str]]:
+def _implementation_targets(
+    data: bytes, scip_pb2, skips: _Skips
+) -> tuple[dict[str, set[str]], bool]:
     """symbol -> the symbols it `is_implementation`-relates to, over the whole
     index (one streaming pass): what `_direct_targets` needs to tell a
-    declared base from an ancestor the emitter listed transitively."""
+    declared base from an ancestor the emitter listed transitively. Also whether
+    the pass skipped no document: a skipped one adds nothing to the map."""
+    failed = skips.failures
     out: dict[str, set[str]] = {}
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         for si in doc.symbols:
@@ -611,7 +615,7 @@ def _implementation_targets(data: bytes, scip_pb2, skips: _Skips) -> dict[str, s
             }
             if targets:
                 out.setdefault(si.symbol, set()).update(targets)
-    return out
+    return out, skips.failures == failed
 
 
 def _direct_targets(targets: set[str], ancestors: dict[str, set[str]]) -> set[str]:
@@ -628,9 +632,8 @@ def _direct_targets(targets: set[str], ancestors: dict[str, set[str]]) -> set[st
 
 
 class _AncestorsIncomplete(Exception):
-    """A symbol related to several bases in a run whose ancestor scan skipped a document:
-    the skipped document may show that one base reaches another, so which of them the
-    source declares is unknown."""
+    """A symbol with several bases in a run whose ancestor scan skipped a document: which
+    of them the source declares is unknown."""
 
 
 def _relationship_edges(
@@ -1262,8 +1265,7 @@ def _prepare(
         failed = skips.failures
         ctors = _ctor_overloads(data, scip_pb2, skips)
         complete = skips.failures == failed
-    failed = skips.failures
-    ancestors = _implementation_targets(data, scip_pb2, skips)
+    ancestors, ancestors_complete = _implementation_targets(data, scip_pb2, skips)
     return _Run(
         src,
         is_ts,
@@ -1273,7 +1275,7 @@ def _prepare(
         exclude_generated,
         is_python=scheme == "scip-python",
         ctors_complete=complete,
-        ancestors_complete=skips.failures == failed,
+        ancestors_complete=ancestors_complete,
     )
 
 

@@ -44,7 +44,10 @@ document …`) and counted in the summary line. It is listed in the delta's
 own, or any in a full run). The rest of the index converts. The constructor
 scan reads every document, so after it skips one, a converted file with a factory
 call (`std::make_shared<T>`) is skipped too: the skipped document may declare
-`T`'s only constructor, and without it the call would have no edge. A path that
+`T`'s only constructor, and without it the call would have no edge. The ancestor
+scan reads every document too, so after it skips one, a converted file with a symbol
+related to several bases is skipped: the skipped document may show that one base
+reaches another, and the converter keeps only the bases no other one reaches. A path that
 is not UTF-8 is listed under its `replace` spelling, the key the store holds. A
 document whose records end before its own name can be read fails any run, and in
 a run over every document (no `--changed-files`) so does a failed document with
