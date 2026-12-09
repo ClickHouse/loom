@@ -169,8 +169,8 @@ async def test_native_commit_checks_decoded_review_state_before_publishing(monke
                 return [{**head, "row": head}]
             return [{"org": source.org, "scope": source.namespace, "generation": 5}]
 
-        async def fetchval(self, *args):
-            return False
+        async def fetchval(self, sql, *args):
+            return "pg_try_advisory" in sql
 
         async def execute(self, sql, *args):
             wrote.append((sql, args))

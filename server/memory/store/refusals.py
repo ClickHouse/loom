@@ -22,7 +22,6 @@ from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
 from server.erasure.domain.scopes import may_cover
 from server.memory.domain import refusals
-from server.settings import settings
 
 # Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
 # organization's too); a publisher one stripe of each of its scopes.
@@ -578,13 +577,11 @@ async def lock_postgres(
     exclusively (`erasure_fence_names`), a namespace erasure shares it with writers.
 
     A writer does not queue for its organization and namespace locks: only an erasure
-    takes them exclusively, and a shared request also waits behind an erasure queued for
-    one, so a 1 ms lock_timeout answers it `RefusalLocked` rather than holding a pooled
-    connection for the erasure's whole run. Its user locks, which a forget takes
-    exclusively, and every later lock of the transaction wait up to
-    `pg_commit_lock_timeout_ms`. An erasure waits on its own connection, unbounded."""
-    import asyncpg
-
+    takes them exclusively, and a try-lock fails while one holds or waits for them, so
+    the writer answers `RefusalLocked` rather than holding a pooled connection for the
+    erasure's whole run. Its user locks, which a forget takes exclusively, and every later
+    lock of the transaction wait up to `pg_commit_lock_timeout_ms`. An erasure waits on
+    its own connection, unbounded."""
     orgs = {str(row["org"]) for row in rows}
     namespaces: dict[str, bool] = {}
     users: dict[str, bool] = {}
@@ -594,24 +591,26 @@ async def lock_postgres(
         users[_scope("user_id", org, str(row.get("user_id") or "-"))] = forgetting
     if erasure is not None:
         orgs.add(erasure[1])
-        (users if erasure[0] == "user_id" else namespaces)[_scope(*erasure)] = True
+        if erasure[0] == "user_id":
+            users[_scope(*erasure)] = True
+        else:
+            namespaces[_scope(*erasure)] = True
     exclusive_org = erasure is not None and erasure[0] == "user_id"
-    try:
-        if erasure is None:
-            # Not a setting: 1 ms means do not queue.
-            await conn.execute("SET LOCAL lock_timeout = 1")
-        # Every transaction takes organization locks first, including multi-namespace
-        # erasure, then namespace locks, then user locks.
-        for org in sorted(orgs):
-            await _advisory_lock(conn, _scope("org", org, ""), exclusive=exclusive_org)
-        for name, exclusive in sorted(namespaces.items()):
+    org_locks = {_scope("org", org, ""): exclusive_org for org in orgs}
+    # Every transaction takes organization locks first, including multi-namespace
+    # erasure, then namespace locks, then user locks.
+    for name, exclusive in [*sorted(org_locks.items()), *sorted(namespaces.items())]:
+        if erasure is not None:
             await _advisory_lock(conn, name, exclusive=exclusive)
-    except asyncpg.exceptions.LockNotAvailableError as e:
-        raise RefusalLocked("an erasure holds this scope's writes; retry") from e
+        elif not await conn.fetchval(_TRY_SHARED_LOCK, name):
+            raise RefusalLocked("an erasure holds this scope's writes; retry")
     if erasure is None:
-        await conn.execute(f"SET LOCAL lock_timeout = {int(settings.pg_commit_lock_timeout_ms)}")
+        await pg.bound_lock_waits(conn)
     for name, exclusive in sorted(users.items()):
         await _advisory_lock(conn, name, exclusive=exclusive)
+
+
+_TRY_SHARED_LOCK = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
 
 
 async def _advisory_lock(conn: Any, name: str, *, exclusive: bool) -> None:

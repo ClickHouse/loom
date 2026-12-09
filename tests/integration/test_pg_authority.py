@@ -15,7 +15,7 @@ import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -2178,8 +2178,15 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
     assert refused.value.extra["reason"] == "forgotten"
 
 
-# Far below the holding fixture's 60 s lock bound: the write did not queue.
-_AT_ONCE_S = 5.0
+async def _unqueued[T](holding: Holding, pid: int, work: Awaitable[T]) -> T:
+    """`work`'s answer, checked while it runs: no backend ever waits on a lock `pid`
+    holds, as a write queued behind the holder would."""
+    task = asyncio.ensure_future(work)
+    holding.tasks.append(task)
+    while not task.done():
+        assert await _blocked_by(holding.watcher, pid) == 0, "a write queued behind the holder"
+        await asyncio.sleep(0.01)
+    return await task
 
 
 def _copy(head: dict[str, Any], org: str, ns: str) -> dict[str, Any]:
@@ -2214,10 +2221,10 @@ async def test_a_commit_an_erasure_holds_back_answers_at_once_and_its_retry_is_r
         ns,
         uuid.UUID(str(head["memory_id"])),
     )
-    started = time.monotonic()
     with pytest.raises(refusals.RefusalLocked) as refused:
-        await _commit({**head, "version": rows.next_version()})
-    assert time.monotonic() - started < _AT_ONCE_S
+        await _unqueued(
+            holding, pg_conn.get_server_pid(), _commit({**head, "version": rows.next_version()})
+        )
     assert refused.value.status_code == 503 and refused.value.code == "POSTGRES_UNAVAILABLE"
     await holding.tx.commit()
     with pytest.raises(pg_memory.MemoryErased):
@@ -2265,9 +2272,8 @@ async def test_a_user_erasure_answers_its_organizations_writes_at_once_and_holds
     head = await _head_row(pg_conn, org, ns)
     other = unique_org("pgauth-other")
     await refusals.lock_postgres(pg_conn, [], erasure=("user_id", org, "u"))
-    started = time.monotonic()
-    refused = await call("memory.set", _set(elsewhere, "k", "another fact"))
-    assert time.monotonic() - started < _AT_ONCE_S
+    write = call("memory.set", _set(elsewhere, "k", "another fact"))
+    refused = await _unqueued(holding, pg_conn.get_server_pid(), write)
     assert refused.status_code == 503, refused.text
     assert refused.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE"
     await _commit(_copy(head, other, ns))

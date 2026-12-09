@@ -1007,15 +1007,17 @@ exclusively, and a user erasure the organization's too, which every commit of th
 organization takes shared (`refusals.lock_postgres`). A commit that has not taken its
 refusal locks yet answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the
 erasure refuses a write of a memory the erasure removed, and a verdict in flight that
-links one is reached again. The same holds for every ClickHouse send: a flush sends each
-of its commits alone, so only the erased scope's are left to the delivery worker, and a
-delivery pass releases that namespace's claims and goes on to the next. A commit that
-holds the locks makes the erasure wait, and the erasure removes what that commit wrote in the erased scope. The
-transaction then advances every affected namespace's generation, so an admission that
-captured the old one checks the gap again, and a redaction waits on it. It moves the
-audit rows ClickHouse does not have yet to `loom.audit_outbox`, deletes the scope's
-[usage counters](#usage-counters), revisions (and with them their deliveries) and heads,
-and reads the latest lease among the deliveries it removed.
+links one is reached again. A ClickHouse send is refused at once the same way: a flush
+whose send an erasure refuses sends each commit alone, so only the erased scope's are
+left to the delivery worker; a delivery pass releases that namespace's claims and goes
+on to the next; and the embedding worker leaves that namespace's stubs for its next
+pass. A commit that holds the locks makes the erasure wait, and the erasure removes what
+that commit wrote in the erased scope. The transaction then advances every affected
+namespace's generation, so an admission that captured the old one checks the gap again,
+and a redaction waits on it. It moves the audit rows ClickHouse does not have yet to
+`loom.audit_outbox`, deletes the scope's [usage counters](#usage-counters), revisions
+(and with them their deliveries) and heads, and reads the latest lease among the
+deliveries it removed.
 It then waits until every publisher that held one has stopped: a publisher sends nothing
 past its lease, every insert it sent starts on the server within a transit allowance of
 the lease's end (a later one is refused, carried table or not), and it runs for at most

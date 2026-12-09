@@ -258,16 +258,17 @@ async def _each_alone(
     error: BaseException,
     send: Callable[[_Entry], Awaitable[None]],
 ) -> None:
-    """After ClickHouse refused `entries` sent together: each one still live sent alone, so
-    one bad row holds back only its own commit. An error ClickHouse did not answer fails
-    them all instead, since each would wait out the same deadline one after another."""
+    """After ClickHouse, or an erasure's refusal lock, refused `entries` sent together:
+    each one still live sent alone, so one bad row or erased scope holds back only its own
+    commit. An error nobody answered fails them all instead, since each would wait out the
+    same deadline one after another."""
     live = [entry for entry in entries if entry.error is None]
     if len(live) <= 1 or _unanswered(error):
         for entry in live:
             _fail(entry, error)
         return
     log.warning(
-        "pg_batch: ClickHouse refused %d commits together (%s); one at a time",
+        "pg_batch: a send of %d commits together was refused (%s); one at a time",
         len(live),
         error_summary(error),
     )

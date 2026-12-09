@@ -68,8 +68,9 @@ async def test_the_postgres_policy_read_waits_only_for_an_erasure_that_may_reach
 
 
 class _Locks:
-    """Records each statement: a lock as its function and scope, a SET as itself. A lock
-    of the scope `refuse` raises the driver's 55P03, as a lock_timeout does."""
+    """Records each statement: a lock or a try-lock as its function and scope, a SET as
+    itself. The scope `refuse` is held: its try-lock answers False, and a lock of it
+    raises the driver's 55P03, as a lock_timeout does."""
 
     def __init__(self, refuse: str | None = None) -> None:
         self.taken: list[tuple[str, str] | str] = []
@@ -83,11 +84,19 @@ class _Locks:
             raise asyncpg.exceptions.LockNotAvailableError(
                 "canceling statement due to lock timeout"
             )
-        fn = sql.removeprefix("SELECT ").split("(", 1)[0]
-        self.taken.append((fn, name))
+        self.taken.append((_function(sql), name))
+
+    async def fetchval(self, sql: str, name: str) -> bool:
+        self.taken.append((_function(sql), name))
+        return name != self.refuse
+
+
+def _function(sql: str) -> str:
+    return sql.removeprefix("SELECT ").split("(", 1)[0]
 
 
 _SHARED, _EXCLUSIVE = "pg_advisory_xact_lock_shared", "pg_advisory_xact_lock"
+_TRY = "pg_try_advisory_xact_lock_shared"
 
 
 @pytest.mark.parametrize(
@@ -112,14 +121,13 @@ async def test_a_writer_does_not_queue_for_the_organization_and_namespace_locks(
     monkeypatch: pytest.MonkeyPatch, forgetting: bool, user_lock: str
 ) -> None:
     """Only an erasure takes the organization or namespace lock exclusively, so a writer
-    takes them under a 1 ms lock_timeout and its user lock under the commit's bound."""
-    monkeypatch.setattr(refusals.settings, "pg_commit_lock_timeout_ms", 1234)
+    only tries them and waits for its user lock under the commit's bound."""
+    monkeypatch.setattr(pg.settings, "pg_commit_lock_timeout_ms", 1234)
     conn = _Locks()
     await refusals.lock_postgres(conn, [_ROW], forgetting=forgetting)
     assert conn.taken == [
-        "SET LOCAL lock_timeout = 1",
-        (_SHARED, refusals._scope("org", "o", "")),
-        (_SHARED, refusals._scope("namespace", "o", "n")),
+        (_TRY, refusals._scope("org", "o", "")),
+        (_TRY, refusals._scope("namespace", "o", "n")),
         "SET LOCAL lock_timeout = 1234",
         (user_lock, refusals._scope("user_id", "o", "u")),
     ]

@@ -2669,8 +2669,12 @@ async def test_a_commit_does_not_queue_for_its_refusal_locks_and_bounds_its_othe
     class _Conn:
         async def execute(self, sql: str, *args: object) -> None:
             first.append((sql, args))
-            if len(first) == 5:  # the user lock: what follows is not this test's
+            if len(first) == 4:  # the user lock: what follows is not this test's
                 raise _Stop()
+
+        async def fetchval(self, sql: str, *args: object) -> bool:
+            first.append((sql, args))
+            return True
 
     @asynccontextmanager
     async def _transaction():
@@ -2689,11 +2693,11 @@ async def test_a_commit_does_not_queue_for_its_refusal_locks_and_bounds_its_othe
     }
     with pytest.raises(_Stop):
         await pg_memory.commit_versions([row], [{}])
+    try_lock = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
     lock = "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
     assert first == [
-        ("SET LOCAL lock_timeout = 1", ()),
-        (lock, (refusals._scope("org", "o", ""),)),
-        (lock, (refusals._scope("namespace", "o", "n"),)),
+        (try_lock, (refusals._scope("org", "o", ""),)),
+        (try_lock, (refusals._scope("namespace", "o", "n"),)),
         ("SET LOCAL lock_timeout = 1234", ()),
         (lock, (refusals._scope("user_id", "o", "-"),)),
     ]
@@ -3632,6 +3636,8 @@ async def test_a_verdict_linking_an_erased_memory_is_reached_again(
             return [{"org": "o", "scope": "n", "generation": 5}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:
+            if "pg_try_advisory" in sql:
+                return True
             if "loom.memory_refusals" in sql:
                 return False
             asked.append(list(args[2]))
@@ -6601,7 +6607,7 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
             return [{"org": "o", "scope": "n", "generation": 5}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:
-            return False
+            return "pg_try_advisory" in sql
 
     @asynccontextmanager
     async def _transaction():
