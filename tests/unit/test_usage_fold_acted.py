@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from server.memory.workers.usage_fold import (
     ACTED_CREDITS_SQL,
     ACTED_CREDITS_TABLE,
     ACTED_STATEMENT,
+    UsageFoldConfig,
     UsageFoldResult,
     acted_pass,
     run_pass,
@@ -64,6 +66,7 @@ class StubCH:
 
 
 T0 = datetime(2026, 9, 14, 22, 0, 0, tzinfo=UTC)
+BUDGET_S = UsageFoldConfig().pass_time_budget_seconds
 
 
 @pytest.fixture(autouse=True)
@@ -92,16 +95,22 @@ def events(monkeypatch) -> list[dict[str, Any]]:
 
 
 def _acted_row(
-    key: str, run: str = "r1", how: str = "revised", ns: str = "n", agent: str = "cursor"
+    key: str,
+    run: str = "r1",
+    how: str = "revised",
+    ns: str = "n",
+    agent: str = "cursor",
+    org: str = "o",
+    at: datetime = T0,
 ):
     return {
-        "org": "o",
+        "org": org,
         "namespace": ns,
         "run_id": run,
         "acted_key": key,
         "how": how,
         "agent": agent,
-        "first_write": T0.replace(tzinfo=None),
+        "first_write": at.replace(tzinfo=None),
     }
 
 
@@ -128,7 +137,7 @@ def test_cold_start_watermark_is_the_last_acted_event_or_a_day_back(events) -> N
     ch.query_one_returns.append({"last": None})
 
     async def _run() -> None:
-        await acted_pass(ch, now=T0)
+        await acted_pass(ch, pass_budget_s=BUDGET_S, now=T0)
         assert usage_fold.current_acted_watermark() == T0 - timedelta(
             seconds=usage_fold.ACTED_WRITE_LAG_SECONDS
         )
@@ -146,13 +155,13 @@ def test_cold_start_watermark_is_the_last_acted_event_or_a_day_back(events) -> N
     ch2 = StubCH()
     last = (T0 - timedelta(hours=3)).replace(tzinfo=None)
     ch2.query_one_returns.append({"last": last})
-    asyncio.run(acted_pass(ch2, now=T0))
+    asyncio.run(acted_pass(ch2, pass_budget_s=BUDGET_S, now=T0))
     assert ch2.query_all_calls[0][1]["since"] == T0 - timedelta(hours=3) - timedelta(
         seconds=usage_fold.ACTED_WRITE_LAG_SECONDS
     )
 
 
-def test_rows_become_acted_events_once_per_org_agent_through_the_key_funnel(events) -> None:
+def test_an_orgs_agents_share_one_key_lookup_and_each_credits_its_own_keys(events) -> None:
     ch = StubCH()
     ch.query_one_returns.append(None)
     ch.query_all_returns.append(
@@ -163,14 +172,14 @@ def test_rows_become_acted_events_once_per_org_agent_through_the_key_funnel(even
             _acted_row("k1", run="r2", agent="claude-code"),  # same key, another run
         ]
     )
-    ch.query_all_returns.append(_id_rows("k1", "k2"))  # cursor's lookup
-    ch.query_all_returns.append(_id_rows("k3", "k1"))  # claude-code's lookup
-    res = asyncio.run(acted_pass(ch, now=T0))
+    ch.query_all_returns.append(_id_rows("k1", "k2", "k3"))  # the org's one lookup
+    res = asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
     assert res.acted_candidates == 4 and res.acted_emitted == 4 and res.acted_ms >= 0
-    # One funnel call per (org, agent), each with its namespace→keys map.
+    # One lookup per org, over the keys of all its agents.
     lookups = [p for s, p in ch.query_all_calls[1:]]
-    assert sorted(sorted(p["keys"]) for p in lookups) == [["k1", "k2"], ["k1", "k3"]]
-    assert all(p["org"] == "o" and p["namespaces"] == ["n"] for p in lookups)
+    assert [(p["org"], p["namespaces"], p["keys"]) for p in lookups] == [
+        ("o", ["n"], ["k1", "k2", "k3"])
+    ]
     assert {e["event_type"] for e in events} == {"acted"}
     assert sorted((e["memory_id"], e["agent"]) for e in events) == [
         ("id-k1", "claude-code"),
@@ -186,7 +195,7 @@ def test_the_lag_window_is_reread_but_pairs_are_credited_once(events) -> None:
     ch.query_one_returns.append(None)
     ch.query_all_returns.append([_acted_row("k1")])
     ch.query_all_returns.append(_id_rows("k1"))
-    asyncio.run(acted_pass(ch, now=T0))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
     wm1 = usage_fold.current_acted_watermark()
     assert wm1 == T0 - timedelta(seconds=usage_fold.ACTED_WRITE_LAG_SECONDS)
     # Next pass, a minute later: the same pair is inside the re-read window
@@ -194,7 +203,7 @@ def test_the_lag_window_is_reread_but_pairs_are_credited_once(events) -> None:
     later = T0 + timedelta(seconds=60)
     ch.query_all_returns.append([_acted_row("k1"), _acted_row("k9")])
     ch.query_all_returns.append(_id_rows("k9"))
-    res = asyncio.run(acted_pass(ch, now=later))
+    res = asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=later))
     assert ch.query_all_calls[2][1]["since"] == wm1  # the watermark, not now
     assert res.acted_candidates == 2 and res.acted_emitted == 1
     assert [e["memory_id"] for e in events] == ["id-k1", "id-k9"]
@@ -204,7 +213,7 @@ def test_the_lag_window_is_reread_but_pairs_are_credited_once(events) -> None:
     )
     # Nothing new: no funnel call, watermark still advances with the clock.
     ch.query_all_returns.append([])
-    asyncio.run(acted_pass(ch, now=later + timedelta(seconds=60)))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=later + timedelta(seconds=60)))
     assert len(ch.query_all_calls) == 5
     assert usage_fold.current_acted_watermark() == later + timedelta(seconds=60) - timedelta(
         seconds=usage_fold.ACTED_WRITE_LAG_SECONDS
@@ -219,7 +228,7 @@ def test_a_new_leader_rereading_the_window_credits_nothing_twice(events) -> None
     ch.query_one_returns.append(None)
     ch.query_all_returns.append([_acted_row("k1")])
     ch.query_all_returns.append(_id_rows("k1"))
-    asyncio.run(acted_pass(ch, now=T0))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
     assert [c["pair_sha256"] for c in ch.credits] == [
         usage_fold._pair_sha256(("o", "n", "r1", "k1"))
     ]
@@ -229,10 +238,170 @@ def test_a_new_leader_rereading_the_window_credits_nothing_twice(events) -> None
     ch.query_one_returns.append({"last": (T0 + timedelta(seconds=5)).replace(tzinfo=None)})
     ch.query_all_returns.append([_acted_row("k1"), _acted_row("k9")])
     ch.query_all_returns.append(_id_rows("k9"))
-    res = asyncio.run(acted_pass(ch, now=T0 + timedelta(seconds=30)))
+    res = asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0 + timedelta(seconds=30)))
     assert res.acted_emitted == 1
     assert [e["memory_id"] for e in events] == ["id-k1", "id-k9"]
     assert len(ch.credits) == 2
+
+
+class LookupDown(StubCH):
+    """The key→id lookup fails for the orgs named in `down`."""
+
+    def __init__(self, *down: str) -> None:
+        super().__init__()
+        self.down = set(down)
+        self.lookups: list[str] = []  # the org of each lookup tried
+
+    async def query_all(self, sql, params=None):
+        lookup = sql not in (ACTED_STATEMENT, ACTED_CREDITS_SQL)
+        if lookup:
+            self.lookups.append(params["org"])
+        if lookup and params["org"] in self.down:
+            raise RuntimeError("down")
+        return await super().query_all(sql, params)
+
+
+def test_a_failed_id_lookup_loses_the_pairs_older_than_the_lag_window(events) -> None:
+    ch = LookupDown("o")
+    ch.query_one_returns.append(None)
+    lag = timedelta(seconds=usage_fold.ACTED_WRITE_LAG_SECONDS)
+    old = _acted_row("k_old", at=T0 - lag - timedelta(seconds=60))
+    ch.query_all_returns.append([old, _acted_row("k_new")])
+    assert asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0)).acted_emitted == 0
+    assert ch.credits == [] and events == []
+    # The next pass, one interval later, reads writes past T0 - lag only: what
+    # ClickHouse returns for it holds k_new, not k_old.
+    ch.down.clear()
+    ch.query_all_returns.append([_acted_row("k_new")])
+    ch.query_all_returns.append(_id_rows("k_new"))
+    later = T0 + timedelta(seconds=settings.usage_fold_interval_seconds)
+    assert asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=later)).acted_emitted == 1
+    since = [p for sql, p in ch.query_all_calls if sql == ACTED_STATEMENT][-1]["since"]
+    assert since == T0 - lag and old["first_write"] < since.replace(tzinfo=None)
+    assert len(ch.credits) == 1 and [e["memory_id"] for e in events] == ["id-k_new"]
+
+
+def test_a_lookup_that_fails_once_is_retried_in_the_pass(events) -> None:
+    """A brief outage: the org's lookup is tried once more after the others, and its pairs
+    are credited in the same pass."""
+    from server.workers import pass_context
+
+    class FailsOnce(LookupDown):
+        async def query_all(self, sql, params=None):
+            try:
+                return await super().query_all(sql, params)
+            except RuntimeError:
+                self.down.clear()
+                raise
+
+    ch = FailsOnce("bad")
+    ch.query_one_returns.append(None)
+    ch.query_all_returns.append([_acted_row("k1", org="bad"), _acted_row("k2")])
+    ch.query_all_returns.append(_id_rows("k2"))
+    ch.query_all_returns.append(_id_rows("k1"))
+    ctx = pass_context.begin("usage_fold")
+    try:
+        assert asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0)).acted_emitted == 2
+    finally:
+        pass_context.clear()
+    assert ch.lookups == ["bad", "o", "bad"] and ctx.count == 0
+    assert sorted(e["memory_id"] for e in events) == ["id-k1", "id-k2"]
+    assert len(ch.credits) == 2
+
+
+def test_one_orgs_failing_lookup_leaves_the_org_behind_it_credited(events) -> None:
+    """A key of one org that always times out costs that org's credits only, and one more
+    lookup."""
+    from server.workers import pass_context
+
+    ch = LookupDown("bad")
+    ch.query_one_returns.append(None)
+    page = [_acted_row("k1", org="bad"), _acted_row("k2")]
+    ch.query_all_returns.append(page)
+    ch.query_all_returns.append(_id_rows("k2"))
+    ctx = pass_context.begin("usage_fold")
+    try:
+        assert asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0)).acted_emitted == 1
+    finally:
+        pass_context.clear()
+    assert ch.lookups == ["bad", "o", "bad"]
+    assert [e["memory_id"] for e in events] == ["id-k2"]
+    assert [c["pair_sha256"] for c in ch.credits] == [
+        usage_fold._pair_sha256(("o", "n", "r1", "k2"))
+    ]
+    assert ctx.count == 1 and ctx.failures[0][:2] == ("acted lookup", "RuntimeError")
+    # The next pass, with the lookup back, credits org bad's pair once and org o's not
+    # again, and the watermark moves on.
+    ch.down.clear()
+    later = T0 + timedelta(seconds=settings.usage_fold_interval_seconds)
+    ch.query_all_returns.append(page)
+    ch.query_all_returns.append(_id_rows("k1"))
+    assert asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=later)).acted_emitted == 1
+    assert len(ch.credits) == 2 and [e["memory_id"] for e in events] == ["id-k2", "id-k1"]
+    assert usage_fold.current_acted_watermark() == later - timedelta(
+        seconds=usage_fold.ACTED_WRITE_LAG_SECONDS
+    )
+
+
+def test_failing_lookups_stop_at_a_quarter_of_the_budget_and_the_fold_runs(
+    events, monkeypatch
+) -> None:
+    """A slow Postgres fails every org's lookup, each after 5 s: the lookups stop once
+    they have spent a quarter of the pass's configured budget (not the setting's 120 s),
+    before any retry, the orgs left stay unmarked and count as one failure, and the fold
+    after them still runs."""
+    from server.workers import pass_context
+
+    clock = [0.0]
+    monkeypatch.setattr(usage_fold, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    class SlowDown(LookupDown):
+        async def query_all(self, sql, params=None):
+            if sql not in (ACTED_STATEMENT, ACTED_CREDITS_SQL):
+                clock[0] += 5
+            return await super().query_all(sql, params)
+
+    orgs = [f"o{i}" for i in range(100)]
+    ch = SlowDown(*orgs)
+    ch.query_one_returns.append(None)  # acted watermark derivation
+    ch.query_all_returns.append([_acted_row("k", org=org) for org in orgs])
+    ch.query_one_returns.append({"hwm": None})  # the fold's probe
+    ctx = pass_context.begin("usage_fold")
+    try:
+        res = asyncio.run(run_pass(UsageFoldConfig(pass_time_budget_seconds=60.0), ch=ch))
+    finally:
+        pass_context.clear()
+    assert ch.lookups == orgs[:3] and clock[0] == 15
+    assert res.acted_emitted == 0 and ch.credits == [] and events == []
+    assert [what for what, _cls, _msg in ctx.failures] == ["acted lookup budget"]
+    assert [sql for sql, _p in ch.query_one_calls][-1].startswith("SELECT max(bumped_at)")
+
+
+class OverlappingLeader(StubCH):
+    """Another leader marks `key`'s pair while this one looks its ids up."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__()
+        self.key = key
+
+    async def query_all(self, sql, params=None):
+        if sql not in (ACTED_STATEMENT, ACTED_CREDITS_SQL):
+            digest = usage_fold._pair_sha256(("o", "n", "r1", self.key))
+            self.credits.append({"pair_sha256": digest, "first_write": T0.replace(tzinfo=None)})
+        return await super().query_all(sql, params)
+
+
+def test_a_pair_another_leader_marks_during_the_lookups_is_not_credited_twice(events) -> None:
+    ch = OverlappingLeader("k1")
+    ch.query_one_returns.append(None)
+    ch.query_all_returns.append([_acted_row("k1"), _acted_row("k2")])
+    ch.query_all_returns.append(_id_rows("k1", "k2"))
+    assert asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0)).acted_emitted == 1
+    assert [e["memory_id"] for e in events] == ["id-k2"]
+    assert len(ch.credit_reads) == 1  # the marks are read once, after the lookups
+    assert [c["pair_sha256"] for c in ch.credits] == [
+        usage_fold._pair_sha256(("o", "n", "r1", k)) for k in ("k1", "k2")
+    ]
 
 
 def test_a_new_leader_on_a_lagging_replica_credits_nothing_twice(events) -> None:
@@ -250,12 +419,12 @@ def test_a_new_leader_on_a_lagging_replica_credits_nothing_twice(events) -> None
     ch.query_one_returns.append(None)
     ch.query_all_returns.append([_acted_row("k1")])
     ch.query_all_returns.append(_id_rows("k1"))
-    asyncio.run(acted_pass(ch, now=T0))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
     usage_fold.reset_watermark()  # the lease moves: the new leader's memory is empty
     ch.query_one_returns.append({"last": (T0 + timedelta(seconds=5)).replace(tzinfo=None)})
     ch.query_all_returns.append([_acted_row("k1")])
     ch.query_all_returns.append(_id_rows("k1"))
-    res = asyncio.run(acted_pass(ch, now=T0 + timedelta(seconds=30)))
+    res = asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0 + timedelta(seconds=30)))
     assert res.acted_emitted == 0
     assert [e["memory_id"] for e in events] == ["id-k1"]
 
@@ -276,11 +445,11 @@ def test_a_schema_without_the_credits_table_still_credits(events) -> None:
     ch.query_one_returns.append(None)
     ch.query_all_returns.append([_acted_row("k1")])
     ch.query_all_returns.append(_id_rows("k1"))
-    res = asyncio.run(acted_pass(ch, now=T0))
+    res = asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
     assert res.acted_emitted == 1
     # ...and the in-process set still dedups the re-read window.
     ch.query_all_returns.append([_acted_row("k1")])
-    res = asyncio.run(acted_pass(ch, now=T0 + timedelta(seconds=60)))
+    res = asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0 + timedelta(seconds=60)))
     assert len(events) == 1
 
 
@@ -295,7 +464,7 @@ def test_a_full_page_holds_the_watermark_at_the_last_credited_write(events, monk
     rows[1]["first_write"] = second
     ch.query_all_returns.append(rows)
     ch.query_all_returns.append(_id_rows("k1", "k2"))
-    asyncio.run(acted_pass(ch, now=T0))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
     assert usage_fold.current_acted_watermark() == T0 - timedelta(hours=4) - timedelta(
         seconds=usage_fold.ACTED_WRITE_LAG_SECONDS
     )

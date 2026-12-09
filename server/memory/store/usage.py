@@ -13,6 +13,7 @@ import asyncio
 import itertools
 import logging
 import math
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from server.core.ch_writes import async_insert_settings, encodable_row
@@ -343,6 +344,21 @@ async def record_usage_for_keys(
 
     ch = ch or _default_client()
     rows = await newest_key_ids(org, ns_keys, ch=ch)
+    return await record_usage_for_rows(
+        org, rows, event_type=event_type, agent=agent, consumer=consumer, ch=ch
+    )
+
+
+async def record_usage_for_rows(
+    org: str,
+    rows: list[dict[str, Any]],
+    *,
+    event_type: str,
+    agent: str = "",
+    consumer: str | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """One usage event of `event_type` per row `newest_key_ids` resolved."""
     credited = 0
     for r in rows:
         await record_usage_event(
@@ -361,7 +377,7 @@ async def record_usage_for_keys(
 
 async def newest_key_ids(
     org: str,
-    ns_keys: dict[str, list[str]],
+    ns_keys: Mapping[str, Iterable[str]],
     *,
     scope: ReadFilters = WHOLE_NAMESPACE,
     ch: _CHClient | None = None,
