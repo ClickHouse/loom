@@ -78,6 +78,7 @@ server/code/app/index/risk_fit.py::refit_namespace::1                           
 server/code/app/index/sandbox.py::_kill_group::timeout::1                              logged_only_nonanswer  # reaping a killed job: its pipes are closed on our side and it is awaited
 server/code/app/index/scip_delta.py::_declaration_line_test::1                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
 server/code/app/index/scip_delta.py::_declaration_line_test::2                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
+server/code/app/index/scip_delta.py::_gone_at::1                                       logged_only_nonanswer  # the SCIP apply's stale marks, a worker pass: a failed read keeps every mark
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
