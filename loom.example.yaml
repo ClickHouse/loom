@@ -692,14 +692,15 @@ settings:
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
-  # missing tokens are not rejected and the SPA synthesizes a local identity.
-  # identity_provider=single-user forces auth off regardless. [restart]
+  # missing tokens are not rejected, a call without one acts as the single user, and so
+  # does the dashboard. identity_provider=single-user forces auth off regardless.
+  # [restart]
   # auth_required: true
 
-  # The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK
-  # caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code
-  # store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected.
-  # [restart]
+  # Where an auth-off call that names no namespace lands, and the namespace the
+  # dashboard opens by default (provisioned at boot). Ignored when auth is required;
+  # `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex
+  # digits) are reserved and rejected. [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of

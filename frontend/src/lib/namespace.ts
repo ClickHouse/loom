@@ -262,6 +262,21 @@ export function referenceNamespaces(claims: readonly string[], mine: readonly My
     .filter((ns, i, all) => all.indexOf(ns) === i);
 }
 
+/** With auth off, where a boot opens: the link's namespace, else the saved pick, when the
+ *  picker lists it (a list_mine row, or the default the claims name), else the default. One
+ *  the picker does not list is not the single user's, and may have no registry row.
+ *  `view` is "code" for a bare root on a code or tracker namespace. */
+export function authOffLanding(
+  linked: string | null,
+  saved: string | null,
+  claims: readonly string[],
+  mine: readonly MyNamespaceEntry[] | null,
+  fallback: string,
+): { namespace: string; view: "code" | null } {
+  const ns = [linked, saved].find((n) => !!n && !isCollectionName(n) && canReadNamespace(n, claims, mine)) ?? fallback;
+  return { namespace: ns, view: isReferenceKind(kindOf(ns, mine)) ? "code" : null };
+}
+
 /** Where the bare root lands. `view` is null when the default-namespace chain found a memory
  *  namespace — the caller keeps its own default view for that case. */
 export interface LandingTarget {

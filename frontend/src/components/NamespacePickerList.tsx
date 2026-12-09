@@ -14,7 +14,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { listMine, isAuthDisabled, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { withdrawRequest } from "../lib/waitingRequests";
@@ -251,6 +251,8 @@ export function NamespacePickerList({
   const transient = byRole(["jwt"]);
   // Joined anything, grouped or not: the link to public namespaces moves from the list to the footer.
   const hasJoined = listed.some((r) => !kindGroup(r) && r.role !== "admin");
+  // With auth off one person uses the server: there is no one to invite and nothing to join.
+  const shared = !isAuthDisabled();
 
   // Sort each group: current selection first, then most-recently-joined.
   const sort = (arr: MyNamespaceEntry[]) =>
@@ -417,7 +419,7 @@ export function NamespacePickerList({
             ))}
           </Section>
         ))}
-        {known != null && !hasJoined && !query && (
+        {shared && known != null && !hasJoined && !query && (
           // 4 px of room on each side: the list clips its overflow, and the button's ring is
           // drawn outside it.
           <div className="p-1">
@@ -490,7 +492,7 @@ export function NamespacePickerList({
         {/* Finding a public namespace to join is part of picking one, so Namespaces in your
           org is reached from here, not from the rail. One call to action: the empty list
           above already carries it. */}
-        {known != null && (hasJoined || !!query) && (
+        {shared && known != null && (hasJoined || !!query) && (
           <Button
             type="empty"
             htmlType="button"
@@ -506,7 +508,7 @@ export function NamespacePickerList({
         )}
         {/* Inviting is offered where the namespace is picked, for the one in use; the name is
           in the trigger above, so the label stays one line whatever its length. */}
-        {known != null && current !== "—" && (
+        {shared && known != null && current !== "—" && (
           <Unavailable reason={inviteReason(whoami, known, current, { loading: rows === null, unread })}>
             <Button
               type="empty"
