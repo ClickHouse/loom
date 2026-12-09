@@ -176,10 +176,17 @@ def _shape_settings() -> dict[str, Any]:
 
 
 def shape_of(cfg: Any) -> dict[str, str]:
-    """What decides an entry's rows besides the code: its namespace (a chunk's id holds
-    it), its branch, its scope and the row-shaping settings. Each value is canonical
-    JSON, so two maps compare as text and a refusal can show both sides."""
+    """What decides an entry's rows: the repository they are built from, its namespace
+    (a chunk's id holds it), its branch, its scope and the row-shaping settings. Each
+    value is canonical JSON, so two maps compare as text and a refusal can show both
+    sides.
+
+    The repository is the entry's `repo`, its owner and name, in lower case: two
+    entries with one namespace, branch and scope are otherwise one shape, and a
+    snapshot built from another repository would be taken. `repo` carries no
+    credential, which a remote URL can; the remote is never in a header."""
     entry: dict[str, Any] = {
+        "repo": str(cfg.repo or "").lower(),
         "namespace": cfg.namespace,
         "git_branch": cfg.git_branch,
         "path_prefixes": sorted(p for p in cfg.path_prefixes if p),

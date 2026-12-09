@@ -558,7 +558,8 @@ deployment, the serving deployment, stores what the indexer sends and merges it 
 own tables; it starts no git and parses no file for the entry. Both sides give the
 entry's namespace one name, because a chunk's id holds the namespace, and both run one
 build with the same entry settings, so the rows are the rows this deployment would have
-built.
+built. Both name one repository too: the header's `shape` holds the entry's `repo`, its
+owner and name in lower case, and never the remote, which can carry a credential.
 
 A shipment is a header and a body (`server/code/domain/index/path_snapshot.py`):
 
@@ -627,7 +628,7 @@ staging tables ([rolling upgrades](rolling-upgrades.md), rule 158), and while th
 namespace is being erased. An upload asks the erasure ledger again under its lease,
 right before it stores a row, since the second it began: one that was held up past an
 erasure stores nothing, and the namespace's purge waits for the uploads that had
-passed that point. A header whose build, extractor stamps or row-shaping
+passed that point. A header whose build, extractor stamps, repository or row-shaping
 settings differ from this process's is refused with both values, at upload and again at
 apply: rows another build produced are not the rows the stamps recorded after an apply
 would describe. The refusals and what a client does on each are in

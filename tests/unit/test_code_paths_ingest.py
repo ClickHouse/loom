@@ -330,6 +330,23 @@ def test_a_mismatched_header_is_refused_whole_and_recorded(repo: _Repo) -> None:
     assert not repo.stored()
 
 
+def test_a_shipment_built_from_another_repository_is_refused(repo: _Repo) -> None:
+    """Two entries with one namespace, branch and scope have the same rows to build from
+    different code. The header names the repository, and an upload for another one is
+    refused as any other difference is; the same repository in another case is taken."""
+    import dataclasses
+
+    other = dataclasses.replace(_cfg(), repo="acme/other")
+    refused = _refused("INDEXER_MISMATCH", header=kit.header(other, total_parts=2))
+    assert refused.message.startswith(
+        'index shipment refused: the indexer\'s shape.repo is "acme/other" and this '
+        'deployment\'s is "acme/x"; '
+    )
+    assert not repo.stored()
+    same = dataclasses.replace(_cfg(), repo="Acme/X")
+    assert _ingest(header=kit.header(same, total_parts=2)).parts_received == 1
+
+
 def test_part_zero_starts_the_batch_and_later_parts_need_it(repo: _Repo) -> None:
     early = _refused("BATCH_NOT_STARTED", seq=1)
     assert early.message == (

@@ -973,6 +973,20 @@ async def test_a_header_that_no_longer_fits_fails_the_batch_at_apply(
     assert health.fix.startswith("A shipped index was refused or did not apply")
 
 
+async def test_a_batch_built_from_another_repository_fails_at_apply(env: Any) -> None:
+    """The entry's repository can change between an upload and its apply. The header is
+    held to the entry again at apply: a batch of another repository writes nothing."""
+    other = _ship(env, 1, [_file("src/a.py", "f")], cfg=_variant(_cfg(), repo="acme/other"))
+    assert await _apply(env, other) == "failed"
+    assert env.store.batch(other)["error"].startswith(
+        'VALIDATION_FAILED: index shipment refused: the indexer\'s shape.repo is "acme/other" '
+        'and this deployment\'s is "acme/x"; '
+    )
+    assert env.store.written() == [] and env.store.batch(other)["cursor"] == ""
+    same = _ship(env, 2, [_file("src/a.py", "f")], cfg=_variant(_cfg(), repo="Acme/X"))
+    assert await _apply(env, same) == "applied"
+
+
 async def test_a_batch_is_applied_only_for_the_entry_it_was_uploaded_for(env: Any) -> None:
     """The rows take the entry's org and namespace, so the batch must be the entry's own:
     a caller that pairs a batch with another entry is a defect, and nothing is written."""

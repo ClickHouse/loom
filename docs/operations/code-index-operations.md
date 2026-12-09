@@ -1461,9 +1461,9 @@ it. What a shipment holds and how it is merged is in the
 On this deployment:
 
 1. Configure the entry with `indexer: "external"` on every process. The indexer
-   instance holds the same repository under the same namespace name, with the same
-   branch, path prefixes, excludes and row-shaping settings, and runs the same build as
-   this deployment.
+   instance holds the same repository (the same `repo`, owner and name, in any case)
+   under the same namespace name, with the same branch, path prefixes, excludes and
+   row-shaping settings, and runs the same build as this deployment.
 2. Set `LOOM_CODE_PATHS_APPLY_ENABLED=true` on every process. The workers process
    then runs `code_paths_apply`, which merges each uploaded batch, a namespace's oldest
    first; a serving process without it refuses every part with `SHIPMENTS_OFF`.
@@ -1497,7 +1497,7 @@ What to watch:
 
 | Failure                                                                | What it leaves                                                          | Fix                                                                                                    |
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| The indexer's build, extractor stamps or settings differ               | the upload is refused with both values; the index stays at the last one | run the indexer instance at this deployment's build with the same entry settings, then ship a snapshot |
+| The indexer's build, extractor stamps, repository or settings differ   | the upload is refused with both values; the index stays at the last one | run the indexer instance at this deployment's build with the same entry settings, then ship a snapshot |
 | A delta does not follow the indexed commit                             | the batch fails; nothing of it is applied                               | ship a complete snapshot                                                                               |
 | A batch fails half way (a line that is no record, a part that is gone) | its applied rounds stay, and `state.index_shipment_unfinished` names it | ship a complete snapshot, which converges the index                                                    |
 | A delta arrives while `index_shipment_unfinished` names another batch  | the delta fails ("was not applied to its end"); none of it is applied   | ship a complete snapshot                                                                               |
