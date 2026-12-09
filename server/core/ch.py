@@ -1199,7 +1199,8 @@ class CHClient:
         self._ensure_state()
         self._disconnecting = True
         idle, self._coordination_idle = self._coordination_idle, []
-        # A later connect() may reach another server or database; _reconnect keeps it.
+        # A later connect() may reach another server or database; _reconnect keeps the kept
+        # proofs.
         self.kept_proofs.clear()
         proofs = list(self.proof_tasks)
         for proof in proofs:

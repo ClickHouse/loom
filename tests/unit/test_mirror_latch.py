@@ -554,10 +554,10 @@ async def test_ensure_never_takes_an_enabled_proofs_absence(monkeypatch):
     monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
     world = KeeperWorld()
     assert not await store.enabled(ch=world)
-    await store.ensure(ch=world, kept=True)
+    await store.ensure(ch=world, recent=True)
     assert world.counts["set"] == 1 and world.enabled
     # The `set` that write confirmed answers the next `ensure` that asks for it.
-    await store.ensure(ch=world, kept=True)
+    await store.ensure(ch=world, recent=True)
     assert world.counts["set"] == 1 and not world.leases
 
 

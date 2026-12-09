@@ -25,7 +25,7 @@ async def require(auth: AuthInfo | None) -> None:
     declared = protected_for(auth)
     try:
         if settings.knowledge_mirrored_sources_enabled:
-            await mirror_latch.ensure(kept=True)
+            await mirror_latch.ensure(recent=True)
             if declared:
                 return
         elif declared or not await mirror_latch.enabled():

@@ -10,7 +10,7 @@ began last, running or done, the heartbeat's `ensure` included.
 A request takes the answer of the kept proof of its own kind when the latest request
 that proof was started for arrived less than `KEPT_SECONDS` before it. An `enabled`
 proof answers absent or set, an `ensure` proof only set: `ensure` never takes an absence.
-`ensure` writes unless the caller asks for the kept answer with `kept=True`, as the
+`ensure` writes unless the caller accepts a recent answer with `recent=True`, as the
 request gate does. After `KEPT_WAIT_SECONDS` of waiting for a kept proof still running,
 a request takes the answer of a proof that became the kept one meanwhile, which began
 after the request arrived, or else joins a proof of its own. A refusal is never kept.
@@ -345,17 +345,17 @@ class _Group:
 async def enabled(*, ch: CHClient | None = None) -> bool:
     """Whether the latch is set, from the kept proof inside its window or from a proof
     that starts after this call (module docstring)."""
-    return await _member(ch or get_client(), "enabled", kept=True) == "set"
+    return await _member(ch or get_client(), "enabled", recent=True) == "set"
 
 
-async def ensure(*, ch: CHClient | None = None, kept: bool = False) -> None:
+async def ensure(*, ch: CHClient | None = None, recent: bool = False) -> None:
     """Set the real positive state; a racing identical insert is confirmed afresh. With
-    `kept`, a kept `set` inside its window answers instead of a write."""
-    await _member(ch or get_client(), "ensure", kept=kept)
+    `recent`, a kept `set` inside its window answers instead of a write."""
+    await _member(ch or get_client(), "ensure", recent=recent)
 
 
-async def _member(ch: CHClient, proof: str, *, kept: bool) -> str:
-    """One request's answer, `absent` or `set`: with `kept`, the kept proof's while the
+async def _member(ch: CHClient, proof: str, *, recent: bool) -> str:
+    """One request's answer, `absent` or `set`: with `recent`, the kept proof's while the
     request is inside its window, otherwise a proof that started after the request
     arrived. A refusal, the kept proof's or its own, gets one more proof while time is
     left; a set latch is final."""
@@ -365,7 +365,7 @@ async def _member(ch: CHClient, proof: str, *, kept: bool) -> str:
         _log_unavailable(_ProofProgress(proof + ".join"), CoordinationSessionLost(), None)
         raise LatchUnavailable()
     arrived = monotonic()
-    kept_group = _kept(ch, proof, arrived) if kept else None
+    kept_group = _kept(ch, proof, arrived) if recent else None
     # A proof logs its own refusal without a request id, and none when its task is lost:
     # a request refused while it waited logs once, in its own context. The wait for the
     # kept proof is a stage of its own, so a refusal after it says so.
