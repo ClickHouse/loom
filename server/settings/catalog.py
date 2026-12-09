@@ -5873,10 +5873,8 @@ class RuntimeSettings(BaseModel):
     # uvicorn processes per container (the image's default: server.core.web_workers);
     # the rate limiter counts N workers as N replicas.
     web_workers: int = Field(default=1, ge=1)
-    # JSON map {cache name: entries} that replaces the cap of each process cache it
-    # names (the `cache` attribute of loom.cache.evictions), read when the cache is
-    # built: raise the one whose counter keeps rising, then restart. A value that is
-    # not a positive integer stops startup; a name no cache has is logged and ignored.
+    # JSON map {cache name: entries}, each replacing the cap of the process cache it
+    # names (the `cache` attribute of loom.cache.evictions); "" keeps every default.
     process_cache_entries: Annotated[str, JsonObject, ProcessCacheEntries] = ""
     # Directory of the files one server's web processes share (the rate-limit
     # table); "" = chosen per process by server/core/runtime_files.py.

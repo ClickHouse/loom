@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -666,6 +667,12 @@ async def test_an_org_created_inside_the_early_read_window_serves(held_cell: _Or
     assert held_cell.cell_reads == 3
 
 
+def _pass_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Move `time.monotonic` LOOM_TENANCY_MODE_CACHE_S on: an org noted absent is due."""
+    real_now = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: real_now() + settings.tenancy_mode_cache_s)
+
+
 @pytest.mark.asyncio
 async def test_an_org_an_early_read_found_absent_costs_one_read_a_window(
     held_cell: _Orgs, monkeypatch: pytest.MonkeyPatch
@@ -678,7 +685,7 @@ async def test_an_org_an_early_read_found_absent_costs_one_read_a_window(
         with pytest.raises(OrgNotFoundError):
             await tenancy.ensure_held("gone", _auth("gone"))
     assert held_cell.cell_reads == 2  # the first, and one early read
-    tenancy._absent.pop("gone")  # the window has passed
+    _pass_the_window(monkeypatch)
     with pytest.raises(OrgNotFoundError):
         await tenancy.ensure_held("gone", _auth("gone"))
     assert held_cell.cell_reads == 3
@@ -786,7 +793,7 @@ async def test_requests_for_one_unregistered_org_share_one_placement_read(
 
 @pytest.mark.asyncio
 async def test_calls_one_after_another_for_an_unregistered_org_read_its_placement_once(
-    held_cell: _Orgs, router: _Router
+    held_cell: _Orgs, router: _Router, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when only concurrent calls share the placement read: a client retrying one
     call at a time would spend the router's placement reads for the cell."""
@@ -796,7 +803,7 @@ async def test_calls_one_after_another_for_an_unregistered_org_read_its_placemen
         with pytest.raises(OrgNotFoundError):
             await tenancy.ensure_held("nobody", _auth("nobody"))
     assert len(router.calls) == 1 and held_cell.holds_reads == 1
-    tenancy._absent.pop("nobody")  # the window has passed
+    _pass_the_window(monkeypatch)
     with pytest.raises(OrgNotFoundError):
         await tenancy.ensure_held("nobody", _auth("nobody"))
     assert len(router.calls) == 2

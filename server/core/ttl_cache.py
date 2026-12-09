@@ -35,6 +35,11 @@ log = logging.getLogger(__name__)
 _CACHES: list[TtlCache[Any, Any]] = []
 _MISS = object()
 
+# The `fresh_s` of a cache that never expires: a dropped entry counts as an eviction
+# when it was used within the last hour.
+# not a setting: it defines what loom.cache.evictions counts, alike on every deployment
+USED_WITHIN_HOUR_S = 3600.0
+
 # Every name a `TtlCache` in server/ is built with, so a `process_cache_entries` entry
 # for a cache whose module is not imported yet is still known. The census in
 # tests/unit/test_no_clear_on_full.py keeps it equal to the names in the code.
@@ -261,4 +266,11 @@ def evictions() -> list[tuple[str, int]]:
     return sorted(totals.items())
 
 
-__all__ = ["CACHE_NAMES", "TtlCache", "clear_all", "evictions", "parse_entries"]
+__all__ = [
+    "CACHE_NAMES",
+    "USED_WITHIN_HOUR_S",
+    "TtlCache",
+    "clear_all",
+    "evictions",
+    "parse_entries",
+]

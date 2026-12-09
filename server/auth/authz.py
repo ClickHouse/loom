@@ -47,6 +47,7 @@ from server.core.ttl_cache import TtlCache
 
 # Re-export from operations.base so there's one canonical Role definition.
 from server.operations.base import GRANT_ROLES, Role, grant_rank, rank_role
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo, AuthorizationClaims
@@ -278,17 +279,11 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
 
 
-def _ended_ttl_s() -> float:
-    from server.settings import settings
-
-    return settings.grant_cache_ttl_seconds
-
-
 # (kind, key) -> ended, kept grant_cache_ttl_seconds from its read's start: a SCIM
 # deactivation, or a bot created or disabled, by another process reaches this one within
 # that, and one written here drops its entry (`forget_ended`).
 _ENDED: TtlCache[tuple[Hashable, ...], bool] = TtlCache(
-    _ended_ttl_s, name="auth.ended", maxsize=10_000
+    lambda: settings.grant_cache_ttl_seconds, name="auth.ended", maxsize=10_000
 )
 # Forgets so far, so a read one overtook is not kept: per org for the org's person
 # decisions (an org's identity write), and `_epoch` for those that reach every org. A
@@ -362,7 +357,7 @@ async def _read_and_keep(
     ended = await read(str(key[-1]))
     if _forgets_of(key) != forgets:
         return ended  # a write here overtook the read: the next check reads afresh
-    left = _ended_ttl_s() - (time.monotonic() - started)
+    left = settings.grant_cache_ttl_seconds - (time.monotonic() - started)
     if left > 0:
         _ENDED.put(key, ended, ttl_s=left)
     return ended
@@ -1223,8 +1218,6 @@ async def _check_restricted(
     keeps ingesting, nobody reads). `grants`: the subject's cached grant map,
     when the caller already holds it, in place of a read of its own.
     """
-    from server.settings import settings
-
     # A token whose claim does not cover the namespace has not learned the name, and is
     # refused as a name that does not exist is (`_unnamed_message`). One it covers is never
     # refused on a name that does not exist, so those words would only misstate its cause.

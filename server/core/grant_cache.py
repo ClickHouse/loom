@@ -80,7 +80,10 @@ def _kept_s() -> float:
 _entries: TtlCache[_Key, _Entry] = TtlCache(_kept_s, name="auth.grants", maxsize=10_000)
 # The org values the watermark tracks (`org_value`): the collection tree
 # (COLLECTIONS) and the group members (GROUPS), keyed (org, kind) as the marks are.
-_org_values: TtlCache[_Key, _Entry] = TtlCache(_kept_s, name="auth.org_values", maxsize=10_000)
+# Served for grant_cache_ttl_seconds and never in place of a failed read, so kept as long.
+_org_values: TtlCache[_Key, _Entry] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.org_values", maxsize=10_000
+)
 # The read in flight per key of each, and the mark when it began.
 _Loading = dict[_Key, tuple[asyncio.Task[Any], int | None]]
 _loading: _Loading = {}

@@ -37,6 +37,7 @@ from server.identity.domain.policy_rules import (
     compile_breadth,
     compile_leaf,
 )
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -229,17 +230,13 @@ async def evaluate(
 # --------------------------------------------------------------------------
 
 
-def _rows_ttl_s() -> float:
-    from server.settings import settings
-
-    return float(settings.policy_namespace_rows_ttl_seconds)
-
-
 # The last count of each namespace as (counted_at, rows), kept the two TTLs it may be
 # served for (the setting is live, so a reader checks its age too), and the count
 # running now.
 _row_counts: TtlCache[tuple[str, str], tuple[float, int]] = TtlCache(
-    lambda: 2 * _rows_ttl_s(), name="identity.namespace_rows", maxsize=50_000
+    lambda: 2 * settings.policy_namespace_rows_ttl_seconds,
+    name="identity.namespace_rows",
+    maxsize=50_000,
 )
 _count_tasks: dict[tuple[str, str], asyncio.Task[int]] = {}
 
@@ -248,7 +245,7 @@ async def _cached_namespace_rows(org: str, namespace: str, ch: Any) -> int:
     """How many live rows the namespace holds, recounted once the count is a TTL old;
     while one recount runs, a count under two TTLs old is served and an older one waits."""
     key = (org, namespace)
-    ttl = _rows_ttl_s()
+    ttl = settings.policy_namespace_rows_ttl_seconds
     now = time.monotonic()
     counted_at, rows = _row_counts.get(key, (-math.inf, 0))
     age = now - counted_at
@@ -283,7 +280,7 @@ def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -
     if e is not None:
         log.warning("policy live-row count of %s/%s failed: %s", key[0], key[1], e)
         return
-    left = 2 * _rows_ttl_s() - (time.monotonic() - started)
+    left = 2 * settings.policy_namespace_rows_ttl_seconds - (time.monotonic() - started)
     if left > 0:
         _row_counts.put(key, (started, task.result()), ttl_s=left)
 
@@ -293,15 +290,9 @@ def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -
 # --------------------------------------------------------------------------
 
 
-def _rules_ttl_s() -> float:
-    from server.settings import settings
-
-    return float(settings.policy_cache_ttl_seconds)
-
-
 # Kept policy_cache_ttl_seconds from the read's start.
 _cache: TtlCache[tuple[str, str], list[PolicyRule]] = TtlCache(
-    _rules_ttl_s, name="identity.history_rules", maxsize=50_000
+    lambda: settings.policy_cache_ttl_seconds, name="identity.history_rules", maxsize=50_000
 )
 
 
@@ -336,7 +327,7 @@ async def rules_for(org: str, namespace: str, ch: Any | None = None) -> list[Pol
                 str(e)[:200],
             )
             continue
-    left = _rules_ttl_s() - (time.monotonic() - started)
+    left = settings.policy_cache_ttl_seconds - (time.monotonic() - started)
     if left > 0:
         _cache.put((org, namespace), rules, ttl_s=left)
     return rules

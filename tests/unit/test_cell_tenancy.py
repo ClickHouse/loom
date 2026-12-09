@@ -2605,7 +2605,8 @@ def test_an_org_not_held_is_read_once_per_cache_window(
     monkeypatch.setattr(pg, "fetchval", _counted)
     assert [asyncio.run(tenancy.is_held("other")) for _ in range(3)] == [False] * 3
     assert reads == ["other"]
-    tenancy._not_held.pop("other")  # the window has passed
+    real_now = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: real_now() + settings.tenancy_mode_cache_s)
     assert asyncio.run(tenancy.is_held("other")) is False
     assert reads == ["other", "other"]
 
