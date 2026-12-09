@@ -78,6 +78,7 @@
  "context_offload_max_bytes",
  "conversation_search_excerpt_chars",
  "conversation_search_min_similarity",
+ "copy_rule_runs_enabled",
  "cost_budget_alert_share",
  "curator_cadence_seconds",
  "curator_cap_share",

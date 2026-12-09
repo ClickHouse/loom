@@ -144,7 +144,7 @@ def preview(monkeypatch: pytest.MonkeyPatch) -> Any:
         row = state.rules.get(rule_id) if (org, namespace) == (ORG, TEAM) else None
         return dict(row) if row else None
 
-    async def row_in_scope(org: str, namespace: str, role: Role) -> bool:
+    async def row_in_scope(org: str, namespace: str, role: Role, **_: Any) -> bool:
         state.asked.append((namespace, role))
         caller = copy_rules.current_auth()
         return caller is None or (namespace in caller.namespaces and max(caller.roles) >= role)
@@ -181,6 +181,9 @@ def _rule(**over: Any) -> dict[str, Any]:
         "updated_at": NOW,
         "tombstoned_at": None,
         "version": 7,
+        "schedule_hours": 0,
+        "schedule_revision": 0,
+        "schedule_consented_at": None,
     }
     return {**fields, **over}
 

@@ -328,10 +328,14 @@ print(ran["applied"], ran["pending"])
 
 A run is refused before any memory is read when:
 
-- The caller is not a signed-in person, or is not the rule's owner (403). Another
-  administrator previews the rule and decides what it proposed.
-- `revision` is missing (422) or is not the rule's revision (409). The owner previews the
-  changed rule and runs that revision.
+- The caller is a person who is not the rule's owner (403). Another administrator
+  previews the rule and decides what it proposed.
+- The caller is a service account and the rule has no schedule its owner consented to
+  (403), or the rule is not due yet (409, with `next_due`). A service account that
+  writes the destination runs a scheduled rule on the owner's authority and sends no
+  `revision`: [runs with nobody present](../architecture/copy-rules.md#runs-with-nobody-present).
+- The owner sends no `revision` (422), or the `revision` sent is not the rule's (409).
+  The owner previews the changed rule and runs that revision.
 - The rule is paused (409). Save it with `enabled: true` first.
 - The rule selects more than 1000 memories (422, `reason: rule_too_wide`). Narrow the
   conditions: a run never covers a part of what a rule selects.

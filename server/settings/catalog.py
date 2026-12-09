@@ -4121,6 +4121,11 @@ class MemorySearchSettings(BaseModel):
     # and hash, never content or query text). Off stops new rows; stored ones expire by
     # the table's TTL.
     read_receipts_enabled: Annotated[bool, LIVE] = True
+    # Scheduled and requested runs of copy rules: a run made with nobody signed in, on
+    # the authority of the rule's owner. Off refuses a service account's
+    # `memory.copy_rule.run`; an owner's consent to a schedule is still stored, and the
+    # owner still runs the rule by hand.
+    copy_rule_runs_enabled: Annotated[bool, LIVE] = True
     # Cosine floor: hits below it are dropped as noise (ANN always returns
     # top_k). The backstop when rerank is bypassed or fails.
     memory_search_min_similarity: float = 0.22

@@ -17,6 +17,7 @@ import server.transport._common as common
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.hashing import sha256_value
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
 from server.memory.app import copy_ops, triple_projections
@@ -149,13 +150,24 @@ async def test_a_copy_a_rule_proposed_audits_the_rule_and_no_text(
         namespace="B",
         origin="copy_rule:shared@2",
         selects=lambda src: True,
+        scope=WHOLE_NAMESPACE,
+        actor="human:alice",
+        audit_actor="sa:scheduler",
+        trigger="request",
         now=datetime(2026, 9, 13),
         ch=object(),
     )
     (row,) = [r for r in emitted if r["event_type"] == "memory.copy_to"]
     _no_text(row["subject"], "vault", "4417")
-    assert row["actor"] == "alice" and out.target_memory_id == str(_TARGET_MID)
+    # The row is the asker's, and its subject names the rule and the owner it ran for.
+    assert row["actor"] == "sa:scheduler" and out.target_memory_id == str(_TARGET_MID)
     assert (row["subject"]["proposed"], row["subject"]["copy_rule"]) == (True, "shared@2")
+    ran_for = {name: row["subject"][name] for name in ("trigger", "executed_as", "authorized_by")}
+    assert ran_for == {
+        "trigger": "request",
+        "executed_as": "copy_rule:shared@2",
+        "authorized_by": "alice",
+    }
 
 
 @pytest.mark.asyncio

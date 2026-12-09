@@ -1069,6 +1069,7 @@ jobs:
           tests/integration/test_required_suite_shared_rows.py
           tests/integration/test_copy_rules_stored.py
           tests/integration/test_copy_rule_erasure.py
+          tests/integration/test_copy_rule_unattended.py
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
