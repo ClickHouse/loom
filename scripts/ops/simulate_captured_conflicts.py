@@ -228,7 +228,6 @@ def run(seed: int = SEED, review_capacity_per_sitting: int = 2000) -> dict[str, 
         assert after["caller_auto_settled"] == before["caller_auto_settled"]
         assert after["unknown_provenance_rows"] > 0
         assert after["policy_automatically_settled"] <= after["audit_records_created"]
-        assert after["backlog_growth"] == 0
     return {
         "seed": seed,
         "days": DAYS,
@@ -252,7 +251,9 @@ def run(seed: int = SEED, review_capacity_per_sitting: int = 2000) -> dict[str, 
             "plugin_policy_does_not_add_caller_auto_settlement": True,
             "unknown_provenance_not_trusted_by_plugin_policy": True,
             "policy_retirements_have_audit_records": True,
-            "review_backlog_fits_configured_capacity": True,
+            "review_backlog_fits_configured_capacity": all(
+                scenario["backlog_growth"] == 0 for scenario in opted_in
+            ),
         },
         "limitations": [
             "Synthetic case mixes and fixed verdicts do not represent production distributions.",
