@@ -5,9 +5,12 @@ so `system.processes` says whether a participant that stopped heartbeating
 still has a query running.
 """
 
+import ctypes
 import os
 import re
 import socket
+import struct
+import sys
 from uuid import UUID, uuid4
 
 _identity: tuple[int, UUID] | None = None
@@ -33,7 +36,9 @@ def client_name() -> str:
 
 # host name | kernel boot id | container | pid namespace | pid | process start
 # (clock ticks after boot) | Kubernetes namespace and pod name (POD_NAMESPACE,
-# POD_NAME: the host name is the pod name cut to 63 characters; '' elsewhere)
+# POD_NAME: the host name is the pod name cut to 63 characters; '' elsewhere).
+# On macOS the boot id is the boot session's, the one pid namespace is `darwin` and
+# the start is in Mach absolute time.
 _proof: tuple[int, str] | None = None
 # Docker mounts /etc/hostname from its container's directory; a Kubernetes container
 # mounts its termination log from the pod's, under the container's name.
@@ -43,12 +48,31 @@ _CONTAINER = (
 )
 
 
+def _darwin() -> ctypes.CDLL:
+    return ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+
+
 def _start_ticks(pid: int | str) -> str:
+    if sys.platform == "darwin":
+        # rusage_info_v0 (96 bytes): ri_proc_start_abstime at offset 80, which no two
+        # processes of one boot share.
+        info = ctypes.create_string_buffer(96)
+        target = os.getpid() if pid == "self" else int(pid)
+        if _darwin().proc_pid_rusage(target, 0, info) != 0:
+            raise OSError(ctypes.get_errno(), f"proc_pid_rusage({target})")
+        return str(struct.unpack_from("=Q", info.raw, 80)[0])
     with open(f"/proc/{pid}/stat", encoding="ascii") as f:
         return f.read().rsplit(")", 1)[1].split()[19]
 
 
 def _boot_and_pidns() -> tuple[str, str]:
+    if sys.platform == "darwin":
+        boot = ctypes.create_string_buffer(64)
+        size = ctypes.c_size_t(len(boot))
+        name = b"kern.bootsessionuuid"
+        if _darwin().sysctlbyname(name, boot, ctypes.byref(size), None, 0) != 0 or not boot.value:
+            raise OSError(ctypes.get_errno(), "kern.bootsessionuuid")
+        return boot.value.decode("ascii"), "darwin"
     with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
         boot = f.read().strip()
     return boot, str(os.stat("/proc/self/ns/pid").st_ino)
@@ -71,7 +95,7 @@ def _container() -> str:
 
 def host_proof() -> str:
     """What lets a later process on this host prove this one stopped (`proves_stopped`);
-    '' where /proc does not say."""
+    '' where neither /proc nor, on macOS, the kernel says."""
     global _proof
     if _proof is None or _proof[0] != os.getpid():
         try:

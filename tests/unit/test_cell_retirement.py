@@ -1,5 +1,7 @@
 """Permanent retirement requires completion, never expiry or an API object's absence."""
 
+import subprocess
+import sys
 from time import monotonic
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -56,6 +58,26 @@ def test_changed_namespace_does_not_prove_old_container_ended(monkeypatch):
     fields[3] = "another-namespace"
     monkeypatch.setattr(provider_process, "_container", lambda: fields[2])
     assert not provider_process.proves_stopped("|".join(fields))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the macOS process identity")
+def test_a_macos_process_is_proven_stopped_only_once_reaped_or_reborn():
+    proof = provider_process.host_proof()
+    assert provider_process.has_certificate(provider_process.certified(proof))
+    assert not provider_process.proves_stopped(proof)  # this process
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    fields = proof.split("|")
+    fields[4:6] = [str(child.pid), provider_process._start_ticks(child.pid)]
+    try:
+        assert not provider_process.proves_stopped("|".join(fields))
+        other_birth = [*fields[:5], str(int(fields[5]) + 1), *fields[6:]]
+        assert provider_process.proves_stopped("|".join(other_birth))
+    finally:
+        child.kill()
+        child.wait()
+    assert provider_process.proves_stopped("|".join(fields))
+    # A process this one may not inspect (launchd, another user's) proves nothing.
+    assert not provider_process.proves_stopped("|".join([*fields[:4], "1", "1", *fields[6:]]))
 
 
 @pytest.mark.asyncio
