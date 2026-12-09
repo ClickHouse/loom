@@ -741,6 +741,10 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
+After a rollback to a build before `164_code_paths_staging.sql`, an index another Loom
+instance shipped stays at its last applied shipment: the pending batches are not applied
+and expire, both operations answer as unknown, and the older build's workers take the
+entry over as the paragraph above says (rule 153).
 Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
 than one clearing horizon after the newer build serves alone again; once a clearing pass
 has run, run `loom reconcile` only with a build that carries

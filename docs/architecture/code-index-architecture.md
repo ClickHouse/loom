@@ -550,6 +550,114 @@ Python compiler conversion keeps callable and class descriptors distinct from
 parameters, type parameters and fields. Call edges require a containing function
 span; a reference at module or class scope does not belong to the preceding function.
 
+## An index shipped by another instance
+
+An entry whose `indexer` is `external` takes its index from another Loom instance. That
+instance, the indexer instance, holds the repository as an entry it indexes itself. This
+deployment, the serving deployment, stores what the indexer sends and merges it into its
+own tables; it starts no git and parses no file for the entry. Both sides give the
+entry's namespace one name, because a chunk's id holds the namespace, and both run one
+build with the same entry settings, so the rows are the rows this deployment would have
+built.
+
+A shipment is a header and a body (`server/code/domain/index/path_snapshot.py`):
+
+| Part                         | Holds                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Header (`PathsHeader`)       | The commit the rows are at; the commit a delta follows, or `complete`; the part count and the number of path records; the indexer's build, extractor stamps and row-shaping settings (`shape_of`); the remote tip it last fetched and how far that tip was ahead; up to 200 first-parent commits of the head with their committer times. |
+| Path snapshot, one JSON line | One path's live rows: its `code_files` row, its chunks, its parser-tier symbols and edges, its declined call sites, caller guards and facets, each with the row's own `indexed_commit`.                                                                                                                                                  |
+| Deleted path, one JSON line  | A path the indexer's index no longer holds. A delta only.                                                                                                                                                                                                                                                                                |
+| Live-path lines              | The end of a complete snapshot: every path it holds a snapshot of.                                                                                                                                                                                                                                                                       |
+
+The body is JSON Lines cut into parts, each the base64 text of one gzip member of a
+slice of it; a line may span parts. No line names an org, a namespace, a version, an
+embedding label or a vector: the serving deployment sets them, and vectors never travel.
+Every record model forbids a field it does not name, so a line that carries one fails
+its batch.
+
+Whatever builds a shipment holds to one rule the apply does not check in full: the
+live-path lines of a complete snapshot name exactly the paths of its path records. The
+apply tombstones every live path of the entry that the list lacks, and it compares the
+list with the records by their number only. A list that names one path in place of
+another retires a path the batch has just written.
+
+`code.paths_ingest` (writer on the namespace) stores one part. Part 0 carries the header
+as a typed field and starts the batch; each later part carries a slice of the body. A
+stored header and a stored part never change: the same content again is accepted and
+other content is refused, so the apply reads a batch that cannot move under it.
+`code.paths_status` (viewer) reports the parts stored and missing and how far the batch
+is applied. The batch row is in `code_paths_batches` and the parts are in
+`code_paths_parts` (`server/code/store/index/paths_staging.py`); both expire by TTL.
+
+The org and the namespace of every stored row are the ones the transport authorized
+the caller for. The header has no org field, and the namespace in its `shape` is only
+compared with the entry's. A part is refused before anything is stored when the
+namespace has no entry or one this deployment indexes, when
+`LOOM_CODE_PATHS_APPLY_ENABLED` is off, while a live replica runs a build without the
+staging tables ([rolling upgrades](rolling-upgrades.md), rule 153), and while the
+namespace is being erased. A header whose build, extractor stamps or row-shaping
+settings differ from this process's is refused with both values, at upload and again at
+apply: rows another build produced are not the rows the stamps recorded after an apply
+would describe. The refusals and what a client does on each are in
+[the operations](../features/code-index/operations.md#an-index-shipped-by-another-instance).
+
+`code_paths_apply` (`server/code/workers/paths_apply.py`) takes the pending batches whose
+every part has arrived, a namespace's oldest first, each namespace under its own lease.
+A delta applies only while the entry's `git_head` is the commit it follows; a complete
+snapshot applies at any head.
+
+A batch is read from its cursor a line at a time
+(`server/code/app/index/paths_apply.py`): a part is checked against its stored hash and
+inflated only when a line needs it. A round is up to `LOOM_CODE_INGEST_ROUND_FILES` path
+records or 16 MiB of lines, read and written through one `RoundReads`, and the cursor
+moves after the round's rows are written. A pass starts no round after three quarters
+of its 15 minutes; the next pass continues at the cursor.
+
+Each path snapshot is merged by the key-diffs `ingest_file` writes through
+(`ingest_reconcile.py`, `ingest_chunks.py`), in snapshot mode: the records are the
+indexer's live rows of the path instead of a parse, and a row written from a record
+takes that record's `indexed_commit`.
+
+| Table                                 | Key                                                     | A live row is kept when                    |
+| ------------------------------------- | ------------------------------------------------------- | ------------------------------------------ |
+| `code_chunks`, under the served label | `chunk_id`                                              | its span, kind and commit agree            |
+| `code_symbols`, tier `treesitter`     | `(qualified_name, symbol_id)`                           | every shipped column agrees                |
+| `code_edges`, tier `treesitter`       | `(edge_kind, from_symbol_id, to_symbol_id, path, line)` | every shipped column agrees                |
+| `code_call_sites_unresolved`          | `(callee_name, path, line, from_symbol_id)`             | every shipped column agrees                |
+| `code_caller_guards`                  | `(from_symbol_id, path)`                                | its arrays and its commit agree            |
+| `code_test_facets`                    | `(facet_kind, name, ordinal)`                           | its line, confidence and commit agree      |
+| `code_files`                          | `path`                                                  | every shipped column equals the live row's |
+
+A row the snapshot holds and the entry lacks is written, and a live row the snapshot
+lacks is tombstoned. A deleted path is tombstoned whole, as is every live path a
+complete snapshot's list lacks. A chunk that only moved is this deployment's own row
+with the shipped span, kind and commit: its vector, description and context text stay.
+A symbol's key names no path, so the file that lost a symbol does not tombstone it
+while another snapshot of the same round holds it. A batch applied twice writes nothing
+the second time.
+
+A chunk the entry lacks is embedded here, after the vectors `embed_reuse_from` already
+holds are copied. With no embedder, or when the provider fails, the chunk is stored as a
+stub that `code_embed_recovery` fills, as after a built-in ingest. A reference fixture
+and a path under the entry's `embed_exclude` carry no vector by design, which the apply
+decides from the entry.
+
+After the last record the apply writes the entry's state; nothing else writes these keys
+for such an entry. In order: the extractor stamps of the running process, `clone_head`
+(the remote tip the header names), `index_shipment` (the batch id, with what the
+shipment was in its detail), `git_head`, the table counts and coverage, `history_until`
+resolved from the header's first-parent chain (`history_bound.publish_shipped`), and the
+`ingest` tier's record. The shipment row is written before the head, so a pass cut
+between the two finishes the batch instead of refusing it as a delta on another commit.
+
+A batch fails, with the reason on its row and the `ingest` tier failing with kind
+`shipment`, when a line is no record, a path is outside the entry's scope, a part is
+gone or is not the content its hash names, the header no longer fits, or a delta does
+not follow the indexed commit. The rounds it applied stay, so the index holds rows of
+two commits until a complete snapshot is applied. A batch waits at its cursor while its
+namespace is being erased, while its org's model calls are held, and over a ClickHouse
+error that clears on its own.
+
 ## The extractor stamp
 
 Content-addressed chunks and hashed symbol ids key on the input, not on the code that
@@ -687,6 +795,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                           | The symbols re-keyed by short name and by id.                                                 |
 | `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)`          | Callers are a key range; projections `by_from` (callees) and `by_path`.                       |
 | `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                         | Declined call sites by callee name; guards around each caller's call sites.                   |
+| `code_paths_batches`, `code_paths_parts`                       | RMT(`version`) with a 30-day TTL; MT with a 7-day TTL                                                  | An index another instance shipped, until it is applied: a row a batch, and its parts.         |
 | `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                           | BM25 statistics for the lexical leg.                                                          |
 | `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                                 | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.     |
 | `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                               | Outcome counters per unit from `code.outcome`.                                                |
@@ -1228,6 +1337,9 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 - With `LOOM_CODE_GIT_PROXY_URL` set, git reaches a network remote through that proxy
   or not at all, and the proxy's password is in the environment of that git process only.
 - Loom starts no git for an entry another Loom instance indexes (`indexer: "external"`).
+- A shipped index never says which org or namespace it is for: every row it becomes is
+  keyed by the org and namespace the call was authorized for.
+- A shipped row is written through the same key-diff as an ingested one.
 
 ## Source entry points
 
@@ -1241,6 +1353,7 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 | `server/code/domain/extract/extractor_stamp.py`                                                                                    | The stamp.                                                                                    |
 | `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`          | Drift, coverage, tiers.                                                                       |
 | `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                           | Compiler tier.                                                                                |
+| `server/code/domain/index/path_snapshot.py`; `server/code/app/paths_ingest.py`, `index/paths_apply.py`                             | An index shipped by another instance: the format, the two operations, the apply.              |
 | `server/code/workers/embed_recovery.py`, `summary.py`, `graph_stats.py`, `pr_history.py`, `backport_gaps.py`, `coverage_notify.py` | Background workers.                                                                           |
 | `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`            | Entries, mirrors, namespaces.                                                                 |
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |

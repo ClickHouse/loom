@@ -45,6 +45,13 @@ with no fetch on record (a backfill that nothing polls or refreshes) is overdue 
 `git_head` is older than the same limit; `clone_fetched_at` and `fetched_at` are then
 empty.
 
+An entry another Loom instance indexes has no mirror here, and no host counts commits
+for it. Its `lag_commits` (`fast_tier_lag` in the status ops) is how far the remote tip
+was ahead of the indexed commit when its last shipment was built, `clone_head` is that
+tip, and `clone_fetched_at` is when the shipment was applied. It is never stale by age:
+`fetch_overdue` is always false, and `stale` turns true only with that lag
+([repositories.md](repositories.md#operator-configured-repositories)).
+
 - `code.index_status` (one namespace) and `code.repos` (every readable entry) return
   `clone_head`, `clone_fetched_at` and `fetch_overdue` (older than
   `LOOM_CODE_FETCH_STALE_AFTER_SECONDS`, default 3600). Beside them: `git_head`,
@@ -232,6 +239,9 @@ Operators watch `loom.code.tier_lag_seconds{tier}`; the lagging-tier runbook is 
   namespace until merged there; `code.grep mode=presence namespaces=[…]` checks several.
 - Open pull requests and your working tree are never in the index.
 - There is no push for "the index moved"; `code.coverage.watch` notifies per commit.
+- For an entry another Loom instance indexes, an indexer that has stopped shipping does
+  not show here: the lag stays what the last shipment carried. Watch the indexer
+  instance.
 
 ## Related
 

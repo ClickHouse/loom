@@ -2813,6 +2813,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_code_indexed_elsewhere.py` checks N's side; the mixed-version gate
      does not check this rule.
 
+153. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+     `loom.code_paths_batches` and `loom.code_paths_parts`, migration
+     `164_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     operations as unknown, reads and writes neither table and has no worker that
+     applies a batch. Its ingest pass and tier workers treat an entry another Loom
+     instance indexes as their own (rule 152) and write the state the apply writes. So
+     while any live replica's schema version is below 164, or no heartbeat has been
+     read, N refuses `code.paths_ingest` with a 503 and a 30-second retry: no batch
+     exists before the fleet is on N. N-1's erasure purges both tables, which it finds
+     in the live schema. After a rollback pending batches are not applied and expire;
+     the index stays at the last applied shipment, and N-1's workers take the entry
+     over as rule 152 says
+     ([a shipped index](code-index-architecture.md#an-index-shipped-by-another-instance),
+     the [rollback note](../operations/upgrades.md#rollback)).
+     `tests/unit/test_code_paths_ingest.py` and the mixed-version gate check the refusal
+     while N-1 lacks the migration.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
@@ -2851,6 +2868,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   that does not know the reference kind serves the report without the reference and
   refuses more evidence on it with a 422, and a base build that knows the kind serves
   the reference (rule 145; skipped where the base build has no report table);
+- while a base build without the staging tables serves, this build, configured with an
+  entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 153);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
