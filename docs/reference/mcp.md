@@ -160,11 +160,11 @@ instructions.
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer:
 
-| Mode                 | Bearer required on                                                                                                                 |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `required` (default) | every method except notifications                                                                                                  |
-| `discovery_only`     | `tools/call` only; every other method is open                                                                                      |
-| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token, which is refused |
+| Mode                 | Bearer required on                                                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `required` (default) | every method except notifications                                                                                                                            |
+| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                |
+| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, which is refused |
 
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
 `LOOM_ALLOW_INSECURE=1`. A deployment with auth off (`LOOM_AUTH_REQUIRED=false`)

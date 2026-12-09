@@ -758,6 +758,30 @@ def test_with_auth_off_the_answer_token_stays_a_viewer_where_the_user_holds_admi
         asyncio.run(authz.check_authorized(answer, Role.WRITER, ORG, NS))
 
 
+def test_a_tool_call_under_an_auth_off_answer_token_provisions_nothing(
+    auth_off: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer only reads: its token, minted in whatever org the ask names, never
+    writes the single user a personal namespace and admin grant there."""
+    from server.auth import personal_namespace
+    from server.auth.jwt import verify_token
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    provisioned: list[str] = []
+
+    async def provision(*, org: str, subject: str, is_service_account: bool) -> None:
+        provisioned.append(org)
+
+    monkeypatch.setattr(personal_namespace, "ensure_personal_namespace_cached", provision)
+    you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
+    answer = verify_token(asyncio.run(runtime.answer_token(you, "other-org", NS)))
+    op = OPERATIONS_BY_NAME["memory.search"]
+    target = gates.authz_target(op, org="other-org", namespace=NS, auth=answer)
+    asyncio.run(gates.authorize(op, answer, target, transport="mcp"))
+    assert provisioned == []
+
+
 def test_with_auth_off_the_chat_route_answers_in_a_restricted_namespace_the_user_holds(
     client: Any, auth_off: SimpleNamespace, native_model: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
