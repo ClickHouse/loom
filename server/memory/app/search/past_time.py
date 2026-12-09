@@ -558,8 +558,9 @@ async def _ranked(
 
     def unseen(legs: Sequence[Sequence[Candidate]], *, of_copies: bool) -> float | None:
         # A leg that returned as many candidates as it may ranks the ones it left out
-        # after its last. Such a candidate is scored without that leg's term, whether
-        # the other leg returned it or left it out too: nothing here bounds the sum.
+        # after its last, and this bounds what one of them scores from that leg alone.
+        # Nothing bounds the sum of its two terms, whether the other leg returned it,
+        # which scores it by that leg alone, or left it out too.
         terms = [
             _past_limit(order, weight, shared=of_copies)
             for leg, (order, weight) in zip(legs, orders, strict=True)

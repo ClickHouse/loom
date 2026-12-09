@@ -401,9 +401,10 @@ to a search:
   are judged apart, so `cut` is also listed for a kind when one of its candidates the
   search did not judge ranks at or above the last hit, and when a leg returned as many
   candidates of the kind as it may and a candidate it ranked after them could score,
-  from that leg alone, what the last hit scores. A candidate a leg ranked past its limit
-  is scored without that leg's rank, whether or not the other leg returned it, and the
-  gap does not answer for what the two ranks together would place among the hits.
+  from that leg alone, what the last hit scores. A candidate one leg returned and the
+  other ranked past its limit is scored by the first leg's rank alone. The gap does not
+  answer for what the two ranks together would place among the hits, whether the other
+  leg returned the candidate or left it out too.
 
 **One namespace.** `namespace_scope: "all_mine"` is refused beside a time field.
 `search.query` with a time field and no `namespace_scope` reads the addressed namespace
