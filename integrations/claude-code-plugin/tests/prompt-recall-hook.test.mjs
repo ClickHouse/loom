@@ -478,8 +478,9 @@ test("the recall asks the pack to leave out the repository's rows that the sessi
   const origin = "https://git.example/acme/app.git";
   const repo = repoIdentity(origin).id;
   const cost = `repo:${repo}/test-cost/pytest`;
-  // The session is told the command conventions on a POSIX host only (`conventionsOn`).
-  const flags = process.platform === "win32" ? [] : [`repo:${repo}/command-flags/shell`];
+  // The session is told the command conventions and the command cost on a POSIX host only (`conventionsOn`).
+  const flags =
+    process.platform === "win32" ? [] : [`repo:${repo}/command-flags/shell`, `repo:${repo}/command-cost/shell`];
   /** The keys a first prompt of a session in a checkout of the repository asks the pack to leave out. */
   const excluded = async (prompt, { client = "", report = false, switches = {}, payload = {} } = {}) => {
     const { requests, start, tmp } = await fixture(t, PACK, "first", { LOOM_REPO_REMOTE: origin, ...switches });

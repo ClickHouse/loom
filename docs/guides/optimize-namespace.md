@@ -67,8 +67,9 @@ Read `summary` first:
   (`searches` counts `memory.search`, `memory.ask` and `search.query`, the op behind the
   MCP tool `loom_search`; reads of procedures, which are read back by key on purpose, are
   left out of it, and `gets` leaves out the reads of a repository's test cost row, key
-  `repo:<id>/test-cost/pytest`, and command conventions row, key
-  `repo:<id>/command-flags/shell`, which a coding-agent plugin's prompt hook sends in a
+  `repo:<id>/test-cost/pytest`, command conventions row, key
+  `repo:<id>/command-flags/shell`, and command cost row, key
+  `repo:<id>/command-cost/shell`, which a coding-agent plugin's prompt hook sends in a
   session whatever its agent does);
 - `unembedded_rows` above zero means rows search can never find.
 
