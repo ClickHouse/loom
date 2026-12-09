@@ -545,3 +545,43 @@ async def test_another_process_without_a_proof_is_refused_not_named(setup):
     assert not await barrier._authority_settled(
         barrier._default_client(), uuid4(), "", end=monotonic() + 1
     )
+
+
+class _Processes:
+    """system.processes on chDB: `running` statements; records what is asked."""
+
+    def __init__(self, running: int) -> None:
+        self.running = running
+        self.sql: list[str] = []
+
+    async def query_one(self, sql, params=None):
+        self.sql.append(sql)
+        return {"running": self.running}
+
+    def query(self, sql, parameters=None):
+        self.sql.append(sql)
+        return SimpleNamespace(result_rows=[(self.running,)])
+
+
+@pytest.mark.asyncio
+async def test_lite_counts_its_own_statements_with_no_participant_tag(monkeypatch):
+    """chDB sends no User-Agent, so the tag matches nothing there: the serving process
+    owns every statement of the engine but its refreshes, and another participant's
+    engine stopped with its process."""
+    from server.core.provider_process import process_identity
+
+    monkeypatch.setattr(settings, "storage", "chdb")
+    own = process_identity()
+    ch = _Processes(2)
+    assert await pp.running_queries(own, ch=ch) == 2
+    assert await pp.running_queries(str(own), ch=ch, inserts=True) == 2
+    assert pp.running_queries_sync(ch, own) == 2
+    inserts = pp.RUNNING_CHDB_SQL + pp._INSERTS
+    assert ch.sql == [pp.RUNNING_CHDB_SQL, inserts, pp.RUNNING_CHDB_SQL]
+    assert "http_user_agent" not in pp.RUNNING_CHDB_SQL
+    assert "client_name != 'refreshable materialized view'" in pp.RUNNING_CHDB_SQL
+    ch = _Processes(2)
+    assert await pp.running_queries(uuid4(), ch=ch) == 0
+    assert await pp.running_queries(uuid4(), ch=ch, inserts=True) == 0
+    assert pp.running_queries_sync(ch, uuid4()) == 0
+    assert ch.sql == []

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -66,6 +67,31 @@ def _named_in(dotenv_settings: PydanticBaseSettingsSource) -> str | None:
 # is refused: the store may date the object from the start of its upload, so the
 # upload counts toward the age the originals sweep reads.
 DOCUMENT_UPLOAD_BUDGET_S = 300  # not a setting: a bound the min-age floor relies on
+
+# What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
+LITE_DEFAULTS: dict[str, Any] = {
+    "auth_required": False,
+    # With sign-in turned on, people sign up in the dashboard (trust-network), as on
+    # the standalone stack: no gateway stands in front of a loopback Lite.
+    "self_signup": "open",
+    "embedding_model": "local",
+    # One copy of each model for every data directory on the machine.
+    "local_embedding_model_dir": "~/.loom/models",
+    "background_workers": "on",
+    "shutdown_ready_delay_s": 0,
+    "assistant_enabled": True,
+}
+# Ask AI's model, unless the operator names a provider of their own: a free model on the
+# machine's own Ollama, the default `local_llm_base_url`.
+LITE_ASSISTANT = {"assistant_provider": "local", "assistant_model": "qwen3:8b"}
+# The code plane's working directories, under the data directory rather than wherever
+# `loom lite` was started.
+LITE_DIRECTORIES = {
+    "code_repos_root": "var/code_repos/self",
+    "code_scip_checkout_dir": "var/code_repos/checkout",
+    "code_scip_lock_dir": "var/cron/locks",
+    "code_scip_go_modcache": "var/gocache",
+}
 
 
 class Settings(
@@ -161,6 +187,12 @@ class Settings(
             self._inferred_fields |= {"memory_conflict_resolver_enabled"}
         return self
 
+    def ch_users_per_statement(self) -> bool:
+        """Whether a statement can run as a ClickHouse user other than Loom's own (the
+        analyst user, `LOOM_CH_READER_USER`). chDB runs every statement as its one user:
+        it ignores a login and refuses `EXECUTE AS`."""
+        return self.storage != "chdb"
+
     def provider_of(self, model: str) -> str:
         """The provider a job's `model` runs on (`server.core.llm_provider.provider_of`)."""
         from server.core.llm_provider import provider_of
@@ -176,6 +208,55 @@ class Settings(
         (`inference_token_audience`): its public address under /v1, where the
         discovery document and the JWKS are served."""
         return f"{self.public_base_url.strip().rstrip('/')}/v1"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _lite_defaults(cls, data: Any) -> Any:
+        """Loom Lite's defaults, under every source: what the environment, `.env` or the
+        settings file names wins, and the dashboard's model settings win over all of
+        them. One user with no sign-in (auth off is single-user), the local embedder
+        (its width follows the model), the workers in the one process, no draining
+        delay at shutdown, with no load balancer to drain, Ask AI on a local model, and
+        the code plane's directories under the data directory."""
+        if not (isinstance(data, dict) and data.get("storage") == "chdb"):
+            return data
+        root = Path(str(data.get("chdb_path") or cls.model_fields["chdb_path"].default))
+        directories = {k: str(root.expanduser() / v) for k, v in LITE_DIRECTORIES.items()}
+        assistant = {} if data.get("assistant_provider") else LITE_ASSISTANT
+        return {**LITE_DEFAULTS, **assistant, **directories, **data}
+
+    @model_validator(mode="after")
+    def _check_chdb(self) -> Settings:
+        """chDB lets one process on one machine open its directory: what needs a second
+        process or another machine is refused, naming the full server."""
+        if self.storage != "chdb":
+            return self
+        machines = {
+            "LOOM_STORAGE_AUTHORITY=postgres": self.storage_authority == "postgres",
+            "LOOM_CELL": bool(self.cell),
+            "LOOM_REPLICA_COUNT above 1": self.replica_count > 1,
+        }
+        if self.ch_reader_user:
+            raise ValueError(
+                "LOOM_STORAGE=chdb runs every statement as one ClickHouse user: unset "
+                "LOOM_CH_READER_USER"
+            )
+        processes = {
+            "LOOM_WEB_WORKERS above 1": self.web_workers > 1,
+            "LOOM_WORKERS_PROCESS=child": self.workers_mode() == "auto"
+            and self.workers_process == "child",
+        }
+        if refused := [name for name, on in machines.items() if on]:
+            raise ValueError(
+                f"LOOM_STORAGE=chdb (Loom Lite) runs on one machine; {', '.join(refused)} "
+                "needs the full server on ClickHouse"
+            )
+        if refused := [name for name, on in processes.items() if on]:
+            raise ValueError(
+                f"LOOM_STORAGE=chdb runs in one process, which alone opens its directory: "
+                f"unset {', '.join(refused)}"
+            )
+        return self
 
     @model_validator(mode="after")
     def _check_blob_age_covers_a_write(self) -> Settings:

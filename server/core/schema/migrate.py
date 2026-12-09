@@ -95,6 +95,10 @@ def client(
 
     from server.core.ch_target import connection_kwargs
 
+    if settings.storage == "chdb":
+        from server.core.chdb import sync_client
+
+        return cast("Client", NamedClient(sync_client(database=settings.ch_database)))
     driver = clickhouse_connect.get_client(
         **connection_kwargs(),
         # A statement waits for its mutation on every replica; the read

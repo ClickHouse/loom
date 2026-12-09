@@ -338,7 +338,10 @@ def main(argv: list[str] | None = None) -> int:
         # Before the checkout's .env, which describes the server and would
         # otherwise override the user's own session (LOOM_API_KEY, LOOM_BASE_URL).
         return run_sdk_command(raw)
-    _load_dotenv_like_the_container()
+    if raw[:1] != ["lite"]:
+        # Loom Lite's server reads its data directory's settings file (`server.cli.lite`),
+        # never the start directory's.
+        _load_dotenv_like_the_container()
     parser = argparse.ArgumentParser(
         prog="loom",
         description="Loom — vendor-neutral agent memory plane on ClickHouse.",

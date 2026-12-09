@@ -175,6 +175,9 @@ jobs:
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           MODE: ${{ inputs.dry_run && 'report' || 'strict' }}
         run: bash scripts/release/preflight.sh "$MODE"
+      # A warning only: the pypi job, whose SDK runs Loom Lite, is the one it holds.
+      - name: Is the chDB engine Loom Lite pins on PyPI
+        run: python3 scripts/gates/lite_engine.py --report
       # A repeat run reuses published images. An uncached rebuild would move
       # the version's tags onto other bytes.
       - name: Are this version's images published
@@ -1006,8 +1009,17 @@ jobs:
       name: pypi
       url: https://pypi.org/p/clickhouse-loom
     permissions:
+      contents: read # the checkout the engine check reads lite/pyproject.toml from
       id-token: write # trusted publishing (OIDC)
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The SDK runs Loom Lite through uvx at its own version, and no install of Lite
+      # resolves before the chdb-core release it pins is on PyPI: this holds the SDK
+      # alone, not the rest of the release.
+      - name: Is the chDB engine Loom Lite pins on PyPI
+        run: python3 scripts/gates/lite_engine.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-files

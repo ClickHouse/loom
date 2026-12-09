@@ -244,6 +244,48 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   deletes those rows when the test ends: `loom reconcile` refuses a deployment that holds
   one, and the restore drills run before the purge.
 
+### Against Loom Lite
+
+`make test-integration-lite` runs the suite against [Loom Lite](../architecture/loom-lite.md)
+from source, with chdb-core installed (`ARGS` replaces the pytest arguments):
+
+```bash
+make test-integration-lite
+make test-integration-lite ARGS="tests/integration/test_memory_get.py -q"
+```
+
+chDB lets one process open a data directory, so the test process cannot open the Lite
+server's store beside it. `tests/integration/_lite_server.py` runs, in one process, the
+Lite app (`LOOM_STORAGE=chdb`, uvicorn on `127.0.0.1`) and a ClickHouse HTTP endpoint
+over the same engine, and points the tests' `LOOM_CH_*` at that endpoint. The tests'
+own reads, purges and in-process handlers then reach Lite's store with no fixture
+changed; requests to the server go through Lite's own chDB transport. The endpoint:
+
+- listens on `127.0.0.1` alone and takes one login, the random password the run made;
+  another user, a role or a bearer token is refused with `AUTHENTICATION_FAILED`, as Lite
+  refuses a statement sent with another user's login;
+- runs each request on a fresh connection to the engine and drops the settings Lite's chDB
+  client drops (sessions, query ids, compression flags), so it does no better than Lite;
+- loads external data as temporary tables, as `server.core.chdb.AsyncChdbClient` does;
+- starts each connection with a server's `session_timezone = 'UTC'` and
+  `mutations_sync = 0`, and keeps the statements that stand in for the request's
+  settings and external data out of `system.query_log`.
+
+The run starts the reference extractor, gives both processes the integration job's
+environment (fake providers, `LOOM_BACKGROUND_WORKERS=off`, the assistant off, sign-up
+off) and sets `LOOM_IT_LITE=1` in pytest's. Under it a test marked `lite_differs(reason)`
+skips with that reason: it needs what Lite does not have by design (an analyst or reader
+ClickHouse user, `EXECUTE AS`, a second writer process killed mid-insert, replicas, an
+asynchronous insert queue). Postgres-authority tests skip without `LOOM_PG_DSN`, as on a
+server. While the installed chdb-core reports a zero `serverUUID()`, the harness passes
+that one preflight check in its own process and the session-protection proof reads no
+latch there. A second Loom process on the store gets no such pass, and its proof refuses:
+the run then also sets `LOOM_IT_LITE_ZERO_SERVER_UUID=1`, and a test marked
+`lite_zero_server_uuid`, one that starts such a process, skips. `--keep` (`python -m
+tests.integration._lite_server --keep ...`) keeps the directory with `server.log`,
+`extractor.log` and the data. The `lite` workflow runs it as `pytest integration on Lite`
+on a manual dispatch only; it is not a required check.
+
 ## Concurrent write regressions
 
 Pause a writer after its head read and after its final admission check. Complete a

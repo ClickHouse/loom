@@ -15,6 +15,10 @@ import pytest_asyncio
 
 from tests.integration._resources import ch_client_from_env, ch_target, unique_org
 
+pytestmark = pytest.mark.lite_differs(
+    "creates ClickHouse users or settings profiles; chDB runs every statement as its one user"
+)
+
 # The nine keys of one group: the statement returns nothing else, the raw text included.
 _GROUP_KEYS = {
     "query_hash",

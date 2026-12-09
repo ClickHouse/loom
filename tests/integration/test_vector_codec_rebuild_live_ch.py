@@ -16,6 +16,10 @@ from server.core.schema import table_rebuild as tr
 from server.settings import settings
 from tests.integration._resources import ch_client_from_env
 
+_REPLICAS = pytest.mark.lite_differs(
+    "Replicated tables and replicas need a replicated cluster; Lite is one node"
+)
+
 
 @pytest.fixture(autouse=True)
 def _run_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
@@ -443,6 +447,7 @@ def test_rows_sharing_a_key_and_its_version_are_counted_until_optimized(
     assert ch.query(vcr.tied_keys_sql(table, "version", key)).result_rows == [(0,)]
 
 
+@_REPLICAS
 def test_a_quiet_rebuild_of_a_replicated_table_checks_each_read_s_replica(
     replicated_ch: Any,
 ) -> None:
@@ -463,6 +468,7 @@ def test_a_quiet_rebuild_of_a_replicated_table_checks_each_read_s_replica(
     assert ch.query(f"EXISTS TABLE loom.{table}{tr.PRE_SUFFIX}").result_rows == [(0,)]
 
 
+@_REPLICAS
 def test_an_empty_replicated_table_is_rebuilt(replicated_ch: Any) -> None:
     """A ReplicatedMergeTree never written has an empty replication log, which every read
     after the drain takes as caught up; the recall gate has nothing to probe."""
@@ -476,6 +482,7 @@ def test_an_empty_replicated_table_is_rebuilt(replicated_ch: Any) -> None:
     assert vcr.main([*args(table), "--drop-pre-rebuild", "--yes"], ch=ch) == tr.OK
 
 
+@_REPLICAS
 def test_a_repair_into_a_replicated_twin_syncs_it_before_the_next_read(
     replicated_ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -505,6 +512,7 @@ def test_a_repair_into_a_replicated_twin_syncs_it_before_the_next_read(
     assert vcr.main([*args(table), "--drop-pre-rebuild", "--yes"], ch=ch) == tr.OK
 
 
+@_REPLICAS
 def test_a_read_on_a_replica_that_has_not_fetched_a_part_refuses_the_run(
     ch: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -538,6 +546,7 @@ def test_a_read_on_a_replica_that_has_not_fetched_a_part_refuses_the_run(
             ch.command(f"DROP TABLE IF EXISTS loom.{name} SYNC")
 
 
+@_REPLICAS
 def test_a_replica_that_has_not_pulled_a_single_log_entry_refuses_the_run(
     ch: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -570,7 +579,7 @@ def test_a_replica_that_has_not_pulled_a_single_log_entry_refuses_the_run(
             ch.command(f"DROP TABLE IF EXISTS loom.{name} SYNC")
 
 
-@pytest.mark.parametrize("db_engine", ["Atomic", "Replicated"])
+@pytest.mark.parametrize("db_engine", ["Atomic", pytest.param("Replicated", marks=_REPLICAS)])
 def test_an_exchange_leaves_the_twin_the_older_metadata_time(
     db_engine: str, request: pytest.FixtureRequest
 ) -> None:

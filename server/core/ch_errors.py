@@ -161,10 +161,11 @@ _ERROR_NAME = re.compile(r"\(([A-Z][A-Z0-9_]*)\) \(version ")
 
 _DRIVER_PREFIX_TEXT = r"Received ClickHouse exception, code: \d+, server response: "
 _DRIVER_PREFIX = re.compile("^" + _DRIVER_PREFIX_TEXT)
-# The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the
-# driver relays it with or without the exception-code header.
+# The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the HTTP
+# driver relays it with or without the exception-code header, or as the chDB backend
+# raises the engine's error, with no prefix (Loom Lite).
 _THROW_IF_START = re.compile(
-    rf"(?:{_DRIVER_PREFIX_TEXT}|HTTP driver received HTTP status \d+, server response: )"
+    rf"(?:{_DRIVER_PREFIX_TEXT}|HTTP driver received HTTP status \d+, server response: )?"
     r"Code: 395\. DB::Exception: "
 )
 # What follows the thrown message: its `.` or `:`, then the server's suffix or the end.

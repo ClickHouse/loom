@@ -1,0 +1,287 @@
+name: lite
+
+# Loom Lite's packages: the server wheel (clickhouse-loom-server, with the dashboard,
+# migrations, docs and reference extractor inside) and clickhouse-loom-lite, which pins
+# it and every package beneath it to uv.lock (lite/hatch_build.py).
+#
+# Jobs: engine (the chdb-core release Lite pins is on PyPI, which every install needs;
+# which smoke cells run) and build (the dashboard, both wheels, what the server wheel
+# must carry) -> scan (a critical CVE with a fix in the pinned set fails, as for the
+# images; the SBOM is kept) and smoke (a clean binary-only install on each supported
+# platform and Python, started through the SDK, a memory and a document through it)
+# -> publish (a final `v*` tag only, trusted publishing, which attests each file).
+#
+# The smoke runs the whole server on chDB, so a change anywhere in what the server
+# wheel ships can break it: a pull request that touches Lite's own files runs every
+# cell, one that touches the rest of the wheel or the Python SDK runs one, and main and
+# a nightly run take every cell. While the engine is not on PyPI, a pull request gets a
+# warning and no smoke; main, a tag and the nightly run fail.
+#
+# Beside them, on a manual dispatch, integration runs tests/integration against a Lite
+# process from source.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/lite.yml"
+      - "lite/**"
+      - "hatch_build.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "server/**"
+      - "schemas/**"
+      - "frontend/**"
+      - "docs/**"
+      - "extractor/**"
+      - "skills/loom/**"
+      - "scripts/scip_harness/**"
+      - "bench/fixtures/code_calibration_probes.jsonl"
+      # The smoke drives Lite through the Python SDK.
+      - "sdk/python/**"
+      - "scripts/gates/lite_*.py"
+  push:
+    branches: [main]
+    tags: ["v*"]
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lite-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: "22"
+  UV_VERSION: "0.12.19"
+
+jobs:
+  engine:
+    name: The chDB engine Lite pins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.cells.outputs.matrix }}
+      published: ${{ steps.engine.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      # Until it is published no install of Lite resolves and the smoke does not run:
+      # one error on main, a tag or the nightly run, a warning on a pull request, which
+      # cannot change it.
+      - name: Is that chdb-core release on PyPI
+        id: engine
+        env:
+          MODE: ${{ github.event_name == 'pull_request' && '--report' || '' }}
+        run: python3 scripts/gates/lite_engine.py "$MODE"
+      - name: Which smoke cells run
+        id: cells
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          all='{"runner":["macos-15","ubuntu-24.04","ubuntu-24.04-arm"],"python":["3.12","3.13"]}'
+          one='{"runner":["ubuntu-24.04"],"python":["3.12"]}'
+          matrix=$all
+          if [ "$EVENT" = pull_request ]; then
+            lite='^(\.github/workflows/lite\.yml|lite/|hatch_build\.py|pyproject\.toml|uv\.lock|server/cli/lite\.py|server/core/chdb\.py|server/core/paths\.py|extractor/|sdk/python/loom/lite\.py|scripts/gates/lite_)'
+            git diff --name-only "origin/$BASE_REF...HEAD" | grep -Eq "$lite" || matrix=$one
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build the wheels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Build the dashboard
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run build
+      # LOOM_WHEEL_SHIPPED=require: a file the server reads at runtime that is
+      # missing fails the build (hatch_build.py).
+      - name: Build the server and Lite wheels
+        env:
+          LOOM_WHEEL_SHIPPED: require
+        run: |
+          uv build --wheel --out-dir dist
+          uv build --wheel --out-dir dist lite
+          ls -la dist
+      - name: Check what the server wheel carries
+        run: |
+          set -eu
+          wheel=$(ls dist/clickhouse_loom_server-*.whl)
+          names=$(unzip -Z1 "$wheel")
+          for need in server/_shipped/schemas/schema.sql server/_shipped/frontend/dist/index.html \
+              server/_shipped/docs/index.md loom_extractor/child.py \
+              server/_shipped/bench/fixtures/code_calibration_probes.jsonl; do
+            printf '%s\n' "$names" | grep -qx "$need" || { echo "missing $need"; exit 1; }
+          done
+          migrations=$(printf '%s\n' "$names" | grep -c '^server/_shipped/schemas/migrations/.*\.sql$')
+          [ "$migrations" = "$(ls schemas/migrations/*.sql | wc -l)" ] || { echo "migrations: $migrations"; exit 1; }
+          if printf '%s\n' "$names" | grep -E '__pycache__|\.pyc$|node_modules|/\.env'; then exit 1; fi
+      - name: The pinned set the Lite wheel installs
+        run: |
+          unzip -p dist/clickhouse_loom_lite-*.whl '*/METADATA' \
+            | sed -n 's/^Requires-Dist: //p' | grep -v '^clickhouse-loom-server' > dist/lite-requirements.txt
+          wc -l dist/lite-requirements.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lite-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  scan:
+    name: Scan the pinned set
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lite-dist
+          path: dist
+      # Trivy reads a pip requirements file by that name.
+      - name: Name the pinned set as a requirements file
+        run: mkdir -p scan && cp dist/lite-requirements.txt scan/requirements.txt
+      - name: Fail on a critical CVE that has a fix
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: scan
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Write the SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: scan
+          format: cyclonedx
+          output: lite-sbom.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lite-sbom
+          path: lite-sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 30
+
+  smoke:
+    name: Install and run (${{ matrix.runner }}, Python ${{ matrix.python }})
+    needs: [engine, build]
+    if: ${{ needs.engine.outputs.published == 'true' }}
+    strategy:
+      fail-fast: false
+      # The platforms every pinned package has a wheel for (docs/getting-started/lite.md),
+      # with Python 3.12 and 3.13; the engine job says which run.
+      matrix: ${{ fromJSON(needs.engine.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lite-dist
+          path: dist
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      # Wheels only, as a user's pipx or uvx install would take them: a package
+      # that needs a compiler on a platform fails here.
+      - name: Install clickhouse-loom-lite into a clean environment
+        env:
+          PYTHON: ${{ matrix.python }}
+        run: |
+          uv venv "$RUNNER_TEMP/lite" --python "$PYTHON"
+          uv pip install --python "$RUNNER_TEMP/lite/bin/python" --only-binary :all: \
+            --find-links dist clickhouse-loom-lite
+          echo "$RUNNER_TEMP/lite/bin" >> "$GITHUB_PATH"
+      - name: Start it through the SDK, write, search, ingest, stop
+        env:
+          PYTHON: ${{ matrix.python }}
+          LOOM_ADOPTION_TELEMETRY_ENABLED: "false"
+          LOOM_LLM_PROVIDER: fake
+        run: |
+          uv run --no-project --python "$PYTHON" --with ./sdk/python \
+            python scripts/gates/lite_smoke.py "$RUNNER_TEMP/lite-data"
+      - name: Loom Lite's log
+        if: ${{ failure() }}
+        run: tail -n 200 "$RUNNER_TEMP/lite-data/lite.log" "$RUNNER_TEMP/lite-data/extractor.log" || true
+
+  # The integration suite against a Lite process from source, its store reached
+  # through the harness's loopback ClickHouse endpoint over the same engine
+  # (tests/integration/_lite_server.py). On a manual dispatch only: tests that still
+  # fail on Lite would make it red on every pull request.
+  integration:
+    name: pytest integration on Lite
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras) and the engine Lite pins
+        run: |
+          uv sync --locked --python 3.12 --extra dev --extra code
+          uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
+          engine=$(sed -n 's/^ *"\(chdb-core==[^"]*\)".*/\1/p' lite/pyproject.toml)
+          uv pip install --python "$PWD/.venv/bin/python" "$engine"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: pytest tests/integration against Lite
+        run: make test-integration-lite
+
+  publish:
+    name: PyPI (clickhouse-loom-server, clickhouse-loom-lite)
+    # A final release's tag: a candidate's version is not the one the wheels carry.
+    if: ${{ github.event_name == 'push' && !contains(github.ref_name, '-') }}
+    needs: [build, scan, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi-lite
+      url: https://pypi.org/p/clickhouse-loom-lite
+    permissions:
+      id-token: write # trusted publishing (OIDC), which attests each file
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lite-dist
+          path: dist
+      - name: The wheels carry the tag's version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          ls "dist/clickhouse_loom_server-$version-py3-none-any.whl" \
+            "dist/clickhouse_loom_lite-$version-py3-none-any.whl"
+          rm dist/lite-requirements.txt
+      - name: Publish (trusted publishing)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          skip-existing: true
