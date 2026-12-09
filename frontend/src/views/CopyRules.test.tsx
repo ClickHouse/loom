@@ -833,19 +833,23 @@ describe("CopyRules: schedule", () => {
   // Fails when a consent the server refused reads as stored, or is said in other words
   // than the server's.
   it("a refused save leaves the switch off and shows the server's reason", async () => {
-    const refusals: Array<[number, string, string]> = [
+    const refusals: Array<[number, string, string, Record<string, unknown>?]> = [
       [
         403,
         "AUTH_INSUFFICIENT",
         "a scheduled run reads with its owner's grants: olga@example.com needs a viewer grant",
+        { reason: "owner_lost_access" },
       ],
-      [422, "VALIDATION_FAILED", "a scheduled run never reads a restricted namespace"],
-      [503, "OVERLOADED", "the owner's access could not be checked"],
+      [422, "VALIDATION_FAILED", "a scheduled run never reads a restricted namespace", { reason: "restricted" }],
+      [503, "OVERLOADED", "the owner's access could not be checked", { reason: "unverified" }],
       [409, "PRECONDITION_FAILED", "copy rule 'runbooks' is at revision 5: preview it and consent to that"],
+      // No preview changes whether the deployment requires sign-in.
+      [409, "PRECONDITION_FAILED", "a schedule needs a deployment that requires sign-in", { reason: "unverified" }],
     ];
     const user = userEvent.setup();
-    for (const [status, code, message] of refusals) {
-      vi.mocked(setCopyRule).mockRejectedValue(new ApiError({ status, code, message }));
+    for (const [status, code, message, detail] of refusals) {
+      const again = status === 409 && detail?.reason !== "unverified";
+      vi.mocked(setCopyRule).mockRejectedValue(new ApiError({ status, code, message, detail }));
       page();
       await user.click(await scheduleSwitch());
       const dialog = await screen.findByRole("dialog", { name: "Preview copy rule" });
@@ -853,8 +857,8 @@ describe("CopyRules: schedule", () => {
       expect(await within(dialog).findByRole("alert"), message).toHaveTextContent(message);
       // The preview stays on screen. A rule that changed is previewed again before a consent.
       expect(within(dialog).getByText("2 memories would be proposed to team's reviewers.")).toBeInTheDocument();
-      expect(within(dialog).queryByRole("button", { name: "Schedule daily" }) === null, message).toBe(status === 409);
-      expect(within(dialog).queryByRole("button", { name: "Preview again" }) !== null, message).toBe(status === 409);
+      expect(within(dialog).queryByRole("button", { name: "Schedule daily" }) === null, message).toBe(again);
+      expect(within(dialog).queryByRole("button", { name: "Preview again" }) !== null, message).toBe(again);
       await user.click(within(dialog).getAllByRole("button", { name: "Close" })[1]);
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(await scheduleSwitch(), message).not.toBeChecked();
@@ -867,7 +871,7 @@ describe("CopyRules: schedule", () => {
   it("scheduled runs turned off shows the banner and no due time", async () => {
     const ran = scheduledRule({ rule_id: "ran", last_run: lastRun(), next_due: AHEAD() });
     vi.mocked(listCopyRules).mockResolvedValue({
-      rules: [DECISIONS, ran, scheduledRule()],
+      rules: [DECISIONS, ran, scheduledRule(), { ...RUNBOOKS, rule_id: "plain" }],
       unattended_runs_enabled: false,
     });
     const user = userEvent.setup();
@@ -879,12 +883,14 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines()).toEqual([HINT, "Not run yet"]);
     expect(await scheduleLines("ran")).toEqual([HINT, `Last run ${listTime(AGO())}: proposed 3`, "Undecided: 7"]);
     expect(await axeViolations(container)).toEqual([]);
-    // The switch still works: a consent is stored, and takes effect when runs are turned on.
-    const toggle = await scheduleSwitch();
+    // The switch still takes a consent, which takes effect when runs are turned on.
+    const toggle = await scheduleSwitch("plain");
     expect(toggle).toBeEnabled();
     await user.click(toggle);
+    const dialog = await screen.findByRole("dialog", { name: "Preview copy rule" });
+    await user.click(await within(dialog).findByRole("button", { name: "Schedule daily" }));
     await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(setCopyRule).mock.calls[0][1].schedule_hours).toBe(0);
+    expect(vi.mocked(setCopyRule).mock.calls[0][1]).toMatchObject({ rule_id: "plain", schedule_hours: 24 });
   });
 });
 

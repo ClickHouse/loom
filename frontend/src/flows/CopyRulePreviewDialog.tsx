@@ -211,8 +211,10 @@ export function CopyRulePreviewDialog({
       onClose();
     } catch (e) {
       // Who may consent, and to what, is the server's to say: its words, whole. A rule that
-      // changed since the preview is previewed again before it is scheduled.
-      setRefusal({ text: humanizeError(e), state: "danger", again: e instanceof ApiError && e.status === 409 });
+      // changed since the preview is previewed again before it is scheduled. A deployment
+      // that does not require sign-in answers 409 too, and no preview changes that.
+      const again = e instanceof ApiError && e.status === 409 && e.detail.reason !== "unverified";
+      setRefusal({ text: humanizeError(e), state: "danger", again });
     } finally {
       setBusy(false);
     }
