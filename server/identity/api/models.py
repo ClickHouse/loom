@@ -449,14 +449,12 @@ class NamespaceJoinInput(BaseModel):
 
 class NamespaceJoinOutput(BaseModel):
     # True when this call granted access or filed a request beside a role the caller
-    # holds; false for a no-op or a request that left the caller with no access yet. A
-    # service account that inherits its creator's grants holds its creator's role where
-    # it holds no grant of its own, off a restricted namespace.
+    # holds; false for a no-op or a request that left the caller with no access yet.
     joined: bool
     namespace: str
-    # The caller's role after the call, its creator's for such an account; while the
-    # request of a caller holding no role waits, the role it asks for, which gives no
-    # access until an admin approves it.
+    # The caller's role after the call, an inheriting service account's creator's where it
+    # holds none of its own; while the request of a caller holding no role waits, the role
+    # it asks for, which gives no access until an admin approves it.
     role: GrantRoleStr
     # `active` when the role this call asked for is in effect, `pending` while it waits for
     # an admin.

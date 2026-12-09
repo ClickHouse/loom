@@ -288,7 +288,7 @@ Self-join a namespace or ask its admins for a role, writer unless role names ano
 | --- | --- | --- |
 | `joined` | `bool` | True when this call granted access or filed a request beside a role the caller holds; false for a no-op or a request that left the caller with no access yet. |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call, its creator's for such an account; while the request of a caller holding no role waits, the role it asks for, which gives no access until an admin approves it. |
+| `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call, an inheriting service account's creator's where it holds none of its own; while the request of a caller holding no role waits, the role it asks for, which gives no access until an admin approves it. |
 | `status` | `str` | `active` when the role this call asked for is in effect, `pending` while it waits for an admin. |
 | `requested_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role a waiting request asks for; None when no request waits. |
 | `pending_admins` | `list[str]` | Active admins who can approve the pending request; empty when nothing is pending, or when the namespace has no admin and the request waits on the org's admins. |

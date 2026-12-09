@@ -599,7 +599,7 @@ async def test_an_inheriting_account_s_request_at_or_below_its_creator_s_role_st
 @pytest.mark.parametrize(
     ("unread", "error"),
     [
-        ("registry", "RegistryUnreadable"),
+        ("registry", "BackendUnavailableError"),
         ("spellings", "ConnectionError"),  # the creator's handle and email are one principal
         ("grants", "ConnectionError"),
     ],

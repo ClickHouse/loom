@@ -590,6 +590,23 @@ describe("RepositoryCard: the branch table", () => {
     expect(items).toEqual(["Open master", "Open 25.8", "Choose branches…"]);
   });
 
+  it("a branch read through an inheriting account's creator, with a request of its own: Open and Withdraw, read in the count, no second request", async () => {
+    const user = userEvent.setup();
+    const { code, card } = mount([branch({ my_status: "pending", my_role: "viewer", join_policy: "approval" })], []);
+    const master = must(card.code, "code").branches[0];
+    expect(must(card.code, "code")).toMatchObject({ joinedCount: 1, pendingCount: 0 });
+    const menu = await openBranchMenu(user, "master");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Open", "Refresh", "Withdraw request"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Withdraw request" }));
+    expect(code.onCancel).toHaveBeenCalledWith(master);
+    const all = await openActionMenu(user);
+    expect(within(all).queryByRole("menuitem", { name: "Request maintainer access" })).toBeNull();
+  });
+
   it("Leave all counts the branches held, not one read through an inheriting account's creator", async () => {
     const user = userEvent.setup();
     const { code, card } = mount(

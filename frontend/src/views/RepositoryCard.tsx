@@ -52,6 +52,7 @@ import {
   primaryAction,
   RECORD_NOUN,
   verbForState,
+  waiting,
   type CodeFacet,
   type RecordFacet,
   type RecordNamespace,
@@ -415,6 +416,7 @@ function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean): Ro
     const refresh = actions.onRefresh;
     if (refresh) items.push({ label: "Refresh", icon: "refresh", onSelect: () => refresh(b) });
     if (leavable(b)) items.push({ label: "Leave", icon: "cross", onSelect: () => actions.onLeave(b) });
+    if (waiting(b)) items.push({ label: "Withdraw request", icon: "clock", onSelect: () => actions.onCancel(b) });
   } else if (st === "open") items.push({ label: "Join", icon: "users", onSelect: () => actions.onJoin(b) });
   else if (st === "approval")
     items.push({ label: "Request access", icon: "lock", onSelect: () => actions.onRequest(b, "viewer") });
@@ -726,7 +728,7 @@ function actionMenu(card: CardModel, code: CodeActions, record: RecordActionProp
     if (leaving.length > 1)
       all.push({ label: `Leave all ${leaving.length} branches`, onSelect: () => code.onLeaveAll(c.branches) });
     if (c.branches.length > 1) all.push({ label: "Choose branches…", onSelect: () => code.onManage(c) });
-    if (!c.maintained && c.pendingCount === 0 && branchState(c.primary) !== "closed")
+    if (!c.maintained && !c.branches.some(waiting) && branchState(c.primary) !== "closed")
       all.push({ label: "Request maintainer access", onSelect: () => code.onRequest(c.primary, "admin") });
   } else if (card.record) {
     for (const n of card.record.namespaces) {

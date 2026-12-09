@@ -9,6 +9,7 @@ import {
   maintainsOutOfScope,
   primaryAction,
   verbForState,
+  waiting,
 } from "./repositoryCard";
 import type { TrackerSource, TrackerSourceNamespace } from "./trackerSources";
 import { must } from "../test/must";
@@ -236,8 +237,9 @@ describe("a branch read through an inheriting service account's creator", () => 
     expect(branchState(inherited)).toBe("member");
     expect(leavable(inherited)).toBe(false);
     expect(leavable(branch({ my_status: "member", my_role: "viewer" }))).toBe(true);
-    // A request of its own waits there, and is withdrawn from here.
-    expect(branchState(branch({ my_status: "pending", my_role: "viewer", join_policy: "approval" }))).toBe("pending");
+    // A request of its own for more waits beside the role it reads.
+    const asking = branch({ my_status: "pending", my_role: "viewer", join_policy: "approval" });
+    expect([branchState(asking), waiting(asking), leavable(asking)]).toEqual(["member", true, false]);
   });
   it("opens, and counts as read and maintained", () => {
     const [c] = buildCards([inherited], []);

@@ -112,3 +112,11 @@ it("Leave all leaves the branches held and not one read through an inheriting ac
   await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Leave all 2 branches" }));
   await waitFor(() => expect(leaves().sort()).toEqual(["code-app-dev", "code-app-main"]));
 });
+
+it("a request beside a role read through an inheriting account's creator is not waited on: the branch is read already", async () => {
+  const rows = [{ ...BRANCHES[0], my_status: "pending" as const, my_role: "viewer" as const }, BRANCHES[1]];
+  stubCodeFetch(() => rows);
+  render(<CodeView />);
+  await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 });
+  expect(screen.queryByText("Waiting for a maintainer.")).toBeNull();
+});

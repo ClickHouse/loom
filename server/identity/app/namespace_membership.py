@@ -367,9 +367,15 @@ async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole 
     the account a grant of its own, which replaces its creator's."""
     from server.auth.aliases import verified_spellings
     from server.auth.authz import read_grant_role
-    from server.auth.service_accounts import read_inheriting_creator
+    from server.auth.service_accounts import RegistryUnreadable, read_inheriting_creator
+    from server.core.errors import BackendUnavailableError
 
-    creator = await read_inheriting_creator(input.org, subject)
+    try:
+        creator = await read_inheriting_creator(input.org, subject)
+    except RegistryUnreadable as e:
+        raise BackendUnavailableError(
+            "the service-account registry could not be read", operation="namespace.join"
+        ) from e
     if creator is None:
         return None
     spellings = await verified_spellings(input.org, creator)
