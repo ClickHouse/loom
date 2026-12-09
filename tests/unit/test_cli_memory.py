@@ -5,8 +5,8 @@ flags, and the write with `--apply`.
 These tests fail when the totals are not the first line, a narrowing flag is sent as
 anything but its boolean or sent when it was not given, `--apply` selects with another
 filter than the preview, a command with no selecting flag sends a request, a server
-that does not mark rows is printed as one whose rows carry no mark, and a failed row
-or a refusal exits 0.
+that does not mark rows is printed as one whose rows carry no mark, a failed row or a
+refusal exits 0, and `--help` says the dry run sends nothing.
 """
 
 from __future__ import annotations
@@ -411,3 +411,14 @@ def test_a_limit_outside_the_ops_bounds_is_a_usage_error(
         _run(capsys, "--tag", "old", "--limit", limit, *_EXPIRE)
     assert ei.value.code == 2 and wire.bodies == []
     assert "--limit" in capsys.readouterr().err
+
+
+def test_the_help_says_the_dry_run_asks_the_server(capsys: pytest.CaptureFixture[str]) -> None:
+    """This command's dry run is a request, so `--dry-run` is not described as sending
+    nothing."""
+    with pytest.raises(SystemExit) as ei:
+        cli.main(["memory", "apply", "--help"])
+    printed = " ".join(capsys.readouterr().out.split())
+    assert ei.value.code == 0
+    assert "ask the server which rows the filter selects, write nothing (the default)" in printed
+    assert "send nothing" not in printed

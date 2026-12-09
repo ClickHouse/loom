@@ -146,7 +146,11 @@ def add_parser(sub: Any) -> None:
     apply.add_argument("--user-id", help="the end user whose memories to select (default: none)")
     apply.add_argument("--session-id", help="the session whose memories to select (default: none)")
     apply.add_argument("--json", action="store_true", help="print the operation's answer")
-    add_apply_flags(apply, sends="write the change to the rows the filter selects")
+    add_apply_flags(
+        apply,
+        sends="write the change to the rows the filter selects",
+        dry_run="ask the server which rows the filter selects, write nothing",
+    )
     _session_options(apply)
 
 

@@ -183,13 +183,15 @@ _NARROWING = ("pinned", "verified", "has_files")
 
 @pytest.mark.parametrize(
     "predicates",
-    [*({name: value} for name in _NARROWING for value in (True, False)), dict.fromkeys(_NARROWING)],
+    [
+        *({name: value} for name in _NARROWING for value in (True, False)),
+        dict.fromkeys(_NARROWING, False),
+    ],
     ids=str,
 )
 def test_a_protected_predicate_alone_is_not_a_filter(predicates: dict[str, Any]) -> None:
     """`pinned`, `verified` and `has_files` only narrow: a filter of them alone would
     select every row of the identity that carries, or lacks, a mark."""
-    predicates = {name: False if value is None else value for name, value in predicates.items()}
     with pytest.raises(ValidationError, match="at least one predicate that selects"):
         MemoryApplyInput(**_ID, target={"filter": predicates}, action="delete", reason="r", limit=5)
     # Beside a selecting predicate each is accepted, and left out it is not tested.
@@ -689,7 +691,7 @@ async def test_a_narrowing_predicate_adds_a_constant_clause(
     sql, params = ch.query_alls[0]
     where = sql.split("WHERE")[1]
     for clause in clauses:
-        assert f"\n          AND {clause}" in where or f" {clause}" in where, clause
+        assert f" {clause}" in where, clause
     # Each clause is a constant: the statement binds what it bound without them.
     assert set(params) == {"org", "ns", "agent", "uid", "sid", "lim", "tags_any"}
 
@@ -882,7 +884,8 @@ def test_every_filter_field_can_reject_a_newer_head() -> None:
     for name, value in failing.items():
         # A narrowing predicate is not a filter alone: it stands beside one the row meets.
         beside = {"key_prefix": "k"} if name in _NARROWING else {}
-        assert apply._matches(ApplyFilter(**beside), row) if beside else True
+        if beside:
+            assert apply._matches(ApplyFilter(**beside), row)
         assert not apply._matches(ApplyFilter(**beside, **{name: value}), row), name
 
 
