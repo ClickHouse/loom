@@ -352,12 +352,22 @@ async def test_a_cursor_names_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """The position is sealed: a cursor read without the deployment's secret names no
     key and no count."""
     import base64
+    import re
+
+    from server.core.secrets_at_rest import open_sealed
 
     _Store(monkeypatch, _FOUR)
     first = await changes.handle_memory_changes(_input(limit=1))
     assert first.next_cursor is not None
-    text = base64.urlsafe_b64decode(first.next_cursor.encode()).decode()
-    assert "k1" not in text and "bob" not in text and "added" not in text
+    mac, at, sealed = base64.urlsafe_b64decode(first.next_cursor.encode()).decode().split("|", 2)
+    # What reads without the secret is a hex MAC and a timestamp. The position, its key and
+    # counts, opens only with the secret; its ciphertext is random text, in which a
+    # search for a short name such as "k1" matches by chance.
+    assert re.fullmatch(r"[0-9a-f]+", mac)
+    datetime.fromisoformat(at)
+    position = open_sealed(changes._POSITION, sealed)
+    assert position is not None and "k1" in position and "added" in position
+    assert position not in sealed
 
 
 async def test_bounds_are_checked_before_anything_is_read(

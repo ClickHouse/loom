@@ -2677,6 +2677,57 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::SchemaCheckSetOutput>, crate::CallFailure> {
         self.call("knowledge.schema_checks.set", &request, options)
     }
+    /// Call `knowledge.schema_checks.run`.
+    pub fn knowledge_schema_checks_run(
+        &self,
+        request: crate::SchemaCheckRunInput,
+    ) -> Result<crate::SchemaCheckRunOutput, crate::Error> {
+        self.knowledge_schema_checks_run_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.schema_checks.run` with per-request options and metadata.
+    pub fn knowledge_schema_checks_run_with_options(
+        &self,
+        request: crate::SchemaCheckRunInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SchemaCheckRunOutput>, crate::CallFailure> {
+        self.call("knowledge.schema_checks.run", &request, options)
+    }
+    /// Call `knowledge.schema_checks.get`.
+    pub fn knowledge_schema_checks_get(
+        &self,
+        request: crate::SchemaCheckGetInput,
+    ) -> Result<crate::SchemaCheckGetOutput, crate::Error> {
+        self.knowledge_schema_checks_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.schema_checks.get` with per-request options and metadata.
+    pub fn knowledge_schema_checks_get_with_options(
+        &self,
+        request: crate::SchemaCheckGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SchemaCheckGetOutput>, crate::CallFailure> {
+        self.call("knowledge.schema_checks.get", &request, options)
+    }
+    /// Call `knowledge.schema_checks.list`.
+    pub fn knowledge_schema_checks_list(
+        &self,
+        request: crate::SchemaCheckListInput,
+    ) -> Result<crate::SchemaCheckListOutput, crate::Error> {
+        self.knowledge_schema_checks_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.schema_checks.list` with per-request options and metadata.
+    pub fn knowledge_schema_checks_list_with_options(
+        &self,
+        request: crate::SchemaCheckListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SchemaCheckListOutput>, crate::CallFailure> {
+        self.call("knowledge.schema_checks.list", &request, options)
+    }
     /// Call `help.search`.
     pub fn help_search(
         &self,
@@ -7661,5 +7712,39 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeSuitesResultsOutput>, crate::CallFailure> {
         self.call("knowledge.suites.results", &request, options)
+    }
+    /// Call `knowledge.vector_search_status`.
+    pub fn knowledge_vector_search_status(
+        &self,
+        request: crate::VectorSearchStatusInput,
+    ) -> Result<crate::VectorSearchStatusOutput, crate::Error> {
+        self.knowledge_vector_search_status_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.vector_search_status` with per-request options and metadata.
+    pub fn knowledge_vector_search_status_with_options(
+        &self,
+        request: crate::VectorSearchStatusInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::VectorSearchStatusOutput>, crate::CallFailure> {
+        self.call("knowledge.vector_search_status", &request, options)
+    }
+    /// Call `knowledge.vector_search_set`.
+    pub fn knowledge_vector_search_set(
+        &self,
+        request: crate::VectorSearchSetInput,
+    ) -> Result<crate::VectorSearchSetOutput, crate::Error> {
+        self.knowledge_vector_search_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.vector_search_set` with per-request options and metadata.
+    pub fn knowledge_vector_search_set_with_options(
+        &self,
+        request: crate::VectorSearchSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::VectorSearchSetOutput>, crate::CallFailure> {
+        self.call("knowledge.vector_search_set", &request, options)
     }
 }

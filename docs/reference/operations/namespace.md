@@ -174,6 +174,7 @@ The namespace's guide: Markdown its writers keep on what it holds, its key layou
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `revision` | `int` | `0` | A past revision to read; 0 (the default) reads the current guide. |
+| `known_as_of` | `datetime \| None` | `None` | A record time: read the revision that was current at that time. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -184,6 +185,9 @@ The namespace's guide: Markdown its writers keep on what it holds, its key layou
 | `note` | `str` | The writer's note on what this revision changed. |
 | `updated_by` | `str` | The actor (`human:<subject>` or `process:<subject>`) that wrote the revision. |
 | `updated_at` | `datetime \| None` | When the revision was written (UTC); None when the namespace never had a guide. |
+| `since` | `Literal['', 'current', 'changed']` | With `known_as_of`: `current` when the revision read is the newest, `changed` when a later one exists. |
+| `superseded_at` | `datetime \| None` | With `known_as_of`: when the next revision was written; None while current. |
+| `coverage` | `Coverage \| None` | With `known_as_of`: what the answer covers and what it may leave out. |
 
 ## `namespace.guide_history`
 

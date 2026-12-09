@@ -110,20 +110,24 @@ export interface CopyRuleRun {
   revision: number;
   from_namespace: string;
   conditions_sha256: string;
+  /** `withheld` in the answer of a service account's run when the account does not read
+   *  the rule's source: the seven counts below are then null, and `rows` holds the
+   *  proposals written alone. A server that never withholds leaves it out. */
+  source_counts?: "served" | "withheld";
   /** Source memories the conditions select, at most 1,000. */
-  matched: number;
+  matched: number | null;
   /** Memories a run would propose; 0 in the answer of a run that wrote. */
-  would_apply: number;
+  would_apply: number | null;
   /** Memories a run leaves as they are. */
-  noop: number;
+  noop: number | null;
   /** Memories a run does not copy. */
-  refused: number;
+  refused: number | null;
   /** Memories whose unchanged copy the namespace holds; counted, never listed. */
-  already_copied: number;
+  already_copied: number | null;
   /** More than 1,000 memories matched and the first 1,000 were evaluated. */
-  truncated: boolean;
+  truncated: boolean | null;
   /** How many memories each reason code names. */
-  reasons: Record<string, number>;
+  reasons: Record<string, number> | null;
   rows: CopyRuleRunRow[];
   /** False only in the answer of a call that wrote. A server that only previews leaves it,
    *  and the three counts below, out. */
@@ -134,6 +138,11 @@ export interface CopyRuleRun {
   failed?: number;
   /** The rule's undecided proposals before the call wrote. */
   pending?: number;
+  /** What a service account's run was recorded as (`ran`, `waiting`, `refused`,
+   *  `failed`) and the code that says why; null for a preview and for the owner's run,
+   *  and the reason also where `source_counts` is `withheld`. */
+  outcome?: string | null;
+  reason?: string | null;
 }
 
 /** POST /v1/memory.copy_rule.run: what the rule would propose, memory by memory, with

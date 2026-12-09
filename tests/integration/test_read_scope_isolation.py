@@ -66,7 +66,8 @@ _UNBUILDABLE = {
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
 # its host ids, a copy rule's conditions, a review's content hash, a worker upload's
-# text hash and type, a report's evidence references, a change list's earlier bound).
+# text hash and type, a report's evidence references, a change list's earlier bound,
+# a schema check's declared columns).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -98,9 +99,6 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # memory.copy_rule.set: one condition that selects, so its model accepts the body
     # and the answer is the gate's.
     "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},
-    # knowledge.schema_checks.set: an empty list detaches a check, so its model accepts
-    # the body and the answer is the gate's.
-    "objects": {list: []},
     # knowledge.source.worker.put: a text hash is 64 hex characters and the text is one
     # of two types, so its model accepts the body and the answer is the gate's.
     "text_sha256": {str: "a" * 64},
@@ -108,6 +106,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # memory.changes: a record time before every row the seed wrote, so the window
     # holds V's keys and the answer is the scope's.
     "since": {datetime: "2020-01-01T00:00:00+00:00"},
+    # knowledge.schema_checks.set: one declared column, so its model accepts the body and
+    # the answer is the gate's.
+    "objects": {list: [{"database": "canary", "table": "canary", "column": "canary"}]},
 }
 
 

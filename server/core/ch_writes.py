@@ -1,7 +1,8 @@
 """The deduplication settings `CHClient.insert` adds to every write
 (`dedup_settings`, `insert_dedup_token`), and the settings a call site passes
 for a batched insert (`batched_insert_settings`), a waited async insert
-(`async_insert_settings`) or a committed one (`committed_insert_settings`), and the
+(`async_insert_settings`), a committed one (`committed_insert_settings`) or a committed one
+into a table whose views fill other tables (`mirrored_insert_settings`), and the
 blocks an insert spanning many partitions is split into (`partition_blocks`), and the row
 a ledger writer sends (`encodable_row`).
 Each returns a new dict the caller may change. A committed insert uses
@@ -48,6 +49,17 @@ def partition_blocks(
 def committed_insert_settings() -> dict[str, Any]:
     """Settings of an insert that commits its rows before it returns."""
     return {"async_insert": 0, "wait_for_async_insert": 1}
+
+
+def mirrored_insert_settings() -> dict[str, Any]:
+    """`committed_insert_settings` for a table whose materialized views fill other
+    tables. `deduplicate_blocks_in_dependent_materialized_views` is pinned at 1: a
+    retried block the table drops as a duplicate still reaches the views, and each
+    view's target deduplicates it within its own window. A retry then completes a
+    view write that failed and writes no row twice. At 0, the value of a profile
+    that sets it or of a `compatibility` level that predates the default of 1, the
+    targets do not deduplicate and every retry adds a row to each."""
+    return {**committed_insert_settings(), "deduplicate_blocks_in_dependent_materialized_views": 1}
 
 
 def batched_insert_settings() -> dict[str, Any]:
@@ -168,4 +180,5 @@ __all__ = [
     "dedup_settings",
     "encodable_row",
     "insert_dedup_token",
+    "mirrored_insert_settings",
 ]

@@ -125,20 +125,21 @@ async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
     """The generations a check in (org, namespace) runs at: everything through them is
     in ClickHouse, and the commit checks what commits later. A watermark held far back
     (a writer that stopped before publishing) is first brought up to date."""
-    return await catch_up(org, namespace, await pg_memory.capture(org, namespace))
+    generations, current = await pg_memory.capture(org, namespace)
+    return await catch_up(org, namespace, generations, current)
 
 
 async def catch_up(
-    org: str, namespace: str, generations: dict[tuple[str, str], int]
+    org: str, namespace: str, generations: dict[tuple[str, str], int], current: int
 ) -> dict[tuple[str, str], int]:
-    """`generations`, or newer ones once a watermark too far behind for a commit to
-    read its gap is brought up to date: only a write with a verdict to reach waits."""
-    current = await pg_memory.generation(org, namespace)
+    """`generations`, with the namespace's watermark brought up to date first when it is
+    more than `pg_admission_gap_rows` behind `current`, too far for a commit to read its
+    gap."""
     if current - generations[(org, namespace)] <= settings.pg_admission_gap_rows:
         return generations
     await wait_searchable(org, namespace, current)
     # Only the namespace's watermark moves: the policy stays the one the guards saw.
-    fresh = await pg_memory.capture(org, namespace)
+    fresh, _ = await pg_memory.capture(org, namespace)
     return {**generations, (org, namespace): fresh[(org, namespace)]}
 
 

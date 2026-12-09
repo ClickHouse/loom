@@ -6,6 +6,7 @@
 
 import { PROVIDER_LABELS } from "./connections";
 import { listTimeTitle, parseChTime } from "./format";
+import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
@@ -26,7 +27,7 @@ export interface KnowledgeSourceSync {
    *  had not been verified within the deployment's bound; "" = never. */
   copies_expired_at?: string;
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
-   *  importing, and nobody verified it for more than a day; its copies are still served.
+   *  importing, and nobody verified it for more than a day; its copies are still stored.
    *  Absent from an older server. */
   silent?: boolean;
   /** Only on an assigned source: when its next turn is due; "" while it waits for a person. */
@@ -935,7 +936,7 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
     s.identity?.org,
     s.whoami?.org,
     s.whoami?.subject,
-    s.whoami?.roles,
+    s.whoami && wieldedRoles(s.whoami),
     s.whoami?.is_service_account,
   ]);
 }

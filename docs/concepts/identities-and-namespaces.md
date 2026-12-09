@@ -464,7 +464,10 @@ Each dispute carries its `names` (names held by the same definitions are one dis
 term, aliases, `body` and `applies_to`. None is preferred: the read marks no row, writes
 nothing and changes no search ranking, so a caller shows both or asks which applies. The
 claim an admin approved is the one whose key a `governed: true` search hit carries. `term`
-narrows the answer to the dispute that holds one name.
+narrows the answer to the dispute that holds one name. A name whose dispute is neither
+`alternatives` nor `allowed` is listed on the namespace's
+[worklist](../features/namespaces-and-sharing.md#disputed-definitions-in-the-worklist)
+until a definition is revised or both are recorded as applying.
 
 One definition per name is governed in a namespace. A promotion under a name another
 shared definition holds is refused (409 `DEFINITION_NAME_TAKEN`) whatever scope it

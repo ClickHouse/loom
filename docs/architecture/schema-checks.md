@@ -2,13 +2,25 @@
 
 A schema check records which databases, tables, columns and types of a registered
 ClickHouse source a shared memory or a document depends on. A namespace admin writes the
-list; no model reads or extends it. `knowledge.schema_checks.set` attaches, changes and
-detaches a check, and is the group's one operation: it is experimental, needs the admin
-role, is audited and is absent from the dashboard.
+list; no model reads or extends it. A run compares the list with the source and stores
+what it saw. The group has four experimental operations, all absent from the dashboard:
+
+| Operation                      | Role   | What it does                                                    |
+| ------------------------------ | ------ | --------------------------------------------------------------- |
+| `knowledge.schema_checks.set`  | admin  | Attaches, changes and detaches a check; audited.                |
+| `knowledge.schema_checks.run`  | writer | Runs a target's check against its source and stores the result. |
+| `knowledge.schema_checks.get`  | viewer | Reads one target's check, its state and its results.            |
+| `knowledge.schema_checks.list` | viewer | Reads every attached check of the namespace, each with a state. |
+
+The run and the two reads are on every SDK and print whole through `loom call`, as in
+`loom call knowledge.schema_checks.run target_kind=document target_key=<source_uri>`,
+`loom call knowledge.schema_checks.get target_kind=document target_key=<source_uri>`
+and `loom call knowledge.schema_checks.list`.
 
 A check is evidence about a source, kept beside the content it was written for. It
 changes no content and no review: no read, rank, expiry, pin, stewardship or
-authorization path reads a check, and attaching one writes nothing to the target.
+authorization path reads a check, and attaching or running one writes nothing to the
+target. A run makes no model call.
 
 ## What a definition binds
 
@@ -56,6 +68,197 @@ Both forms pass the same host checks and the same read-only grant review, and bo
 count toward the namespace's ceiling of registrations. A check may name either form.
 Every declared database must be in the registration's database allowlist.
 
+## Running a check
+
+A writer of the namespace runs an attached check with `knowledge.schema_checks.run`,
+addressed as `get` addresses the target. The run reads the source once, judges each
+declared object and appends one result row. The answer carries the check (`item`) and
+the result, and is given only after the row is stored. A run that answers `drift` is a
+successful call: the outcome is in `result.outcome`, not in the status.
+
+A run refuses, in this order, and a refusal writes nothing and contacts no source:
+
+| Refusal                                        | Answer                                         |
+| ---------------------------------------------- | ---------------------------------------------- |
+| An empty `target_key`                          | 422                                            |
+| A live replica older than the table            | 503 `OVERLOADED`, retry in 30 seconds          |
+| No check attached to the target                | 422 `VALIDATION_FAILED`                        |
+| The check is attached to earlier content       | 409 `PRECONDITION_FAILED`                      |
+| The target has no content to check             | 409 `PRECONDITION_FAILED`                      |
+| Another run of the target is under way         | 503 `OVERLOADED`, retry in 1 second            |
+| The target ran less than 10 seconds ago        | 503 `OVERLOADED`, `retry_after_s` 1 to 10      |
+| An erasure reached the namespace or the runner | 422 `VALIDATION_FAILED`, after the source read |
+
+Neither 409 carries a hash. After a 409 a namespace admin attaches the check to the
+current content, detaches it, or restores the item.
+
+A `set` that lands while a run is under way does not fail the run: the result names
+the definition it evaluated and reads as history under the new one. The operation is
+not audited: the result row is the record of a run, with the runner as its `actor`.
+
+## Outcomes
+
+A result has one of three outcomes:
+
+| Outcome  | Meaning                                                                 |
+| -------- | ----------------------------------------------------------------------- |
+| `passed` | Every declared object is granted, present and of its declared type.     |
+| `drift`  | A declared table or column is gone, or a declared type no longer holds. |
+| `unable` | The run could not judge the declaration, and `reason` says why.         |
+
+`reason` is set only on `unable`:
+
+| Reason               | Meaning                                                               |
+| -------------------- | --------------------------------------------------------------------- |
+| `source_removed`     | The registration the check names is not live.                         |
+| `source_unavailable` | The source could not be reached, or a metadata read failed.           |
+| `access_refused`     | The source refused the account, a metadata read, or a declared table. |
+| `grants_unreadable`  | A grant check failed or answered neither granted nor refused.         |
+| `timeout`            | The source read passed its deadline.                                  |
+
+With no live registration the run contacts nothing and answers `source_removed`. A
+registration removed and added again under the same name is the live one and is used.
+When the source read fails, the run is `unable` with that reason and judges no object:
+a partial list would read as a judgement.
+
+Otherwise each declared object gets the first finding that applies:
+
+1. `not_granted`: its database is outside the registration's allowlist, or the
+   credential may not read every declared column of its table.
+2. `table_missing`: the source holds no such table.
+3. `column_missing`: the table holds no such column. A renamed column reads
+   `column_missing`; no new name is suggested.
+4. `type_changed`: the live type does not satisfy the declared one. A `Nullable` or
+   `LowCardinality` wrapper is ignored on both types, at the top and around the element
+   of an array, so a declared `Array(Nullable(String))` is satisfied by
+   `Array(Nullable(String))` and by `Array(String)`. A declared family (`String`,
+   `UInt`, `Int`, `Float`, `DateTime`, `UUID`, `JSON`, `Array(X)`) accepts its members,
+   any other declared type is compared exactly, and an empty declared type asks only
+   that the column exists.
+5. Otherwise the object is as declared.
+
+The outcome is `drift` when any finding is `table_missing`, `column_missing` or
+`type_changed`; else `unable` with `access_refused` when any is `not_granted`; else
+`passed`. So drift on a table the grants cover is reported beside a refused table, and
+`passed` needs every declared object granted and present.
+
+A result keeps the findings of the objects that are not as declared, sorted by
+database, table and column, each with the declared type as `expected` and, on
+`type_changed`, the live type cut to 128 characters. `ok_count` counts the rest.
+
+## What the source receives
+
+A run sends the source one grant check for each declared table inside the
+registration's allowlist, at most 20, before it reads any metadata:
+
+```sql
+CHECK GRANT SELECT(`<column>`, ...) ON `<database>`.`<table>`
+```
+
+A grant check takes no bound parameter, so each name is matched against the pattern a
+declaration accepts once more and written in backticks. Then, for the granted tables
+only, the run reads `system.tables` and `system.columns` once each, filtered to the
+declared tables and columns with bound parameters. That is at most 22 statements. With
+no declared table inside the allowlist the source is not contacted, and with no
+granted table no metadata is read.
+
+Asking for grants first is what keeps a table the credential can no longer see from
+reading as a dropped one. No data table is selected, no statement stored in the
+content is executed, and nothing is written to the source.
+
+One deadline, `knowledge_query_history_read_timeout_s`, covers the connection and
+every statement, and nothing is retried: the result is what one attempt saw. The
+connection is the registration's: the vetted host, the sealed credential, a read-only
+session. A run reads and writes no circuit state of the drafting worker, so two
+replicas store the same outcome for the same source state.
+
+No host, account, credential or driver text is stored, answered or logged. A failure
+is logged once with its stage, the error's type and ClickHouse's code. A result's
+`source_id` is an opaque id of the registration the run used: two results with the
+same id used the same registration, and it is empty when none was live.
+
+## Scheduling
+
+Loom runs no schedule. A scheduler calls `knowledge.schema_checks.list`, runs each
+target with `knowledge.schema_checks.run` and reads `result.outcome`. A 503 names the
+seconds to wait in `retry_after_s`. A 409 means the item changed or is gone: a
+namespace admin attaches the check again or detaches it.
+
+## Limits
+
+- A view is checked as the object it is, not through to its base tables.
+- A name outside the pattern cannot be declared.
+- A source build that has no `CHECK GRANT` for a column list answers
+  `grants_unreadable`; grants are asked no other way.
+- A result lists what is not as declared and counts what is.
+- Results are kept until erasure; nothing expires them.
+- A target runs at most once in 10 seconds, so it stores at most 8,640 results a day.
+  The interval is not a setting.
+
+## States
+
+A read derives the state of an attached check from the target's live head, the
+definition and the target's newest result:
+
+| State         | Meaning                                                                          |
+| ------------- | -------------------------------------------------------------------------------- |
+| `missing`     | The target holds no content a check can bind.                                    |
+| `out_of_date` | The target's content changed after the definition was written.                   |
+| `passed`      | The newest result is of the current content and definition, and passed.          |
+| `drift`       | The newest result is of the current content and definition, and drifted.         |
+| `unable`      | The newest result is of the current content and definition, and could not judge. |
+| `never_run`   | The definition is of the current content and no such result exists.              |
+
+`missing` and `out_of_date` come first. A result of other content, or of another
+definition, is history: it is served with `of_current_content` or
+`of_current_definition` false and gives no state. A newest result whose outcome or
+reason a build does not know reads `never_run`, never `passed`, and that build serves
+no such result. `get` also leaves out a result that holds a finding the build does not
+know.
+
+A target is `missing` when it was deleted or superseded, when it is one user's memory or
+document, when it is a document stored without a content hash, and when it is a memory
+whose hash is withheld (a sensitive memory, or one over 16,384 bytes). Those are the
+targets `set` refuses a definition for, and the remedy is the same for each: detach the
+check, or restore the content. `of_current_content` is false for a `missing` and an
+`out_of_date` check.
+
+The state is derived on every read and stored nowhere, and it changes no read, rank,
+approval or review of the target. A memory revised while its head is read, or one
+ClickHouse does not hold yet under the Postgres memory authority, answers 503 with a
+one-second retry, never a state.
+
+`get` answers `found: false` for a target with no check and for a detached one, and
+reads no head for either. For an attached check it also answers `results`, the
+target's results newest first, each with its findings. `limit` (1 to 100, default 20)
+bounds a page and `before` reads the results checked before a time; `next_before` is
+the `before` of the next page and is null on the last one. Results of one target are
+stamped in strictly rising time, so paging neither skips nor repeats one. The item's
+state comes from the target's newest result whatever page is read. A detached check
+serves no result; its results stay stored.
+
+`list` answers the attached checks ordered by target kind, key and agent. Its `state`
+filter takes a list of states and keeps the checks in any of them; `counts.total` and
+`counts.by_state` cover every attached check whatever the filter. A list item carries
+no `objects`, no `defined_by` and no findings: `get` serves them.
+
+The item of `get`, `set` and `run`, and a list item, carry `last_result`: the id,
+outcome, reason and time of the target's newest result and whether it is of the
+current content and definition, or null for a target never run.
+
+## Who reads a check
+
+Whoever holds the viewer role on the namespace reads its checks: the target, the
+declared objects, who declared them, the registration's name and the results with
+their findings. Neither read touches the registration row, so its host, port, account,
+database allowlist and credential reach no answer; a result carries the opaque id of
+the registration its run used. No answer carries a content hash: the stored hash is
+compared with the live one on the server and is never served.
+
+A token narrowed to one user or one session reads no check: a check is the namespace's
+record about content the namespace shares. A caller without the viewer role on the
+namespace gets the refusal every operation gives.
+
 ## Bounds
 
 | Bound                                   | Value |
@@ -72,6 +275,23 @@ the field, as in `objects[3].database`. The ceiling is checked only for a target
 has no check: changing an attached check is always admitted. None of the bounds is a
 setting.
 
+## The size the list is designed for
+
+The list is designed for a namespace at the ceiling whose checks run hourly for a year:
+500 attached checks over 4,380,000 rows. It is one statement over the namespace's range
+of the sort key, grouped by target, that keeps the targets whose newest `define` or
+`remove` row is a `define` and reads each one's newest result beside it. The result rows
+are most of that range, so the statement aggregates in the order of the sort key instead
+of hashing every row, and it picks a target's newest result by `at` alone, which no two
+results of one target share. The statement reads neither `objects` nor `evidence`, the
+two wide columns, and returns at most 501 rows; the heads of the listed targets are two
+more reads, one for the memories and one for the documents. The list is whole: it has
+no page and no cursor, and a result that reaches the statement's bound fails the call
+instead of being served as the whole list.
+
+Past the designed size the list slows in proportion to the namespace's rows. No row is
+deleted to keep it fast.
+
 ## The row
 
 `loom.knowledge_schema_checks` is an append-only `MergeTree` table ordered by
@@ -80,20 +300,28 @@ setting.
 - A `define` row carries a fresh `definition_id`, the target's `target_sha256` and
   `target_version`, the `source_name` and the canonical `objects`.
 - A `remove` row carries the `definition_id` it ends and no hash, source or objects.
+- A `result` row carries a fresh `event_id` (the result's id), the `definition_id` it
+  evaluated, the `target_sha256` and `target_version` the run read, the `source_name`,
+  the `source_id` of the registration used (the zero UUID when none was live), the
+  `outcome`, the `reason`, the `ok_count` and the findings as `evidence`.
 
 The newest `define` or `remove` row of a target says whether a check is attached, and a
-row is stamped at least one millisecond after the newest row its call read, so the
-order of a target's rows is the order of its writes. `target_kind` and `event` are plain
-strings, and the `outcome`, `reason`, `ok_count` and `evidence` columns are empty on
-both events. Every row carries the identity tuple, the caller as `actor` and a
-`source_class`. A document's row has agent `-`.
+row is stamped at least one millisecond after the newest row of its kind its call read,
+so the order of a target's rows is the order of its writes. `target_kind`, `event`,
+`outcome` and `reason` are plain strings, and the `outcome`, `reason`, `ok_count` and
+`evidence` columns are empty on a `define` and a `remove` row. Every row carries the
+identity tuple, the caller as `actor` and a `source_class`: `derived` on a result. A
+document's row has agent `-`.
+
+A healthy result is about 300 bytes; one with 200 findings is about 25 KB before
+compression.
 
 The audit row of a call keeps the target's kind, key and agent and a hash of the
 declared objects.
 
 ## The lease and the fence
 
-A call runs in this order: the request's shape, the fleet, the namespace's lease, the
+A set runs in this order: the request's shape, the fleet, the namespace's lease, the
 registration and its allowlist, the target's head and the hash, the target's newest
 row, the ceiling, the write.
 
@@ -104,7 +332,16 @@ row, the ceiling, the write.
   read nothing.
 - **The write fence** `schema_checks.writer/{org}` is the durable lease the insert and
   both erasure steps take. Under it the write reads whether an erasure of the namespace
-  or of the caller started since the call began, and refuses with 422 if one did.
+  or of the caller started since the call began, and refuses with 422 if one did. A
+  definition refuses at once when the fence is busy; a result waits up to 5 seconds for
+  it, because its run has already spent the source's time.
+- **A run's claim** `schema_checks.run/{org}/{namespace}/{digest}` covers one run of one
+  target, where the digest is a hash of the target's kind, key and agent. Its lifetime
+  follows the source deadline, so a process that dies holding it blocks that one target
+  for a bounded time. A run never takes the namespace's lease, so it does not wait
+  behind an admin's change. The 10-second interval is read under the claim from the
+  target's newest result. The claim, the interval and every result are rows in the
+  store; no process holds state that decides an outcome.
 
 Every statement on the table runs with sequential consistency, so a call that lands on
 another replica than the last write still reads it.
@@ -118,15 +355,26 @@ The table has a census row and two steps:
   stay: the check belongs to the namespace's content, not to the admin who wrote it.
 
 Both steps hold the write fence, so no row is written into a scope while its erasure
-runs. Removing a registration deletes no check: a check that names a removed
-registration stays attached until an admin changes or detaches it.
+runs. Results have no retention: they leave through these two steps and no other way.
+Removing a registration, detaching a check or deleting its target deletes no result. A
+check that names a removed registration stays attached until an admin changes or
+detaches it, and its runs answer `unable` with `source_removed`.
 
 ## What fails closed
 
 - A live replica whose schema version is below the table's migration, or a fleet whose
-  heartbeats cannot be read, refuses the write with 503 and a 30-second retry. The fleet
-  is read before the lease and again under it.
-- A token narrowed to read scopes cannot call the operation.
+  heartbeats cannot be read, refuses a set and a run with 503 and a 30-second retry. A
+  set reads the fleet before the lease and again under it; a run reads it before
+  anything stored.
+- A token narrowed to read scopes cannot call any of the four operations.
+- Every failure to reach the source or to read its grants is `unable`:
+  `grants_unreadable` is never `drift` or `passed`, and `passed` needs every declared
+  object granted and present.
+- A result that was not stored is not answered: a failed or refused insert fails the
+  call.
+- A newest result whose outcome or reason a build does not know reads `never_run`.
+- A head that cannot be read refuses the read with 503; a list that reaches its bound
+  fails.
 - A registration that is missing or removed, a database outside its allowlist, a
   malformed or repeated entry and a declaration over a bound are refused with 422 and
   store nothing.
@@ -137,15 +385,21 @@ registration stays attached until an admin changes or detaches it.
 ## Rolling upgrades
 
 A build without the table has no erasure step for it and answers the operation as an
-unknown one. So `knowledge.schema_checks.set` refuses while any live replica's schema
-version is below the table's migration, or no heartbeat has been read (`require_fleet`,
-`SCHEMA_CHECKS_MIGRATION`), and no row exists before every replica can erase it
+unknown one. So `knowledge.schema_checks.set` and `knowledge.schema_checks.run` refuse
+while any live replica's schema version is below the table's migration, or no heartbeat
+has been read (`require_fleet`, `SCHEMA_CHECKS_MIGRATION`), and no row exists before
+every replica can erase it
 ([rolling upgrades](rolling-upgrades.md), rule 135). After a rollback, an erasure the
 older build runs leaves the rows; the
 [rollback note](../operations/upgrades.md#rollback) says what to run again.
 
 A build without the `query_log` column registers every source for drafting, so a
 registration for schema checks only waits for the fleet in the same way (rule 136).
+
+The two reads write nothing and have no fleet gate: a replica that serves them has the
+table, and a build without them answers them as unknown operations. A build that has
+the reads and not the run serves every check as `never_run`, `out_of_date` or
+`missing`, never `passed`.
 
 ## Alternatives considered
 
@@ -165,12 +419,15 @@ registration for schema checks only waits for the fleet in the same way (rule 13
 
 ## Source entry points
 
-- `server/knowledge/domain/schema_checks.py` — the vocabulary, the bounds and the
-  canonical form of a declaration.
-- `server/knowledge/app/schema_checks.py` — the handler, `require_fleet`.
+- `server/knowledge/domain/schema_checks.py` — the vocabulary, the bounds, the
+  canonical form of a declaration, `evaluate` and `state_of`.
+- `server/knowledge/app/schema_checks.py` — the four handlers, `require_fleet`.
 - `server/knowledge/store/schema_checks.py` — every statement on the table.
+- `server/knowledge/store/schema_check_remote.py` — the read of a source: the grant
+  checks and the two metadata reads.
 - `server/knowledge/api/ops_schema_checks.py`,
-  `server/knowledge/api/models_schema_checks.py` — the operation and its wire models.
+  `server/knowledge/api/models_schema_checks.py` — the operations and their wire
+  models.
 - `server/knowledge/app/query_history_sources.py` — the registration and its two forms.
 - `server/memory/app/stewardship.py`, `server/knowledge/app/document_reads.py` — the
   head readers.
@@ -184,6 +441,13 @@ registration for schema checks only waits for the fleet in the same way (rule 13
 - A check stores the registration's name and no credential, host or account.
 - No model writes or extends a declaration.
 - Every write waits for a fleet whose erasure covers the table.
+- A state is derived from the live head and the newest result on the read and is
+  stored nowhere.
+- A read serves the registration's name and no content hash.
+- A result is evidence about a source: it changes no belief and no state of its target.
+- The source receives grant checks and two metadata reads built from validated names,
+  and no statement on a data table.
+- An unstored result is never answered.
 
 ## Related
 

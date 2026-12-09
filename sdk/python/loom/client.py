@@ -1768,6 +1768,33 @@ class KnowledgeOps:
             await self._agent.call("knowledge.restore", body, **options),
         )
 
+    async def schema_checks_get(
+        self, body: _ops.KnowledgeSchemaChecksGetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSchemaChecksGetOutput:
+        """`knowledge.schema_checks.get`."""
+        return cast(
+            "_ops.KnowledgeSchemaChecksGetOutput",
+            await self._agent.call("knowledge.schema_checks.get", body, **options),
+        )
+
+    async def schema_checks_list(
+        self, body: _ops.KnowledgeSchemaChecksListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSchemaChecksListOutput:
+        """`knowledge.schema_checks.list`."""
+        return cast(
+            "_ops.KnowledgeSchemaChecksListOutput",
+            await self._agent.call("knowledge.schema_checks.list", body, **options),
+        )
+
+    async def schema_checks_run(
+        self, body: _ops.KnowledgeSchemaChecksRunBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSchemaChecksRunOutput:
+        """`knowledge.schema_checks.run`."""
+        return cast(
+            "_ops.KnowledgeSchemaChecksRunOutput",
+            await self._agent.call("knowledge.schema_checks.run", body, **options),
+        )
+
     async def schema_checks_set(
         self, body: _ops.KnowledgeSchemaChecksSetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSchemaChecksSetOutput:
@@ -2108,6 +2135,24 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeUpsertOutput",
             await self._agent.call("knowledge.upsert", body, **options),
+        )
+
+    async def vector_search_set(
+        self, body: _ops.KnowledgeVectorSearchSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchSetOutput:
+        """`knowledge.vector_search_set`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchSetOutput",
+            await self._agent.call("knowledge.vector_search_set", body, **options),
+        )
+
+    async def vector_search_status(
+        self, body: _ops.KnowledgeVectorSearchStatusBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchStatusOutput:
+        """`knowledge.vector_search_status`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchStatusOutput",
+            await self._agent.call("knowledge.vector_search_status", body, **options),
         )
 
 

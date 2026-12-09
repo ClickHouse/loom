@@ -6,21 +6,18 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  * Different questions, because the server answers them differently. Each
  * admin surface uses the one its op is gated on, not a local copy:
  *
- * - `hasAdminClaim`: the JWT's flat `roles` claim reaches ADMIN, the flat role a
+ * - `hasAdminClaim`: the flat roles the server counts reach ADMIN, the flat role a
  *   registry op's gate counts (`server/auth/authz.py::check_authorized`). It opens
  *   no `/v1/admin/*` route: those want ORG_ADMIN or PLATFORM_ADMIN.
- * - `hasOrgAdminClaim`: the flat claim reaches ORG_ADMIN. The org-wide ops gate
+ * - `hasOrgAdminClaim`: the flat roles the server counts reach ORG_ADMIN. The org-wide ops gate
  *   here: `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN
  *   (hierarchical, so PLATFORM_ADMIN too), as does `org_admin_router` in
  *   `server/insights/app/admin_routes.py`, and `resolve_org_scope` widens
  *   `audit.list` / `cost.summary` to the whole org only at ORG_ADMIN. An ADMIN
  *   claim does not reach it.
- * - `hasPlatformAdminClaim`: the flat claim holds PLATFORM_ADMIN, the gate on the
+ * - `hasPlatformAdminClaim`: the flat roles the server counts hold PLATFORM_ADMIN, the gate on the
  *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
- *   `workers.status`, `settings.*`; `/v1/admin/models`). The server counts it only
- *   on a token that wields it (`AuthorizationClaims.wielded_roles`); whoami lists
- *   the roles as minted, so a scoped or delegated token, or one from a
- *   third-party client's sign-in, passes here and is refused there.
+ *   `workers.status`, `settings.*`; `/v1/admin/models`).
  * - `isNamespaceAdmin`: the caller is admin on the current namespace — an
  *   admin claim, or an active `admin` grant row from `namespace.list_mine`.
  *   Registry ops gate on the grant, so a password-login user whose token
@@ -28,6 +25,11 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  *   `holdsAdminGrant` is the same rule for a screen that read the namespace's
  *   own grant list (`grants.list`) rather than `namespace.list_mine`.
  * - `canUpdateNamespace` and the restricted gate's misses live in `lib/namespaceUpdate.ts`.
+ *
+ * Each claim check reads the roles the server counts (`wieldedRoles`), not the roles as
+ * minted: a `platform_admin` the token does not wield (a scoped or delegated token, or
+ * one from a third-party client's sign-in) counts as `writer`, so it opens no surface
+ * above that.
  *
  * `LOOM_AUTH_REQUIRED=false` (whoami says `authenticated: false` for the
  * synthesised local identity) means the operator is the user: admin.
@@ -41,10 +43,19 @@ const ADMIN_CLAIMS = new Set(["admin", "org_admin", "platform_admin"]);
 const ORG_ADMIN_CLAIMS = new Set(["org_admin", "platform_admin"]);
 const PLATFORM_ADMIN_CLAIMS = new Set(["platform_admin"]);
 
+/** The roles every server check counts: whoami's `wielded_roles`, the minted `roles` with a
+ *  `platform_admin` the token does not wield counted as `writer`
+ *  (`AuthorizationClaims.wielded_roles`). An older replica answers without the field, and
+ *  then the minted `roles` decide, as that replica's own dashboard reads them: the server
+ *  still checks every call, so this only chooses what is offered. */
+export function wieldedRoles(whoami: Pick<WhoAmI, "roles" | "wielded_roles">): string[] {
+  return whoami.wielded_roles ?? whoami.roles ?? [];
+}
+
 function claimIn(whoami: WhoAmI | null, claims: ReadonlySet<string>): boolean {
   if (!whoami) return false;
   if (!whoami.authenticated) return true;
-  return (whoami.roles || []).some((r) => claims.has(r.toLowerCase()));
+  return wieldedRoles(whoami).some((r) => claims.has(r.toLowerCase()));
 }
 
 /** The flat claim reaches WRITER: what an op authorized for the org (`skip_namespace_authz`)

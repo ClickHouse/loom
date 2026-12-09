@@ -1077,6 +1077,18 @@
               "body",
               "options"
             ],
+            "schema_checks_get": [
+              "body",
+              "options"
+            ],
+            "schema_checks_list": [
+              "body",
+              "options"
+            ],
+            "schema_checks_run": [
+              "body",
+              "options"
+            ],
             "schema_checks_set": [
               "body",
               "options"
@@ -1226,6 +1238,14 @@
               "options"
             ],
             "upsert": [
+              "body",
+              "options"
+            ],
+            "vector_search_set": [
+              "body",
+              "options"
+            ],
+            "vector_search_status": [
               "body",
               "options"
             ]

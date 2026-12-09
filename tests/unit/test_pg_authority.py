@@ -825,9 +825,24 @@ async def test_a_replica_of_the_other_authority_refuses(
             _AuthorityCH({"authority": "postgres", "epoch": 1, "deployment_id": "d"})
         )
     _configure(monkeypatch, "postgres")
-    with pytest.raises(AuthorityMismatch, match="needs a migration"):
+    with pytest.raises(AuthorityMismatch, match="is `loom authority migrate`"):
         await _require_authority(
             _AuthorityCH({"authority": "clickhouse", "epoch": 1, "deployment_id": "d"})
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", ["clickhouse", "postgres"])
+async def test_a_replica_refuses_a_move_in_progress_naming_how_to_end_it(
+    monkeypatch: pytest.MonkeyPatch, authority: dict[str, object], configured: str
+) -> None:
+    from server.core.pg import AuthorityMismatch
+    from server.core.pg_profile import _require_authority
+
+    _configure(monkeypatch, configured)
+    with pytest.raises(AuthorityMismatch, match="migrate --apply.*migrate --abort"):
+        await _require_authority(
+            _AuthorityCH({"authority": "migrating", "epoch": 2, "deployment_id": "d"})
         )
 
 
@@ -839,7 +854,7 @@ async def test_postgres_never_takes_over_a_clickhouse_that_holds_memory(
     from server.core.pg_profile import _require_authority
 
     _configure(monkeypatch, "postgres")
-    with pytest.raises(AuthorityMismatch, match="already holds memory"):
+    with pytest.raises(AuthorityMismatch, match="already holds memory.*authority migrate"):
         await _require_authority(_AuthorityCH(None, holds_memory=True))
     assert "row" not in authority
 
@@ -962,6 +977,105 @@ async def test_a_gap_longer_than_a_commit_reads_goes_back_to_the_check(
     captured = {("o", "*"): 0, ("o", "n"): 10}
     assert await pg_admission._gap(captured, {("o", "n"): 16}, "o", "n") is None
     assert await pg_admission._gap(captured, {("o", "*"): 1}, "o", "n") is None
+
+
+@pytest.mark.asyncio
+async def test_a_capture_returns_the_namespaces_generation_beside_its_watermark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The watermark is the published seq; the current generation is the scope's own."""
+
+    async def _fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [
+            {"org": "o", "scope": "*", "generation": 3, "published": None},
+            {"org": "o", "scope": "n", "generation": 50, "published": 10},
+        ]
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    assert await pg_memory.capture("o", "n") == (
+        {("", "*"): 0, ("o", "*"): 3, ("o", "n"): 10},
+        50,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_watermark_far_behind_is_brought_up_to_date_before_the_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    waited: list[tuple[str, str, int]] = []
+    # Each read's (generations, namespace's current generation): the second check's
+    # watermark is far behind, so it waits and reads again.
+    reads = iter(
+        [
+            ({("o", "*"): 3, ("o", "n"): 10}, 15),
+            ({("o", "*"): 3, ("o", "n"): 10}, 50),
+            ({("o", "*"): 4, ("o", "n"): 50}, 50),
+        ]
+    )
+
+    async def _capture(org: str, ns: str) -> Any:
+        return next(reads)
+
+    async def _wait_searchable(org: str, ns: str, through: int) -> None:
+        waited.append((org, ns, through))
+
+    monkeypatch.setattr(settings, "pg_admission_gap_rows", 5)
+    monkeypatch.setattr(pg_memory, "capture", _capture)
+    monkeypatch.setattr(pg_admission, "wait_searchable", _wait_searchable)
+    # Current 15 is 5 past the watermark 10, within the 5-row gap: kept as captured.
+    assert await pg_admission.capture("o", "n") == {("o", "*"): 3, ("o", "n"): 10}
+    assert waited == []
+    # Current 50 is 40 past it: only the namespace's watermark moves; the policy stays
+    # the one first captured.
+    assert await pg_admission.capture("o", "n") == {("o", "*"): 3, ("o", "n"): 50}
+    assert waited == [("o", "n", 50)]
+
+
+@pytest.mark.asyncio
+async def test_a_postgres_batch_catches_up_to_the_generation_after_its_lookups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The verdicts pass the generation read after the lookups (50) to `catch_up`: with
+    the batch's watermark at 8, more than the gap behind, they wait for search through
+    50 first, and only the namespace's watermark moves."""
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.settings import settings
+
+    waited: list[int] = []
+
+    async def generation(org: str, namespace: str) -> int:
+        return 50
+
+    # A current of its own, so a decision taken from a capture would not wait.
+    async def capture(org: str, namespace: str) -> Any:
+        return {("o", "*"): 4, ("o", "n"): 50}, 9
+
+    async def wait_searchable(org: str, namespace: str, through: int) -> None:
+        waited.append(through)
+
+    async def verdicts(*a: Any, **kw: Any) -> dict[int, Any]:
+        return {}
+
+    monkeypatch.setattr(settings, "pg_admission_gap_rows", 5)
+    monkeypatch.setattr(bulk_set.pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "generation", generation)
+    monkeypatch.setattr(pg_memory, "capture", capture)
+    monkeypatch.setattr(pg_admission, "wait_searchable", wait_searchable)
+    monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
+    monkeypatch.setattr(bulk_set, "_apply_verdicts", lambda *a: None)
+
+    state = _BulkWriteState()
+    state.generations = {("o", "*"): 3, ("o", "n"): 8}
+    state.memory_rows = [{"memory_type": "semantic", "memory_key": "k", "memory_id": "m"}]
+    state.pending = [(0, "text", "excerpt", "key text")]
+    clock = SimpleNamespace(mark=lambda _stage: None)
+    await bulk_set._bulk_verdicts(SimpleNamespace(org="o", namespace="n"), state, [], [], clock)
+    assert waited == [50]
+    # Only the namespace's watermark moves; the policy stays the one first captured.
+    assert state.generations == {("o", "*"): 3, ("o", "n"): 50}
 
 
 @pytest.mark.asyncio
@@ -2960,6 +3074,63 @@ async def test_a_connection_is_closed_only_when_it_is_lost(
 
 
 @pytest.mark.asyncio
+async def test_a_wait_that_got_no_connection_still_counts_its_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An exhausted pool answers POSTGRES_UNAVAILABLE; the request's bag keeps the wait."""
+    from server.core import pg, request_work
+
+    class _Pool:
+        async def acquire(self, **_: float) -> None:
+            raise TimeoutError
+
+    async def _pool() -> _Pool:
+        return _Pool()
+
+    monkeypatch.setattr(pg, "_pool_for_loop", _pool)
+    bag = request_work.begin()
+    try:
+        with pytest.raises(pg.PostgresUnavailableError):
+            await pg.fetch("SELECT 1")
+        assert bag.pg_wait_ms > 0 and bag.pg_statements == 0
+    finally:
+        request_work._current.set(None)
+
+
+@pytest.mark.asyncio
+async def test_a_pooled_connection_counts_its_statements_in_the_callers_bag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each connection the pool opens logs its statements to the bag of the request that
+    ran them; with no bag bound (the publication flush) nothing is counted."""
+    import asyncpg
+
+    from server.core import pg, request_work
+
+    loggers: list[Any] = []
+
+    async def _connect(*a: object, **kw: object) -> Any:
+        return SimpleNamespace(add_query_logger=loggers.append)
+
+    async def _init(conn: Any) -> None:
+        pass
+
+    monkeypatch.setattr(asyncpg, "connect", _connect)
+    monkeypatch.setattr(pg, "init_connection", _init)
+    await pg._pool_connect()
+    (log,) = loggers
+    request_work._current.set(None)
+    log(SimpleNamespace(elapsed=0.5))
+    bag = request_work.begin()
+    try:
+        log(SimpleNamespace(elapsed=0.002))
+        log(SimpleNamespace(elapsed=0.001))
+        assert bag.pg_statements == 2 and bag.pg_elapsed_ms == pytest.approx(3.0)
+    finally:
+        request_work._current.set(None)
+
+
+@pytest.mark.asyncio
 async def test_a_release_that_ran_past_its_bound_never_replaces_the_blocks_outcome(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4321,7 +4492,7 @@ async def test_a_migration_waiting_on_a_lock_is_tried_five_times(
     async def _no_sleep(_: float) -> None:
         return None
 
-    monkeypatch.setattr(pg_migrate, "sleep", _no_sleep)
+    monkeypatch.setattr(pg, "sleep", _no_sleep)
     conn = _BusyTable(busy)
     if applied:
         await pg_migrate._apply(conn, "002_x.sql", "ALTER TABLE t ADD COLUMN x int", "d")
@@ -6210,7 +6381,8 @@ async def test_a_deadlock_in_an_erasure_block_reaches_its_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A dedicated connection maps only its own opening to 503: the deadlock the real
-    `_erase_once` meets on its connection reaches `_erase` as itself, which runs again."""
+    `_erase_knowledge_once` meets on its connection reaches `_erase_knowledge` as
+    itself, which runs again."""
     import asyncpg
 
     from server.erasure.store import steps_pg
@@ -6252,7 +6424,7 @@ async def test_a_deadlock_in_an_erasure_block_reaches_its_retry(
     monkeypatch.setattr(asyncpg, "connect", _connect)
     monkeypatch.setattr(pg.settings, "pg_dsn", "postgres://u@h/d")
     with pytest.raises(_Again):
-        await steps_pg._erase("o", ["n"], None)
+        await steps_pg._erase_knowledge("o", ["n"], None)
     assert len(attempts) == 2
 
 

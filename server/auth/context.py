@@ -49,6 +49,12 @@ def quota_key_for(auth: AuthInfo | None) -> str:
     return f"{auth.org}:{auth.subject}"
 
 
+def org_quota_key(org: str) -> str:
+    """The ClickHouse quota key of a read the org's callers share, `<org>:`: it carries no
+    subject, so the read is charged to the org rather than to the caller who started it."""
+    return f"{org}:"
+
+
 def set_current_auth(auth: AuthInfo | None) -> None:
     current_auth_var.set(auth)
     fanout_memo.set(None)

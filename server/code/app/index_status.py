@@ -936,6 +936,7 @@ async def handle_code_recent_commits(input: CodeRecentCommitsInput) -> CodeRecen
     """List the most recently indexed commits of a repository, decorated with subject and time from
     the clone."""
     from server.code.app.index import gitrepo
+    from server.code.app.index.mirrors import history_dir
     from server.code.domain.index.repos import repo_for_namespace
 
     require_code_intel()
@@ -946,12 +947,19 @@ async def handle_code_recent_commits(input: CodeRecentCommitsInput) -> CodeRecen
     # instead of two subprocesses per row (870 ms p50 for a page of rows).
     meta: dict[str, tuple[str, int]] = {}
     shas = [_s(r.get("commit")) for r in rows]
-    if cfg and cfg.git_dir and any(shas):
+    named = [s for s in shas if s]
+    # A status read: the mirror as it stands, and no clone started for it.
+    git_dir, gap = await history_dir(cfg, clone=False) if named else ("", "")
+    if git_dir:
         try:  # best-effort decoration from the bare clone
-            meta = await gitrepo.commit_meta_many(cfg.git_dir, [s for s in shas if s])
-        except Exception as e:  # noqa: BLE001 — a missing clone leaves rows undecorated
+            meta = await gitrepo.commit_meta_many(git_dir, named)
+        except Exception as e:  # noqa: BLE001 — an unreadable clone leaves rows undecorated
             degradations.partial("git_mirror", "commit_meta_unread", e)
             logger.debug("code.recent_commits: clone metadata unavailable for %s: %s", ns, e)
+    elif gap:
+        # No mirror on this host: no git is started, and the rows say why they carry no
+        # subject and time.
+        degradations.partial("git_mirror", "commit_meta_unread", gap)
     out: list[CodeRecentCommitRow] = []
     for r, sha in zip(rows, shas, strict=True):
         subject, committed_at = "", ""

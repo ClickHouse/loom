@@ -12,11 +12,12 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import httpx
 import pytest
@@ -25,10 +26,17 @@ from tests.integration._eventually import eventually
 from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import unique_org
 
+if TYPE_CHECKING:
+    from server.memory.store.pg_memory import Admission, Committed
+
 pytestmark = pytest.mark.asyncio
 
 # Reads of ClickHouse right after a write: from the replica that has it, on any service.
 _SEQUENTIAL = {"select_sequential_consistency": 1}
+
+_COUNTER_ROWS_SQL = (
+    "SELECT count(*) FROM loom.memory_usage_counters WHERE org = $1 AND namespace = $2"
+)
 
 
 @pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
@@ -313,6 +321,76 @@ async def test_a_write_is_listed_and_rolled_back_right_after_it_answers(
     assert [a["memory_key"] for a in plan.json()["sample"]] == ["born"], plan.text
 
 
+def _pg_statements(response: httpx.Response) -> int:
+    """The statements the request ran on pooled Postgres connections, from its
+    `Server-Timing`."""
+    timing = response.headers["Server-Timing"]
+    # Not split on ", ": the `ch` metric's description holds one.
+    match = re.search(r'pg;dur=[0-9.]+;desc="([0-9]+) statement', timing)
+    assert match, timing
+    return int(match.group(1))
+
+
+async def test_releasing_a_pooled_connection_sends_nothing(
+    pg_conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session's last statement after a release is still the block's own: the pool
+    sent no reset. A block that left a transaction open is rolled back on release (the
+    driver does it before the pool's reset), so the next checkout starts outside it."""
+    from server.core import pg
+    from server.settings import settings
+
+    # One connection, so every block below gets the same one.
+    monkeypatch.setattr(settings, "pg_pool_min_size", 1)
+    monkeypatch.setattr(settings, "pg_pool_max_size", 1)
+    await pg.close_pool()
+    activity = "SELECT state, query FROM pg_stat_activity WHERE pid = $1"
+    try:
+        async with pg.connection() as conn:
+            pid = conn.get_server_pid()
+            await conn.execute("SELECT 1")
+        assert tuple(await pg_conn.fetchrow(activity, pid)) == ("idle", "SELECT 1")
+
+        async with pg.connection() as conn:
+            assert conn.get_server_pid() == pid
+            await conn.execute("BEGIN")
+        assert tuple(await pg_conn.fetchrow(activity, pid)) == ("idle", "ROLLBACK")
+
+        async with pg.connection() as conn:
+            assert conn.get_server_pid() == pid
+            assert not conn.is_in_transaction()
+    finally:
+        await pg.close_pool()
+
+
+@pytest.mark.usefixtures("pg_authority")
+async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
+    """memory.set reads the head, the policy generations and the namespace's watermark,
+    then commits; an Idempotency-Key adds its claim. Each counted write waits for the last
+    one's publication, so its commit finds no gap to read. A connection's first run of a
+    statement can add the driver's type lookups, and the server's processes and pooled
+    connections are not all warm, so the count pinned is the fewest a write took."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    # The namespace's first write also checks its registration.
+    assert (await call("memory.set", _set(ns, "first", "the first fact"))).status_code == 200
+    counts: dict[bool, list[int]] = {False: [], True: []}
+    for i in range(10):
+        keyed = i % 2 == 1  # the SDKs send a key
+        await _published(pg_conn, org)
+        r = await call(
+            "memory.set",
+            _set(ns, "k", f"the deploy window is day {i}", pinned=i >= 6),
+            **({"Idempotency-Key": f"set-{uuid.uuid4().hex}"} if keyed else {}),
+        )
+        assert r.status_code == 200, r.text
+        counts[keyed].append(_pg_statements(r))
+    assert min(counts[False]) == 19, counts
+    assert min(counts[True]) == 25, counts
+    got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
+    assert got.json()["value"] == "the deploy window is day 9", got.text
+    assert got.json()["pinned"] is True, got.text
+
+
 @pytest.mark.usefixtures("pg_authority")
 @pytest.mark.parametrize("read", ["history", "get_as_of", "get_by_id_as_of"])
 async def test_a_read_of_clickhouses_history_right_after_a_write_sees_it(
@@ -544,15 +622,11 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
             org, ns, "a", "-", ["k"], scope=WHOLE_NAMESPACE
         )
         assert (across["head_status"], across["head_sensitivity"]) == ("active", "")
-        # A fold that saw no evidence leaves the default count, not zero.
-        await pg_memory.fold_usage([(org, ns, uuid.UUID(before["memory_id"]), 0, 0, None)])
-        folded = await pg_conn.fetchval(
-            "SELECT row->>'evidence_count' FROM loom.memory_current "
-            "WHERE org = $1 AND namespace = $2",
-            org,
-            ns,
-        )
-        assert folded == "1"
+        # A recall-only fold over the sparse head: the evidence keeps its default, not zero.
+        await pg_memory.fold_usage([(org, ns, uuid.UUID(before["memory_id"]), 1, 3, None)])
+        key = (org, ns, "a", "-", "-", "k")
+        counted = (await pg_memory.heads_by_keys([key]))[key]
+        assert (counted["evidence_count"], counted["recall_count"]) == (1, 3)
         (exported,) = await export_memory_heads(
             org, "namespace", ns, include_tombstoned=True, limit=9
         )
@@ -1064,6 +1138,15 @@ async def test_a_user_erasure_removes_that_users_rows_only(
     for who in (user, "someone-else"):
         r = await call("memory.set", _set(ns, "k", f"a fact about {who}", user_id=who))
         assert r.status_code == 200, r.text
+    await _fold_some_usage(org, ns)
+    # Deleted and set again, the user's key takes a new id; the first id keeps its counters.
+    key = {"namespace": ns, "agent": "a", "memory_key": "k", "user_id": user}
+    r = await call("memory.delete", key)
+    assert r.status_code == 200, r.text
+    r = await call("memory.set", _set(ns, "k", f"a new fact about {user}", user_id=user))
+    assert r.status_code == 200, r.text
+    await _fold_some_usage(org, ns)
+    assert await pg_conn.fetchval(_COUNTER_ROWS_SQL, org, ns) == 3
     r = await call(
         "erasure.request", {"scope_type": "user_id", "scope_value": user, "requester": "t"}
     )
@@ -1074,28 +1157,175 @@ async def test_a_user_erasure_removes_that_users_rows_only(
             f"SELECT user_id FROM {table} WHERE org = $1 AND namespace = $2", org, ns
         )
         assert [u["user_id"] for u in users] == ["someone-else"], table
+    # The other user's memory keeps its counters.
+    kept = await pg_conn.fetch(
+        "SELECT c.user_id FROM loom.memory_usage_counters u JOIN loom.memory_current c "
+        "USING (org, namespace, memory_id) WHERE u.org = $1 AND u.namespace = $2",
+        org,
+        ns,
+    )
+    assert [k["user_id"] for k in kept] == ["someone-else"]
+    assert await pg_conn.fetchval(_COUNTER_ROWS_SQL, org, ns) == 1
+    # A fold that raced the erasure can add an erased id's row back after it: the sweep
+    # of the id's evidence deletes it.
+    await _sweeps_a_raced_counter_row(pg_conn, org, ns)
+    assert await pg_conn.fetchval(_COUNTER_ROWS_SQL, org, ns) == 1
 
 
-async def test_the_usage_fold_raises_the_postgres_heads_counters(
+async def _sweeps_a_raced_counter_row(pg_conn: Any, org: str, ns: str) -> None:
+    """Counter rows for the namespace's erased ids, as a fold that raced the erasure
+    leaves them, then the evidence sweep past their hours."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    erased = await pg_conn.fetch(
+        "SELECT memory_id FROM loom.erased_memories WHERE org = $1 AND namespace = $2", org, ns
+    )
+    assert erased
+    await pg_conn.executemany(
+        "INSERT INTO loom.memory_usage_counters VALUES ($1, $2, $3, 2, 3, NULL)",
+        [(org, ns, e["memory_id"]) for e in erased],
+    )
+    await pg_conn.execute(
+        "UPDATE loom.erased_memories SET erased_at = now() - make_interval(hours => $3 + 1) "
+        "WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+        settings.pg_erasure_evidence_hours,
+    )
+    try:
+        await pg_memory.sweep_erasure_evidence(10_000)
+    finally:
+        await pg.close_pool()
+
+
+async def test_the_usage_fold_keeps_its_counters_beside_the_postgres_heads(
     call: Any, pg_conn: Any, org: str
 ) -> None:
+    """The fold raises a memory's counters in their own row and leaves its head's row as
+    the commit wrote it; every head read serves them, and a revision carries them."""
     from server.core import pg
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     row = (await call("memory.set", _set(ns, "k", "a fact that gets recalled"))).json()
+    head_sql = (
+        "SELECT xmin::text AS xmin, row FROM loom.memory_current WHERE org = $1 AND namespace = $2"
+    )
+    written = await pg_conn.fetchrow(head_sql, org, ns)
+    recalled = datetime(2026, 1, 2, 3, 4, 5)
+    key = (org, ns, "a", "-", "-", "k")
+    counter_tuple_sql = (
+        "SELECT xmin::text, xmax::text FROM loom.memory_usage_counters "
+        "WHERE org = $1 AND namespace = $2"
+    )
     try:
-        await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, None)])
-        await pg_memory.fold_usage([(org, ns, row["memory_id"], 1, 3, None)])  # never lowered
+        # Targets no higher than the defaults create no counter row.
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 1, 0, None)])
+        assert await pg_conn.fetchval(_COUNTER_ROWS_SQL, org, ns) == 0
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
+        raised = await pg_conn.fetchrow(counter_tuple_sql, org, ns)
+        # The same targets again, then lower ones: neither updates nor locks the row.
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 1, 3, None)])
+        head = (await pg_memory.heads_by_keys([key]))[key]
     finally:
         await pg.close_pool()
-    head = await pg_conn.fetchrow(
-        "SELECT version, (row->>'evidence_count')::int AS ev, (row->>'recall_count')::int AS rc "
-        "FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+    assert await pg_conn.fetchrow(counter_tuple_sql, org, ns) == raised
+    assert await pg_conn.fetchrow(head_sql, org, ns) == written  # no new tuple of the head
+    counters = await pg_conn.fetchrow(
+        "SELECT evidence_count, recall_count, last_recalled_at FROM loom.memory_usage_counters "
+        "WHERE org = $1 AND namespace = $2",
         org,
         ns,
     )
-    assert (head["version"], head["ev"], head["rc"]) == (row["version"], 2, 5)
+    assert tuple(counters) == (2, 5, recalled)
+    assert (head["evidence_count"], head["recall_count"], head["last_recalled_at"]) == (
+        2,
+        5,
+        recalled,
+    )
+    get = {"namespace": ns, "agent": "a", "memory_key": "k"}
+    got = (await call("memory.get", get)).json()
+    assert (got["recall_count"], got["last_recalled_at"]) == (5, recalled.isoformat()), got
+    # A revision is built from the head as a read serves it, its counters included.
+    revised = await call("memory.set", _set(ns, "k", "a revised fact that gets recalled"))
+    assert revised.status_code == 200, revised.text
+    stored = await pg_conn.fetchval(
+        "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
+    )
+    assert (stored["evidence_count"], stored["recall_count"]) == (2, 5)
+    # A fold for a memory with no live head raises nothing.
+    deleted = await call("memory.delete", get)
+    assert deleted.status_code == 200, deleted.text
+    try:
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 9, 9, None)])
+    finally:
+        await pg.close_pool()
+    assert (
+        await pg_conn.fetchval(
+            "SELECT recall_count FROM loom.memory_usage_counters WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        == 5
+    )
+
+
+async def test_a_decided_proposal_keeps_the_counters_folded_onto_it(
+    call: Any, pg_conn: Any, org: str, mint_test_token: Any
+) -> None:
+    """Accepting a proposal builds its new version from the head as a read serves it:
+    the counters the fold raised while it was pending stay on the accepted revision."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    wrote = await call("memory.set", _set(ns, "k", "a proposed fact", proposed=True))
+    assert wrote.status_code == 200, wrote.text
+    row = wrote.json()
+    recalled = datetime(2026, 1, 2, 3, 4, 5)
+    try:
+        await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
+    finally:
+        await pg.close_pool()
+    reviewer = mint_test_token(
+        org=org, roles=["admin"], subject="reviewer", is_service_account=False
+    )
+    decided = await call(
+        "memory.proposal_decide",
+        {
+            "namespace": ns,
+            "memory_keys": ["k"],
+            "decision": "accept",
+            "approved_sha256": {"k": row["content_sha256"]},
+        },
+        Authorization=f"Bearer {reviewer}",
+    )
+    assert decided.status_code == 200 and decided.json()["decided"] == 1, decided.text
+    head = await pg_conn.fetchrow(
+        "SELECT version, row FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
+    )
+    assert head["version"] > row["version"]
+    stored = head["row"]
+    assert (stored["evidence_count"], stored["recall_count"], stored["last_recalled_at"]) == (
+        2,
+        5,
+        recalled.isoformat(),
+    )
+
+
+async def _fold_some_usage(org: str, ns: str) -> None:
+    """Counters for every live head of the namespace, as the usage fold keeps them."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    try:
+        heads = await pg_memory.live_heads_in(org, ns)
+        await pg_memory.fold_usage([(org, ns, h["memory_id"], 2, 3, None) for h in heads])
+    finally:
+        await pg.close_pool()
 
 
 async def test_a_namespace_erasure_leaves_no_postgres_rows(
@@ -1106,6 +1336,7 @@ async def test_a_namespace_erasure_leaves_no_postgres_rows(
         assert (
             await call("memory.set", _set(ns, f"k{i}", f"fact {i} to erase"))
         ).status_code == 200
+    await _fold_some_usage(org, ns)
     r = await call(
         "erasure.request", {"scope_type": "namespace", "scope_value": ns, "requester": "t"}
     )
@@ -1114,7 +1345,12 @@ async def test_a_namespace_erasure_leaves_no_postgres_rows(
     assert out["status"] == "completed", out
     steps = {s["step"]: s for s in out["steps"]}
     assert steps["pg_memory.delete"]["rows_affected"] >= 6  # 3 heads + 3 revisions
-    for table in ("loom.memory_current", "loom.memory_revisions", "loom.memory_deliveries"):
+    for table in (
+        "loom.memory_current",
+        "loom.memory_revisions",
+        "loom.memory_deliveries",
+        "loom.memory_usage_counters",
+    ):
         assert (
             await pg_conn.fetchval(
                 f"SELECT count(*) FROM {table} WHERE org = $1 AND namespace = $2", org, ns
@@ -1180,6 +1416,315 @@ async def test_a_request_whose_key_a_retry_took_over_cannot_commit_under_it(
     )
 
 
+async def _blocked_by(watcher: Any, pid: int) -> int:
+    """A backend waiting on a lock `pid` holds (0 for none), read from another connection
+    than the holder's: inside an open transaction pg_stat_activity is one snapshot."""
+    blocked = await watcher.fetchval(
+        "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", pid
+    )
+    return int(blocked or 0)
+
+
+async def _commit(row: dict[str, Any], admission: Admission | None = None) -> Committed:
+    from server.memory.store import pg_memory
+    from server.memory.store.pg_publish import audit_row_for
+
+    audits = [audit_row_for(row, request_id="", writer="")]
+    return await pg_memory.commit_versions([row], audits, admission=admission)
+
+
+class Holding(NamedTuple):
+    watcher: Any
+    tx: Any
+    tasks: list[asyncio.Task[Any]]
+
+
+@pytest.fixture
+async def holding(
+    pg_conn: Any, pg_authority: str, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Holding]:
+    """An open transaction on `pg_conn` for the test to take locks in, a watcher
+    connection for `_blocked_by`, and a list for the tasks that queue behind them. A
+    commit waits up to 60 s for a lock; all of it is rolled back and cleaned up at
+    teardown."""
+    import asyncpg
+
+    from server.core import pg
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 60_000)
+    watcher = await asyncpg.connect(pg_authority)
+    tx = pg_conn.transaction()
+    await tx.start()
+    tasks: list[asyncio.Task[Any]] = []
+    try:
+        yield Holding(watcher, tx, tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if pg_conn.is_in_transaction():
+            await tx.rollback()
+        await watcher.close()
+        await pg.close_pool()
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_waits_for_it(
+    call: Any, pg_conn: Any, org: str, holding: Holding
+) -> None:
+    """A commit blocked on its namespace's generation row has already read the refusals
+    and the erasure evidence; a memory.delete of the same value waits for that commit,
+    and a later commit of the value is refused."""
+    from server.core.errors import ValidationError
+    from server.memory.store import rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "the gate code is 2468"))).status_code == 200
+    head = await _head_row(pg_conn, org, ns)
+    # A new key of the same value, so the commit does not move the head the delete read.
+    copy = {**head, "memory_key": "copy", "memory_id": str(uuid.uuid4())}
+    await pg_conn.execute(
+        "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
+        org,
+        ns,
+    )
+    holding.tasks.append(asyncio.create_task(_commit({**copy, "version": rows.next_version()})))
+    writer = await eventually(
+        lambda: _blocked_by(holding.watcher, pg_conn.get_server_pid()),
+        description="the commit waits for the namespace's generation row",
+    )
+    read = await holding.watcher.fetchval(
+        "SELECT count(DISTINCT relation) FROM pg_locks WHERE pid = $1 AND granted "
+        "AND relation IN ('loom.memory_refusals'::regclass, 'loom.erased_memories'::regclass)",
+        writer,
+    )
+    assert read == 2, "refusals and erasure evidence are read before the generation lock"
+    delete = {"namespace": ns, "agent": "a", "memory_key": "k"}
+    deleted = asyncio.create_task(call("memory.delete", delete))
+    holding.tasks.append(deleted)
+    await eventually(
+        lambda: _blocked_by(holding.watcher, writer), description="the delete waits for the commit"
+    )
+    await holding.tx.rollback()
+    await asyncio.wait_for(asyncio.gather(*holding.tasks), timeout=30)
+    assert deleted.result().status_code == 200, deleted.result().text
+    with pytest.raises(ValidationError) as refused:
+        await _commit({**copy, "version": rows.next_version()})
+    assert refused.value.extra["reason"] == "forgotten"
+
+
+@pytest.mark.parametrize("holder", ["erasure", "forget"])
+@pytest.mark.usefixtures("process_ch")
+async def test_a_commit_waits_for_an_erasure_or_a_forget_holding_its_refusal_locks(
+    call: Any,
+    pg_conn: Any,
+    org: str,
+    holder: str,
+    holding: Holding,
+) -> None:
+    """A commit that reaches its refusal locks while an erasure or a forget holds them
+    waits, then reads what that transaction wrote: the erased memory answers 404 and the
+    forgotten value is refused."""
+    from server.core.errors import ValidationError
+    from server.memory.store import pg_memory, refusals, rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "the safe opens at 7"))).status_code == 200
+    head = await _head_row(pg_conn, org, ns)
+    if holder == "erasure":
+        await refusals.lock_postgres(pg_conn, [], erasure=("namespace", org, ns))
+        await pg_conn.execute(
+            "INSERT INTO loom.erased_memories (org, namespace, memory_id) VALUES ($1, $2, $3)",
+            org,
+            ns,
+            uuid.UUID(str(head["memory_id"])),
+        )
+    else:
+        await refusals.lock_postgres(pg_conn, [head], forgetting=True)
+        await refusals.record_postgres(pg_conn, [head])
+    commit = asyncio.create_task(_commit({**head, "version": rows.next_version()}))
+    holding.tasks.append(commit)
+    await eventually(
+        lambda: _blocked_by(holding.watcher, pg_conn.get_server_pid()),
+        description=f"the commit waits for the {holder}",
+    )
+    await holding.tx.commit()
+    if holder == "erasure":
+        with pytest.raises(pg_memory.MemoryErased):
+            await asyncio.wait_for(commit, timeout=30)
+    else:
+        with pytest.raises(ValidationError) as refused:
+            await asyncio.wait_for(commit, timeout=30)
+        assert refused.value.extra["reason"] == "forgotten"
+
+
+@pytest.mark.parametrize("scope", ["namespace", "user"])
+@pytest.mark.usefixtures("process_ch")
+async def test_an_erasure_waits_on_a_refusal_lock_for_a_commit_then_removes_its_rows(
+    call: Any,
+    pg_conn: Any,
+    org: str,
+    scope: str,
+    holding: Holding,
+) -> None:
+    """An erasure step started while a commit waits for its namespace's generation row
+    waits for that commit on a refusal lock, then removes what it committed and keeps
+    the memory's id, so a later commit of the memory answers 404.
+    A namespace erasure takes the namespace's lock exclusively, a user erasure the
+    organization's."""
+    from server.erasure.store import steps_pg
+    from server.memory.store import pg_memory, rows
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    written = await call("memory.set", _set(ns, "k", "the door code is 1357", user_id=user))
+    assert written.status_code == 200, written.text
+    head = await _head_row(pg_conn, org, ns)
+    await pg_conn.execute(
+        "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
+        org,
+        ns,
+    )
+    holding.tasks.append(asyncio.create_task(_commit({**head, "version": rows.next_version()})))
+    writer = await eventually(
+        lambda: _blocked_by(holding.watcher, pg_conn.get_server_pid()),
+        description="the commit waits for the namespace's generation row",
+    )
+    if scope == "namespace":
+        holding.tasks.append(asyncio.create_task(steps_pg._erase_once(org, [ns], None)))
+    else:
+        holding.tasks.append(asyncio.create_task(steps_pg._erase_once(org, None, user)))
+    eraser = await eventually(
+        lambda: _blocked_by(holding.watcher, writer), description="the erasure waits for the commit"
+    )
+    on_a_refusal_lock = await holding.watcher.fetchval(
+        "SELECT count(*) FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted",
+        eraser,
+    )
+    assert on_a_refusal_lock == 1
+    await holding.tx.rollback()
+    await asyncio.wait_for(asyncio.gather(*holding.tasks), timeout=30)
+    assert not await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    assert await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.erased_memories "
+        "WHERE org = $1 AND namespace = $2 AND memory_id = $3",
+        org,
+        ns,
+        uuid.UUID(str(head["memory_id"])),
+    )
+    with pytest.raises(pg_memory.MemoryErased):
+        await _commit({**head, "version": rows.next_version()})
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_refused_write_of_an_erased_memory_answers_that_it_was_erased(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A write of a memory erased since its read is a 404 (MemoryErased), its value
+    refused or not: the erasure check runs before the refusal check."""
+    from server.core import pg
+    from server.memory.store import pg_memory, refusals, rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "the vault opens at 9"))).status_code == 200
+    head = await _head_row(pg_conn, org, ns)
+    await pg_conn.execute(
+        "INSERT INTO loom.erased_memories (org, namespace, memory_id) VALUES ($1, $2, $3)",
+        org,
+        ns,
+        uuid.UUID(str(head["memory_id"])),
+    )
+    try:
+        async with pg.transaction() as conn:
+            await refusals.record_postgres(conn, [head])
+        with pytest.raises(pg_memory.MemoryErased):
+            await _commit({**head, "version": rows.next_version()})
+    finally:
+        await pg.close_pool()
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_refused_copy_of_a_redacted_source_answers_that_it_was_forgotten(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A copy whose source was redacted after the copy read it, and whose value a
+    forget refused, is a 422 `forgotten`: the refusal check runs before the moved-source
+    check (HeadMoved)."""
+    from server.core import pg
+    from server.core.errors import ValidationError
+    from server.memory.store import pg_memory, refusals, rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "the lift code is 8642"))).status_code == 200
+    head = await _head_row(pg_conn, org, ns)
+    await pg_conn.execute(
+        "UPDATE loom.memory_revisions SET row = row || jsonb_build_object('redacted_at', "
+        "'2026-02-01T00:00:00') WHERE org = $1 AND namespace = $2 AND memory_id = $3",
+        org,
+        ns,
+        uuid.UUID(str(head["memory_id"])),
+    )
+    copy = {**head, "memory_key": "copy", "memory_id": str(uuid.uuid4())}
+    source = pg_memory.Admission(sources=[(str(head["memory_id"]), int(head["version"]))])
+    try:
+        async with pg.transaction() as conn:
+            await refusals.record_postgres(conn, [head])
+        with pytest.raises(ValidationError) as refused:
+            await _commit({**copy, "version": rows.next_version()}, source)
+        assert refused.value.extra["reason"] == "forgotten"
+    finally:
+        await pg.close_pool()
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_summary_repeating_a_row_deleted_since_the_merge_read_leaves_it_unmerged(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A memory.delete of a merged row after the merge read it refuses that row's value.
+    A summary that repeats the value is refused before the moved source is found, and
+    the merge leaves the cluster unmerged (`forgotten`) instead of failing the call."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.embedding import get_embedder
+    from server.memory.api.models_admin import MemoryConsolidateInput
+    from server.memory.app import consolidate
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    values = {"k1": "the boiler code is 4711", "k2": "the boiler is in the cellar"}
+    for key, value in values.items():
+        assert (await call("memory.set", _set(ns, key, value))).status_code == 200
+    cluster = [await _head_row(pg_conn, org, ns, key) for key in values]
+    deleted = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "k1"})
+    assert deleted.status_code == 200, deleted.text
+    ch = get_client()
+    await ch.connect()
+    try:
+        with pytest.raises(consolidate._Forgotten):
+            await consolidate._write_canonical(
+                ch,
+                MemoryConsolidateInput(org=org, namespace=ns, agent="a"),
+                get_embedder(),
+                cluster,
+                canonical_key="boiler",
+                canonical_value="the boiler code is 4711; the boiler is in the cellar",
+                now_naive=datetime.now(UTC).replace(tzinfo=None),
+                claimed=set(),
+            )
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+    assert not await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+        "AND memory_key = 'boiler'",
+        org,
+        ns,
+    )
+
+
 @pytest.mark.parametrize("ends", ["commit", "rollback", "never"])
 async def test_a_settled_head_read_waits_for_the_commit_holding_the_head(
     call: Any, pg_conn: Any, pg_authority: str, org: str, ends: str
@@ -1195,20 +1740,11 @@ async def test_a_settled_head_read_waits_for_the_commit_holding_the_head(
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     assert (await call("memory.set", _set(ns, "k", "the head"))).status_code == 200
     key = (org, ns, "a", "-", "-", "k")
-    # Another connection: inside the open transaction pg_stat_activity is one snapshot.
     watcher = await asyncpg.connect(pg_authority)
     holder = pg_conn.get_server_pid()
     tx = pg_conn.transaction()
     open_tx = False
     read: asyncio.Task[dict[Any, int]] | None = None
-
-    async def waiting_on_the_row() -> bool:
-        return bool(
-            await watcher.fetchval(
-                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
-                holder,
-            )
-        )
 
     try:
         await tx.start()
@@ -1220,7 +1756,9 @@ async def test_a_settled_head_read_waits_for_the_commit_holding_the_head(
             ns,
         )
         read = asyncio.create_task(pg_memory.settled_head_versions([key]))
-        await eventually(waiting_on_the_row, description="the read waits on the head's lock")
+        await eventually(
+            lambda: _blocked_by(watcher, holder), description="the read waits on the head's lock"
+        )
         if ends == "never":
             with pytest.raises(pg.PostgresUnavailableError):
                 await asyncio.wait_for(read, timeout=10)
@@ -2150,6 +2688,57 @@ async def test_a_summary_only_the_authority_holds_goes_with_its_last_source(
     assert gone.json().get("dependents_tombstoned") == 1, gone.text
     head = await _head_row(pg_conn, org, ns, "summary")
     assert head.get("tombstoned_at") is not None
+
+
+async def test_a_row_pinned_in_postgres_ahead_of_clickhouse_is_left_out(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A pin the authority holds and ClickHouse has not received decides the row's mark
+    and the `pinned` predicate of `memory.apply`: decided from ClickHouse's copy, a wide
+    removal that leaves pinned rows out would write to this one."""
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    for key in ("plain", "pinned"):
+        made = await call("memory.set", _set(ns, key, f"a fact {key}", tags=["old"]))
+        assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+
+    async def dry_run(**predicates: bool) -> dict[str, Any]:
+        body = {
+            "namespace": ns,
+            "agent": "a",
+            "target": {"filter": {"tags_all": ["old"], **predicates}},
+            "action": "delete",
+            "reason": "old notes",
+            "limit": 10,
+        }
+        answer = await call("memory.apply", body)
+        assert answer.status_code == 200, answer.text
+        return dict(answer.json())
+
+    async with contextlib.AsyncExitStack() as cleanup:
+        # The hour-leased delivery must not outlive the test.
+        cleanup.push_async_callback(
+            pg_conn.execute,
+            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        # The pin is committed and is the head; its delivery is owed and leased for an
+        # hour, so nothing lands it in ClickHouse during the test.
+        await _unpublished(
+            pg_conn, org, ns, "pinned", {"pinned": True}, pg_memory.MEMORY_ROW, timedelta(hours=1)
+        )
+        listed = await dry_run()
+        assert {r["memory_key"]: r["pinned"] for r in listed["rows"]} == {
+            "plain": False,
+            "pinned": True,
+        }
+        assert listed["protected"] == {"pinned": 1, "verified": 0, "has_files": 0}
+        narrowed = await dry_run(pinned=False)
+        assert [r["memory_key"] for r in narrowed["rows"]] == ["plain"]
+        assert narrowed["protected"]["pinned"] == 0
 
 
 async def test_a_summary_left_a_source_is_downgraded_with_its_vectors_and_searchable_at_once(
@@ -4797,42 +5386,41 @@ async def test_a_redacted_head_is_not_served_until_a_new_value_is_written(
 
 
 async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
-    call: Any, pg_conn: Any, org: str
+    call: Any, pg_conn: Any, org: str, holding: Holding
 ) -> None:
-    """A redaction takes the namespace's generation first, as a commit does: while a
+    """A redaction takes the namespace's generation before anything else: while a
     commit holds it, the redaction waits, so no commit lands between its statements."""
     from datetime import UTC, datetime
 
-    from server.core import pg
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     first = (await call("memory.set", _set(ns, "k", "the token is hunter2"))).json()
     assert (await call("memory.set", _set(ns, "k", "the token was rotated"))).status_code == 200
     live = await _live_head(pg_conn, org, ns)
-    try:
-        async with pg_conn.transaction():
-            # A commit in the namespace, holding its generation.
-            await pg_conn.execute(
-                "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
-                org,
-                ns,
-            )
-            redacting = asyncio.create_task(
-                pg_memory.redact(
-                    (org, ns, "a", "-", "-", "k"),
-                    first["memory_id"],
-                    first["version"],
-                    when=datetime.now(UTC),
-                    reason_blob="leak",
-                    head=live,
-                )
-            )
-            await asyncio.sleep(0.5)
-            assert not redacting.done()
-        await asyncio.wait_for(redacting, timeout=10)
-    finally:
-        await pg.close_pool()
+    # A commit in the namespace, holding its generation.
+    await pg_conn.execute(
+        "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
+        org,
+        ns,
+    )
+    redacting = asyncio.create_task(
+        pg_memory.redact(
+            (org, ns, "a", "-", "-", "k"),
+            first["memory_id"],
+            first["version"],
+            when=datetime.now(UTC),
+            reason_blob="leak",
+            head=live,
+        )
+    )
+    holding.tasks.append(redacting)
+    await eventually(
+        lambda: _blocked_by(holding.watcher, pg_conn.get_server_pid()),
+        description="the redaction waits for the namespace's generation row",
+    )
+    await holding.tx.commit()
+    await asyncio.wait_for(redacting, timeout=10)
     scrubbed = await pg_conn.fetchval(
         "SELECT row->>'value' FROM loom.memory_revisions WHERE org = $1 AND namespace = $2 "
         "AND version = $3",

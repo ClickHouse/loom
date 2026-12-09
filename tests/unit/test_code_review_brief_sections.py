@@ -7,6 +7,7 @@ point."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import re
@@ -1105,6 +1106,64 @@ async def test_two_builds_serialise_byte_identical_and_a_row_carries_every_colum
     # (an empty `risk` — no stored fit — is built, and listed)
     assert row["sections"] == ["paths", "symbols", "tests", "settings", "history", "blame", "risk"]
     assert row["tokens"] == sum(s["tokens"] for s in a["sections"].values()) and row["tokens"] > 0
+
+
+class _BusyCalls(_Calls):
+    """`_Calls` whose every op first runs 10 statements of 50 ms at once through `client`,
+    as the code ops' own reads fan out."""
+
+    def __init__(self, client: Any) -> None:
+        super().__init__()
+        self.client = client
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        reads = (self.client.query_all(f"SELECT {i}") for i in range(10))
+        for out in await asyncio.gather(*reads, return_exceptions=True):
+            if isinstance(out, BaseException):  # raised once every read has ended
+                raise out
+        return await super().__call__(op, body)
+
+
+@pytest.mark.asyncio
+async def test_a_brief_on_a_busy_pool_serves_every_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The brief's fan-out starts more statements at once than the pool holds: they wait for
+    the pool's share instead of being refused, so no section fails."""
+    from types import SimpleNamespace
+
+    import server.core.ch as ch_mod
+    from server.settings import settings
+
+    class _Driver:
+        async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+            await asyncio.sleep(0.05)
+            return SimpleNamespace(column_names=("n",), result_rows=[(1,)])
+
+    for key, value in (("ch_pool_maxsize", 8), ("ch_pool_wait_ms", 50), ("ch_timeout_read_s", 30)):
+        monkeypatch.setattr(settings, key, value)
+    client = ch_mod.CHClient()
+    client._client = _Driver()
+
+    async def _build() -> tuple[dict[str, Any], list[str]]:
+        with degradations.scoped():
+            payload = await review_brief_build.build_brief(
+                _inputs(),
+                call=_BusyCalls(client),
+                repo=_Repo(),
+                tracker_rows=_tracker_served,
+                now=_fixed_now,
+            )
+            return payload, degradations.current()
+
+    # about 2 s of statements through a share of 4; a leaked share slot fails at the bound
+    payload, notes = await asyncio.wait_for(_build(), timeout=15.0)
+    assert notes == []
+    assert not [n for n, sec in payload["sections"].items() if sec.get("failed")]
+    # the same fan-out outside the share is refused
+    monkeypatch.setattr(ch_mod, "bulk_share", contextlib.nullcontext)
+    _payload, notes = await _build()
+    assert any("(OVERLOADED:" in n for n in notes)
 
 
 @pytest.mark.asyncio

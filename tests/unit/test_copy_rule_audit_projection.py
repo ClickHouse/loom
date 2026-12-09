@@ -134,24 +134,31 @@ def test_the_event_name_is_the_ops() -> None:
 
 class _Checks:
     """The scope check and the restricted-access note of `readable_sources`: the caller
-    reads `reads`, a check of a namespace in `raises` fails, and each call is kept."""
+    reads `reads`, a check of a namespace in `raises` fails, the grant of one in `unread`
+    could not be read, and each call is kept."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, reads: set[str], raises: set[str]) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        reads: set[str],
+        raises: set[str],
+        unread: frozenset[str] = frozenset(),
+    ) -> None:
         self.asked: list[str] = []
         self.noted: list[tuple[str, str]] = []
 
-        async def row_in_scope(org: str, namespace: str, role: Role, *, hides_answer: bool) -> bool:
-            assert (org, role, hides_answer) == ("acme", Role.VIEWER, False)
+        async def row_reach(org: str, namespace: str, role: Role) -> bool | None:
+            assert (org, role) == ("acme", Role.VIEWER)
             self.asked.append(namespace)
             if namespace in raises:
                 raise BackendUnavailableError("the grant read failed")
-            return namespace in reads
+            return None if namespace in unread else namespace in reads
 
         async def note(auth: Any, *, op: str, org: str, namespace: str, transport: str) -> bool:
             self.noted.append((op, namespace))
             return False
 
-        monkeypatch.setattr(copy_rule_audit, "row_in_scope", row_in_scope)
+        monkeypatch.setattr(copy_rule_audit, "row_reach", row_reach)
         monkeypatch.setattr(copy_rule_audit, "note_restricted_access", note)
 
 
@@ -196,6 +203,22 @@ async def test_a_scope_check_that_raises_withholds_that_source(
     )
     assert "matched" not in down and down["source_counts"] == "withheld"
     assert notes["matched"] == 41 and "source_counts" not in notes
+
+
+async def test_a_source_whose_grant_could_not_be_read_is_withheld_and_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    checks = _Checks(monkeypatch, {"notes"}, set(), frozenset({"unread"}))
+    rows = [_run("notes"), _run("unread")]
+    with caplog.at_level("WARNING", logger=copy_rule_audit.__name__):
+        readable = await copy_rule_audit.readable_sources("acme", rows, op="audit.list")
+    assert readable == frozenset({"notes"}) and checks.asked == ["notes", "unread"]
+    # Only the source the caller reads is noted, and only the other is logged.
+    assert checks.noted == [("audit.list", "notes")]
+    assert [record.getMessage() for record in caplog.records] == [
+        "audit.list: the caller's reach of a copy rule's source could not be checked "
+        "(its grant was not read); its counts are withheld"
+    ]
 
 
 async def test_a_page_of_500_run_rows_checks_each_source_once(

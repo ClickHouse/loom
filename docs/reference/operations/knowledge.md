@@ -863,6 +863,65 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `chunks_restored` | `int` | Chunks searchable again after the restore. |
 | `original` | `Literal['kept', 'gone', 'none']` | The stored original: `kept` (downloadable again), `gone` (the sweep had removed it, so the restored document has none) or `none` (it never had one). |
 
+## `knowledge.schema_checks.get`
+
+The schema check attached to a shared memory or a document, with its state.
+
+`POST /v1/knowledge.schema_checks.get` · MCP `loom_knowledge_schema_checks_get` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `target_kind` | `Literal['memory', 'document']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. |
+| `target_key` | `str` | required | The memory key, or the document's `source_uri`. |
+| `agent` | `str` | `'-'` | The agent of the memory row; not read for a document. |
+| `before` | `datetime \| None` | `None` | Only results checked before this time; omitted reads from the newest. |
+| `limit` | `int` | `20` | Results in one answer, 1 to 100; default 20. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False for a target with no attached check, a detached one included. |
+| `item` | `SchemaCheckItem \| None` | The attached check with its declared objects and its state; null when `found` is false. |
+| `results` | `list[SchemaCheckResult]` | The target's results, newest first, each with its findings; empty when `found` is false. |
+| `next_before` | `datetime \| None` | The `before` of the next page; null when no older result exists. |
+
+## `knowledge.schema_checks.list`
+
+Every schema check attached in the namespace, ordered by target, each with its state.
+
+`POST /v1/knowledge.schema_checks.list` · MCP `loom_knowledge_schema_checks_list` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `state` | `list[Literal['missing', 'out_of_date', 'never_run', 'passed', 'drift', 'unable']]` | *(computed)* | Only checks in one of these states; empty lists every state. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `items` | `list[SchemaCheckSummary]` | The attached checks whose state is in `state`, ordered by target kind, key and agent. |
+| `counts` | `SchemaCheckCounts` | How many checks are attached and how many are in each state, whatever `state` keeps. |
+
+## `knowledge.schema_checks.run`
+
+Run the schema check attached to a shared memory or a document against its source now.
+
+`POST /v1/knowledge.schema_checks.run` · MCP `loom_knowledge_schema_checks_run` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `target_kind` | `Literal['memory', 'document']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. |
+| `target_key` | `str` | required | The memory key, or the document's `source_uri`. |
+| `agent` | `str` | `'-'` | The agent of the memory row; not read for a document. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `item` | `SchemaCheckItem` | The attached check, its state now this result's outcome. |
+| `result` | `SchemaCheckResult` | What the run saw. |
+
 ## `knowledge.schema_checks.set`
 
 Attach a schema check to a shared memory or a document: the tables and columns of a registered source its content depends on.
@@ -1801,5 +1860,76 @@ Same fields as knowledge.add.
 | `duplicate_chunk_count` | `int` | New chunks whose content hash already lives under a different `source_uri`. |
 | `namespace` | `str` | Echo the JWT-bound namespace so agents cite it instead of guessing. |
 | `source_uri` | `str` | Echo of the input `source_uri`. |
+
+## `knowledge.vector_search_set`
+
+Set a namespace's document vector search method.
+
+`POST /v1/knowledge.vector_search_set` · MCP `loom_knowledge_vector_search_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `method` | `Literal['brute_force', 'hnsw']` | required | 'brute_force' is never refused. 'hnsw' is refused, with the sentence in the error, while the status answers `eligible: false`. |
+| `dry_run` | `bool` | `False` | True changes nothing and answers the status, with the estimate, the reference figures and the refusal a real call would get. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
+| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
+| `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
+| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
+| `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
+| `embedding_model` | `str` | The embedding model the build is of, or would be. |
+| `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
+| `chunks_live` | `int` | The namespace's live chunks of that model. |
+| `chunks_indexed` | `int` | The rows the index holds. |
+| `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
+| `parts` | `int` | The parts the index is stored in. |
+| `checked_recall` | `float \| None` | recall@10 of the index against the exact scan on 30 of the namespace's own chunks, from the last build; null before a build checked it. |
+| `built_at` | `datetime \| None` | When the build was first ready; null before that. |
+| `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
+| `index_bytes` | `int` | The index's bytes on disk. |
+| `memory_bytes` | `int` | The bytes of the index's graphs, which ClickHouse loads to search it. |
+| `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
+| `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
+| `eligible` | `bool` | Whether 'hnsw' may be set now. |
+| `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
+| `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
+
+## `knowledge.vector_search_status`
+
+Read a namespace's document vector search method and the status of its index.
+
+`POST /v1/knowledge.vector_search_status` · MCP `loom_knowledge_vector_search_status` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
+| `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
+| `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
+| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
+| `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
+| `embedding_model` | `str` | The embedding model the build is of, or would be. |
+| `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
+| `chunks_live` | `int` | The namespace's live chunks of that model. |
+| `chunks_indexed` | `int` | The rows the index holds. |
+| `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
+| `parts` | `int` | The parts the index is stored in. |
+| `checked_recall` | `float \| None` | recall@10 of the index against the exact scan on 30 of the namespace's own chunks, from the last build; null before a build checked it. |
+| `built_at` | `datetime \| None` | When the build was first ready; null before that. |
+| `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
+| `index_bytes` | `int` | The index's bytes on disk. |
+| `memory_bytes` | `int` | The bytes of the index's graphs, which ClickHouse loads to search it. |
+| `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
+| `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
+| `eligible` | `bool` | Whether 'hnsw' may be set now. |
+| `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 
 <!-- prettier-ignore-end -->

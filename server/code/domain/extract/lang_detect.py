@@ -257,6 +257,9 @@ LANG_BY_EXTENSION: dict[str, str] = {
     ".rs": "rust",
     ".go": "go",
     ".java": "java",
+    ".rb": "ruby",
+    ".rake": "ruby",
+    ".gemspec": "ruby",
     ".prisma": "prisma",
     ".vue": "vue",  # Parsed as its script's typescript / javascript
     ".svelte": "svelte",
@@ -300,16 +303,20 @@ LANG_BY_EXTENSION: dict[str, str] = {
 
 
 _CONFIG_BASENAMES: frozenset[str] = frozenset({"go.mod", "go.work"})
+_RUBY_BASENAMES: frozenset[str] = frozenset({"gemfile", "rakefile"})
 
 
 def detect_by_extension(path: str) -> str:
     """The language of a path by its extension for the languages the
-    lane parsers read (TypeScript / JavaScript, Rust, Prisma, Go, Java,
+    lane parsers read (TypeScript / JavaScript, Rust, Prisma, Go, Java, Ruby,
     protobuf, Go templates) and the two chunk-only ones (CSS, MDX as a
     doc); '' when none applies."""
     lower = path.lower()
-    if lower.rsplit("/", 1)[-1] in _CONFIG_BASENAMES:
+    base = lower.rsplit("/", 1)[-1]
+    if base in _CONFIG_BASENAMES:
         return "config"  # Go.mod is read for the module path
+    if base in _RUBY_BASENAMES:
+        return "ruby"
     if lower.endswith(".component.html"):
         return "angular_template"  # A component's external template
     dot = lower.rfind(".")

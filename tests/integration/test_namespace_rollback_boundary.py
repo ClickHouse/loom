@@ -3,6 +3,8 @@ Loom + ClickHouse: a rollback to the recorded time of a version keeps that versi
 
 from __future__ import annotations
 
+import json
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -17,6 +19,39 @@ pytestmark = pytest.mark.asyncio
 
 ORG = unique_org("rollback-boundary")
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+async def _insert_first_version(ns: str, key: str, value: str, version: int) -> None:
+    """Agent a's first version of `key` at `version`, through the memory insert funnel."""
+    from server.core.ch import get_client
+    from server.core.hashing import sha256_value
+    from server.memory import store
+
+    row = store.build_first_version_row(
+        {
+            "org": ORG,
+            "namespace": ns,
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": json.dumps(value),
+            "value_json": "{}",
+            "content_sha256": sha256_value(value),
+            "confidence": 1.0,
+            "actor": "process:itest",
+            "source_class": "asserted",
+            "version": version,
+        },
+        now=datetime.now(UTC).replace(tzinfo=None),
+    )
+    ch = get_client()
+    await ch.connect()
+    try:
+        await store.insert_memory_versions([row], ch=ch)
+    finally:
+        await ch.disconnect()
 
 
 async def test_rollback_keeps_version_at_its_recorded_time(
@@ -53,15 +88,13 @@ async def test_rollback_keeps_version_at_its_recorded_time(
         await put("older", "written before the key under test")
         await versions("older", 1)
 
-        # A stamp is epoch nanoseconds; one that falls on a whole microsecond (one write
-        # in a thousand) would not tell an inclusive bound from a floored one.
-        for attempt in range(5):
-            key = f"fact-{attempt}"
-            await put(key, "the first value")
-            (first,) = await versions(key, 1)
-            if first % 1_000:
-                break
-        assert first % 1_000, "no stamp with a sub-microsecond part in five writes"
+        # A stamp is epoch nanoseconds; one on a whole microsecond would not tell an
+        # inclusive bound from a floored one, and a clock that counts microseconds (macOS)
+        # draws only those. The first version is written with a sub-microsecond part.
+        key = "fact"
+        first = time.time_ns() // 1_000 * 1_000 + 500
+        await _insert_first_version(ns, key, "the first value", first)
+        assert await versions(key, 1) == [first]
         await put(key, "the second value")
         second, held_first = await versions(key, 2)
         assert held_first == first and second > first

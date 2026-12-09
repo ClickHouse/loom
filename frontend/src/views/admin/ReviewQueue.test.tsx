@@ -632,6 +632,47 @@ describe("ReviewQueue", () => {
     expect(address()).toBe(`${QUEUE}?tab=stewardship`);
   });
 
+  // Fails when the name a link filtered the Definitions tab to is not read, stays in the
+  // address of another tab (a later return would filter again), or outlives its Clear.
+  it("drops term when another tab opens", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listDefinitionDisputes).mockClear();
+    const named = `${QUEUE}?tab=definitions&term=active+user`;
+    window.history.replaceState(null, "", named);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(1), WAIT);
+    selected(/Definitions/);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][1]).toMatchObject({ term: "active user" });
+    // The key is the page's: the address keeps it while the tab is open.
+    expect(address()).toBe(named);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+    await userEvent.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(address()).toBe(`${QUEUE}?tab=definitions`);
+    // The tab reads every name again, and shows no filter.
+    await waitFor(
+      () => expect(vi.mocked(listDefinitionDisputes).mock.lastCall?.[1]).toMatchObject({ term: null }),
+      WAIT,
+    );
+    expect(screen.queryByRole("button", { name: "Clear the name filter" })).toBeNull();
+  });
+
+  // Fails when Clear leaves the name in the address (a reload would filter again), or the
+  // tab stays filtered after it.
+  it("the name filter's Clear drops term from the address and reads every name", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listDefinitionDisputes).mockClear();
+    window.history.replaceState(null, "", `${QUEUE}?tab=definitions&term=active+user`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Clear the name filter" }, WAIT));
+    expect(address()).toBe(`${QUEUE}?tab=definitions`);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2), WAIT);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[1][1]).toMatchObject({ term: null });
+    expect(screen.queryByRole("button", { name: "Clear the name filter" })).toBeNull();
+  });
+
   it("shows Definitions to every role, its list read for an admin and its differing names for a reader", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     vi.mocked(listDefinitions).mockClear();

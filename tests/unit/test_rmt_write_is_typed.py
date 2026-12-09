@@ -66,7 +66,12 @@ def test_insert_memory_versions_refuses_an_unknown_column_and_writes_a_full_row_
     assert n == 2
     ((table, rows, settings),) = ch.inserted
     assert table == "loom.memory" and len(rows) == 2
-    assert settings == {"async_insert": 0, "wait_for_async_insert": 1}
+    assert settings == {
+        "async_insert": 0,
+        "wait_for_async_insert": 1,
+        # a retried block lands once in the tables the views of loom.memory fill
+        "deduplicate_blocks_in_dependent_materialized_views": 1,
+    }
     assert asyncio.run(mr.insert_memory_versions([], ch=_CH())) == 0
 
 

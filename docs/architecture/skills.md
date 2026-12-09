@@ -248,7 +248,7 @@ The rows record acts, never a state. `server.identity.domain.skill_state.fold` i
 - **The served revision.** Among the rows that are not a `save`, a `reject` or a `delete`, the highest `seq` decides. It serves only when every row of that `seq` is a `publish` of one revision and one hash, and that revision is not void.
 - **Each revision's state.** `draft` (no decision names it), `published` (it is served), `rejected`, `superseded` (it was published and another revision is served) or `withdrawn` (it was published and nothing is served). A decision names a revision by number and hash, so text never reads as decided under a hash it does not have.
 - **The skill's state.** `published` when a revision is served, `archived` when a row that decides serves nothing, and `unpublished` otherwise.
-- **The open draft.** The latest revision, when its state is `draft`.
+- **The open draft.** The latest revision, when its state is `draft`. The namespace's [worklist](../features/namespaces-and-sharing.md#skill-drafts-in-the-worklist) lists it to the namespace's writers until an admin decides it.
 - **The next numbers.** One above the highest `revision` and the highest `seq` of any row, the rows of void revisions included, so a number is never given twice.
 
 The fold fails closed: an `archive`, an act the build does not know, and rows that share the deciding `seq` and disagree all serve nothing. It is pure, and it reads the rows in one order whatever order they came in, so two replicas that read the same rows answer the same state.
