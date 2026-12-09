@@ -285,6 +285,14 @@ change it. Saving is allowed while some are missing. The pass runs only where th
 deployment's operator has turned the curator on. On a person's own namespace the control
 is disabled and says why.
 
+For whoever can manage a memory namespace, the dialog's **Extraction rules** block shows,
+read-only, what extraction never stores there: the rules **For the org**, those **Added
+for this namespace** and both as extraction follows them (**In force**), each with a
+line that says so when there are none
+([operator extraction policy](memory/extraction.md#operator-extraction-policy)). The
+org's admin sets them on the **Guardrails** page. A caller the server does not show the
+rules to sees no block.
+
 On a namespace that holds documents, the dialog's **Document vector search** block sets
 the [vector search method](document-vector-search.md): **Brute force (full scan)**, the
 default, or **HNSW index**. Under the choice it says what each method found of every

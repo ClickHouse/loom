@@ -2310,11 +2310,11 @@ OPS: dict[str, OpSpec] = {
         "ExtractionPolicyGetBody",
         "ExtractionPolicyOutput",
         True,
-        "org_admin",
+        "viewer",
         "experimental",
         50,
         False,
-        False,
+        True,
     ),
     "extraction_policy.set": OpSpec(
         "extraction_policy.set",
@@ -11746,6 +11746,7 @@ class ExtractionPolicyOutput(TypedDict, total=False):
     policy: NotRequired[str]
     updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
+    org_policy: NotRequired[str]
     effective: NotRequired[str]
     namespace_policies: NotRequired[list["NamespacePolicy"]]
 

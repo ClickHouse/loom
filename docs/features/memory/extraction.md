@@ -861,9 +861,10 @@ curl -sX POST http://localhost:7777/v1/extraction_policy.set \
   policy set for their personal collection's name, and `@me` itself is refused as a scope.
   A namespace policy covers that namespace only: a child collection does not inherit its
   parent's, so a rule for a whole subtree belongs in the org's policy.
-  `extraction_policy.get` returns a scope's policy and the `effective` text its
-  extractions run under; for scope `org` it also lists in `namespace_policies` every
-  namespace that holds a policy of its own. `extraction_policy.clear` removes one
+  `extraction_policy.get` returns a scope's policy, the org's own in `org_policy`, and
+  the `effective` text its extractions run under; for scope `org` it also lists in
+  `namespace_policies` every namespace that holds a policy of its own, and for scope
+  `namespace` that list is empty. `extraction_policy.clear` removes one
   scope's policy: clearing a namespace's leaves the org's in force, and clearing a scope
   that holds none writes nothing. A policy is at most 4,096 characters.
 - **Bound.** An org holds its own policy and at most
@@ -877,9 +878,13 @@ curl -sX POST http://localhost:7777/v1/extraction_policy.set \
   to 16 MiB of multi-byte text); the read grows with the number of orgs that
   hold a policy. A rule for every end user belongs in the org's policy, not in a policy
   per personal collection.
-- **Who.** All three ops need `org_admin` of that org; setting and clearing are audited.
-  A writer, a namespace admin or an end-user token can neither set, clear nor read a
-  policy.
+- **Who.** Setting and clearing need `org_admin` of that org, and are audited.
+  `extraction_policy.get` with scope `org` is answered to the org's admin, and with
+  scope `namespace` also to an admin of that namespace (by a grant, a scoped token's
+  entry or a claim that covers it), who reads the rules the namespace runs under in the
+  dashboard's namespace settings as well. A writer or an end-user token reads none. A
+  refused read answers 403 `AUTH_INSUFFICIENT` with one message, whatever namespace it
+  names.
 - **Precedence.** The policy ends the model's system prompt, after the request's
   `extraction_instructions`, inside an `OPERATOR EXTRACTION POLICY` block that says it
   overrides every other instruction and anything the messages say. No request field
@@ -954,7 +959,7 @@ the one model-written part, and they follow the policy). Pair it with the
 | `observe.record`                | writer    | Record one tool observation into the episodic plane; no model call.              |
 | `observe.crystallize`           | writer    | Mark a session's observations ready for the `observe_extract` worker.            |
 | `extraction_policy.set`         | org_admin | Set the org's or a namespace's [extraction policy](#operator-extraction-policy). |
-| `extraction_policy.get`         | org_admin | Read a scope's policy and the effective one.                                     |
+| `extraction_policy.get`         | viewer    | Read a scope's policy and the effective one; its handler decides who reads.      |
 | `extraction_policy.clear`       | org_admin | Remove a scope's policy.                                                         |
 
 Field lists: [operations reference](../../reference/operations.md#memory),

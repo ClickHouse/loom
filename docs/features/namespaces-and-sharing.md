@@ -1023,8 +1023,8 @@ are refused. It changes nothing it reads and gives no recall credit. Like
   result reached a model. `gap` says when the ledger keeps fewer days than the window (the
   namespace's own `retention_days`, else the deployment's).
 - **`settings`**: the guide's revision and summary, the number of registered categories,
-  and the operator extraction policy only for an org admin
-  (`extraction_policy_unavailable` says why it is missing). Extraction instructions are
+  and the operator extraction policy only for the org's admin or an admin of the
+  namespace (`extraction_policy_unavailable` says why it is missing). Extraction instructions are
   sent per request; no user, agent or session setting stores them, and
   `extraction_instructions_refs` names the op and argument that carry them.
 - A section that cannot be read is listed in `skipped`; a skipped section is not an empty
@@ -1033,8 +1033,8 @@ are refused. It changes nothing it reads and gives no recall credit. Like
 ## Drafting changes to how memories are made
 
 `namespace.tune` (viewer) reads the namespace's audit, its tags and key layout, its
-registered categories, its guide and, for an org admin, the operator extraction policy in
-force, and drafts changes to the settings that create its memories. It reads the whole
+registered categories, its guide and, for the org's admin or an admin of the namespace,
+the operator extraction policy in force, and drafts changes to the settings that create its memories. It reads the whole
 namespace, not one user, agent or session (`memory.inspect` shows one), applies nothing
 and calls no model. Each proposal names:
 

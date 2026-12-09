@@ -211,7 +211,8 @@ def test_the_journal_files() -> None:
         "161_memory_copy_rule_runs.sql",
         "162_authority_copy.sql",
         "163_conflict_allowlist_confirmed.sql",
-        "164_code_paths_staging.sql",
+        "164_reinforcement_usage_counters.sql",
+        "165_code_paths_staging.sql",
     ]
 
 
