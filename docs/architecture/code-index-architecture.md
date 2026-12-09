@@ -359,8 +359,8 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
-Files without a tree fall back to whole-line windows; lanes without a grammar cut on
-their symbol spans (`lane_units.span_chunks`). A chunk id is
+Files without a tree fall back to whole-line windows; lanes without a grammar, and Ruby,
+cut on their symbol spans (`lane_units.span_chunks`, one chunk per method for Ruby). A chunk id is
 `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
 an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
 Identical chunks in one file get an ordinal suffix.
@@ -1081,7 +1081,7 @@ up reach for a changed class or module-level chunk (see Cost).
   INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
   schema, a FlatBuffers schema, an Angular component template, a file of Terraform
   values (`.tfvars`), a file with no extension, and a language with no parser (Kotlin,
-  Swift, C#, Ruby, PHP). A unit of such a file has no function of its own file to
+  Swift, C#, PHP). A unit of such a file has no function of its own file to
   follow, so it stays where the table scores it, among the functions. A namespace
   whose main language has no parser is therefore ranked as for a shorter question. A
   CMake file is among them as a config file, although its functions and macros are

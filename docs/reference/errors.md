@@ -60,10 +60,10 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   reasonable.
 
 - Over MCP, a refusal of a namespace the token may not read (`NAMESPACE_NOT_ACCESSIBLE`)
-  carries `next` when the namespace is not a collection, the tool is not a code or tracker
-  tool and the connection reaches `loom_op`: check the name against `namespace.list_mine`
-  before requesting a grant. A namespace that does not exist gets the same refusal and the
-  same step.
+  carries `next` when the namespace is not a collection, a mirror or a code store, the tool
+  is not a code or tracker tool and the connection reaches `loom_op`: check the name against
+  `namespace.list_mine` before requesting a grant. A namespace that does not exist gets the
+  same refusal and the same step.
 - Some codes add fields to `detail`: `errors` on a validation failure,
   `current_sha256` on a precondition failure, `retry_after_s` on the retryable
   refusals, `table` and `migration` on `SCHEMA_PENDING`, `reason` (and `left_s`) on the

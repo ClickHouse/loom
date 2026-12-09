@@ -256,7 +256,6 @@ async def test_a_sql_user_reads_its_own_scope_and_nothing_else(
             namespace="ns",
             agent="platform-admin",
             base_url=control_plane_url,
-            timeout_s=60.0,
             api_key=token,
         ) as admin:
             erased = await admin.erasure.request_user_id("alice", requester="ops@example.com")

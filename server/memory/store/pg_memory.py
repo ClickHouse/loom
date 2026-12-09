@@ -7,9 +7,11 @@ commit also appends the rows to `loom.memory_revisions`, numbered per namespace 
 namespace's generation, and records what they owe ClickHouse in
 `loom.memory_deliveries`. The transaction is short and does no other I/O.
 
-Lock order inside a commit: the policy scopes' advisory locks (shared, sorted), then
-the namespaces' generation rows by (org, scope), then heads by key, then deliveries
-by seq, then the idempotency key's row.
+Lock order inside a commit: the organizations' refusal locks, then the namespaces' and
+the users', sorted (shared, except a forget's user scope, which it takes exclusively),
+then the policy scopes' advisory locks (sorted, shared), then the namespaces' generation
+rows by (org, scope), then heads by key, then deliveries by seq, then the idempotency
+key's row.
 """
 
 from __future__ import annotations
@@ -319,12 +321,13 @@ def policy_scopes(org: str) -> list[tuple[str, str]]:
     return [("", "*"), (org, "*")]
 
 
-async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
-    """The generations an admission in (org, namespace) is judged at: the policy
-    scopes' current ones and the namespace's published watermark, the last seq
-    below which every revision's memory row and search document are in ClickHouse, a
-    parked revision's left out and a stub's document counted as in. What committed
-    after it is the gap the commit checks (`pg_admission`)."""
+async def capture(org: str, namespace: str) -> tuple[dict[tuple[str, str], int], int]:
+    """The generations an admission in (org, namespace) is judged at, and the
+    namespace's current generation from the same read. The generations are the policy
+    scopes' current ones and the namespace's published watermark, the last seq below
+    which every revision's memory row and search document are in ClickHouse, a parked
+    revision's left out and a stub's document counted as in. What committed after it is
+    the gap the commit checks (`pg_admission`)."""
     if pg.unstorable([org, namespace]):
         # Refused as the commit's `encode_row` would refuse it, before Postgres does.
         raise ValidationError(
@@ -343,13 +346,16 @@ async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
         [s[0] for s in scopes],
         [s[1] for s in scopes],
     )
-    got = {
-        (r["org"], r["scope"]): int(
-            r["generation"] if r["published"] is None else min(r["published"], r["generation"])
-        )
-        for r in rows
-    }
-    return {s: got.get(s, 0) for s in scopes}
+    generations = dict.fromkeys(scopes, 0)
+    current = 0
+    for r in rows:
+        scope = (r["org"], r["scope"])
+        seq = int(r["generation"])
+        published = r["published"]
+        generations[scope] = seq if published is None else min(int(published), seq)
+        if scope == (org, namespace):
+            current = seq
+    return generations, current
 
 
 def policy_part(generations: Mapping[tuple[str, str], int], org: str) -> dict[tuple[str, str], int]:
@@ -766,15 +772,15 @@ async def commit_versions(
             await check_policy(
                 conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
             )
+        # Before _BUMP, so the namespace's commits do not queue behind these reads; the
+        # refusal locks taken above order them (storage-authority.md, "The write path").
+        await _refuse_stale_rows(conn, stored, admission)
+        await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(
             _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
         )
         last = {(b["org"], b["scope"]): int(b["generation"]) for b in bumped}
-        # Right after the generation lock, which an erasure of the scope holds while it
-        # runs, and before the head recheck: an erased memory is a 404, not a moved head.
-        await _refuse_stale_rows(conn, stored, admission)
         await _refuse_moved_sources(conn, scopes, admission)
-        await refusals.check_postgres(conn, stored)
         if admission is not None:
             moved = {
                 s: last[s] - per_scope[s]
@@ -2507,8 +2513,8 @@ async def redact(
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
     async with pg.transaction() as conn:
         await _bound_lock_waits(conn)  # the namespace's commits queue behind this one
-        # The namespace's generation first, as a commit takes it, so no commit lands
-        # between the statements below; then the heads in key order.
+        # The namespace's generation first, so no commit lands between the statements
+        # below; then the heads in key order.
         await conn.execute(
             "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR UPDATE",
             org,

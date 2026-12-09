@@ -22,7 +22,7 @@ from server.core.errors import (
     classified,
     unverified_class,
 )
-from server.core.naming import present
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
 from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
@@ -90,6 +90,10 @@ def _not_accessible_result(
         # before the grant read that fails.
         noted = authz.wielding_admits(auth, role, org, ns)
         return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
+    if is_reserved_name(ns):
+        # No grant admits a mirror's or a code store's name, so no advice could work: the
+        # gate's reason, as HTTP gives it. The form is fixed, so naming it confirms nothing.
+        return _refusal_body(RESERVED_REFUSED, ns, auth, org, role)
     from server.auth import sharing
 
     # Someone else's personal collection takes no grant: no advice could work. Any other
@@ -223,6 +227,8 @@ async def _plane_namespace(
 
     if not ar.is_plane_tool(str(tool_name or "")):
         return None, False
+    if is_reserved_name(ns):
+        return None, False  # a mirror's or a code store's name: refused as given, as on HTTP
     if not org or not may_act_in_org(auth, org):
         return None, False  # another org's names are not this token's to confirm or list
     if registry_unread() and str(tool_name or "").startswith("loom_code_"):
