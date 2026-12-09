@@ -1,4 +1,4 @@
-"""The authority's head reads and the usage fold's head update
+"""The authority's head reads and the usage fold's counter upsert
 (`server.memory.store.pg_memory`): the statement each builds for its filters, every
 `$n` bound to an argument, and text Postgres cannot store never sent."""
 

@@ -34,6 +34,10 @@ pytestmark = pytest.mark.asyncio
 # Reads of ClickHouse right after a write: from the replica that has it, on any service.
 _SEQUENTIAL = {"select_sequential_consistency": 1}
 
+_COUNTER_ROWS_SQL = (
+    "SELECT count(*) FROM loom.memory_usage_counters WHERE org = $1 AND namespace = $2"
+)
+
 
 @pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
 async def test_erasure_refuses_old_values_after_native_revision_payload_cleanup(
@@ -1142,14 +1146,7 @@ async def test_a_user_erasure_removes_that_users_rows_only(
     r = await call("memory.set", _set(ns, "k", f"a new fact about {user}", user_id=user))
     assert r.status_code == 200, r.text
     await _fold_some_usage(org, ns)
-    assert (
-        await pg_conn.fetchval(
-            "SELECT count(*) FROM loom.memory_usage_counters WHERE org = $1 AND namespace = $2",
-            org,
-            ns,
-        )
-        == 3
-    )
+    assert await pg_conn.fetchval(_COUNTER_ROWS_SQL, org, ns) == 3
     r = await call(
         "erasure.request", {"scope_type": "user_id", "scope_value": user, "requester": "t"}
     )
@@ -1168,12 +1165,11 @@ async def test_a_user_erasure_removes_that_users_rows_only(
         ns,
     )
     assert [k["user_id"] for k in kept] == ["someone-else"]
-    count_sql = "SELECT count(*) FROM loom.memory_usage_counters WHERE org = $1 AND namespace = $2"
-    assert await pg_conn.fetchval(count_sql, org, ns) == 1
+    assert await pg_conn.fetchval(_COUNTER_ROWS_SQL, org, ns) == 1
     # A fold that raced the erasure can add an erased id's row back after it: the sweep
     # of the id's evidence deletes it.
     await _sweeps_a_raced_counter_row(pg_conn, org, ns)
-    assert await pg_conn.fetchval(count_sql, org, ns) == 1
+    assert await pg_conn.fetchval(_COUNTER_ROWS_SQL, org, ns) == 1
 
 
 async def _sweeps_a_raced_counter_row(pg_conn: Any, org: str, ns: str) -> None:
@@ -1227,14 +1223,7 @@ async def test_the_usage_fold_keeps_its_counters_beside_the_postgres_heads(
     try:
         # Targets no higher than the defaults create no counter row.
         await pg_memory.fold_usage([(org, ns, row["memory_id"], 1, 0, None)])
-        assert (
-            await pg_conn.fetchval(
-                "SELECT count(*) FROM loom.memory_usage_counters WHERE org = $1 AND namespace = $2",
-                org,
-                ns,
-            )
-            == 0
-        )
+        assert await pg_conn.fetchval(_COUNTER_ROWS_SQL, org, ns) == 0
         await pg_memory.fold_usage([(org, ns, row["memory_id"], 2, 5, recalled)])
         raised = await pg_conn.fetchrow(counter_tuple_sql, org, ns)
         # The same targets again, then lower ones: neither updates nor locks the row.
