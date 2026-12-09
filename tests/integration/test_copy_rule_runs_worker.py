@@ -27,6 +27,7 @@ import httpx
 import pytest
 
 from server.auth import revocation
+from server.core import pg
 from server.memory.app import copy_rule_unattended as unattended
 from server.memory.domain.copy_rules import MAX_PENDING
 from server.memory.store import copy_rules as rule_store
@@ -111,6 +112,11 @@ def own_pass(control_plane_url: str) -> Iterator[Pass]:
             yield passes
     finally:
         loop.run_until_complete(client.disconnect())
+        if pg.enabled():
+            # The passes' Postgres pool belongs to this loop. Closed with the loop, it would
+            # stay registered, and every later test's Postgres work would be refused:
+            # another event loop still owns Postgres state.
+            loop.run_until_complete(pg.close_pool())
         loop.close()
 
 
