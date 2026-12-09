@@ -1299,11 +1299,18 @@ loaded, configuration drift, warm-up) or draining. In production, put the replic
 behind a balancer that probes `/v1/health/ready`: a Kubernetes readiness probe, HAProxy,
 Envoy, a cloud load balancer's target group or nginx Plus.
 
-| Probe     | Path               | Configure                                                                                         |
-| --------- | ------------------ | ------------------------------------------------------------------------------------------------- |
-| Startup   | `/v1/health/ready` | Allow 900 s: a boot can wait that long on another replica's migration lease.                      |
-| Liveness  | `/v1/health/live`  | After startup only. No ClickHouse call, so a ClickHouse outage does not restart healthy replicas. |
-| Readiness | `/v1/health/ready` | Every 5 s. 503 lists the failing checks; `/v1/health` shows the same list under `readiness`.      |
+| Probe     | Path               | Configure                                                                                                                                                               |
+| --------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Startup   | `/v1/health/ready` | Allow 900 s: a boot can wait that long on another replica's migration lease.                                                                                            |
+| Liveness  | `/v1/health/live`  | After startup only. No ClickHouse call, so a ClickHouse outage does not restart healthy replicas.                                                                       |
+| Readiness | `/v1/health/ready` | Every 5 s. 503 lists the failing checks; `/v1/health` shows the same list under `readiness`. It checks ClickHouse and the migrations ledger only until they first pass. |
+
+A replica that passed its startup checks stays in rotation through a ClickHouse outage,
+and its requests answer the retryable 503 `BACKEND_UNAVAILABLE` with `Retry-After`. When
+one replica alone answers `BACKEND_UNAVAILABLE` (its share of `loom.requests` by
+`service.instance.id`), its own path to ClickHouse fails: its node, resolver or network.
+Readiness does not remove it and liveness does not restart it: cordon the node or delete
+the pod.
 
 Kubernetes (the container's probes; the [Helm chart](./kubernetes.md) sets them):
 

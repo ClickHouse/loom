@@ -155,7 +155,9 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
   kubectl label namespace loom elbv2.k8s.aws/pod-readiness-gate-inject=enabled
   ```
 
-  The target group checks `/v1/health/ready` every 5 s. A stopping pod keeps serving
+  The target group checks `/v1/health/ready` every 5 s. A pod that passed its startup
+  checks stays registered through a ClickHouse outage; when one pod alone answers
+  `BACKEND_UNAVAILABLE`, cordon its node or delete it. A stopping pod keeps serving
   for 20 s (`shutdown.readyDelaySeconds`) while the controller deregisters it, and the
   deregistration delay (50 s, `readyDelaySeconds` + `gracefulSeconds`) lets it finish
   what it holds. The 300 s idle timeout covers long calls, and Loom keeps idle
