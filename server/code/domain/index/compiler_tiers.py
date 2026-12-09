@@ -92,6 +92,12 @@ def owns_path(producer: str, path: str) -> bool:
     return path.lower().endswith(SUFFIXES.get(normalize_producer(producer), ()))
 
 
+def path_watermark_key(path: str) -> str:
+    """The watermark of the tier that owns `path`: its compiler rows are as current as
+    that tier's last run. A file no tier owns keeps the C++ key."""
+    return next((t.watermark_key for t in TIERS if owns_path(t.producer, path)), "scip_commit")
+
+
 def normalize_producer(producer: str) -> str:
     """`scip-typescript`, `typescript` and `TypeScript` name the same tier; '' stays ''
     (an entry that defers to its tree)."""
@@ -168,5 +174,6 @@ __all__ = [
     "state_value",
     "normalize_producer",
     "owns_path",
+    "path_watermark_key",
     "primary_producer",
 ]

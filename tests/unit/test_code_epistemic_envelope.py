@@ -946,10 +946,17 @@ async def test_stale_paths_are_every_asked_path_the_read_does_not_prove_fresh() 
 
     ch = _Ch()
     stale = await CodeRepo(ch).scip_stale_paths(  # type: ignore[arg-type]
-        "o", "n", ["src/fresh.py", "src/deleted.py", "src/fresh.py", "src/newer.cpp"]
+        "o", "n", ["src/fresh.py", "src/deleted.py", "src/fresh.py", "src/newer.cpp", "web/a.ts"]
     )
-    assert stale == {"src/deleted.py", "src/newer.cpp"}
-    assert ch.params["paths"] == ["src/fresh.py", "src/deleted.py", "src/newer.cpp"]
+    assert stale == {"src/deleted.py", "src/newer.cpp", "web/a.ts"}
+    assert ch.params["paths"] == ["src/fresh.py", "src/deleted.py", "src/newer.cpp", "web/a.ts"]
+    # each path is compared with the watermark of the tier that owns it
+    assert ch.params["watermarks"] == [
+        "scip_commit_py",
+        "scip_commit_py",
+        "scip_commit",
+        "scip_commit_ts",
+    ]
     assert await CodeRepo(ch).scip_stale_paths("o", "n", []) == set()  # type: ignore[arg-type]
 
 
