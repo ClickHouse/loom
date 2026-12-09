@@ -723,7 +723,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.aggregate": ("sdk_method",),
     "memory.append_batch": ("sdk_method",),
-    "memory.apply": ("sdk_method",),
+    "memory.apply": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.ask": (
         "sdk_method",
         "sdk_example",

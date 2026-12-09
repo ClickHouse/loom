@@ -1,10 +1,12 @@
 // The memory rows' client behind the `api.ts` barrel: the list, the reads by key and by id,
-// and the writes a card or the drawer makes. Only lazily loaded views call these, so they
-// load with those views; their wire shapes stay in `api.ts`.
-import { post } from "../api";
+// and the writes a card, the drawer or a bulk expire makes. Only lazily loaded views call
+// these, so they load with those views; their wire shapes stay in `api.ts`.
+import { LONG_CALL_MS, post } from "../api";
 import type {
   CopyToResult,
   Identity,
+  MemoryApplyBody,
+  MemoryApplyResult,
   MemoryById,
   MemoryChangeKind,
   MemoryChangesResponse,
@@ -390,4 +392,19 @@ export async function copyMemoryTo(
     target_key: opts.targetKey ?? null,
     rationale: opts.rationale ?? "",
   });
+}
+
+// Expire the memories a filter selects (memory.apply); with `dry_run`, list what that would
+// do and write nothing. The enforcing call writes its rows one at a time, so it gets the
+// long-call bound.
+export async function applyMemories(
+  id: Pick<Identity, "org" | "namespace">,
+  body: MemoryApplyBody,
+  opts: RequestOpts = {},
+): Promise<MemoryApplyResult> {
+  return post<MemoryApplyResult>(
+    "/v1/memory.apply",
+    { org: id.org, namespace: id.namespace, ...body },
+    opts.signal ?? (body.dry_run ? undefined : AbortSignal.timeout(LONG_CALL_MS)),
+  );
 }

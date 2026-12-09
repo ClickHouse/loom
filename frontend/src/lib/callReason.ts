@@ -142,6 +142,8 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.delete": "writer",
   // The Memories list's Delete tombstones the listed revision of the row's own writer.
   "memory.delete_version": "writer",
+  // The Memories page's Expire by filter.
+  "memory.apply": "writer",
   "memory.verify": "writer",
   "memory.import_curated": "writer",
   "code.refresh": "writer",
