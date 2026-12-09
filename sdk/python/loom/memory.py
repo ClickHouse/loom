@@ -2679,8 +2679,9 @@ class MemoryClient:
         stated no date. The result then carries `coverage`, and each hit
         `matched_on` (`vector` or `words`), `recorded_at` and `since`. The
         ranking is one fusion of the stored vectors and the words; nothing is
-        touched or credited; `namespace_scope="all_mine"` and the options only
-        today's state answers are refused (422 PAST_TIME_UNSUPPORTED).
+        touched or credited; `namespace_scope="all_mine"` or `"taken_up"` and
+        the options only today's state answers are refused (422
+        PAST_TIME_UNSUPPORTED).
 
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or

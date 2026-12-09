@@ -9969,7 +9969,7 @@ export interface MemorySearchTraceInput {
   memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | null;
   tags?: string[];
   scope?: "private" | "shared";
-  namespace_scope?: "this" | "all_mine" | "taken_up" | null;
+  namespace_scope?: "this" | "all_mine" | null;
   search_mode?: "semantic" | "lexical" | "hybrid" | "bm25_hybrid" | "related" | "graph" | "rrf" | "temporal";
   recipe?: "" | "fast" | "balanced" | "quality" | "verbatim" | "code" | "temporal" | "graph";
   alpha?: number;

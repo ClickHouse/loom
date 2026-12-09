@@ -1,27 +1,34 @@
 """`namespace_scope: taken_up`: up to three hits of the namespaces the caller took up,
 answered in `taken_up_results`, apart from the home results.
 
-`launch` starts the read once the home pool is final, and `finish` joins it after the
-home answer's page, trace, knowledge-gap and exposure records are written, so those and
-`results` are the ones of scope `this`. A failed or slow read answers fewer taken-up
-hits: never a wider read, and never a failed search.
+`launch_take_up_read` asks which namespaces the caller took up, beside the pass's other
+scope reads. `launch` reads those namespaces once the home pool is final, and `finish`
+joins it after the home answer's page, trace, knowledge-gap and exposure records are
+written, so those and `results` are the ones of scope `this`. A failed or slow read
+answers fewer taken-up hits: never a wider read, and never a failed search.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.core.background import create_deferred_task
-from server.identity.app.request_scope import request_narrowed, request_scope
-from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.identity.app.request_scope import request_narrowed
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    _MemorySearchHit,
+)
 from server.memory.app.search import pg_validation, vector_legs, verdict
 from server.memory.app.search.context import SearchContext
+from server.memory.app.search.guidance import _memory_evidence
 from server.memory.app.search.scope import _retain_task_result
-from server.memory.domain.search_types import hit_row, rows_of_hit
+from server.memory.store.reads import guidance_heads
+from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -33,7 +40,12 @@ HITS_PER_NAMESPACE = 3  # not a setting: the rows one namespace's read returns
 TAKEN_UP_HITS = 3  # not a setting: the hits `taken_up_results` answers
 READ_TIMEOUT_S = 0.3  # not a setting: one namespace's read, and the row read
 
-_Rows = Mapping[tuple[str, str], Sequence[Mapping[str, str]]]
+# Accepted rows only: the caller's widening flags stay with the home read.
+_ACCEPTED_ONLY = {
+    "include_proposed": False,
+    "include_superseded": False,
+    "include_duplicates": False,
+}
 
 
 @dataclass(slots=True)
@@ -49,32 +61,42 @@ class _Read:
     vector_queries: int = 0
 
 
-def launch(ctx: SearchContext) -> asyncio.Task[Any] | None:
-    """Start the read of the caller's taken-up namespaces, kept on `ctx.taken_up_task`.
-    None when the request gets no taken-up hit: another scope, a read below the whole
-    namespace, a parked page (its list is the home pool's) or a pass its parent merges."""
-    input = ctx.input
+def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | None:
+    """Start the read of which memory namespaces the caller took up, for the settled
+    `input`. None when the request gets no taken-up hit: another scope, a read below the
+    whole namespace, or a pass its parent merges."""
+    from server.identity.app.namespace_membership import taken_up_memory_namespaces
+
     if (
         input.namespace_scope != "taken_up"
         or input.read_scope != "namespace"
         or request_narrowed()
-        or input.page
         or input._merged_into_parent
     ):
         return None
-    task = create_deferred_task(_read(ctx))
+    task = create_deferred_task(taken_up_memory_namespaces(input.org, input.namespace))
+    task.add_done_callback(_retain_task_result)
+    return task
+
+
+def launch(
+    ctx: SearchContext, namespaces: asyncio.Task[list[str]] | None
+) -> asyncio.Task[Any] | None:
+    """Start the read of the caller's taken-up namespaces, which `namespaces` names, kept
+    on `ctx.taken_up_task`. None when the request gets no taken-up hit."""
+    if namespaces is None:
+        return None
+    task = create_deferred_task(_read(ctx, namespaces))
     task.add_done_callback(_retain_task_result)
     ctx.taken_up_task = task
     return task
 
 
-async def _read(ctx: SearchContext) -> _Read:
-    from server.identity.app.namespace_membership import taken_up_memory_namespaces
-
+async def _read(ctx: SearchContext, taken_up_namespaces: asyncio.Task[list[str]]) -> _Read:
     input = ctx.input
     out = _Read()
     try:
-        namespaces = await taken_up_memory_namespaces(input.org, input.namespace)
+        namespaces = await taken_up_namespaces
     except Exception as e:  # noqa: BLE001 — a failed take-up read answers no taken-up hit
         log.warning("memory.search: the taken-up namespaces were not read: %r", e)
         out.notes.append(("taken_up_unread", e))
@@ -86,7 +108,9 @@ async def _read(ctx: SearchContext) -> _Read:
     # judge; the request's query vector and filters, and counters of its own.
     nested = replace(
         ctx,
-        input=input.model_copy(update={"search_mode": "semantic", "include_top_n_unmatched": 0}),
+        input=input.model_copy(
+            update={"search_mode": "semantic", "include_top_n_unmatched": 0, **_ACCEPTED_ONLY}
+        ),
         search_plan=replace(ctx.search_plan, planes=["fact"]),
         pool_top_k=HITS_PER_NAMESPACE,
         actual_work={"vector_queries": 0},
@@ -158,10 +182,8 @@ async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchH
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the read `launch` started and set `taken_up_results`, the namespaces it
     searched and skipped, and the two `retrieval_work` counters on `output`. One read of
-    the rows behind the hits says which hit is sensitive, who wrote it and whether it is
-    a copy; without it no taken-up hit is answered."""
-    import server.memory.store as memory_repo
-
+    the current rows of the hits says which hit is still served and who wrote it; without
+    it no taken-up hit is answered."""
     task = ctx.taken_up_task
     if task is None:
         return
@@ -169,23 +191,17 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     read: _Read = await task
     for effect, reason in read.notes:
         degradations.partial("memory.search", effect, reason)
-    hits = read.hits
-    rows: _Rows = {}
+    # By similarity, a tie in the order the hits came: a namespace's fan-out position,
+    # then its leg's order.
+    hits = sorted(read.hits, key=lambda h: -h.similarity)
+    writers: dict[int, str] = {}
     if hits:
         try:
-            rows = await asyncio.wait_for(
-                memory_repo.live_rows_by_key(
-                    input.org,
-                    [hit_row(h, input.namespace) for h in (*hits, *output.results)],
-                    scope=request_scope(),
-                ),
-                READ_TIMEOUT_S,
-            )
+            writers = await asyncio.wait_for(_writers(input, hits), READ_TIMEOUT_S)
         except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
-            hits = []
-    output.taken_up_results = _answered(hits, output.results, rows, input.namespace)
+    output.taken_up_results = _answered(hits, output.results, writers)
     output.namespaces_searched = [*output.namespaces_searched, *read.searched]
     output.namespaces_skipped = [*output.namespaces_skipped, *read.skipped]
     # A new dict: the trace row was built from the home pass's counters.
@@ -197,33 +213,38 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     }
 
 
-def _one(values: set[str]) -> str:
-    """The one value of a set; '' for none or more than one."""
-    return next(iter(values)) if len(values) == 1 else ""
+async def _writers(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> dict[int, str]:
+    """The recorded writer of each hit, by its position, whose current row is the
+    accepted revision the hit read. A hit is left out when its leg read no row identity,
+    when its row is gone, expired, redacted, graded high or of a status a search does not
+    serve, and when the row is another revision or holds another body."""
+    keys: dict[int, IdentityKey] = {
+        i: (input.org, *pg_validation.doc_key(h, input.namespace))
+        for i, h in enumerate(hits)
+        if h._row_identity is not None
+    }
+    heads = await guidance_heads(sorted(set(keys.values())))
+    accepted = input.model_copy(update=_ACCEPTED_ONLY)
+    _, served = _memory_evidence(accepted, hits, keys, heads, parked=False)
+    return {i: str(row.get("actor") or "") for i, row in served.items()}
 
 
 def _answered(
-    hits: list[_MemorySearchHit], home: Sequence[Any], rows: _Rows, namespace: str
+    hits: list[_MemorySearchHit], home: Sequence[Any], writers: dict[int, str]
 ) -> list[_MemorySearchHit]:
-    """The first `TAKEN_UP_HITS` of `hits` by similarity, a tie in the order they came
-    (a namespace's fan-out position, then its leg's order), each with its `author`. A
-    hit with no live row or with a row of high sensitivity is left out, and so is a copy:
-    a hit whose content hash is that of a home hit or of a taken-up hit before it. A hit
-    whose rows carry more than one hash matches nothing."""
-    seen = {_one({r["content_sha256"] for r in rows_of_hit(rows, h, namespace)}) for h in home} - {
-        ""
-    }
+    """The first `TAKEN_UP_HITS` of `hits`, in their order, each with its `author`. A hit
+    `writers` does not name is left out, and so is a copy: a hit whose content hash is
+    that of a home hit or of a taken-up hit before it. A hit whose vector row holds no
+    hash matches nothing."""
+    seen = {h._row_content_sha256 for h in home} - {""}
     out: list[_MemorySearchHit] = []
-    for hit in sorted(hits, key=lambda h: -h.similarity):
-        own = rows_of_hit(rows, hit, namespace)
-        if not own or any(r["sensitivity"] == "high" for r in own):
-            continue
-        digest = _one({r["content_sha256"] for r in own})
-        if digest in seen:
+    for i, hit in enumerate(hits):
+        digest = hit._row_content_sha256
+        if i not in writers or digest in seen:
             continue
         if digest:
             seen.add(digest)
-        hit.author = _one({r["actor"] for r in own if r["actor"]})
+        hit.author = writers[i]
         out.append(hit)
         if len(out) == TAKEN_UP_HITS:
             break

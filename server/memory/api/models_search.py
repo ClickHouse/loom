@@ -662,7 +662,7 @@ class _MemorySearchHit(BaseModel):
     # text); off the wire on every other hit.
     governed: bool | None = None
     # On a hit of `taken_up_results`: the recorded writer of the row the hit came from,
-    # "" when its rows name none or more than one. Off the wire on every other hit.
+    # "" when the row names none. Off the wire on every other hit.
     author: str | None = None
     # The row's tags, present only under `include_tags=true`:
     # a list (possibly empty for chunk / digest / derived hits) when asked,
@@ -1086,6 +1086,11 @@ class MemorySearchTraceInput(MemorySearchInput):
     """Same shape as memory.search; returns the vector leg's per-candidate scoring
     breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
+
+    # "this" reads input.namespace only; "all_mine" also the caller's own
+    # namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
+    # The trace has no second list, so it does not take "taken_up".
+    namespace_scope: Literal["this", "all_mine"] | None = None
 
 
 class _SearchTraceHit(BaseModel):

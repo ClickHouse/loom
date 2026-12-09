@@ -157,27 +157,31 @@ says what taking a namespace up is).
   `namespaces_skipped` names the ones after the third. The three hits with the highest
   similarity are answered.
 - **What drops a hit.** Its namespace's own verdict abstains; its similarity is below
-  that namespace's abstain threshold; its row is graded `high` or is no longer live;
-  under the Postgres memory authority, the authority no longer serves it; or its content
-  is that of a hit of `results` or of a taken-up hit with a higher similarity.
+  that namespace's abstain threshold; its current row is graded `high`, redacted,
+  expired, no longer live, not an accepted row (a proposal, a rejected, superseded or
+  duplicate row), or another revision or body than the one the hit read; under the
+  Postgres memory authority, the authority no longer serves it; or its content is that
+  of a hit of `results` or of a taken-up hit with a higher similarity.
 - **What a hit carries.** Its `namespace`, its excerpt and `author`: the recorded writer
-  of its row, `""` when its rows name none or more than one. `bodies`, `include_usage`,
-  `include_duplicates` and `explain` do not apply to it. It earns no recall credit, and
-  it is recorded in the served counters and the read receipts under its own namespace.
+  of its row, `""` when the row names none. `bodies`, `include_usage`, `explain`,
+  `include_proposed`, `include_superseded` and `include_duplicates` do not apply to it.
+  It earns no recall credit, and it is recorded in the served counters and the read
+  receipts under its own namespace.
 - **A read that fails.** A namespace whose read fails or takes more than 300 ms is left
   out, and `degraded` names `taken_up_namespace_dropped`. When the read of which
-  namespaces were taken up fails (`taken_up_unread`), or the read of the rows behind the
-  hits fails or takes more than 300 ms (`taken_up_rows_unread`), no taken-up hit is
+  namespaces were taken up fails (`taken_up_unread`), or the read of the current rows of
+  the hits fails or takes more than 300 ms (`taken_up_rows_unread`), no taken-up hit is
   answered. The search itself answers in each case.
 - **Who gets none.** A token bounded to one user or session, a request whose
-  `read_scope` is below `namespace`, a request for a parked `page`, and a request that
-  sends a time field.
+  `read_scope` is below `namespace`, and a request for a parked `page`. A request that
+  sends a time field with the value is refused with 422 `PAST_TIME_UNSUPPORTED`, as with
+  `all_mine`.
 - **Under an `all_mine` default.** Where the deployment's default scope is `all_mine`
   the value reads as `all_mine`: the hits of every namespace the caller reads are in
   `results`, and `taken_up_results` is empty.
 
-Only `memory.search` takes the value: `memory.ask`, `search.query` and the other
-operations with a `namespace_scope` answer 422 to it.
+Only `memory.search` takes the value: `memory.ask`, `memory.search_trace`, `search.query`
+and the other operations with a `namespace_scope` answer 422 to it.
 
 ### Kinds
 

@@ -149,7 +149,8 @@ def test_a_member_who_did_not_take_it_up_gets_nothing(shared: _Shared) -> None:
 
 
 def test_a_proposal_nobody_accepted_never_appears(shared: _Shared) -> None:
-    """Fails when a proposal nobody accepted is answered as a taken-up hit."""
+    """Fails when a proposal nobody accepted is answered as a taken-up hit, with or
+    without the request's `include_proposed`."""
     proposed = "Production deploys move to Friday evenings after the release review."
     wrote = shared.write("decisions/deploy-day-proposal", proposed, proposed=True)
     assert wrote["status"] == "proposed", wrote
@@ -157,7 +158,7 @@ def test_a_proposal_nobody_accepted_never_appears(shared: _Shared) -> None:
     shared.take_up()
     # The accepted row, written after the proposal, is answered: the proposal is not.
     shared.taken_up_hit("decisions/deploy-day")
-    out = shared.search(query=proposed)
+    out = shared.search(query=proposed, include_proposed=True)
     assert "decisions/deploy-day-proposal" not in [h["memory_key"] for h in out["taken_up_results"]]
     assert proposed not in str(out)
 
@@ -342,6 +343,7 @@ def test_memory_ask_refuses_the_value(shared: _Shared) -> None:
     body = {"namespace": shared.home, "agent": "a", "query": ASKED, "namespace_scope": "taken_up"}
     assert shared.post(shared.member, "memory.ask", body).status_code == 422
     assert shared.post(shared.member, "search.query", body).status_code == 422
+    assert shared.post(shared.member, "memory.search_trace", body).status_code == 422
 
 
 # --- stress ---------------------------------------------------------------------------

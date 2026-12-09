@@ -583,7 +583,7 @@ member's own namespace starts with the team's standing rules without asking for 
   query, pinned or not, in `taken_up_results`, apart from the addressed namespace's own
   results, which stay as they are
   ([filters and scope](memory/search-and-ask.md#filters-and-scope)). A proposal nobody
-  accepted is not a row of the namespace and is never answered.
+  accepted is never answered there, whatever the request's `include_proposed`.
 
 ## Reading a namespace's health
 

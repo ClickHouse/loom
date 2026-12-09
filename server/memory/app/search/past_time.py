@@ -84,7 +84,7 @@ def asked(op: str, input: Any) -> Instants | None:
         as_of_basis=input.as_of_basis,
         stated_dates_only=input.stated_dates_only,
         todays={
-            "namespace_scope": input.namespace_scope == "all_mine",
+            "namespace_scope": input.namespace_scope in ("all_mine", "taken_up"),
             "scope": getattr(input, "scope", "private") == "shared",
             "page": getattr(input, "page", ""),
             "legs": "sessions" in (getattr(input, "legs", None) or ()),

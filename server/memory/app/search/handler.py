@@ -350,7 +350,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             return reread_result  # the re-read pass credited what it serves
 
         # The taken-up namespaces are read beside the rest of the pass that is served.
-        run.side_tasks.append(taken_up.launch(ctx))
+        run.side_tasks.append(taken_up.launch(ctx, run.taken_up_namespaces_task))
 
         # Auto-touch: recall-usage events, if this reader is credited — for the pass that is
         # served, once (a pass merged into its parent leaves it to the parent).

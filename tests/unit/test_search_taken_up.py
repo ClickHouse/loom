@@ -1,11 +1,12 @@
 """`memory.search` with `namespace_scope: taken_up`, through the real handler: the
-vector leg, the take-up helper and the row read are faked. The home results are those of
+vector leg, the take-up helper and the head read are faked. The home results are those of
 scope `this`, and `taken_up_results` holds at most three hits of at most three taken-up
 namespaces, each read once."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,6 +15,7 @@ import pytest
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search import taken_up
 from server.memory.domain.search_types import SearchHit, rows_of_hit
+from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 from tests.unit.memory_search_fakes import install_search_fakes
 
@@ -21,27 +23,44 @@ HOME = "ns"
 ADA = "human:ada@example.com"
 
 
-def _leg_hit(key: str, sim: float, *, agent: str | None = "a") -> SearchHit:
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _leg_hit(
+    key: str, sim: float, *, agent: str | None = "a", text: str | None = None, version: int = 1
+) -> SearchHit:
+    """A hit of the dense leg; `text` is the body its vector was built from."""
     return SearchHit(
         memory_key=key,
         memory_type="semantic",
         content_excerpt=f"fact about {key}",
         distance=1.0 - sim,
         rank_score=sim,
-        version=1,
+        version=version,
         identity=(agent, "-", "-") if agent else None,
+        content_sha256=_sha(text) if text else "",
     )
 
 
-def _row(digest: str, *, actor: str = ADA, agent: str = "a", sensitivity: str = "") -> dict:
+def _head(text: str, *, actor: str = ADA, version: int = 1, **more: Any) -> dict[str, Any]:
+    """The current row of a key, as the head read answers it."""
     return {
-        "agent": agent,
-        "user_id": "-",
-        "session_id": "-",
+        "version": version,
+        "status": "active",
         "actor": actor,
-        "sensitivity": sensitivity,
-        "content_sha256": digest,
+        "sensitivity": "",
+        "content_sha256": _sha(text),
+        "tombstoned_at": None,
+        "redacted_at": None,
+        "expires_at": None,
+        "valid_to": None,
+        **more,
     }
+
+
+def _id(ns: str, key: str, agent: str = "a") -> IdentityKey:
+    return ("o", ns, agent, "-", "-", key)
 
 
 class _World:
@@ -51,36 +70,35 @@ class _World:
         self.env = install_search_fakes(monkeypatch)
         # A home hit names no row: the pass would read its head, which no fake holds.
         self.env.hits_by_ns[HOME] = [
-            _leg_hit("home-1", 0.9, agent=None),
-            _leg_hit("home-2", 0.8, agent=None),
+            _leg_hit("home-1", 0.9, agent=None, text="h1"),
+            _leg_hit("home-2", 0.8, agent=None, text="h2"),
         ]
         self.taken: list[str] = []
         self.take_up_reads = 0
-        self.rows: dict[tuple[str, str], list[dict]] = {
-            (HOME, "home-1"): [_row("h1")],
-            (HOME, "home-2"): [_row("h2")],
-        }
-        self.row_reads: list[list[tuple[str, str]]] = []
+        self.heads: dict[IdentityKey, dict[str, Any]] = {}
+        self.head_reads: list[list[IdentityKey]] = []
 
         async def _taken_up(org: str, home: str) -> list[str]:
             self.take_up_reads += 1
             return list(self.taken)
 
-        async def _rows(org: str, keys: Any, *, scope: Any, ch: Any = None) -> dict:
-            self.row_reads.append(list(keys))
-            return {k: v for k, v in self.rows.items() if k in set(keys)}
+        async def _heads(keys: Any) -> dict[IdentityKey, dict[str, Any]]:
+            self.head_reads.append(list(keys))
+            return {k: v for k, v in self.heads.items() if k in set(keys)}
 
         monkeypatch.setattr(
             "server.identity.app.namespace_membership.taken_up_memory_namespaces", _taken_up
         )
-        monkeypatch.setattr("server.memory.store.live_rows_by_key", _rows)
+        monkeypatch.setattr(taken_up, "guidance_heads", _heads)
 
-    def namespace(self, ns: str, *hits: tuple[str, float], digest: str | None = None) -> None:
-        """A taken-up namespace whose leg answers `hits`, each with one live row."""
+    def namespace(self, ns: str, *hits: tuple[str, float], text: str | None = None) -> None:
+        """A taken-up namespace whose leg answers `hits`, each the current row of its key."""
         self.taken.append(ns)
-        self.env.hits_by_ns[ns] = [_leg_hit(key, sim) for key, sim in hits]
+        self.env.hits_by_ns[ns] = [
+            _leg_hit(key, sim, text=text or f"{ns}/{key}") for key, sim in hits
+        ]
         for key, _ in hits:
-            self.rows[(ns, key)] = [_row(digest or f"{ns}/{key}")]
+            self.heads[_id(ns, key)] = _head(text or f"{ns}/{key}")
 
     def queries(self, ns: str) -> list[Any]:
         return [q for q in self.env.search_queries if q.namespace == ns]
@@ -152,6 +170,30 @@ async def test_at_most_three_namespaces_and_three_hits(world: _World) -> None:
     assert [h["author"] for h in wire["taken_up_results"]] == [ADA] * 3
 
 
+async def test_the_widening_flags_do_not_reach_a_taken_up_namespace(world: _World) -> None:
+    """Fails when `include_proposed`, `include_superseded` or `include_duplicates` of the
+    request widens the read of a taken-up namespace, or a hit whose current row is a
+    proposal, a superseded row or a duplicate is answered under them."""
+    world.namespace("t1", ("accepted", 0.9), ("proposal", 0.8), ("retired", 0.7), ("copy", 0.6))
+    world.heads[_id("t1", "proposal")]["status"] = "proposed"
+    world.heads[_id("t1", "retired")]["status"] = "superseded"
+    world.heads[_id("t1", "copy")]["status"] = "duplicate"
+    out = await _search(include_proposed=True, include_superseded=True, include_duplicates=True)
+    [home, *_] = world.queries(HOME)
+    assert (home.include_proposed, home.include_superseded, home.include_duplicates) == (
+        True,
+        True,
+        True,
+    )
+    [q] = world.queries("t1")
+    assert (q.include_proposed, q.include_superseded, q.include_duplicates) == (
+        False,
+        False,
+        False,
+    )
+    assert _keys(out) == [("t1", "accepted")]
+
+
 async def test_four_taken_up_namespaces_name_the_fourth(world: _World) -> None:
     """Fails when a fourth taken-up namespace is read, or is not named as skipped."""
     for ns in ("t1", "t2", "t3", "t4"):
@@ -206,12 +248,12 @@ async def test_a_merged_pass_and_a_page_request_get_none(world: _World) -> None:
     out = await handle_memory_search(merged)
     assert out.taken_up_results == [] and world.take_up_reads == 0
 
-    paged = SimpleNamespace(
-        namespace_scope="taken_up", read_scope="namespace", page="p1", _merged_into_parent=False
+    paged = MemorySearchInput(
+        org="o", namespace=HOME, query="q", namespace_scope="taken_up", page="p1"
     )
-    ctx = SimpleNamespace(input=paged, taken_up_task=None)
-    assert taken_up.launch(ctx) is None and ctx.taken_up_task is None  # type: ignore[arg-type]
-    assert world.take_up_reads == 0
+    out = await handle_memory_search(paged)
+    assert out.taken_up_results == [] and world.take_up_reads == 0
+    assert world.queries("t1") == [] and world.head_reads == []
 
 
 async def test_taken_up_under_an_all_mine_default_is_settled_to_all_mine(
@@ -233,57 +275,85 @@ async def test_taken_up_under_an_all_mine_default_is_settled_to_all_mine(
     assert unset.namespace_scope == "all_mine"
 
 
-async def test_a_hit_with_two_writers_names_none(world: _World) -> None:
-    """Fails when a hit whose rows were written by two people names one of them, or a
-    hit that names its own row is not labelled with that row's writer."""
-    world.namespace("t1", ("shared-key", 0.9), ("own-row", 0.8))
-    world.env.hits_by_ns["t1"][0] = _leg_hit("shared-key", 0.9, agent=None)
-    world.rows[("t1", "shared-key")] = [
-        _row("same", actor=ADA, agent="a"),
-        _row("same", actor="human:bob@example.com", agent="b"),
-    ]
-    world.rows[("t1", "own-row")] = [
-        _row("x", actor=ADA, agent="a"),
-        _row("y", actor="human:bob@example.com", agent="b"),
-    ]
+async def test_a_hit_names_the_writer_of_its_own_row(world: _World) -> None:
+    """Fails when a hit is labelled with the writer of another row under its key, when a
+    row with no recorded writer names one, or when a hit whose leg read no row identity,
+    so that its row cannot be read, is answered."""
+    world.namespace("t1", ("by-ada", 0.9), ("by-bob", 0.8), ("unsigned", 0.7), ("unnamed", 0.6))
+    world.env.hits_by_ns["t1"][1] = _leg_hit("by-bob", 0.8, agent="b", text="t1/by-bob")
+    world.heads[_id("t1", "by-bob", "b")] = _head("t1/by-bob", actor="human:bob@example.com")
+    world.heads[_id("t1", "unsigned")]["actor"] = ""
+    world.env.hits_by_ns["t1"][3] = _leg_hit("unnamed", 0.6, agent=None, text="t1/unnamed")
     out = await _search()
     assert [(h.memory_key, h.author) for h in out.taken_up_results] == [
-        ("shared-key", ""),
-        ("own-row", ADA),
+        ("by-ada", ADA),
+        ("by-bob", "human:bob@example.com"),
+        ("unsigned", ""),
     ]
-    # a row with no recorded writer names none either
-    world.rows[("t1", "own-row")] = [_row("x", actor="")]
-    out = await _search()
-    assert out.taken_up_results[1].author == ""
 
 
 async def test_a_copy_among_taken_up_hits_is_dropped(world: _World) -> None:
     """Fails when the same text is answered twice (from two taken-up namespaces, or
-    from one of them and the home results), or when a hit whose rows carry two hashes is
-    treated as a copy."""
-    world.namespace("t1", ("guide", 0.70), digest="same-text")
-    world.namespace("t2", ("guide-copy", 0.90), digest="same-text")
-    world.namespace("t3", ("home-copy", 0.95), ("two-hashes", 0.60))
-    world.rows[("t3", "home-copy")] = [_row("h1")]  # the hash of the home hit `home-1`
-    world.env.hits_by_ns["t3"][1] = _leg_hit("two-hashes", 0.60, agent=None)
-    world.rows[("t3", "two-hashes")] = [_row("same-text", agent="a"), _row("other", agent="b")]
+    from one of them and the home results), when a hit whose vector row holds no hash is
+    treated as a copy, or when the head read asks for the rows of the home hits."""
+    world.namespace("t1", ("guide", 0.70), text="same text")
+    world.namespace("t2", ("guide-copy", 0.90), text="same text")
+    world.namespace("t3", ("home-copy", 0.95), ("unhashed-1", 0.60), ("unhashed-2", 0.55))
+    # the body of the home hit `home-1`
+    world.env.hits_by_ns["t3"][0] = _leg_hit("home-copy", 0.95, text="h1")
+    world.heads[_id("t3", "home-copy")] = _head("h1")
+    for n, key in ((1, "unhashed-1"), (2, "unhashed-2")):
+        world.env.hits_by_ns["t3"][n] = _leg_hit(key, 0.65 - n / 20)
     out = await _search()
-    assert _keys(out) == [("t2", "guide-copy"), ("t3", "two-hashes")]
-    # the one read covers the rows of the taken-up hits and of the home hits
-    [keys] = world.row_reads
-    assert {(HOME, "home-1"), (HOME, "home-2"), ("t1", "guide")} <= set(keys)
+    assert _keys(out) == [("t2", "guide-copy"), ("t3", "unhashed-1"), ("t3", "unhashed-2")]
+    # one read, by identity, of the rows of the taken-up hits alone
+    [keys] = world.head_reads
+    assert sorted(keys) == sorted(
+        _id(ns, key)
+        for ns, key in (
+            ("t1", "guide"),
+            ("t2", "guide-copy"),
+            ("t3", "home-copy"),
+            ("t3", "unhashed-1"),
+            ("t3", "unhashed-2"),
+        )
+    )
 
 
 async def test_a_high_sensitivity_row_and_a_hit_with_no_live_row_are_dropped(
     world: _World,
 ) -> None:
-    """Fails when a hit whose row is graded high, or whose row the read did not return,
-    is answered."""
+    """Fails when a hit whose row is graded high, is tombstoned or expired, or whose row
+    the read did not return, is answered."""
     world.namespace("t1", ("secret", 0.9), ("gone", 0.8), ("plain", 0.7))
-    world.rows[("t1", "secret")] = [_row("s", sensitivity="high")]
-    del world.rows[("t1", "gone")]
+    world.namespace("t2", ("deleted", 0.6), ("expired", 0.5))
+    world.heads[_id("t1", "secret")]["sensitivity"] = "high"
+    del world.heads[_id("t1", "gone")]
+    world.heads[_id("t2", "deleted")]["tombstoned_at"] = "2001-01-01 00:00:00"
+    world.heads[_id("t2", "expired")]["expires_at"] = "2001-01-01 00:00:00"
     out = await _search()
     assert _keys(out) == [("t1", "plain")]
+
+
+async def test_a_hit_whose_current_row_is_not_the_one_it_read_is_dropped(world: _World) -> None:
+    """Fails when a taken-up hit is answered with the excerpt of a row that was since
+    redacted, rejected, retired or rewritten: its vector row lags the row, and every
+    other served hit is judged by its current row."""
+    world.namespace(
+        "t1", ("redacted", 0.95), ("rejected", 0.9), ("retired", 0.85), ("current", 0.5)
+    )
+    world.namespace("t2", ("rewritten", 0.8), ("new-body", 0.75), ("touched", 0.4))
+    world.heads[_id("t1", "redacted")]["redacted_at"] = "2001-01-01 00:00:00"
+    world.heads[_id("t1", "rejected")]["status"] = "rejected"
+    world.heads[_id("t1", "retired")]["status"] = "superseded"
+    # another revision holding another body, and the same revision holding another body
+    world.heads[_id("t2", "rewritten")] = _head("the row as rewritten", version=2)
+    world.heads[_id("t2", "new-body")] = _head("another body")
+    # another revision of the body the hit read is the row as served
+    world.heads[_id("t2", "touched")]["version"] = 3
+    out = await _search()
+    assert _keys(out) == [("t1", "current"), ("t2", "touched")]
+    assert out.namespaces_searched == [HOME, "t1", "t2"]
 
 
 async def test_a_stale_hit_is_dropped_under_the_postgres_authority(
@@ -452,10 +522,10 @@ async def test_a_failed_row_read_answers_none_and_degrades(
     world.namespace("t1", ("a", 0.9))
     this = await _search("this")
 
-    async def _unread(org: str, keys: Any, *, scope: Any, ch: Any = None) -> dict:
+    async def _unread(keys: Any) -> dict:
         raise RuntimeError("rows unread")
 
-    monkeypatch.setattr("server.memory.store.live_rows_by_key", _unread)
+    monkeypatch.setattr(taken_up, "guidance_heads", _unread)
     out = await _search()
     assert _home(out) == _home(this)
     assert out.taken_up_results == []
@@ -465,11 +535,11 @@ async def test_a_failed_row_read_answers_none_and_degrades(
 
     never = asyncio.Event()
 
-    async def _slow(org: str, keys: Any, *, scope: Any, ch: Any = None) -> dict:
+    async def _slow(keys: Any) -> dict:
         await never.wait()
         return {}
 
-    monkeypatch.setattr("server.memory.store.live_rows_by_key", _slow)
+    monkeypatch.setattr(taken_up, "guidance_heads", _slow)
     monkeypatch.setattr(taken_up, "READ_TIMEOUT_S", 0.05)
     out = await _search()
     assert _home(out) == _home(this) and out.taken_up_results == []

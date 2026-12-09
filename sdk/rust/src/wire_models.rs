@@ -51960,8 +51960,6 @@ pub enum MemorySearchTraceInputNamespaceScope {
     This,
     #[serde(rename = "all_mine")]
     AllMine,
-    #[serde(rename = "taken_up")]
-    TakenUp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
