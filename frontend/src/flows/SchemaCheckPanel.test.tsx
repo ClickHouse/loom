@@ -460,6 +460,35 @@ describe("the schema check panel", () => {
     expect(screen.getAllByText(/^Checked/)).toHaveLength(1);
   });
 
+  // Fails when a run that answers where no list is shown leaves its result alone, with no
+  // earlier result beside it.
+  it("a run that answers after the list failed to load reads the list again", async () => {
+    let answer: (run: ReturnType<typeof ran>) => void = () => {};
+    vi.mocked(getSchemaCheck)
+      .mockReset()
+      .mockResolvedValueOnce(found("passed", [result("r-9")]))
+      .mockRejectedValueOnce(refusal(500, "INTERNAL", "the read failed"))
+      .mockResolvedValue(
+        found("drift", [result("r-10", { outcome: "drift" }), result("r-9")], { next_before: "2026-03-02T09:00:00Z" }),
+      );
+    vi.mocked(runSchemaCheck).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { rerender } = show();
+    await screen.findByText("Passed");
+    fireEvent.click(runButton());
+    // The content on screen changes while the run is out, and its read fails.
+    rerender(<SchemaCheckPanel place={PLACE} target={TARGET} read={{ ...READ, sha: "b".repeat(64) }} />);
+    await screen.findByRole("button", { name: "Retry" });
+    await act(async () => {
+      answer(ran("drift", result("r-10", { outcome: "drift" })));
+    });
+    await waitFor(() => expect(getSchemaCheck).toHaveBeenCalledTimes(3));
+    fireEvent.click(await screen.findByRole("button", { name: "History" }));
+    const rows = within(screen.getByRole("list", { name: "Earlier results" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("Passed");
+    expect(screen.getByRole("button", { name: "Load older" })).toBeVisible();
+  });
+
   // Fails when a page of older results is appended to a list that was read again meanwhile.
   it("an older page asked from a list that was read again is dropped", async () => {
     vi.mocked(getSchemaCheck).mockResolvedValue(
@@ -494,7 +523,7 @@ describe("the schema check panel", () => {
   });
 
   // Fails when a page of older results that fails after its list was read again shows its
-  // failure on the list that replaced it, or keeps that list's Load older busy.
+  // failure on the list that replaced it, or changes whether that list's Load older waits.
   it("an older page that fails after its list was read again leaves the new list as it is", async () => {
     vi.mocked(getSchemaCheck).mockResolvedValue(
       found("passed", [result("r-9"), result("r-8", { outcome: "drift" })], { next_before: "2026-03-01T09:00:00Z" }),
@@ -514,11 +543,19 @@ describe("the schema check panel", () => {
     await waitFor(() => expect(earlier()[0]).toHaveTextContent("Passed"));
     // The earlier list's request is still out: the new list's button does not wait for it.
     expect(screen.getByRole("button", { name: "Load older" })).not.toHaveAttribute("aria-busy");
+    // The new list asks for its own older page, which stays out.
+    vi.mocked(getSchemaCheck).mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    await waitFor(() => expect(getSchemaCheck).toHaveBeenCalledTimes(4));
     await act(async () => {
       fail(refusal(500, "INTERNAL", "the read failed"));
     });
     expect(screen.queryByText(/Couldn't load older results/)).toBeNull();
-    expect(screen.getByRole("button", { name: "Load older" })).not.toHaveAttribute("aria-busy");
+    // The new list's own page is still out: its button waits and a press sends nothing more.
+    const more = screen.getByRole("button", { name: "Load older" });
+    expect(more).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(more);
+    expect(getSchemaCheck).toHaveBeenCalledTimes(4);
     expect(earlier()).toHaveLength(1);
   });
 

@@ -174,6 +174,9 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
   const reading = useRef(false);
   // Counts the first pages shown: a page of older results belongs to the list it was asked from.
   const firstPages = useRef(0);
+  // What is shown now, for a run that answers after the view changed under it.
+  const shown = useRef(view.kind);
+  shown.current = view.kind;
 
   const name = target.kind === "document" ? target.uri : target.key;
   const agent = target.kind === "memory" ? target.agent : "";
@@ -228,14 +231,16 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
     try {
       const ran = await runSchemaCheck(place, target);
       if (!mounted.current) return;
+      const listed = shown.current === "check";
       setView((cur) => ({
         kind: "check",
         item: ran.item,
         results: joined([ran.result], cur.kind === "check" ? cur.results : []),
         nextBefore: cur.kind === "check" ? cur.nextBefore : null,
       }));
-      // A read that began before this run may answer the list as it was: read again.
-      if (reading.current) setAttempt((n) => n + 1);
+      // A read that began before this run may answer the list as it was, and a run that
+      // answers where no list is shown has no earlier result beside it: read again.
+      if (reading.current || !listed) setAttempt((n) => n + 1);
     } catch (e) {
       if (!mounted.current) return;
       if (e instanceof ApiError && e.status === 503) {
