@@ -531,9 +531,9 @@ async def _inherited_roles(
     return inherited
 
 
-# Per-org reads one listing runs side by side (the alias reads beside its policies and
-# maintainers statements): each holds a ClickHouse connection, and an org-wide token
-# reads per org.
+# Per-org reads one listing runs side by side, beside its policies and maintainers
+# statements: each holds a ClickHouse connection, and a `*` token or a platform admin
+# reads once per org.
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _READS_AT_ONCE = 8
 
