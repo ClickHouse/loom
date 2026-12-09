@@ -23,13 +23,14 @@ from server.memory.app import suite_holds
 from server.memory.domain import suite_gate as gate
 from server.memory.domain.admission import admit
 from server.memory.domain.suite_gate import Check, Held, SuiteAnswer
+from server.memory.store import refusals, write_fence
 from server.memory.store import suite_gate as gate_read
-from server.memory.store import write_fence
 from server.memory.store.rows import MemoryRow, identity_key
 from tests.unit.test_memory_admission_point import PG_MEMORY, WRITE_FENCE, calls, function
 from tests.unit.test_memory_verify import _row
 
 ROOT = Path(__file__).resolve().parents[2]
+REFUSALS = ROOT / "server/memory/store/refusals.py"
 _OLD, _NEW = "Tue and Thu only; never Friday.", "Any weekday before noon."
 _SUITE, _REVISION = "deploys", 3
 
@@ -630,6 +631,198 @@ async def test_a_bulk_write_names_the_hash_of_a_high_entry_it_carried(
     assert refused.value.value_carried
     assert refused.value.to_detail()["held"][0]["content_sha256"] == "c" * 64
     assert "content hash " + "c" * 64 in refused.value.message
+
+
+# ---------------------------------------------------------------- a shared row
+
+_TARGET = "shared/deploy_window"
+
+
+def _shared_pair(source: MemoryRow, target_key: str = _TARGET) -> gate.Pair:
+    return (source.org, source.namespace, target_key, sha256_value(source.value))
+
+
+def _shared_reader(
+    monkeypatch: pytest.MonkeyPatch, state: str | None, *, narrowed: bool = False
+) -> list[Any]:
+    """Wire a reader that answers every pair asked: covered by the required suite in
+    `state`, or by none when `state` is None. Returns the calls it got."""
+    asked: list[Any] = []
+
+    async def _reader(org: str, namespace: str, pairs: Any, ch: Any) -> SuiteAnswer:
+        asked.append((org, namespace, list(pairs)))
+        named = [(org, namespace, key, sha) for key, sha in pairs]
+        checks = (
+            {} if state is None else {p: Check(_SUITE, _REVISION, state, failed=2) for p in named}
+        )
+        return SuiteAnswer(frozenset(named), checks, narrowed)
+
+    monkeypatch.setattr(gate_read, "_reader", _reader)
+    return asked
+
+
+def _shared_layer(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> list[Any]:
+    """The shared layer holds `row` under every key. Returns the reads made of it."""
+    reads: list[Any] = []
+
+    async def _fetch(org: str, namespace: str, key: str, **kw: Any) -> dict[str, Any] | None:
+        reads.append((org, namespace, key, kw.get("strong")))
+        return row
+
+    monkeypatch.setattr("server.memory.store.shared.fetch_shared", _fetch)
+    return reads
+
+
+async def _publish(source: MemoryRow, target_key: str = _TARGET) -> None:
+    await refusals._refuse_unchecked_publication(
+        _CH(),  # type: ignore[arg-type]
+        source,
+        target_key,
+        identity_key(source),
+    )
+
+
+def test_the_shared_admission_checks_before_its_fence() -> None:
+    """Fails when the suite check of a shared row moves inside the admission fence of
+    its source key, or leaves `source_publication`: a refused promotion would hold the
+    fence, or a shared row would be written unchecked."""
+    fn = function(REFUSALS, "source_publication")
+    fenced = _with_holding(fn, "fenced_many")
+    (check,) = calls(fn, "_refuse_unchecked_publication")
+    assert check.lineno < fenced.lineno, "the suites are read inside the admission fence"
+    assert not calls(fenced, "_refuse_unchecked_publication")
+    checked = function(REFUSALS, "_refuse_unchecked_publication")
+    assert len(calls(checked, "read_pairs")) == 1 and len(calls(checked, "verdict")) == 1
+    assert not calls(checked, "fenced_many")
+
+
+@pytest.mark.suite_gate
+async def test_a_shared_row_with_the_same_content_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a promotion of the content the live shared row already holds is
+    refused (a vector repair would stop), or when a tombstoned shared row or one that
+    holds other content lets a held promotion through."""
+    import json
+
+    source = _row(value=_NEW)
+    _shared_reader(monkeypatch, "outdated")
+    live = {"value": json.dumps(_NEW), "tombstoned_at": None}
+    _shared_layer(monkeypatch, live)
+    await _publish(source)
+    for other in ({**live, "tombstoned_at": datetime(2026, 1, 1)}, {**live, "value": '"x"'}, None):
+        _shared_layer(monkeypatch, other)
+        with pytest.raises(ChecksRequiredError):
+            await _publish(source)
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("reader", ["unwired", "raises"])
+async def test_an_unanswered_shared_pair_refuses_with_503_unless_the_content_is_already_shared(
+    monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """Fails when a promotion is written on a failed read of the suites, or when that
+    failed read refuses a publication of the content the shared row already holds."""
+    import json
+
+    async def _down(*_a: Any) -> SuiteAnswer:
+        raise DatabaseError("Code: 159. DB::Exception: Timeout exceeded")
+
+    monkeypatch.setattr(gate_read, "_reader", None if reader == "unwired" else _down)
+    source = _row(value=_NEW)
+    _shared_layer(monkeypatch, None)
+    with pytest.raises(BackendUnavailableError, match="could not be read; nothing was written"):
+        await _publish(source)
+    _shared_layer(monkeypatch, {"value": json.dumps(_NEW), "tombstoned_at": None})
+    await _publish(source)
+
+
+@pytest.mark.suite_gate
+async def test_the_shared_refusal_names_the_target_key_and_the_hash_of_the_source_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the suites are asked about the source's key and not the key the shared
+    row is served under, when the refusal names another hash than the one the
+    publication permit binds, or when it lists more than the one key a promotion
+    publishes."""
+    source = _row(value={"term": "deploy window", "definition": _NEW}, memory_key="notes/window")
+    asked = _shared_reader(monkeypatch, "missing")
+    _shared_layer(monkeypatch, None)
+    with pytest.raises(ChecksRequiredError) as refused:
+        await _publish(source)
+    sha = sha256_value(source.value)
+    assert asked == [("o", "ns", [(_TARGET, sha)])]
+    assert refused.value.held == [
+        Held(
+            memory_key=_TARGET,
+            suite=_SUITE,
+            revision=_REVISION,
+            state="missing",
+            passed=0,
+            failed=2,
+            unavailable=0,
+            content_sha256=sha,
+            high=False,
+            identity=identity_key(source),
+        )
+    ]
+    assert refused.value.extra["held_total"] == 1
+    assert refused.value.extra["held"][0]["content_sha256"] == sha
+    assert f"'{_TARGET}' is held by required regression suite" in refused.value.message
+
+
+@pytest.mark.suite_gate
+async def test_a_narrowed_request_reads_no_state_from_a_shared_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the refusal of a promotion serves the suite's state or counts to a
+    token narrowed below the namespace."""
+    _shared_reader(monkeypatch, "failed", narrowed=True)
+    _shared_layer(monkeypatch, None)
+    with pytest.raises(ChecksRequiredError) as refused:
+        await _publish(_row(value=_NEW))
+    (entry,) = refused.value.extra["held"]
+    assert entry["state"] == "" and "failed" not in entry and "passed" not in entry
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("state", [None, "satisfied"])
+async def test_the_shared_row_is_read_only_when_the_check_would_refuse(
+    monkeypatch: pytest.MonkeyPatch, state: str | None
+) -> None:
+    """Fails when a promotion the suites pass pays for a read of the shared row."""
+    asked = _shared_reader(monkeypatch, state)
+    reads = _shared_layer(monkeypatch, None)
+    await _publish(_row(value=_NEW))
+    assert len(asked) == 1 and reads == []
+    _shared_reader(monkeypatch, "missing")
+    with pytest.raises(ChecksRequiredError):
+        await _publish(_row(value=_NEW))
+    assert reads == [("o", "ns", _TARGET, True)]
+
+
+@pytest.mark.parametrize("state", [None, "satisfied", "missing", "failed", "outdated", "unread"])
+def test_held_and_the_shared_admission_decide_by_one_verdict(state: str | None) -> None:
+    """Fails when `held` keeps a rule of its own: a memory row and a shared row with
+    the same key and content would then be decided differently."""
+    row = _next(_row(value=_OLD), value=_NEW)
+    pair = gate._pair(row)
+    answer = SuiteAnswer() if state == "unread" else _answer(row, state=state)
+    listed, unanswered = gate.held([row], {}, answer)
+    try:
+        check = gate.verdict(pair, answer)
+    except gate.Unanswered:
+        assert unanswered and listed == [] and state == "unread"
+    else:
+        assert not unanswered
+        assert [(h.suite, h.revision, h.state) for h in listed] == (
+            [] if check is None else [(check.suite, check.revision, check.state)]
+        )
+        assert (check is None) == (state in (None, "satisfied"))
+    tree = ast.parse((ROOT / "server/memory/domain/suite_gate.py").read_text())
+    (fn,) = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "held"]
+    assert len(calls(fn, "verdict")) == 1
+    assert not [n for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr == "checks"]
 
 
 # ---------------------------------------------------------------- the rule

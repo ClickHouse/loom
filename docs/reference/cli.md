@@ -308,6 +308,8 @@ python scripts/codegen/docs_reference.py
 | `loom instance` | Move orgs between deployments: export a bundle on the source, import it on the target by a reviewed plan. |  |
 | `loom instance export` | Write the selected orgs' namespaces, accounts, grants, memories and documents into a new bundle directory. | `--org`, `--namespace`, `--out` |
 | `loom instance import` | Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it. | `--bundle`, `--map`, `--expect-plan`, `--apply`, `--dry-run` |
+| `loom workers` | The background workers of a running server. |  |
+| `loom workers status` | Print each worker's last pass, and what the retirement of source copies counted in its newest pass and over 28 days (GET /v1/admin/workers.status; platform administrator). | `--worker`, `--json`, `--server-url`, `--token` |
 | `loom reembed` | Re-embed vectors whose embedding_model != the configured embedder (run after changing LOOM_EMBEDDING_MODEL — Loom does not auto-re-embed). | `--org`, `--namespace`, `--batch-size`, `--in-database`, `--dry-run`, `--delete-old`, `--key-only`, `--resume` |
 | `loom reextract` | Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is… | `--org`, `--namespace`, `--into`, `--base-url`, `--token`, `--dates`, `--concurrency`, `--limit-sessions`, `--dry-run` |
 | `loom deploy-delta` | What a colour swap changed: the deployment's ledger rows (volume, errors, p50/p95, upstream spend per operation) and its ClickHouse statement shapes (runs, bytes, seconds) for a window on each side… | `--swap-at`, `--window-min`, `--ch-os-user`, `--cluster`, `--top`, `--json` |
@@ -390,11 +392,12 @@ python scripts/codegen/docs_reference.py
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. |  |
 | `loom curator` | Report what in a namespace needs a person, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
 | `loom skill` | List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, and report which revisions were fetched… |  |
-| `loom copy-rule` | Preview a namespace's copy rule, or run it to propose each new match (`loom copy-rule --help`). |  |
+| `loom copy-rule` | Preview a namespace's copy rule or run it to propose each new match, consent to its schedule, and list a namespace's rules (`loom copy-rule --help`). |  |
 | `loom proposals` | List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`). |  |
 | `loom history` | Read what a memory key or a namespace held at another time, with what the answer covers (`loom history --help`). |  |
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
+| `loom memory` | Preview one change over the memories a filter selects, with the pinned and verified rows counted, and write it with `--apply` (`loom memory --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

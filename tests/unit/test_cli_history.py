@@ -585,3 +585,95 @@ def test_history_coverage_without_a_time_field_means_now(
     assert (code, err) == (0, "")
     assert wire.calls == [{"org": "acme", "namespace": "team"}]
     assert out.splitlines() == ["memory  exact  2029-11-02T08:30:00Z  -", COVERAGE["summary"]]
+
+
+# ------------------------------------------------------------------ loom history search
+
+HIT: dict[str, Any] = {
+    "memory_key": "deploy/window",
+    "content_excerpt": "ship on Tuesday\nafter the freeze",
+    "recorded_at": "2029-12-30T10:00:00Z",
+    "matched_on": "words",
+    "since": "changed",
+    "withheld": None,
+}
+
+
+def test_history_search_prints_hits_and_coverage_last(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One line a hit and the coverage sentence last; an incomplete answer names its
+    gaps and, with `--fail-incomplete`, exits 3. A search that printed today's hits
+    for a server with no coverage, or with no time named, fails."""
+    gaps = [{"kind": "memory", "reason": "cut", "count": None}]
+    withheld = {**HIT, "memory_key": "secret", "content_excerpt": "", "withheld": "refused"}
+    answer = {
+        "results": [{**HIT, "matched_on": "vector", "since": "current"}, withheld],
+        "coverage": {**COVERAGE, "complete": False, "gaps": gaps, "summary": "Incomplete."},
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    args = ("deploy window", "--known-as-of", "2030-01-01T09:00:00Z", "--tag", "ops")
+    code, out, err = _run_history(capsys, "search", *args, "--type", "semantic", "--top-k", "3")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/memory.search"
+    assert (body["org"], body["namespace"], body["agent"]) == ("acme", "team", "*")
+    assert (body["query"], body["tags"], body["top_k"]) == ("deploy window", ["ops"], 3)
+    assert body["memory_type"] == "semantic" and body["known_as_of"] == "2030-01-01T09:00:00Z"
+    assert "as_of" not in body and "stated_dates_only" not in body
+    assert out.splitlines() == [
+        "deploy/window  2029-12-30T10:00:00Z  vector  current  ship on Tuesday\\nafter the freeze",
+        "secret  2029-12-30T10:00:00Z  words  changed  (text withheld: refused)",
+        "  not covered: cut",
+        "Incomplete.",
+    ]
+    code, out, _ = _run_history(capsys, "search", *args, "--fail-incomplete", "--json")
+    assert code == 3 and json.loads(out) == answer
+    code, _, err = _run_history(capsys, "search", "deploy window")
+    assert code == 2 and "--known-as-of or --as-of" in err
+    # An answer with no coverage is not an answer for the time asked.
+    wire.reply = {"results": [HIT]}
+    code, out, err = _run_history(capsys, "search", *args)
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, out, err = _run_history(capsys, "search", *args, "--fail-incomplete")
+    assert (code, out) == (3, "")
+
+
+def test_history_search_answer_asks_and_prints_the_answer_above_the_hits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--answer` calls memory.ask with the same times and prints the answer, or that
+    it abstained, above the hits it read."""
+    answer = {
+        "answer": "It ships on Tuesday.",
+        "abstain": False,
+        "results": [HIT],
+        "coverage": COVERAGE,
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    args = ("when does it ship", "--as-of", "2029-06-01", "--stated-only", "--answer")
+    code, out, err = _run_history(capsys, "search", *args, "--fail-incomplete")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/memory.ask"
+    assert (body["query"], body["as_of"]) == ("when does it ship", "2029-06-01")
+    assert body["stated_dates_only"] is True and "known_as_of" not in body
+    assert out.splitlines() == [
+        "It ships on Tuesday.",
+        "",
+        "deploy/window  2029-12-30T10:00:00Z  words  changed  ship on Tuesday\\nafter the freeze",
+        COVERAGE["summary"],
+    ]
+    wire.reply = {
+        "answer": "",
+        "abstain": True,
+        "abstain_reason": "nothing recorded at the time asked matches the query",
+        "results": [],
+        "coverage": COVERAGE,
+    }
+    code, out, _ = _run_history(capsys, "search", *args)
+    assert code == 0 and out.splitlines() == [
+        "no answer: nothing recorded at the time asked matches the query",
+        "",
+        COVERAGE["summary"],
+    ]

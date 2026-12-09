@@ -84,6 +84,21 @@ describe("Audit rows", () => {
     expect(eventLabel("custom")).toBe("Other event");
   });
 
+  // Fails when a run's record reads as a bare event name, a preview reads as a run, or a
+  // record without its source counts does not say so.
+  it("a withheld run row says Source counts withheld", () => {
+    const run = { rule_id: "runbooks", revision: 3, dry_run: false, applied: 4 };
+    expect(summarize("memory.copy_rule.run", { ...run, matched: 9 })).toBe("Ran copy rule runbooks");
+    expect(summarize("memory.copy_rule.run", { ...run, source_counts: "withheld" })).toBe(
+      "Ran copy rule runbooks. Source counts withheld",
+    );
+    expect(summarize("memory.copy_rule.run", { rule_id: "runbooks", dry_run: true, source_counts: "withheld" })).toBe(
+      "Previewed copy rule runbooks. Source counts withheld",
+    );
+    // A record that does not say it wrote is a preview.
+    expect(summarize("memory.copy_rule.run", { rule_id: "runbooks" })).toBe("Previewed copy rule runbooks");
+  });
+
   it("shows the summary, not the raw event type, until Details opens", async () => {
     vi.mocked(api.listAuditLog).mockResolvedValueOnce({
       rows: [row("alice", '{"namespace":"team","visibility":"org"}')],

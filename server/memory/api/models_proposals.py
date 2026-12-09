@@ -98,7 +98,8 @@ class ProposalCitationCheck(BaseModel):
     # False when no check ran for this row; `reason` then says why.
     checked: bool
     # "" when checked; `over_budget` (the rows before it used the check's 50 citations:
-    # list the proposal alone by `memory_keys`) or `unavailable` (the check failed).
+    # list the proposal alone by `memory_keys`) or `unavailable` (the check failed, or
+    # the listing did not read the proposal's text: list it again).
     reason: str = ""
     # The proposal's citations by verdict, checked now under the caller's token: always
     # `found`, `not_in_cited_revision` and `unchecked` when checked. A citation that did
@@ -129,7 +130,9 @@ class MemoryProposal(BaseModel):
     # the writing client sent.
     actor: str = ""
     memory_type: str = ""
-    # The first 400 characters of the value; "" for a high row, read by key (memory.get).
+    # The first 400 characters of the value; "" for a high row, read by key (memory.get),
+    # and for a row whose text the listing did not read, whose `citation_check` then
+    # says `unavailable`.
     value_preview: str = ""
     # Sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
@@ -168,8 +171,9 @@ class MemoryProposal(BaseModel):
     # and "" with `copied_from`.
     copy_rule: str = ""
     # The proposal's citations, checked now under the caller's token. None for a
-    # proposal that cites nothing and for a `high` row. Advice for the reviewer: it
-    # changes no `advice` and nothing `memory.proposal_decide` allows.
+    # proposal that cites nothing and for a `high` row; a proposal whose text the
+    # listing did not read answers `unavailable`, never None. Advice for the reviewer:
+    # it changes no `advice` and nothing `memory.proposal_decide` allows.
     citation_check: ProposalCitationCheck | None = None
 
 

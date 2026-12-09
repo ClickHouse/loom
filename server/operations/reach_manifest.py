@@ -475,12 +475,24 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.corrections.apply": ("sdk_method",),
-    "knowledge.corrections.cancel": ("sdk_method",),
+    "knowledge.corrections.apply": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.corrections.cancel": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.corrections.checkpoint": ("sdk_method",),
     "knowledge.corrections.close": ("sdk_method",),
-    "knowledge.corrections.get": ("sdk_method",),
-    "knowledge.corrections.list": ("sdk_method",),
+    "knowledge.corrections.get": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.corrections.list": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.corrections.open": ("sdk_method",),
     "knowledge.dataset_approve": (
         "sdk_method",
@@ -587,6 +599,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.schema_checks.get": ("sdk_method",),
+    "knowledge.schema_checks.list": ("sdk_method",),
     "knowledge.schema_checks.set": (
         "sdk_method",
         "sdk_example",
@@ -710,7 +724,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.aggregate": ("sdk_method",),
     "memory.append_batch": ("sdk_method",),
     "memory.apply": ("sdk_method",),
-    "memory.ask": ("sdk_method",),
+    "memory.ask": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "memory.assign_category": ("sdk_method",),
     "memory.auto_retirements": (
         "sdk_method",
@@ -1024,6 +1041,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.findings_history": ("sdk_method",),
     "namespace.get": (
         "sdk_method",
         "plugin_hook",
@@ -1233,7 +1251,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "run.retract_credit": ("sdk_method",),
     "run.revision_runs": ("sdk_method",),
-    "search.query": ("sdk_method",),
+    "search.query": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "session.brief_delete": (
         "sdk_method",
         "dashboard",

@@ -425,6 +425,7 @@ async def test_the_row_carries_the_callers_label_and_asserted(world: _World) -> 
         "defined_by": "human:bo@example.com",
         "defined_at": row["at"].replace(tzinfo=out.item.defined_at.tzinfo),
         "of_current_content": True,
+        "state": "never_run",
     }
     assert world.calls == [
         "fleet",

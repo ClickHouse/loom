@@ -390,7 +390,7 @@ async def _order_pool(run: _AskRun) -> None:
         run.ranked,
         run.window,
         question,
-        getattr(search_input, "observation_date", None) or getattr(search_input, "as_of", None),
+        getattr(search_input, "observation_date", None),
     )
     run.results = run.ranked[: run.target_k]
     run.synth_pool = run.ranked[: run.window]
@@ -760,10 +760,9 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
     return record_note
 
 
-def _read_time(run: _AskRun) -> tuple[str, bool, Any]:
-    """How the ask reads time: whether the question is temporal, the
-    synthesis "now" (as_of) and the computed timeline block. Returns
-    (timeline text, temporal question, as_of)."""
+def _read_time(run: _AskRun) -> tuple[str, bool]:
+    """How the ask reads time: whether the question is temporal, and the computed
+    timeline block. Returns (timeline text, temporal question)."""
     search_input, _settings = run.search_input, run.settings
     # Computed timeline: for a question that reads time, the
     # dates and their deltas to the question date are rendered for the
@@ -777,19 +776,17 @@ def _read_time(run: _AskRun) -> tuple[str, bool, Any]:
         evidence_order(run.memories, run.intent, run.query_text) if run.memories else ([], "")
     )
     temporal_question = looks_temporal(run.query_text, run.intent, _order_mode0)
-    as_of = getattr(search_input, "as_of", None)
     if temporal_question and run.memories:
         from server.memory.domain import ask_timeline as _atl
 
         timeline_text, timeline_rows = _atl.timeline_block(
             run.memories,
             now=_atl.question_date(
-                as_of,
-                str(getattr(search_input, "observation_date", "") or ""),
+                observation_date=str(getattr(search_input, "observation_date", "") or ""),
             ),
         )
     run.timeline_rows = timeline_rows
-    return timeline_text, temporal_question, as_of
+    return timeline_text, temporal_question
 
 
 def _omitted_rows(run: _AskRun) -> list[Any]:
@@ -828,11 +825,9 @@ async def _served_pool(ranked: list[Any], search_input: Any) -> list[Any]:
     rewritten, relabelled high, redacted): the ask's own legs read ClickHouse after the
     search's page was checked, and a delivery ClickHouse has not published would put a
     row's old text in the prompt. The searches' own hits are checked again: the ask's
-    model calls ran since. The pool as it is on ClickHouse or under `as_of`."""
+    model calls ran since. The pool as it is on ClickHouse."""
     from server.memory.app.search.pg_validation import stale_flags
 
-    if search_input.as_of is not None:
-        return ranked
     stale = await stale_flags(search_input.org, search_input.namespace, ranked)
     if any(stale):
         logger.info("memory.ask: %d row(s) the authority no longer serves dropped", sum(stale))

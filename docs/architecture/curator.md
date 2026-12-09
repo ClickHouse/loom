@@ -435,6 +435,8 @@ A pass that ends `ok` or `time_bound` stores one row. One that ran no report, be
 
 The table is a `ReplacingMergeTree` on the pass's start, partitioned by month, with `ttl_only_drop_parts`: rows leave a whole part at a time, once every row of the part is 400 days past its day. It is not live memory and stays in ClickHouse under both storage authorities. It holds no memory content, so no erasure reads or removes it, and the rows of a deleted or erased namespace stay until their TTL. At one row a namespace and day, 5,000 namespaces hold 2 million rows.
 
+Two readers serve the rows. `namespace.findings_history` answers a namespace's stored days of the last 90 days at most, newest first, each compared with the stored day before it ([stored findings](../features/namespaces-and-sharing.md#stored-findings)): one statement over the `(org, namespace)` prefix of the sort key with a day bound, in which the keys of worklist kinds the caller's role may not list leave every map before a day is compared. The weekly reminder reads the newest row for its critical audit findings and validation errors, and for whether the counts stopped ([reminders](stewardship.md#reminders)).
+
 A pass writes the table only once every live replica runs the migration that adds it ([rolling upgrades](rolling-upgrades.md#the-rules), the rule on the curator's scheduled pass). That gate stops no pass and is no entry of [what the curator needs](#what-the-curator-needs).
 
 ### The model step

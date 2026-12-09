@@ -136,7 +136,7 @@ _GET = f"operation IN {_LEDGER_GETS} AND NOT match({_READ_KEY}, {{hook_keys:Stri
 _REPORT_OPS = (
     "('namespace.audit', 'namespace.validate', 'namespace.summary', 'namespace.inventory', "
     "'namespace.tune', 'memory.inspect', 'knowledge.inspect', 'mentor.brief', "
-    "'namespace.worklist')"
+    "'namespace.worklist', 'namespace.findings_history')"
 )
 # The live keys of a type that is structured by design: read back whole by key on purpose.
 _TYPED_KEYS = f"SELECT memory_key {_LIVE} AND memory_type IN {{structured:Array(String)}}"
@@ -278,6 +278,12 @@ _TEXT: dict[str, tuple[str, str]] = {
 
 FINDING_CODES: tuple[str, ...] = tuple(_TEXT)
 
+
+def meaning(code: str) -> str:
+    """The detail sentence of a finding code; '' for a code this build does not know."""
+    return _TEXT[code][0] if code in _TEXT else ""
+
+
 # Each code's contract (`RuleContract`). The version goes up when the
 # code's predicate or built-in threshold changes; a setting it reads is not versioned.
 _STRUCTURED_EXCLUDED = (
@@ -290,7 +296,8 @@ _CONTRACT: dict[str, RuleContract] = {
         # 2: namespace.tune and memory.inspect calls do not close a gap.
         # 3: nor do knowledge.inspect calls.
         # 4: nor do namespace.worklist calls.
-        4,
+        # 5: nor do namespace.findings_history calls.
+        5,
         windowed=True,
         exceptions=(
             "Only rows created in the window are judged: a quiet namespace has nothing to "

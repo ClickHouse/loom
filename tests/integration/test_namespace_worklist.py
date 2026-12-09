@@ -1,6 +1,8 @@
 """namespace.worklist over real rows: the conflicted rows, the rows whose verification
 went stale and the proposed rows, by kind, ordered by the served reads of each row's key,
-with each kind's whole count, and `kinds` choosing which kinds are listed.
+with each kind's whole count, and `kinds` choosing which kinds are listed. The items
+under stewardship whose review needs a person are entries of the `review` kind, in the
+order `stewardship.list` keeps.
 
 Rows that need no embedding are inserted directly; a read whose rule is under test is a
 real `memory.search`. Served rows are background inserts, so a test that reads one
@@ -23,12 +25,16 @@ import httpx
 import pytest
 
 from server.memory.domain import trust
+from server.memory.domain.stewardship import MAX_ITEMS
 from server.memory.store.sql import attested_sql
 from server.settings.catalog import OP_BUDGETS_P99_MS
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import overrides_adopted_sync, wait_until
 from tests.integration._resources import unique_org
+from tests.integration.test_stewardship import AGENT, _at_the_ceiling, _Team, _wording
 
 NS = "worklist"
+REVIEW = "review"
+ANA = "ana@example.com"
 BASE_AT = datetime(2026, 1, 1, tzinfo=UTC)
 STALE = "stale_verification"
 # Two content hashes, as the columns hold one: 64 hex digits.
@@ -129,6 +135,34 @@ class _Tenant:
             "loom.memory_served_daily",
             [[self.org, NS, memory_id, agent, day or at.date(), n, at]],
             column_names=["org", "namespace", "memory_id", "agent", "day", "served", "last_at"],
+        )
+
+    def stewarded(self, count: int) -> None:
+        """`count` shared memories under stewardship, none reviewed: the memories in
+        calls of 100, each value its own text, and the assignments in one insert."""
+        keys = [f"glossary/term-{n:03d}" for n in range(count)]
+        for start in range(0, count, 100):
+            entries = [{"memory_key": k, "value": _wording()} for k in keys[start : start + 100]]
+            self.call("memory.bulk_set", {"agent": "bot", "entries": entries})
+        at = datetime.now(UTC).replace(tzinfo=None)
+        self.ch.insert(
+            "loom.stewardship_events",
+            [
+                [self.org, NS, "memory", key, "bot", at, "assign", ANA, 90, "process:lead"]
+                for key in keys
+            ],
+            column_names=[
+                "org",
+                "namespace",
+                "target_kind",
+                "target_key",
+                "agent",
+                "at",
+                "event",
+                "steward",
+                "review_every_days",
+                "actor",
+            ],
         )
 
     def remember(self, key: str, value: str, **extra: Any) -> dict[str, Any]:
@@ -364,7 +398,7 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     out = tenant.worklist(limit=2)
     kinds = _kinds(out)
-    assert [k["kind"] for k in out["kinds"]] == ["conflict", STALE, "proposal"]
+    assert [k["kind"] for k in out["kinds"]] == ["conflict", STALE, REVIEW, "proposal"]
     assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (3, True)
     assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (2, False)
     # Two of each kind, the conflicts first; with no served read, the oldest write first.
@@ -387,7 +421,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     waiting = tenant.remember(
         "proposal/kept", "release notes are drafted on fridays", proposed=True
     )
-    assert _totals(tenant.worklist()) == {"conflict": 3, "proposal": 3, STALE: 0}
+    assert _totals(tenant.worklist()) == {"conflict": 3, "proposal": 3, STALE: 0, REVIEW: 0}
 
     # A settled conflict is a newer version under another status; a deleted one a tombstone.
     tenant.row("conflict/resolved", "active", version=2, memory_id=resolved)
@@ -410,7 +444,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     tenant.call("memory.delete", {"agent": "bot", "memory_key": "proposal/deleted"})
 
     out = tenant.worklist()
-    assert _totals(out) == {"conflict": 1, "proposal": 1, STALE: 0}
+    assert _totals(out) == {"conflict": 1, "proposal": 1, STALE: 0, REVIEW: 0}
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
         ("conflict", kept),
         ("proposal", waiting["memory_id"]),
@@ -422,10 +456,12 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     assert [(k["kind"], k["total"], k["truncated"]) for k in out["kinds"]] == [
         ("conflict", 0, False),
         (STALE, 0, False),
+        (REVIEW, 0, False),
         ("proposal", 0, False),
     ]
     assert out["items"] == [] and out["served_recorded"] is False
-    # Every kind is a memory row every reader lists: nothing is an entry or withheld.
+    # Every reader lists every kind and no item is under stewardship: nothing is an
+    # entry or withheld.
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all((k["listing_role"], k["capped"]) == ("viewer", False) for k in out["kinds"])
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
@@ -563,6 +599,7 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
     assert [(k["kind"], k["total"]) for k in out["kinds"]] == [
         ("conflict", 1),
         (STALE, 1),
+        (REVIEW, 0),
         ("proposal", 1),
     ]
 
@@ -614,7 +651,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
     tenant.row("search/resize", "proposed")
     sentinel = tenant.remember("oncall/rota", "the on-call rota changes hands on thursdays")
     out = tenant.worklist()
-    assert _totals(out) == {"conflict": 1, "proposal": 1, STALE: 0}
+    assert _totals(out) == {"conflict": 1, "proposal": 1, STALE: 0, REVIEW: 0}
     # Background rows land after the answer: a counted read of the sentinel is awaited, so
     # a row the worklist call had written would have landed too.
     tenant.read_until_served(
@@ -640,7 +677,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
 def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     conflicts = [tenant.row(f"conflict/{i}", "conflicted") for i in range(3)]
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
-    whole = {"conflict": 3, "proposal": 2, STALE: 0}
+    whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -662,9 +699,11 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
 
 
 def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tenant) -> None:
-    seeded, readers = 200, 40
+    seeded, readers, stewarded = 200, 40, MAX_ITEMS
     statuses = ("conflicted", "proposed")
     writing = threading.Event()
+    # A namespace at the stewardship ceiling: every read derives each item's state.
+    tenant.stewarded(stewarded)
 
     def write() -> None:
         for n in range(seeded):
@@ -695,5 +734,202 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
     assert p99 <= OP_BUDGETS_P99_MS["namespace.worklist"], timings
     # Once the writes are done the count is exact.
     out = tenant.worklist(limit=100)
-    assert _totals(out) == {"conflict": per_kind, "proposal": per_kind, STALE: 0}
+    assert _totals(out) == {
+        "conflict": per_kind,
+        "proposal": per_kind,
+        STALE: 0,
+        REVIEW: stewarded,
+    }
     assert len(out["items"]) == seeded
+
+
+def _since(text: str) -> datetime:
+    """A served time as aware UTC: the worklist serves naive UTC, stewardship aware."""
+    at = datetime.fromisoformat(text)
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _reviewed_ago(ch: Any, team: _Team, key: str, sha: str, days: int) -> None:
+    """A confirmed review of the content `sha`, recorded `days` ago."""
+    ch.insert(
+        "loom.stewardship_events",
+        [
+            [
+                team.org,
+                team.ns,
+                "memory",
+                key,
+                AGENT,
+                datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days),
+                "review",
+                "confirmed",
+                sha,
+                f"human:{ANA}",
+            ]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "target_kind",
+            "target_key",
+            "agent",
+            "at",
+            "event",
+            "result",
+            "sha256",
+            "actor",
+        ],
+    )
+
+
+def _reviews(team: _Team, token: str | None = None, **body: Any) -> dict[str, Any]:
+    return team.call("namespace.worklist", token, kinds=[REVIEW], **body)
+
+
+def test_a_late_review_is_listed_and_leaves_when_reviewed(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """Fails when an item whose confirmed review ran out is not an entry, when the entry
+    carries anything but the item's address, state and time, or when it stays listed
+    after a person confirmed the content again."""
+    team = _Team(control_plane_url, mint_test_token, "worklist-review")
+    late, never = "glossary/sla", "glossary/slo"
+    for key in (late, never):
+        team.remember(key)
+    team.grant(ANA)
+    for key in (late, never):
+        team.assign(key, steward=ANA, review_every_days=90)
+    sha = team.read(late)["content_sha256"]
+    _reviewed_ago(ch_client, team, late, sha, 190)
+
+    # Every viewer of the namespace reads the kind.
+    viewer = mint_test_token(org=team.org, namespaces=[team.ns], roles=["viewer"], subject="reader")
+    out = _reviews(team, viewer)
+    kind = _kinds(out)[REVIEW]
+    assert (kind["total"], kind["truncated"], kind["capped"]) == (2, False, False)
+    assert (kind["settle_op"], kind["settle_role"], kind["listing_role"]) == (
+        "stewardship.review",
+        "writer",
+        "viewer",
+    )
+    assert (out["items"], out["not_listed"]) == ([], [])
+    # The list's order: by state, so the item with no review comes before the late one.
+    first, second = out["entries"]
+    assert (first["target_key"], first["state"]) == (never, "never_reviewed")
+    item = team.item(late)
+    waiting_since = second.pop("waiting_since")
+    assert second == {
+        "kind": REVIEW,
+        "target_kind": "memory",
+        "target_key": late,
+        "agent": AGENT,
+        "ref": "",
+        "revision": None,
+        "state": "overdue",
+        "label": late,
+    }
+    # It waits since its confirmed review ran out, 100 days ago; the other since its
+    # assignment.
+    assert _since(waiting_since) == _since(item["next_review_at"])
+    assert _since(waiting_since) < datetime.now(UTC) - timedelta(days=99)
+    assert _since(first["waiting_since"]) == _since(team.item(never)["assigned_at"])
+    # No entry carries the value or its hash.
+    assert sha not in str(out) and "is defined by note" not in str(out)
+
+    assert team.review(team.person(ANA), late, sha).status_code == 200
+    out = _reviews(team)
+    assert [(e["target_key"], e["state"]) for e in out["entries"]] == [(never, "never_reviewed")]
+    assert _kinds(out)[REVIEW]["total"] == 1
+
+
+def test_more_reviews_than_the_limit_are_truncated_in_the_lists_order(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when the entries under the limit are not the head of `stewardship.list`,
+    or when the count is the listed entries and not every waiting item."""
+    team = _Team(control_plane_url, mint_test_token, "worklist-cut")
+    keys = [f"glossary/term-{n}" for n in range(6)]
+    for key in keys:
+        team.remember(key)
+    team.grant(ANA)
+    for key in keys:
+        team.assign(key, steward=ANA, review_every_days=90)
+    # An item with no steward has a problem, which leads the list whatever its key.
+    team.assign(keys[4], steward="")
+    listed = team.call("stewardship.list", limit=3)
+    head = [(i["target_key"], i["agent"]) for i in listed["items"]]
+    assert head[0] == (keys[4], AGENT) and listed["truncated"] is True
+
+    out = _reviews(team, limit=3)
+    assert [(e["target_key"], e["agent"]) for e in out["entries"]] == head
+    kind = _kinds(out)[REVIEW]
+    assert (kind["total"], kind["truncated"]) == (len(keys), True)
+    # Under a limit that holds them all the kind is whole.
+    whole = _reviews(team, limit=len(keys))
+    assert len(whole["entries"]) == len(keys) and _kinds(whole)[REVIEW]["truncated"] is False
+
+
+def test_parallel_reads_during_reviews_never_fail(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """Forty reads at once while a person confirms 200 items one after another. Fails on
+    a read that is not answered 200, on an answer where the kind is neither counted nor
+    named as unavailable with the retryable code of a head that moved, or on a count
+    above what was seeded."""
+    seeded, readers = 200, 40
+    team = _Team(control_plane_url, mint_test_token, "worklist-reviews")
+    # The reads and the reviews share the namespace's `default` bucket, and the seed's
+    # writes its `memory` one: the operator's override raises both on this namespace.
+    platform = mint_test_token(org="*", roles=["platform_admin"], subject="worklist-operator")
+    for op_class in ("default", "memory"):
+        raised = httpx.post(
+            f"{control_plane_url}/v1/admin/ratelimit.set",
+            json={"namespace": team.ns, "op_class": op_class, "capacity": 2000, "rate": 200},
+            headers={"Authorization": f"Bearer {platform}"},
+            timeout=30.0,
+        )
+        assert raised.status_code == 200, raised.text
+    overrides_adopted_sync()
+    keys = [f"glossary/term-{n:03d}" for n in range(seeded)]
+    _at_the_ceiling(team, ch_client, keys)
+    listed = team.call("memory.list", agent=AGENT, limit=seeded)
+    hashes = {m["memory_key"]: m["content_sha256"] for m in listed["entries"]}
+    assert len(hashes) == seeded and all(hashes.values())
+    ana = team.person(ANA)
+    reviewing = threading.Event()
+
+    def review() -> list[int]:
+        answered = []
+        for key in keys:
+            answered.append(team.review(ana, key, hashes[key]).status_code)
+            reviewing.set()
+        return answered
+
+    def read() -> httpx.Response:
+        return team.refused("namespace.worklist", kinds=[REVIEW], limit=100)
+
+    with ThreadPoolExecutor(max_workers=readers + 1) as pool:
+        reviewer = pool.submit(review)
+        # The reads start once the first review landed, all at once, while the rest land.
+        assert reviewing.wait(timeout=120)
+        answers = [f.result() for f in [pool.submit(read) for _ in range(readers)]]
+        reviewed = reviewer.result()
+    assert [r.status_code for r in answers] == [200] * readers
+    for r in answers:
+        out = r.json()
+        if REVIEW in _kinds(out):
+            # A read during the reviews counts the items still waiting, never more than
+            # were put under stewardship.
+            assert 0 <= _kinds(out)[REVIEW]["total"] <= seeded
+            assert len(out["entries"]) <= 100
+        else:
+            # A confirm writes the memory's attestation: a read that found the head
+            # moving says so and counts nothing.
+            assert [(n["kind"], n["cause"], n["code"]) for n in out["not_listed"]] == [
+                (REVIEW, "unavailable", "OVERLOADED")
+            ]
+            assert out["entries"] == []
+    assert reviewed == [200] * seeded
+    # Once every item is confirmed, the kind is listed and holds nothing.
+    out = _reviews(team)
+    assert (_kinds(out)[REVIEW]["total"], out["entries"], out["not_listed"]) == (0, [], [])

@@ -1,23 +1,31 @@
 """What the weekly reminder counts beyond stewardship: the pending proposals with the
-days the oldest has waited, the open problem reports and the pending drafts. The pass of
-test_namespace_reminder_worker runs with the real `waiting` over three reads that answer
-from lists, so a test sets what a namespace holds and reads the task the pass posts. The
-statements run on the server's store in tests/integration/test_namespace_reminder.py."""
+days the oldest has waited, the open problem reports, the pending drafts, and from the
+newest stored finding counts the critical audit findings, the validation errors and
+whether the counts stopped being stored. The pass of test_namespace_reminder_worker runs
+with the real `waiting` over reads that answer from lists, so a test sets what a
+namespace holds and reads the task the pass posts. The statements run on the server's
+store in tests/integration/test_namespace_reminder.py and
+tests/integration/test_scheduled_findings.py."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from server.knowledge.app.report_counts import OpenReportCounts
+from server.memory.app import finding_counts
 from server.memory.app import reminders as app
 from server.memory.domain import reminders as rules
 from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
+from server.memory.domain.finding_counts import Counts
 from server.memory.domain.stewardship import DUE_WINDOW_DAYS
+from server.settings import settings
+from tests.unit.test_finding_counts import audit_answer, validate_answer
 from tests.unit.test_namespace_reminder_worker import (  # noqa: F401 — fixtures
     NOW,
     SETTLED,
@@ -54,6 +62,12 @@ class Counted:
     broken: tuple[str, str] = ("", "")
     # The arguments of each drafts read.
     asked: list[tuple[str, dict[str, Any], Any]] = field(default_factory=list)
+    # The newest stored finding counts of a namespace, as the store's read answers a day.
+    findings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The curator worker is among the enabled workers.
+    worker_on: bool = False
+    # The namespaces whose curator mode is `off`.
+    mode_off: set[str] = field(default_factory=set)
 
     def _read(self, read: str, org: str, namespace: str) -> None:
         assert org == ORG
@@ -93,6 +107,22 @@ class Counted:
             }
         ]
 
+    async def deployment_on(self, org: str = "", namespace: str = "") -> bool:
+        return self.worker_on
+
+    async def mode_on(self, org: str, namespace: str) -> bool:
+        self._read("mode", org, namespace)
+        return namespace not in self.mode_off
+
+    async def stored_days(
+        self, org: str, namespace: str, *, since: Any, limit: int, shown_worklist: Any = None
+    ) -> list[dict[str, Any]]:
+        self._read("findings", org, namespace)
+        # The newest row, however old, with no key hidden.
+        assert (since, limit, shown_worklist) == (NOW.date() - timedelta(days=400), 1, None)
+        row = self.findings.get(namespace)
+        return [row] if row else []
+
     def brief(self, namespace: str) -> dict[str, Any]:
         (task,) = self.land.tasks(namespace)
         brief: dict[str, Any] = json.loads(task["brief"])
@@ -106,7 +136,36 @@ def counted(land: Field, monkeypatch: pytest.MonkeyPatch) -> Iterator[Counted]: 
     monkeypatch.setattr(app.curator_store, "proposal_queue", held.proposal_queue)
     monkeypatch.setattr(app, "open_report_counts", held.open_report_counts)
     monkeypatch.setattr(app.learnings, "quality_by_namespace", held.quality_by_namespace)
+    monkeypatch.setattr(finding_counts.curator_gates, "deployment_on", held.deployment_on)
+    monkeypatch.setattr(finding_counts.curator_gates, "mode_on", held.mode_on)
+    monkeypatch.setattr(finding_counts.store, "stored_days", held.stored_days)
     yield held
+
+
+def _stored(
+    counts: dict[str, int], severity: dict[str, str], computed_at: datetime = NOW
+) -> dict[str, Any]:
+    """A stored day as `store.finding_counts.stored_days` answers it: `counts` holds the
+    keys counted above zero and `ran` every key counted."""
+    return {
+        "day": computed_at.date(),
+        "computed_at": computed_at,
+        "complete": 1,
+        "counts": {key: n for key, n in counts.items() if n > 0},
+        "ran": sorted(counts),
+        "severity": severity,
+        "rule_versions": dict.fromkeys(counts, 1),
+        "rules_skipped": [],
+        "rose": [],
+        "rule_changed": [],
+        "not_run": [],
+        "not_shown": [],
+    }
+
+
+def _folded(found: Counts) -> dict[str, Any]:
+    """The stored day of a pass's fold."""
+    return _stored(found.counts, found.severity)
 
 
 async def test_a_proposal_waiting_15_days_alone_posts(counted: Counted) -> None:
@@ -251,7 +310,8 @@ def test_the_objective_names_each_count_above_zero() -> None:
     assert rules.objective("team", {"due": 1}, 0, today) == (
         "Waiting in team: 1 due soon, 2 pending proposals, 1 draft to review."
     )
-    assert set(rules.WAITING_WORDS) | {rules.OLDEST_PROPOSAL} == set(ZEROS)
+    counted = set(ZEROS) | {"audit_critical", "validate_errors"}
+    assert set(rules.WAITING_WORDS) | {rules.OLDEST_PROPOSAL} == counted
 
 
 def test_an_unknown_key_is_written_by_its_name() -> None:
@@ -271,3 +331,176 @@ def test_an_unknown_key_is_written_by_its_name() -> None:
         public_base_url="https://loom.example.com",
     )
     assert brief["waiting"] == dict(sorted(waiting.items()))
+
+
+# ---- the newest stored finding counts -------------------------------------------------
+
+FINDING_KEYS = ("audit_critical", "validate_errors", "findings_not_stored")
+
+
+async def test_a_critical_audit_finding_joins_the_weekly_task_and_causes_a_post(
+    counted: Counted,
+) -> None:
+    """Fails when a critical audit finding has no trigger, is not counted, or has no
+    clause in the objective."""
+    assert rules.TRIGGERS["audit_critical"] == 1
+    await counted.land.add("team", SETTLED)
+    counted.worker_on = True
+    counted.findings["team"] = _stored(
+        {"audit.exact_key_store": 9000, "audit.hash_keys": 4},
+        {"audit.exact_key_store": "critical", "audit.hash_keys": "warning"},
+    )
+    assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
+    brief = counted.brief("team")
+    assert brief["waiting"] == {**ZEROS, "audit_critical": 1, "findings_not_stored": 0}
+    assert brief["objective"] == "Waiting in team: 1 critical audit finding."
+
+
+async def test_a_validation_error_joins_the_weekly_task(counted: Counted) -> None:
+    """Fails when the rows flagged by error checks are not summed, or cause no post."""
+    assert rules.TRIGGERS["validate_errors"] == 1
+    await counted.land.add("team", SETTLED)
+    counted.worker_on = True
+    counted.findings["team"] = _stored(
+        {"validate.orphan_vectors": 2, "validate.divergent_status": 3, "validate.aged": 8},
+        {
+            "validate.orphan_vectors": "error",
+            "validate.divergent_status": "error",
+            "validate.aged": "warning",
+        },
+    )
+    assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
+    brief = counted.brief("team")
+    assert brief["waiting"] == {**ZEROS, "validate_errors": 5, "findings_not_stored": 0}
+    assert brief["objective"] == "Waiting in team: 5 validation errors."
+
+
+async def test_a_row_older_than_two_cadences_is_not_read_and_the_task_says_findings_are_not_stored(
+    counted: Counted,
+) -> None:
+    """Fails when an old row's counts are sent as today's, or when counts that stopped
+    being stored cause no post."""
+    assert rules.TRIGGERS["findings_not_stored"] == 1
+    cadence = timedelta(seconds=settings.curator_cadence_seconds)
+    await counted.land.add("team", SETTLED)
+    counted.worker_on = True
+    critical = ({"audit.exact_key_store": 9000}, {"audit.exact_key_store": "critical"})
+    counted.findings["team"] = _stored(*critical, computed_at=NOW - 3 * cadence)
+    assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
+    brief = counted.brief("team")
+    assert brief["waiting"] == {**ZEROS, "findings_not_stored": 1}
+    assert brief["objective"] == "Waiting in team: daily findings are no longer stored."
+    # A row just inside two cadences is today's.
+    counted.findings["team"] = _stored(*critical, computed_at=NOW - 2 * cadence)
+    fresh = await app.waiting(ORG, "team", NOW)
+    assert (fresh["findings_not_stored"], fresh["audit_critical"]) == (0, 1)
+
+
+async def test_a_namespace_that_stores_no_findings_gets_no_findings_key(counted: Counted) -> None:
+    """Fails when a namespace whose counts are not meant to be stored is told that they
+    stopped, or when its stored row is read at all."""
+    await counted.land.add("team", SETTLED)
+    old = NOW - timedelta(days=30)
+    counted.findings["team"] = _stored({"audit.a": 1}, {"audit.a": "critical"}, computed_at=old)
+    # The worker off, then the worker on and the namespace's mode off.
+    for worker_on, mode_off in ((False, set[str]()), (True, {"team"})):
+        counted.worker_on, counted.mode_off = worker_on, mode_off
+        assert await app.waiting(ORG, "team", NOW) == ZEROS
+        assert (await counted.land.run())[0] == _outcome(namespaces=1)
+    assert "findings:team" not in counted.land.log
+    assert counted.land.tasks() == []
+
+
+async def test_a_namespace_that_never_stored_a_count_gets_no_findings_key(
+    counted: Counted,
+) -> None:
+    """Fails when a namespace is told its counts stopped before the first pass stored
+    one."""
+    await counted.land.add("team", SETTLED)
+    counted.worker_on = True
+    assert await app.waiting(ORG, "team", NOW) == ZEROS
+    assert (await counted.land.run())[0] == _outcome(namespaces=1)
+    assert "findings:team" in counted.land.log
+    assert counted.land.tasks() == []
+
+
+async def test_a_warning_or_a_worklist_kind_causes_no_post(counted: Counted) -> None:
+    """Fails when a warning, an info finding or a worklist kind's count is read into
+    either number."""
+    await counted.land.add("team", SETTLED)
+    counted.worker_on = True
+    counted.findings["team"] = _stored(
+        {"audit.hash_keys": 700, "validate.aged": 900, "worklist.proposal": 5000},
+        {"audit.hash_keys": "warning", "validate.aged": "warning"},
+    )
+    zeros = {"audit_critical": 0, "validate_errors": 0, "findings_not_stored": 0}
+    assert await app.waiting(ORG, "team", NOW) == {**ZEROS, **zeros}
+    assert (await counted.land.run())[0] == _outcome(namespaces=1)
+    assert counted.land.tasks() == []
+
+
+async def test_a_report_that_did_not_run_leaves_its_key_out(counted: Counted) -> None:
+    """Fails when a report that did not run in the pass is sent as a zero."""
+    counted.worker_on = True
+    counted.findings["team"] = _stored({"validate.orphan_vectors": 0}, {})
+    found = await app.waiting(ORG, "team", NOW)
+    assert "audit_critical" not in found
+    assert (found["validate_errors"], found["findings_not_stored"]) == (0, 0)
+    counted.findings["team"] = _stored({"audit.hash_keys": 0}, {"audit.hash_keys": "info"})
+    found = await app.waiting(ORG, "team", NOW)
+    assert "validate_errors" not in found and found["audit_critical"] == 0
+
+
+async def test_the_counts_equal_the_reports_own_summary_numbers(counted: Counted) -> None:
+    """Fails when the alert counts by a rule of its own: the numbers are the `criticals`
+    of the usage report and the `errors` of the integrity report the pass folded."""
+    audit = audit_answer(counts={"exact_key_store": 9, "hash_keys": 3, "index_backlog": 0})
+    for finding in audit.findings[:2]:
+        finding.severity = "critical"
+    audit.criticals = sum(1 for f in audit.findings if f.severity == "critical")
+    validate = validate_answer(counts={"orphan_vectors": 2, "divergent_status": 3, "aged": 0})
+    assert (audit.criticals, validate.errors) == (2, 5)
+    counted.worker_on = True
+    counted.findings["team"] = _folded(finding_counts.fold(audit, validate, None))
+    found = await app.waiting(ORG, "team", NOW)
+    assert found["audit_critical"] == audit.criticals
+    assert found["validate_errors"] == validate.errors
+
+
+def test_the_objective_words_one_and_many_and_keeps_the_order() -> None:
+    """Fails when a finding clause is worded by its key's name, comes before the clauses
+    of the other counts, or a zero has one."""
+    many = {
+        **ZEROS,
+        "findings_not_stored": 1,
+        "validate_errors": 4,
+        "audit_critical": 2,
+        "reports_open": 1,
+        "checks_failed": 3,
+    }
+    assert rules.objective("team", {"overdue": 1}, 0, many) == (
+        "Waiting in team: 1 overdue, 1 open report, 2 critical audit findings, "
+        "4 validation errors, daily findings are no longer stored, 3 checks failed."
+    )
+    one = {**ZEROS, "audit_critical": 1, "validate_errors": 1, "findings_not_stored": 0}
+    assert rules.objective("team", {}, 0, one) == (
+        "Waiting in team: 1 critical audit finding, 1 validation error."
+    )
+    assert not rules.anything_waits({}, 0, {**ZEROS, **dict.fromkeys(FINDING_KEYS, 0)})
+    for key in FINDING_KEYS:
+        assert rules.anything_waits({}, 0, {**ZEROS, key: 1}), key
+
+
+@pytest.mark.parametrize("read", ["mode", "findings"])
+async def test_a_failed_read_of_the_stored_counts_skips_the_namespace_for_the_pass(
+    counted: Counted, read: str
+) -> None:
+    """Fails when a mode or a stored row that cannot be read is swallowed into a zero,
+    or stops the namespaces after it."""
+    counted.worker_on = True
+    for namespace in ("broken", "team"):
+        await counted.land.add(namespace, SETTLED)
+        counted.findings[namespace] = _stored({"audit.a": 1}, {"audit.a": "critical"})
+    counted.broken = (read, "broken")
+    assert (await counted.land.run())[0] == _outcome(namespaces=2, posted=1, failed=1)
+    assert [t["namespace"] for t in counted.land.tasks()] == ["team"]

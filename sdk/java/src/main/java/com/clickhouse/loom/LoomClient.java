@@ -61,6 +61,9 @@ public final class LoomClient {
           "memory.get_by_id", List.of("known_as_of", "as_of"),
           "memory.bulk_get", List.of("known_as_of", "as_of"),
           "memory.list", List.of("known_as_of", "as_of"),
+          "memory.search", List.of("known_as_of", "as_of"),
+          "memory.ask", List.of("known_as_of", "as_of"),
+          "search.query", List.of("known_as_of", "as_of"),
           "namespace.history_coverage", List.of("known_as_of", "as_of"));
 
   private final URI baseUrl;

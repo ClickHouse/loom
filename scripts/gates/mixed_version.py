@@ -10,6 +10,10 @@ Then it writes from each build and reads from the other, and checks:
   other, and survive the other build's version writes;
 - a read at another time answers with a coverage block on N, and on a base build
   that has no such field serves today's row and names the field in `ignored_args`;
+- a search or an ask at another time answers with a coverage block on N; a base
+  build with no such search refuses a time field it has no argument for or names it
+  in `ignored_args`, answers `as_of` on `memory.search` and `memory.ask` with a date
+  filter on today's rows, and returns no coverage block for any of them;
 - `memory.changes` on N lists, with a coverage block, the keys both builds wrote,
   and a base build that has no such op answers 404; `memory.history` with `since`
   and `until` lists the period's revisions on N, and a base build that does not
@@ -433,6 +437,7 @@ class Scenario:
         self.absence_precondition_across()
         self.past_time_get_across()
         self.past_time_list_across()
+        self.past_time_search_across()
         self.memory_changes_across()
         self.schema_checks_wait_for_the_fleet()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -522,6 +527,44 @@ class Scenario:
                 field == "as_of" or field in (old.get("ignored_args") or []),
                 f"N-1 answers a list with {field} with no coverage, or names the field",
             )
+
+    def past_time_search_across(self) -> None:
+        """A search and an ask at another time on each build. N answers from the version
+        history with a `coverage` block. A base build that searches only today's rows
+        answers a time field it has no argument for (`known_as_of` on the three ops,
+        `as_of` on `search.query`) in one of two ways: it refuses the field, or it
+        serves today's rows and names the field in `ignored_args`. It answers `as_of`
+        on `memory.search` and `memory.ask` with a date filter on today's rows. None of
+        the three carries `coverage`, which is how a caller tells that the time asked
+        was not answered."""
+        asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        for op in ("memory.search", "memory.ask", "search.query"):
+            for field in ("known_as_of", "as_of"):
+                body = {**scope, "query": "by N", field: asked}
+                if op == "memory.ask":
+                    body["allow_synthesis"] = False
+                new = self.call("N", op, body)
+                self.check(
+                    isinstance(new.get("coverage"), dict),
+                    f"N answers {op} with {field} with a coverage block",
+                )
+                try:
+                    old = self.call("N-1", op, body)
+                except AssertionError as refusal:
+                    self.check(
+                        "PAST_TIME_UNSUPPORTED" in str(refusal),
+                        f"N-1 refuses {op} with {field} only as a time field it cannot read",
+                    )
+                    continue
+                if "coverage" in old:
+                    continue
+                date_filter = field == "as_of" and op != "search.query"
+                self.check(
+                    date_filter or field in (old.get("ignored_args") or []),
+                    f"N-1 answers {op} with {field} with no coverage only for a date "
+                    "filter, or names the field",
+                )
 
     def memory_changes_across(self) -> None:
         """The change list and a period of one key's history on each build. N lists the

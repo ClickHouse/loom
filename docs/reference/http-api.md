@@ -90,7 +90,8 @@ change in any release.
 The `/v1/admin/*` routes sit outside the op registry. Each runs its gate first,
 the role the table names: `platform_admin` for the deployment-wide routes
 (`require_admin`, `server/insights/app/admin_routes.py`), `org_admin` for the ones that
-act inside the one org their body names (a platform admin passes for any org). With
+act inside the one org their body names (a token that wields `platform_admin` passes for
+any org: [who wields platform_admin](../architecture/security.md#who-wields-platform_admin)). With
 auth off, every gate passes, but `settings.set` and the model routes still refuse a
 non-loopback Host and a cross-site Origin, so a web page cannot reach them through DNS
 rebinding. A bot registered with `--platform-admin` holds that role in every token it gets
@@ -514,10 +515,11 @@ Cursors are opaque; pass them back unchanged. The TypeScript SDK's
 Every call that names a namespace draws from token buckets keyed by namespace
 and **op class**: `memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
-`knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect` and
-`knowledge.citations.check` aside, the admin reads `knowledge.suites.get`,
-`knowledge.suites.list` and `knowledge.suites.results`, and the writer reads
-`knowledge.corrections.get` and `knowledge.corrections.list`), `knowledge.citations.check`,
+`knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect`,
+`knowledge.schema_checks.list` and `knowledge.citations.check` aside, the admin
+reads `knowledge.suites.get`, `knowledge.suites.list` and
+`knowledge.suites.results`, and the writer reads `knowledge.corrections.get` and
+`knowledge.corrections.list`), `knowledge.citations.check`,
 `knowledge.add`,
 `code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
 `source.worker.poll` (`knowledge.source.worker.claim` and
