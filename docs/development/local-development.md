@@ -84,6 +84,8 @@ Compose reads the `.env` in the first `-f` file's directory. With `compose.yaml`
 make server     # uvicorn server.main:app on :7777 with --reload
 ```
 
+`make server` runs the `python` and `uvicorn` on `PATH`, so activate the project venv first (`. .venv/bin/activate`). The migrate targets run `$(PYTHON)`, `.venv/bin/python` unless you set `PYTHON`, whether a venv is active or not.
+
 `make server` sets `LOOM_INSTANCE_LABEL=dev:make-server:7777` unless you set one. A process outside the compose deployment refuses to boot unlabelled; the label keeps its ledger rows and spans apart from a deployment's on a shared ClickHouse. The server applies pending migrations at boot (`LOOM_BOOT_MIGRATE=true`) before it answers.
 
 `loom serve [--host] [--port] [--reload]` does the same through the CLI.
