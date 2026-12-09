@@ -734,7 +734,7 @@ The reporter adds evidence to their own report, for example after a maintainer a
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `report_id` | `str` | required |  |
-| `evidence` | `list[str]` | required | References only, never copied text: gap:<id>, reflection:<id> or run:<id>. |
+| `evidence` | `list[str]` | required | References only, never copied text: gap:<id>, reflection:<id>, run:<id> or schema_check:<result id>. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -806,7 +806,7 @@ Report that a memory claim or a document passage is incorrect or outdated, or th
 | `target_doc_id` | `str` | `''` | For a document: the doc_id knowledge.get returned for the copy you read; required for a document. |
 | `problem` | `str` | required | What is wrong or missing. |
 | `suggested_correction` | `str` | `''` |  |
-| `evidence` | `list[str]` | *(computed)* | References only, never copied text: gap:<id>, reflection:<id> or run:<id>. |
+| `evidence` | `list[str]` | *(computed)* | References only, never copied text: gap:<id>, reflection:<id>, run:<id> or schema_check:<result id>. |
 | `related` | `list[str]` | *(computed)* | Other report ids about the same problem. |
 
 | Output field | Type | Meaning |
