@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -317,6 +318,9 @@ async def test_the_candidate_read_binds_the_definition_type(
     await handle_memory_consolidate(_input())
     sql, params = ch.reads[0]
     assert "m.memory_type != {definition:String}" in sql and params["definition"] == DEFINITION
+    # every parameter the statement names is bound: ClickHouse refuses the read otherwise
+    assert set(re.findall(r"\{(\w+):", sql)) == set(params)
+    assert params["sent"] == ["_none_", "_parse_failed_"]  # the entity extractor's marks
 
 
 # ----------------------------------------------------------------------

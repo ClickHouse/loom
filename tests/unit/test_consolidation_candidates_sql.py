@@ -11,6 +11,11 @@ import pytest
 
 from server.memory.api.models_admin import MemoryConsolidateInput
 from server.memory.app import consolidate
+from server.memory.domain.entity_sentinels import (
+    NONE_SENTINEL,
+    PARSE_FAILED_SENTINEL,
+    SENTINEL_ENTITIES,
+)
 from server.memory.domain.memory_types import DEFINITION
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, ddl, run
 
@@ -47,9 +52,24 @@ def _candidates(*rows: list[str]) -> list[dict[str, Any]]:
         "limit": 10,
         "model": "m",
         "definition": DEFINITION,
+        "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
     }
     return run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
+
+
+def _summary(cluster: list[dict[str, Any]]) -> dict[str, Any]:
+    """The row a merge of `cluster` writes."""
+    return consolidate._consolidation_canonical_row(
+        MemoryConsolidateInput(org="o", namespace="n", agent="a"),
+        cluster,
+        canonical_key="dog",
+        canonical_value="Bowie eats kibble.",
+        content_sha256="0" * 64,
+        version=1,
+        now=datetime(2024, 1, 1),
+        sensitivity="",
+    )
 
 
 def test_two_rows_that_share_an_entity_cluster_below_the_no_entity_cosine() -> None:
@@ -80,14 +100,32 @@ def test_the_summary_carries_its_sources_entities() -> None:
         _row("dog_name", 100, _ONES, ["bowie"]),
         _row("dog_food", 200, _PART, ["bowie", "kibble"]),
     )
-    summary = consolidate._consolidation_canonical_row(
-        MemoryConsolidateInput(org="o", namespace="n", agent="a"),
-        cluster,
-        canonical_key="dog",
-        canonical_value="Bowie eats kibble.",
-        content_sha256="0" * 64,
-        version=1,
-        now=datetime(2024, 1, 1),
-        sensitivity="",
+    assert _summary(cluster)["entities"] == ["bowie", "kibble"]
+
+
+@pytest.mark.parametrize("mark", sorted(SENTINEL_ENTITIES))
+def test_an_extractor_mark_is_no_shared_entity(mark: str) -> None:
+    """Two rows at a cosine of 0.88 whose only `entities` value is the mark the entity
+    extractor leaves on a row with no entity, or on one it could not read. Fails when
+    the mark counts as an entity: the two rows, which share none, become one cluster."""
+    rows = _candidates(_row("first", 100, _ONES, [mark]), _row("second", 200, _PART, [mark]))
+    assert [r["entities"] for r in rows] == [[], []]
+    clusters = consolidate._cluster_rows(rows, _THRESHOLD)
+    assert [[r["memory_key"] for r in c] for c in clusters] == [["first"], ["second"]]
+
+
+def test_the_summary_carries_no_extractor_mark() -> None:
+    """Two rows with one vector merge whatever their entities. Fails when a source's
+    mark reaches the summary: the extractor skips a row whose `entities` are not empty,
+    so it would never read the summary's text."""
+    cluster = _candidates(
+        _row("dog_name", 100, _ONES, ["bowie"]),
+        _row("dog_food", 200, _ONES, [NONE_SENTINEL]),
     )
-    assert summary["entities"] == ["bowie", "kibble"]
+    assert len(consolidate._cluster_rows(cluster, _THRESHOLD)) == 1
+    assert _summary(cluster)["entities"] == ["bowie"]
+    marked = _candidates(
+        _row("dog_name", 100, _ONES, [NONE_SENTINEL]),
+        _row("dog_food", 200, _ONES, [PARSE_FAILED_SENTINEL]),
+    )
+    assert _summary(marked)["entities"] == []
