@@ -10,7 +10,6 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -331,15 +330,34 @@ async def test_a_statement_after_a_close_fails_as_on_a_closed_client() -> None:
             await client.command("SELECT 1")
 
 
-async def test_a_cancelled_close_still_closes_every_connection() -> None:
-    # The default executor is busy, so a close that ran its closes there would still be
-    # queued when it is cancelled, and the connections it took would never close.
-    busy, release = ThreadPoolExecutor(max_workers=1), threading.Event()
-    busy.submit(release.wait, 10)
-    loop = asyncio.get_running_loop()
-    loop.set_default_executor(busy)
+async def test_a_statement_waiting_for_a_slot_when_the_client_closes_fails_as_closed() -> None:
     client = chdb.AsyncChdbClient(size=1)
-    conn = _Recording()
+    started, release = threading.Event(), threading.Event()
+    conn = _Recording(on_create=lambda: (started.set(), release.wait(10)))
+    client._open.append(conn)
+    client._client = lambda: conn  # type: ignore[method-assign]
+    running = asyncio.create_task(client.command("CREATE TABLE t (k UInt8)"))
+    assert await asyncio.to_thread(started.wait, 10)
+    waiting = asyncio.create_task(client.command("SELECT 1"))
+    await asyncio.sleep(0)
+    client._force_close()
+    release.set()
+    assert await running == "ran CREATE TABLE t (k UInt8)"
+    with pytest.raises(ProgrammingError, match="closed"):
+        await waiting
+    assert not client._gate.locked()
+
+
+async def test_a_cancelled_close_still_closes_every_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The connection's close waits, as for a running statement, while close() is cancelled:
+    # the close still finishes, and its thread ends without an error.
+    errors: list[Any] = []
+    monkeypatch.setattr(threading, "excepthook", errors.append)
+    release = threading.Event()
+    client = chdb.AsyncChdbClient(size=1)
+    conn = _Recording(on_close=lambda: release.wait(10))
     client._open.append(conn)
     closing = asyncio.create_task(client.close())
     await asyncio.sleep(0)
@@ -347,11 +365,12 @@ async def test_a_cancelled_close_still_closes_every_connection() -> None:
     with pytest.raises(asyncio.CancelledError):
         await closing
     client._force_close()  # as server.core.ch's disconnect does after a cut-short close
-    try:
-        assert conn.shut.wait(10)
-    finally:
-        release.set()
-        busy.shutdown()
+    release.set()
+    assert conn.shut.wait(10)
+    for thread in threading.enumerate():
+        if thread.name == "chdb-close":
+            thread.join(10)
+    assert errors == []
 
 
 def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(

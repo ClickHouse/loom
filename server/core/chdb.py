@@ -258,8 +258,9 @@ class AsyncChdbClient:
     stream runs on a connection of its own, closed with the stream.
 
     A close takes every open connection, those with a statement running among them, and
-    no connection is handed out or kept idle after it: a statement that starts later
-    fails as on a closed client."""
+    no connection is handed out or kept idle after it: a statement that has not taken a
+    thread fails as on a closed client. A stream keeps its own connection, closed with
+    the stream."""
 
     def __init__(
         self,
@@ -313,6 +314,9 @@ class AsyncChdbClient:
         if self._closed:
             raise _closed_client()
         await self._gate.acquire()
+        if self._closed:  # closed while this statement waited for a slot
+            self._gate.release()
+            raise _closed_client()
 
         def run() -> Any:
             if statement is None:
@@ -611,6 +615,9 @@ class AsyncChdbClient:
         chDB connection's close waits for the statement running on it."""
         open_ = self._shut()
         done: Future[None] = Future()
+        if not open_:
+            done.set_result(None)
+            return done
 
         def close_each() -> None:
             try:
