@@ -551,10 +551,13 @@ async def test_a_child_can_start_no_process(
 
 
 # Calls the child's filter refuses beyond the socket families, by architecture:
-# io_uring_setup (an io_uring can open a socket), ptrace (PEEKTEXT on pid 0 is
-# ESRCH unfiltered), process_vm_readv/writev and pidfd_getfd (EINVAL, EFAULT or
-# EBADF unfiltered), and on x86_64 an x32-numbered call (ENOSYS unfiltered).
-# System V IPC: its keys and ids name another process's segments, semaphores and queues.
+# io_uring_setup (an io_uring can open a socket), ptrace, process_vm_readv/writev
+# and pidfd_getfd, on x86_64 an x32-numbered call (ENOSYS unfiltered), and System V
+# IPC, whose keys and ids name another process's segments, semaphores and queues.
+# Each takes -1 (an id, pid or descriptor none has) and then zeros (no IPC_CREAT):
+# unfiltered, as in the test's host check, a call then fails with EINVAL, ENOENT,
+# ESRCH, EBADF or EFAULT, where a real id would let shmctl or msgctl remove the
+# user's segment or queue (IPC_RMID is 0) and msgrcv wait for a message.
 _SYSV = (
     "shmget",
     "shmat",
@@ -610,7 +613,8 @@ async def test_a_child_can_open_no_socket(tmp_path: Path, monkeypatch: pytest.Mo
         libc = ctypes.CDLL(None, use_errno=True)
         probes = PROBES[platform.machine()]
         for name, nr in probes.items():
-            if libc.syscall(nr, 1, None) == -1 and ctypes.get_errno() == errno.EPERM:
+            args = ctypes.c_long(-1), *[ctypes.c_long(0)] * 5
+            if libc.syscall(nr, *args) == -1 and ctypes.get_errno() == errno.EPERM:
                 refused.append(name)
         raise ExtractionError("corrupt", " ".join(refused))
         """
@@ -623,10 +627,11 @@ async def test_a_child_can_open_no_socket(tmp_path: Path, monkeypatch: pytest.Mo
     # kernel) would pass the probe without the filter, so it is not counted.
     libc = ctypes.CDLL(None, use_errno=True)
     probes = _PROBES[platform.machine()]
+    args = ctypes.c_long(-1), *[ctypes.c_long(0)] * 5
     host = {
         n
         for n, nr in probes.items()
-        if libc.syscall(nr, 1, None) == -1 and ctypes.get_errno() == errno.EPERM
+        if libc.syscall(nr, *args) == -1 and ctypes.get_errno() == errno.EPERM
     }
     refused = r.json()["error"]["message"].split()
     assert refused[:4] == ["AF_INET", "AF_INET6", "AF_UNIX", "pair"]
@@ -657,7 +662,7 @@ async def test_a_macos_child_reaches_no_address_runs_no_program_and_reads_no_hom
     process's environment (the service's, which holds its token). The same holds
     through the data volume's own path to the home directory, on the other volumes
     under /System/Volumes, in /usr/local outside Homebrew's software, and for
-    another process's POSIX or System V shared memory."""
+    another process's POSIX or System V shared memory (by key or by id)."""
     import _posixshmem  # type: ignore[import-not-found]
     import ctypes
     import socket
@@ -717,12 +722,17 @@ async def test_a_macos_child_reaches_no_address_runs_no_program_and_reads_no_hom
                 refused.append("usr-local")
             import _posixshmem
             attempt("posix-shm", lambda: os.close(_posixshmem.shm_open({shm!r}, os.O_RDONLY, 0)))
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.shmat.restype = ctypes.c_void_p
             def system_v():
-                import ctypes
-                libc = ctypes.CDLL(None, use_errno=True)
                 if libc.shmget({sysv_key}, 0, 0) < 0:
                     raise OSError(ctypes.get_errno(), "shmget")
+            def system_v_id():
+                if libc.shmat({sysv}, None, 0) in (None, 2**64 - 1):  # (void *) -1
+                    raise OSError(ctypes.get_errno(), "shmat")
             attempt("sysv-shm", system_v)
+            attempt("sysv-id", system_v_id)
             raise ExtractionError("corrupt", " ".join(refused))
             """,
         )
@@ -746,6 +756,7 @@ async def test_a_macos_child_reaches_no_address_runs_no_program_and_reads_no_hom
         "usr-local",
         "posix-shm",
         "sysv-shm",
+        "sysv-id",
     ], r.text
 
 
@@ -931,8 +942,9 @@ async def test_a_linux_child_with_a_private_directory_reads_no_shared_memory_or_
     ], r.text
 
 
+@pytest.mark.parametrize("system", ["linux", "darwin"])
 def test_the_roots_a_child_reads_leave_out_a_checkout_and_what_holds_the_private_directory(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system: str
 ) -> None:
     from loom_extractor import child
 
@@ -941,12 +953,14 @@ def test_the_roots_a_child_reads_leave_out_a_checkout_and_what_holds_the_private
         d.mkdir(parents=True)
     # An editable install puts its checkout on sys.path; the service names the package.
     monkeypatch.setattr(child.sys, "path", [str(checkout), *child.sys.path])
+    monkeypatch.setattr(child.sys, "platform", system)
     monkeypatch.setenv("PYTHONPATH", f"{package}{os.pathsep}{tmp_path}{os.pathsep}{private}/inner")
     roots = child.read_roots(str(private))
     assert str(package.resolve()) in roots and str(checkout.resolve()) not in roots
-    # tmp_path holds the private directory, and {private}/inner lies inside it: Landlock
-    # has no deny rule, so either root would open the private data on Linux.
-    assert str(tmp_path.resolve()) not in roots
+    # tmp_path holds the private directory: Landlock has no deny rule, so on Linux that
+    # root would open the private data, while macOS denies the private directory last
+    # and keeps the rest of the root readable. {private}/inner lies inside it.
+    assert (str(tmp_path.resolve()) in roots) == (system == "darwin")
     assert str((private / "inner").resolve()) not in roots
     home = os.path.realpath(os.path.expanduser("~"))
     assert all(os.path.commonpath([r, home]) != r for r in roots)
@@ -1047,6 +1061,35 @@ def test_a_private_directory_that_holds_what_python_loads_refuses_the_start(
     for private in holders:
         with pytest.raises(SystemExit, match="holds .*, which every extraction loads Python from"):
             entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir=private))
+    entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir=str(tmp_path)))
+
+
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_a_private_directory_inside_what_python_loads_refuses_a_linux_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system: str
+) -> None:
+    """Landlock only allows, so a Linux child reads no root that holds the private
+    directory, and one inside site-packages, the standard library or the package
+    would leave the child unable to import its parsers: that service does not
+    start. A macOS child reads the rest of such a root, as its profile denies the
+    private directory last."""
+    import site
+    import sysconfig
+
+    from loom_extractor import __main__ as entry
+
+    roots = [site.getsitepackages()[0], sysconfig.get_path("stdlib"), service._PACKAGE_ROOT]
+    monkeypatch.setattr(entry.sys, "platform", system)
+    monkeypatch.setattr(entry, "landlock_abi", lambda: 1)
+    monkeypatch.setattr(entry, "refuse_unsandboxed", lambda private: None)
+    monkeypatch.setattr(entry, "LINUX_READS", ())  # the standard library may be under /usr
+    for root in roots:
+        config = service.Config(token=TOKEN, private_dir=os.path.join(root, "loom-private"))
+        if system == "linux":
+            with pytest.raises(SystemExit, match="lies inside .*, which every extraction loads"):
+                entry.refuse_unconfinable(config)
+        else:
+            entry.refuse_unconfinable(config)
     entry.refuse_unconfinable(service.Config(token=TOKEN, private_dir=str(tmp_path)))
 
 

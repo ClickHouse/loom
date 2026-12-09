@@ -93,11 +93,13 @@ the user's POSIX shared memory and terminals are), writes only to `/dev/null`, a
 nothing. On Linux 6.12 or later (Landlock ABI 6) the ruleset also scopes signals, so a child signals no process but
 itself; on an older kernel a child can still signal (and kill) the user's other processes, the supervisor included.
 With that setting the service refuses to start on a kernel without Landlock (Linux 5.13 or later, with it in the
-kernel's `lsm=` list), and with a private directory at, above or under one of those system directories, which a
-Landlock ruleset cannot close. On either system it refuses a private directory that holds a directory a child loads
-Python from (a Homebrew prefix that holds its Python, say), as no extraction could then load its parsers. The service refuses to start on an architecture its socket filter does not cover. A refused start writes
-why to stderr and exits 78 (`EX_CONFIG`), which a supervisor reads as a start that would refuse again. The settings are in
-[`extractor/README.md`](../../extractor/README.md).
+kernel's `lsm=` list), with a private directory at, above or under one of those system directories, which a Landlock
+ruleset cannot close, and with one inside a directory a child loads Python from (site-packages, the standard library,
+the package's own directory), which the child would then not read, so it could import none of its parsers. On either
+system it refuses a private directory that holds a directory a child loads Python from (a Homebrew prefix that holds
+its Python, say), as no extraction could then load its parsers. The service refuses to start on an architecture its
+socket filter does not cover. A refused start writes why to stderr and exits 78 (`EX_CONFIG`), which a supervisor
+reads as a start that would refuse again. The settings are in [`extractor/README.md`](../../extractor/README.md).
 
 macOS has no seccomp, no-new-privileges or non-dumpable flag, and its kernel takes no address-space limit. There each
 child applies a Seatbelt profile to itself (`sandbox_init`) before it reads the source, with or without
@@ -105,7 +107,8 @@ child applies a Seatbelt profile to itself (`sandbox_init`) before it reads the 
 the user directory among them), any file write, another process's POSIX or System V shared memory, opening a device
 driver (IOKit), a signal to another process, and another process's arguments and environment (`kern.procargs2`, where
 the service's token is). It reads files only under the directories Python loads it from (chosen as on Linux, so not
-every `sys.path` entry: an editable install puts its checkout there), `/System/Library`, `/usr/lib`, `/usr/share`,
+every `sys.path` entry: an editable install puts its checkout there, except that one holding the private directory
+stays, as the profile denies the private directory last), `/System/Library`, `/usr/lib`, `/usr/share`,
 `/private/etc`, the time zone database, `/dev/null`, `/dev/zero` and the random devices, and Homebrew's installed
 software under `/opt/homebrew` and `/usr/local` (its `Cellar`, `opt`, `lib` and `share`, where Tesseract is, not its
 `var` or `etc`), and none under `LOOM_EXTRACTOR_PRIVATE_DIR`, wherever it is: the user's home directory, temporary

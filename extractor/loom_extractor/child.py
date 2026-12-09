@@ -136,12 +136,14 @@ def import_roots(pythonpath: str) -> set[str]:
 
 def read_roots(private: str = "") -> list[str]:
     """The `import_roots` this child reads. A directory at or above the home
-    directory or `private` would open all of it again, and one inside `private` a
-    part of it (Landlock has no deny rule to close it), so none is; the service
-    refuses a `private` that holds a root (`__main__.refuse_unconfinable`)."""
+    directory would open all of it again, so none is, nor one inside `private`. On
+    Linux none at or above `private` either, as Landlock has no deny rule to close
+    it; macOS denies `private` last (`seatbelt_profile`) and keeps such a root. The
+    service refuses a `private` that holds a root, and on Linux one inside a root
+    (`__main__.refuse_unconfinable`)."""
     home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
     inside = os.path.realpath(private) if private else ""
-    closed = [home] + ([inside] if inside else [])
+    closed = [home] + ([inside] if inside and sys.platform != "darwin" else [])
     return sorted(
         r
         for r in import_roots(os.environ.get("PYTHONPATH", ""))
