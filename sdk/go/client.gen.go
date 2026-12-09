@@ -782,6 +782,12 @@ type ConversationGetOutput = wire.ConversationGetOutput
 // ConversationHit is a model used by Loom operations.
 type ConversationHit = wire.ConversationHit
 
+// ConversationImportInput is the request to conversation.import.
+type ConversationImportInput = wire.ConversationImportInput
+
+// ConversationImportOutput is the response from conversation.import.
+type ConversationImportOutput = wire.ConversationImportOutput
+
 // ConversationListInput is the request to conversation.list.
 type ConversationListInput = wire.ConversationListInput
 
@@ -5733,6 +5739,20 @@ func (s ConversationService) Get(ctx context.Context, threadID string, opts ...O
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ConversationGetOutput](s.client, ctx, "conversation.get", in)
+}
+
+// Import calls conversation.import.
+func (s ConversationService) Import(ctx context.Context, in ConversationImportInput) (*ConversationImportOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ConversationImportOutput](s.client, ctx, "conversation.import", in)
 }
 
 // List calls conversation.list.
@@ -10834,6 +10854,7 @@ var operationPolicies = map[string]operationPolicy{
 	"conversation.create":                {idempotent: true, readOnly: false},
 	"conversation.delete":                {idempotent: true, readOnly: false},
 	"conversation.get":                   {idempotent: true, readOnly: true},
+	"conversation.import":                {idempotent: true, readOnly: false},
 	"conversation.list":                  {idempotent: true, readOnly: true},
 	"conversation.list_saved_messages":   {idempotent: true, readOnly: true},
 	"conversation.save_message":          {idempotent: true, readOnly: false},

@@ -127,6 +127,7 @@ OpName = Literal[
     "conversation.create",
     "conversation.delete",
     "conversation.get",
+    "conversation.import",
     "conversation.list",
     "conversation.list_saved_messages",
     "conversation.save_message",
@@ -586,6 +587,7 @@ OP_NAMES: tuple[str, ...] = (
     "conversation.create",
     "conversation.delete",
     "conversation.get",
+    "conversation.import",
     "conversation.list",
     "conversation.list_saved_messages",
     "conversation.save_message",
@@ -1969,6 +1971,18 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         True,
+    ),
+    "conversation.import": OpSpec(
+        "conversation.import",
+        "ConversationImportInput",
+        "ConversationImportBody",
+        "ConversationAppendOutput",
+        True,
+        "writer",
+        "experimental",
+        130,
+        False,
+        False,
     ),
     "conversation.list": OpSpec(
         "conversation.list",
@@ -10448,6 +10462,44 @@ class ConversationEntry(TypedDict, total=False):
     metadata: Required[dict[str, Any]]
     tokens: Required[int]
     ts: Required[str]  # date-time as ISO-8601 text
+
+
+class ConversationImportInput(TypedDict, total=False):
+    "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    thread_id: Required[str]
+    msg_id: NotRequired[str]
+    role: Required[Literal["user", "assistant", "system", "tool"]]
+    content: Required[str]
+    reasoning: NotRequired[str]
+    user_id: NotRequired[str]
+    run_id: NotRequired[str]
+    metadata: NotRequired[dict[str, Any]]
+    tokens: NotRequired[int]
+    ts: NotRequired[Optional[str]]
+    source_class: NotRequired[Literal["imported"]]
+
+
+class ConversationImportBody(TypedDict, total=False):
+    "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    thread_id: Required[str]
+    msg_id: NotRequired[str]
+    role: Required[Literal["user", "assistant", "system", "tool"]]
+    content: Required[str]
+    reasoning: NotRequired[str]
+    user_id: NotRequired[str]
+    run_id: NotRequired[str]
+    metadata: NotRequired[dict[str, Any]]
+    tokens: NotRequired[int]
+    ts: NotRequired[Optional[str]]
+    source_class: NotRequired[Literal["imported"]]
 
 
 class ConversationListInput(TypedDict, total=False):

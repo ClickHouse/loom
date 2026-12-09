@@ -3511,6 +3511,27 @@ type ConversationHit struct {
 	Namespace      *string `json:"namespace,omitempty"`
 }
 
+// ConversationImportInput is the request to conversation.import.
+type ConversationImportInput struct {
+	Org         string                      `json:"org"`
+	Namespace   string                      `json:"namespace"`
+	Agent       string                      `json:"agent"`
+	ThreadID    string                      `json:"thread_id"`
+	MsgID       *string                     `json:"msg_id,omitempty"`
+	Role        string                      `json:"role"`
+	Content     string                      `json:"content"`
+	Reasoning   *string                     `json:"reasoning,omitempty"`
+	UserID      *string                     `json:"user_id,omitempty"`
+	RunID       *string                     `json:"run_id,omitempty"`
+	Metadata    *map[string]json.RawMessage `json:"metadata,omitempty"`
+	Tokens      *int64                      `json:"tokens,omitempty"`
+	Ts          Optional[string]            `json:"ts,omitempty"`
+	SourceClass *string                     `json:"source_class,omitempty"`
+}
+
+// ConversationImportOutput is the response from conversation.import.
+type ConversationImportOutput = ConversationAppendOutput
+
 // ConversationListInput is the request to conversation.list.
 type ConversationListInput struct {
 	Org       string           `json:"org"`
