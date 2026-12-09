@@ -199,10 +199,18 @@ async def test_insert_of_a_build_without_the_setting_fills_the_history_once(
     assert _keys(out) == ["office"]
 
 
-async def test_concurrent_promotes_and_demotes_fill_the_mirror(admin, me, ch_client) -> None:  # noqa: F811
+async def test_concurrent_promotes_and_demotes_fill_the_mirror(
+    admin,  # noqa: F811
+    client,
+    me,
+    ch_client,
+) -> None:
     """300 promotes and demotes of 20 keys, five at a time: the history holds every
-    row `loom.shared` was sent, once, and its newest row of each key is the current
-    one."""
+    row `loom.shared` was sent, once on disk after a merge, its newest row of each key
+    is the current one, and a search at the instant after each write returns the copy
+    of then: the version a promote wrote, and no copy after a demote. Fails when the
+    history is sorted by more than (key, version), which keeps a row sent twice, or
+    when a read takes a later version for the one at the time asked."""
     scope = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
     keys = [f"k{n}" for n in range(20)]
     for key in keys:
@@ -233,7 +241,34 @@ async def test_concurrent_promotes_and_demotes_fill_the_mirror(admin, me, ch_cli
     ).result_rows
     held = [(key, version, retired) for key, version, _, retired in _history(ch_client, me)]
     assert held and set(sent) <= set(held)
-    assert len(held) == len(set((key, version) for key, version, _ in held))
+    # Merged, the table holds one row a version with no FINAL: rows equal in
+    # (key, version) collapse, and no other column is in the sort key.
+    ch_client.command("OPTIMIZE TABLE loom.shared_versions FINAL")
+    on_disk = ch_client.query(
+        f"SELECT count() FROM loom.shared_versions WHERE {_SCOPE}", parameters=_params(me)
+    ).result_rows[0][0]
+    assert on_disk == len(held) == len({(key, version) for key, version, _ in held})
+
+    async def at(key: str, version: int, retired: bool) -> None:
+        """The copy of `key` a search at the instant after `version` returns."""
+        async with gate:
+            r = await past_rate_limit(
+                lambda: client.post(
+                    "/v1/memory.search",
+                    json={
+                        **scope,
+                        "query": f"the note {key}",
+                        "scope": "shared",
+                        "top_k": len(keys),
+                        **_wire({"known_as_of": _just_after(version)}),
+                    },
+                )
+            )
+        assert r.status_code == 200, r.text
+        found = [int(h["version"]) for h in r.json()["results"] if h["memory_key"] == key]
+        assert found == ([] if retired else [version]), (key, version, retired)
+
+    await asyncio.gather(*(at(*row) for row in held))
     current = ch_client.query(
         f"SELECT memory_key, version FROM loom.shared FINAL WHERE {_SCOPE} ORDER BY memory_key",
         parameters=_params(me),
@@ -466,6 +501,162 @@ async def test_namespace_erasure_removes_the_history(admin, client, me, ch_clien
     for scope in ("shared", "private"):
         out = await _search(client, me, "Osaka office", scope=scope, known_as_of=k)
         assert out["results"] == [] and _gaps(out) == [], scope
+
+
+@pytest.fixture
+async def saga_ch() -> AsyncIterator[Any]:
+    """The server's own client in this process, for a saga step the test runs itself."""
+    from server.core.ch import get_client
+
+    c = get_client()
+    await c.connect()
+    yield c
+    await c.disconnect()
+
+
+def _user_steps(*names: str) -> list[tuple[str, Any]]:
+    """The steps `names` of a user's erasure, in the saga's order."""
+    from server.erasure.app.saga_steps import USER_STEPS
+
+    order = [name for name, _ in USER_STEPS]
+    # The history is deleted directly after the copies are retired.
+    assert order.index("shared_versions.delete") == order.index("shared.tombstone") + 1
+    return [step for step in USER_STEPS if step[0] in names]
+
+
+async def _run_steps(steps: list[tuple[str, Any]], org: str, user: str, ch: Any) -> None:
+    from server.erasure.store import mutations as erasure_mutations
+
+    for name, step in steps:
+        with erasure_mutations.step_scope(name):
+            await step(org, user, ch=ch)
+
+
+@pytest.mark.parametrize("scope_type", ["user_id", "namespace_list"])
+async def test_erasure_by_older_build_found_by_reverify(
+    client, me, ch_client, saga_ch, capsys: pytest.CaptureFixture[str], scope_type: str
+) -> None:
+    """An erasure of a user, or of a namespace, that a build with no step for the
+    history completed leaves the history rows of the copies it retired.
+    `loom erasure-re-verify --completed-since` counts them, and with `--resume` runs
+    `shared_versions.delete` over the versions stamped before the erasure's census; a
+    copy promoted in the scope after it stays. Fails when the command does not count
+    the table: it then answers that nothing is left while the text is still on disk."""
+    from server.cli import hygiene
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app.saga import checkpoint, request_row_template
+    from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
+    from server.erasure.store import steps_memory
+    from tests.integration.test_erasure_re_verify_completed_ch import _args
+
+    now = _now()
+    user = f"alice-{uuid.uuid4().hex[:6]}"
+    _share(ch_client, me, "theirs", "the Osaka office note of alice", now - _h(3), user=user)
+    _share(
+        ch_client, me, "theirs", "the Osaka office note of alice, again", now - _h(2.5), user=user
+    )
+    _share(ch_client, me, "other", "the Osaka office note of the team", now - _h(3))
+    # The older build's saga: the steps it knows, and a clean census, an hour ago.
+    if scope_type == "user_id":
+        await _run_steps(_user_steps("shared.tombstone"), me["org"], user, saga_ch)
+        steps, scope_value, left = USER_STEPS, user, 2
+    else:
+        await steps_memory.tombstone_shared_by_namespace(me["org"], [me["namespace"]], ch=saga_ch)
+        scope = {"namespaces": [me["namespace"]], "purge": False, "external": False}
+        steps, scope_value, left = NAMESPACE_STEPS, json.dumps(scope), 3
+    recorded = (now - _h(1)).replace(tzinfo=None, microsecond=0)
+    verified = recorded + timedelta(minutes=1)
+    erasure_id = str(uuid.uuid4())
+    known = [name for name, _ in steps if name != "shared_versions.delete"]
+    assert len(known) == len(steps) - 1
+    await checkpoint(
+        row=request_row_template(
+            erasure_id=erasure_id,
+            input=ErasureRequestInput(
+                org=me["org"],
+                scope_type=scope_type,
+                scope_value=scope_value,
+                requester="itest",
+                **({} if scope_type == "user_id" else {"external": False}),
+            ),
+            actor="itest",
+            requested_at=recorded,
+            attempts=1,
+        ),
+        status="completed",
+        steps_completed=[*known, "verify.residue"],
+        current_step=len(known) + 1,
+        completed_at=verified,
+        extra={"residue_count": 0, "residue": "{}", "verified_at": verified},
+    )
+    # A copy promoted in the scope after the erasure: later activity, which the command keeps.
+    later = _share(
+        ch_client, me, "theirs-later", "a note alice wrote since", now - _h(0.5), user=user
+    )
+    assert [key for key, *_ in _history(ch_client, me)] == [
+        "other",
+        "theirs",
+        "theirs",
+        "theirs-later",
+    ]
+    # The copy the erasure retired in place is served at no time, its history kept or not.
+    k = now - _h(2)
+    for scope_asked in ("shared", "private"):
+        out = await _search(
+            client, me, "Osaka office note of alice", scope=scope_asked, known_as_of=k
+        )
+        assert "theirs" not in [h["memory_key"] for h in _shared_hits(out)], scope_asked
+
+    args = _args(me["org"], erasure_id, recorded - timedelta(minutes=1))
+    # Read-only: the rows are counted, and none is deleted.
+    assert await hygiene._re_verify_run(saga_ch, args) == 1
+    assert f"    shared_versions before the census: {left}\n" in capsys.readouterr().out
+    assert len(_history(ch_client, me)) == 4
+
+    args.resume = True
+    assert await hygiene._re_verify_run(saga_ch, args) == 0
+    said = f"    shared_versions before the census: deleted {left}; left 0\n"
+    assert said in capsys.readouterr().out
+    kept = [("other", _stamp(now - _h(3)))] if scope_type == "user_id" else []
+    assert [(key, version) for key, version, *_ in _history(ch_client, me)] == [
+        *kept,
+        ("theirs-later", later),
+    ]
+
+    args.resume = False
+    assert await hygiene._re_verify_run(saga_ch, args) == 0
+    assert "    shared_versions before the census: 0\n" in capsys.readouterr().out
+
+
+async def test_erasure_killed_between_the_two_shared_steps(client, me, ch_client, saga_ch) -> None:
+    """A user's erasure stopped after `shared.tombstone` and before
+    `shared_versions.delete` holds the history rows of the user's copies. Until it is
+    resumed a search of a time before it returns no hit, no marker and no count for a
+    shared copy, in either scope; once the remaining step has run the history holds no
+    row of the user's copies. Fails when the unfinished erasure does not hide the
+    copies, or when the resumed step leaves a row."""
+    now = _now()
+    user = f"alice-{uuid.uuid4().hex[:6]}"
+    _share(ch_client, me, "theirs", "the Osaka office note of alice", now - _h(3), user=user)
+    _share(ch_client, me, "other", "the Osaka office note of the team", now - _h(3))
+    k = now - _h(2)
+    erasure_id = _ledger_row(ch_client, me, "user_id", user, "in_progress")
+    try:
+        await _run_steps(_user_steps("shared.tombstone"), me["org"], user, saga_ch)
+        assert [key for key, *_ in _history(ch_client, me)] == ["other", "theirs"]
+        for scope in ("shared", "private"):
+            out = await _search(client, me, "Osaka office note", scope=scope, known_as_of=k)
+            assert _shared_hits(out) == [] and _gaps(out) == [], scope
+            assert _kind(out).get("retained_from") is None, scope
+            assert "alice" not in str(out["results"]), scope
+        # The recovery worker resumes the saga at the step after its last checkpoint.
+        await _run_steps(_user_steps("shared_versions.delete"), me["org"], user, saga_ch)
+    finally:
+        _ledger_version(ch_client, me, erasure_id, "user_id", user, "completed", 2)
+    assert [key for key, *_ in _history(ch_client, me)] == ["other"]
+    for scope in ("shared", "private"):
+        out = await _search(client, me, "Osaka office note", scope=scope, known_as_of=k)
+        assert [h["memory_key"] for h in _shared_hits(out)] == ["other"], scope
 
 
 @pytest.mark.parametrize("scope_type", ["user_id", "namespace"])

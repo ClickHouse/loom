@@ -155,15 +155,19 @@ census found rows in runs again even if the checkpoint lists it as done.
 `--completed-since <ISO timestamp>` takes the completed sagas whose census ran at or
 after that time instead of the failed ones (UTC unless the timestamp names an offset):
 after a rollout, the erasures the previous build ran, and any erasure whose census a
-read receipt landed after. For those it counts, and with `--resume` deletes, two things
-in the saga's scope: the orphan row links (rows of `entity_triple_rows` and
+read receipt landed after. For those it counts, and with `--resume` deletes, three
+things in the saga's scope: the orphan row links (rows of `entity_triple_rows` and
 `entity_edge_rows` whose memory has no live row and no row written since the saga's
-census), and the read receipts that landed after the census: a namespace's stamped
+census), the read receipts that landed after the census: a namespace's stamped
 before the second its census finished in, a user's stamped up to the second the erasure
-was recorded in ([read receipts](../architecture/read-receipts.md#erasure)). The
-receipts leave through the saga's `read_receipts.delete` step, bounded to that time; no
-other step runs again, so data written after the erasure stays, even once
-`memory.delete` has tombstoned it. A user saga's receipt count reads every receipt of
+was recorded in ([read receipts](../architecture/read-receipts.md#erasure)), and the
+rows of the history of shared copies (`loom.shared_versions`) stamped before the second
+the census finished in, which an erasure run by a build without the table left: a
+namespace's rows, or the rows of the copies promoted from a user's memories. The
+receipts leave through the saga's `read_receipts.delete` step and the history rows
+through its `shared_versions.delete` step, each bounded to that time; no other step
+runs again, so data written after the erasure stays, even once `memory.delete` has
+tombstoned it. A user saga's receipt count reads every receipt of
 the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with
 `--resume`, when it finds rows, the step's delete and a recount read them again:
 `--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported

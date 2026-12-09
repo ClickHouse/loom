@@ -247,9 +247,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1 stops serving, re-verify the erasures completed since the rollout began:
     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes, in each
     one's scope, the rows of those two tables whose memory has no live row and no row
-    written since the saga's census (orphan row links). Of the saga's steps it runs one
-    again, `read_receipts.delete`, bounded to the receipts that landed after the saga's
-    census ([read receipts](read-receipts.md#erasure)), and it touches nothing else:
+    written since the saga's census (orphan row links). Of the saga's steps it runs two
+    again: `read_receipts.delete`, bounded to the receipts that landed after the saga's
+    census ([read receipts](read-receipts.md#erasure)), and `shared_versions.delete`,
+    bounded to the versions stamped before that census (rule 150). It touches nothing
+    else:
     data written in the scope after the erasure finished, its links included, stays,
     tombstoned by `memory.delete` or not.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
@@ -2747,12 +2749,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      source promoted again is a hit on N, its text withheld only when the erasure's
      refusal matches it. Both last until N removes the rows, so as soon as the roll ends
      run `loom erasure-re-verify --completed-since <start of the roll> --resume`, which
-     counts the table for each erasure completed since and reopens
-     `shared_versions.delete`, and repeat each `memory.redact` of a promoted version
-     that N-1 served during the roll. After a rollback the view keeps filling the table
-     and nothing reads it. `tests/integration/test_past_time_shared.py` checks that an
-     insert with none of N's settings fills the history once; the mixed-version gate
-     checks that a promote by each build is in the history (`shared_history_across`).
+     counts, for each erasure completed since, the history rows of its scope stamped
+     before its census and deletes them with the erasure's `shared_versions.delete`
+     step, and repeat each `memory.redact` of a promoted version that N-1 served during
+     the roll. After a rollback the view keeps filling the table and nothing reads it.
+     `tests/integration/test_past_time_shared.py` checks that an insert with none of N's
+     settings fills the history once and that the command counts and deletes the rows an
+     erasure without the step left; the mixed-version gate checks that a promote by each
+     build and a demote by N-1 are in the history (`shared_history_across`).
 
 ## What checks them
 
@@ -2780,6 +2784,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `memory.amend` on this build writes a correction and the head's copy two stamps
   above it; a base build that has no such op answers 404 and serves the amended key's
   current text (rule 149);
+- a promote by each build, and a demote by the base build, are in the history of shared
+  copies: after each, this build states where that history starts and lists no gap of
+  the shared copies with a count (`shared_history_across`, rule 150);
 - while a base build without the migration serves, this build refuses
   `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
   `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second
