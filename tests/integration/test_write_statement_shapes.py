@@ -11,7 +11,8 @@ A queued insert is one line, its own; the flush ClickHouse runs later for the qu
 and the views that flush fires, belong to no single request and are not in a file.
 Neither is the read of a registry that a process refreshes by time (`_REFRESH_READS`):
 it is left out by the shape of its statement, so another read of the same table is a
-line.
+line. So is a delete a request sends only while ClickHouse has not merged a row away
+(`_UNMERGED_PURGES`): the count before it is a line of every request.
 
 A request that retires an orphan row or reads a shared row's consent replaces its
 query tag (`_SWITCHED_TAGS`), and its later statements carry no request id. They are
@@ -269,6 +270,21 @@ _REFRESH_READS = frozenset(
         "SELECT org FROM loom.org_model_calls FINAL WHERE enabled = 0",
     )
 )
+# A redaction deletes the vector rows of the key's older texts. One stays beside the
+# head's row until a merge folds it, so the delete is sent by the requests that come
+# before that merge and not by the others; the count before it is sent by all.
+_UNMERGED_PURGES = frozenset(
+    statement_shape(sql)
+    for sql in (
+        "DELETE FROM loom.memory_embeddings WHERE (org = 'o') AND (namespace = 'n')"
+        " AND (agent = 'a') AND (user_id = '-') AND (session_id = '-') AND (memory_key = 'k')"
+        " AND (((if(match(content_sha256, '^[0-9a-f]{64}$'), content_sha256 != 'live',"
+        " (content_excerpt NOT IN _CAST(['excerpt'], 'Array(String)'))))"
+        " AND ((version <= _CAST(1, 'UInt64')) OR (NOT (match(content_sha256, '^[0-9a-f]{64}$')))))"
+        " OR (content_sha256 = 'redacted')) AND (NOT ((content_excerpt = '') AND (embedding_dim = 0)"
+        " AND empty(entities) AND empty(concepts))) SETTINGS lightweight_deletes_sync = 2",
+    )
+)
 # Tags a request replaces its own with (`set_query_tag` in
 # server/memory/store/refusals.py): its statements from there on hold no request id.
 _SWITCHED_TAGS = [
@@ -366,7 +382,7 @@ async def _sent_once(op: str, http: httpx.AsyncClient, ch_client: Any) -> Counte
     rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, time.time())
     failed = [r["query"][:200] for r in rows if r["type"] != "QueryFinish"]
     assert not failed, f"{op}: a statement of the request failed: {failed}"
-    return shape_counts(rows, _REFRESH_READS)
+    return shape_counts(rows, _REFRESH_READS | _UNMERGED_PURGES)
 
 
 async def _check(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
