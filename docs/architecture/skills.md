@@ -144,6 +144,8 @@ An unknown name has `known=false` and the other fields empty. `mcp` is a fact of
 
 `operations` is empty for a package over its byte or file limit.
 
+The report is answered four times. `skill.check` and `skill.save` read the text and answer each name at its first mention; a save stores the names. `skill.get` and a publish through [`skill.decide`](#a-decision) answer the stored names of a revision, judged against the build that answers: a stored name has no place in the text, so `path` is empty and `line` is 0.
+
 The report never refuses and never changes `ok`. It is a match on names, not a reading of the text, and it has known false matches, [counted on the repository's skills](#measured-on-the-repositorys-skills):
 
 - **An example value.** A code span that shows a made-up key or setting shaped like a tool name is reported as an unknown tool.
@@ -339,6 +341,7 @@ The answer holds `deleted_revisions`, `archived` and `text_removed`. `text_remov
 4. **The publish rule**, below, for a publish.
 5. **The record.** One audit row, `skill.decide`, is written strictly and before the row. When it cannot be written the op answers 503 `BACKEND_UNAVAILABLE` and nothing is decided. The op is declared without the transport's audit row, which is written after the handler and is fail-open.
 6. **One row**, inserted synchronously with the fold's next `seq`: a `publish` or a `reject` row with the revision's number and hash, or an `archive` row with the served revision's. A `publish` row copies the revision's `description` and `listed`, so a listing reads the served revision from its deciding row.
+7. **The answer**, built from the folded rows once the claim is released. A publish answers `operations`: the [operations report](#the-operations-report) of the names the revision's `save` row stored, judged against the build that answers, as `skill.get` answers it. The text is not read a second time and no name refuses the publish: a name unknown at the save may be served by this build, and a name known then may be gone. A publish of the revision already served answers the same list, and a reject and an archive answer an empty one. When the answer cannot be built the decision stays written, and a repeat of the call writes nothing and answers it.
 
 | Decision  | The state it meets                                      | Result                                                                             |
 | --------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
