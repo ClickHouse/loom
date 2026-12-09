@@ -157,6 +157,13 @@ def run_claim_name(org: str, namespace: str, target: tuple[str, str, str]) -> st
     return f"schema_checks.run/{org}/{namespace}/{digest}"
 
 
+def known(result: Mapping[str, Any]) -> bool:
+    """Whether this build can serve the result: an outcome or a reason a newer build
+    wrote is no value of the wire model, so such a result is neither served nor a
+    state."""
+    return result["outcome"] in OUTCOMES and result["reason"] in ("", *REASONS)
+
+
 def state_of(
     head: Head,
     definition_sha256: str,
@@ -167,14 +174,16 @@ def state_of(
     id of its definition, and the target's newest result. A head with no hash to bind
     is `missing`: the target was deleted or superseded, it is one user's, it is a
     document stored without a content hash, or it is a memory whose hash is withheld.
-    A result of other content or of another definition is history, and an outcome this
-    build does not know is no state. Derived on every read and stored nowhere."""
+    A result of other content or of another definition is history, and a result whose
+    outcome or reason this build does not know is no state, as it is no served result.
+    Derived on every read and stored nowhere."""
     if head.unavailable is not None:
         return "missing"
     if head.content_sha256 != definition_sha256:
         return "out_of_date"
     if (
         result is not None
+        and known(result)
         and result["target_sha256"] == head.content_sha256
         and str(result["definition_id"]) == definition_id
     ):

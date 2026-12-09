@@ -129,7 +129,9 @@ Otherwise each declared object gets the first finding that applies:
 3. `column_missing`: the table holds no such column. A renamed column reads
    `column_missing`; no new name is suggested.
 4. `type_changed`: the live type does not satisfy the declared one. A `Nullable` or
-   `LowCardinality` wrapper on the live type is ignored, a declared family (`String`,
+   `LowCardinality` wrapper is ignored on both types, at the top and around the element
+   of an array, so a declared `Array(Nullable(String))` is satisfied by
+   `Array(Nullable(String))` and by `Array(String)`. A declared family (`String`,
    `UInt`, `Int`, `Float`, `DateTime`, `UUID`, `JSON`, `Array(X)`) accepts its members,
    any other declared type is compared exactly, and an empty declared type asks only
    that the column exists.
@@ -209,8 +211,9 @@ definition and the target's newest result:
 
 `missing` and `out_of_date` come first. A result of other content, or of another
 definition, is history: it is served with `of_current_content` or
-`of_current_definition` false and gives no state. A newest result whose outcome a
-build does not know reads `never_run`, never `passed`.
+`of_current_definition` false and gives no state. A newest result whose outcome or
+reason a build does not know reads `never_run`, never `passed`, and that build serves
+no such result.
 
 A target is `missing` when it was deleted or superseded, when it is one user's memory or
 document, when it is a document stored without a content hash, and when it is a memory
@@ -367,7 +370,7 @@ detaches it, and its runs answer `unable` with `source_removed`.
   object granted and present.
 - A result that was not stored is not answered: a failed or refused insert fails the
   call.
-- A newest result whose outcome a build does not know reads `never_run`.
+- A newest result whose outcome or reason a build does not know reads `never_run`.
 - A head that cannot be read refuses the read with 503; a list that reaches its bound
   fails.
 - A registration that is missing or removed, a database outside its allowlist, a

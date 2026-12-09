@@ -303,7 +303,7 @@ async def handle_schema_checks_get(input: SchemaCheckGetInput) -> SchemaCheckGet
             head=head,
             last=last,
         ),
-        results=[_result(r, head, definition_id) for r in page if _known(r)],
+        results=[_result(r, head, definition_id) for r in page if rules.known(r)],
         next_before=as_aware_utc(to_naive_utc(page[-1]["at"])) if more else None,
     )
 
@@ -479,12 +479,6 @@ def _declared(definition: Mapping[str, Any]) -> list[rules.DeclaredObject]:
     return [rules.DeclaredObject(**o) for o in json.loads(definition["objects"])]
 
 
-def _known(result: Mapping[str, Any]) -> bool:
-    """Whether this build can serve the result: an outcome or a reason a newer build
-    wrote is no value of the wire model."""
-    return result["outcome"] in rules.OUTCOMES and result["reason"] in ("", *rules.REASONS)
-
-
 def _of_current(result: Mapping[str, Any], head: Head, definition_id: str) -> tuple[bool, bool]:
     """Whether a result is of the content the target holds and of the attached
     definition. A result of other content or of another definition is history."""
@@ -497,7 +491,7 @@ def _of_current(result: Mapping[str, Any], head: Head, definition_id: str) -> tu
 def _last_result(
     result: Mapping[str, Any] | None, head: Head, definition_id: str
 ) -> SchemaCheckLastResult | None:
-    if result is None or not _known(result):
+    if result is None or not rules.known(result):
         return None
     of_content, of_definition = _of_current(result, head, definition_id)
     return SchemaCheckLastResult(

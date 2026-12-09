@@ -239,12 +239,17 @@ async def test_a_live_type_is_stored_cut_to_128(source: ScriptedSource) -> None:
 
 async def test_a_wrapped_live_type_matches_the_declared_family(source: ScriptedSource) -> None:
     """Fails when a `Nullable` or `LowCardinality` wrapper on the source reads as a
-    changed type, or an empty declared type asks for more than the column."""
+    changed type, when an array declared with its exact wrapped element type reads as
+    changed, or an empty declared type asks for more than the column."""
     for declared, live in (
         ("String", "LowCardinality(Nullable(String))"),
         ("UInt", "Nullable(UInt64)"),
         ("DateTime", "DateTime64(3, 'UTC')"),
         ("Array(String)", "Array(LowCardinality(String))"),
+        ("Array(Nullable(String))", "Array(Nullable(String))"),
+        ("Array(LowCardinality(String))", "Array(LowCardinality(String))"),
+        ("Array(Nullable(String))", "Array(String)"),
+        ("Array(Array(Nullable(UInt)))", "Array(Array(UInt8))"),
         ("Float64", "Nullable(Float64)"),
         ("", "Map(String, UInt8)"),
     ):
@@ -314,16 +319,25 @@ async def test_a_failure_is_logged_without_the_drivers_text(
 
 
 def test_an_outcome_this_build_does_not_know_reads_never_run() -> None:
-    """Fails when a newer build's outcome reads as `passed`, or when a result of other
-    content or of another definition is the state."""
+    """Fails when a newer build's outcome reads as `passed`, when a result whose reason
+    this build cannot serve is the state, or when a result of other content or of
+    another definition is the state."""
     head = Head(content_sha256="a" * 64, version=3)
 
     def state(**result: Any) -> str:
-        row = {"target_sha256": "a" * 64, "definition_id": "d1", "outcome": "passed", **result}
+        row = {
+            "target_sha256": "a" * 64,
+            "definition_id": "d1",
+            "outcome": "passed",
+            "reason": "",
+            **result,
+        }
         return rules.state_of(head, "a" * 64, "d1", row)
 
     assert state() == "passed"
     assert state(outcome="drift") == "drift" and state(outcome="unable") == "unable"
+    assert state(outcome="unable", reason="timeout") == "unable"
+    assert state(outcome="unable", reason="quota_exceeded") == "never_run"
     assert state(outcome="skipped") == "never_run" and state(outcome="") == "never_run"
     assert state(target_sha256="b" * 64) == "never_run"
     assert state(definition_id="d0") == "never_run"
