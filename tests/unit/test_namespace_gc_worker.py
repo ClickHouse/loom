@@ -4,12 +4,14 @@ its census SQL names the registry, not a prefix."""
 
 from __future__ import annotations
 
+import functools
 import json
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.identity.store import namespace_census as census
 from server.identity.workers import namespace_gc as gc
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -99,7 +101,11 @@ def _gc_store(*statements: str) -> _Bound:
 
 @local
 @pytest.mark.asyncio
-async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
+async def test_candidates_are_idle_bench_names_with_live_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # each name binds alone, so the order and the limit come from merging the slices
+    monkeypatch.setattr(census, "chunks", functools.partial(ch_params.chunks, limit=1))
     ch = _gc_store(
         _registered("dev", "lme-idle"),
         _memory("dev", "lme-idle", 3, days=3),
@@ -136,6 +142,7 @@ async def test_candidates_are_idle_bench_names_with_live_rows() -> None:
         _memory("ops", "lme-idle", 2),
     )
     found = await census.bench_gc_candidates(idle_hours=24, ch=ch)
+    assert all(len(names) == 1 for names in ch.names)
     # oldest write first
     assert [(c.org, c.namespace, c.live_rows) for c in found] == [
         ("dev", "lme-late", 1),
@@ -188,8 +195,8 @@ async def test_a_pass_reads_only_the_rows_of_names_it_can_purge() -> None:
 @pytest.mark.asyncio
 async def test_a_pass_over_thousands_of_purged_bench_names_still_answers() -> None:
     """A purge leaves the registry row and the write mark, so the registry keeps every
-    bench name ever purged. Six thousand of them bind in slices under the server's
-    128 KiB parameter cap, and another tenant's 20,000 memory rows stay unread."""
+    bench name ever purged. Six thousand of them bind in slices that each fit one
+    parameter, and another tenant's 20,000 memory rows stay unread."""
     ch = _gc_store(
         "INSERT INTO loom.namespaces (org, namespace, owner_email, kind, created_at)"
         " SELECT 'dev', concat('lme-purged-', toString(number)), 'b', 'bench',"
@@ -206,7 +213,7 @@ async def test_a_pass_over_thousands_of_purged_bench_names_still_answers() -> No
     assert [(c.namespace, c.live_rows) for c in found] == [("lme-a", 3)]
     assert len(ch.names) > 1
     assert sum(len(names) for names in ch.names) == 6001
-    assert all(len(repr(names)) < 128 * 1024 for names in ch.names)
+    assert all(ch_params.fits(names) for names in ch.names)
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core.ch_params import chunks
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespace
@@ -154,26 +155,6 @@ async def in_use(
     return row is not None
 
 
-# ClickHouse refuses a bound parameter longer than `http_max_field_value_size` (128 KiB
-# by default), and the registry keeps every bench name a pass has already purged, so the
-# names are bound in slices of at most half that.
-_SLICE_BYTES = 64 * 1024
-
-
-def _slices(names: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
-    """`names` cut into consecutive runs that each bind under `_SLICE_BYTES`."""
-    out: list[list[tuple[str, str]]] = [[]]
-    size = 0
-    for org, ns in names:
-        cost = len(org.encode()) + len(ns.encode()) + 8  # quotes, comma, parentheses
-        if out[-1] and size + cost > _SLICE_BYTES:
-            out.append([])
-            size = 0
-        out[-1].append((org, ns))
-        size += cost
-    return out
-
-
 async def bench_gc_candidates(
     *,
     idle_hours: int,
@@ -187,23 +168,22 @@ async def bench_gc_candidates(
     (the CLI's one-off run); `limit` bounds a pass."""
     ch = ch or _default_client()
     bench = await ch.query_all(
-        BENCH_NAMES_SQL, {"idle": int(idle_hours), "org": org or "", "nss": list(namespaces)}
+        BENCH_NAMES_SQL, {"idle": idle_hours, "org": org or "", "nss": list(namespaces)}
     )
-    if not bench:
-        return []
     owners = {(r["org"], r["namespace"]): r["owner_email"] for r in bench}
-    lim = "LIMIT {lim:UInt32}" if limit > 0 else ""
+    sql = f"{BENCH_GC_CANDIDATES_SQL} ORDER BY last_write ASC, namespace"
+    params: dict[str, Any] = {"idle": idle_hours}
+    if limit > 0:
+        sql += " LIMIT {lim:UInt32}"
+        params["lim"] = limit
+    # The registry keeps every bench name a pass has purged, so the names bind in slices
+    # that each fit one parameter; the answers merge oldest write first.
     rows: list[dict[str, Any]] = []
-    for names in _slices(list(owners)):
-        params: dict[str, Any] = {"idle": int(idle_hours), "names": names}
-        if lim:
-            params["lim"] = int(limit)
-        rows += await ch.query_all(
-            f"{BENCH_GC_CANDIDATES_SQL} ORDER BY last_write ASC, namespace {lim}", params
-        )
+    for names in chunks(list(owners)):
+        rows += await ch.query_all(sql, {**params, "names": names})
     rows.sort(key=lambda r: (r["last_write"], r["namespace"]))
-    if lim:
-        rows = rows[:limit]
+    if limit > 0:
+        del rows[limit:]
     return [
         BenchGcCandidate.from_row({**r, "owner_email": owners[(r["org"], r["namespace"])]})
         for r in rows
