@@ -611,7 +611,10 @@ describe("RepositoryCard: the branch table", () => {
 
   it("a delegated token's own grant its gate ignores: no Open, and Leave ends it", async () => {
     const user = userEvent.setup();
-    const { code, card } = mount([branch({ my_status: "member", my_role: "", join_policy: "open" })], []);
+    const { code, card } = mount(
+      [branch({ my_status: "member", my_role: "", join_policy: "open", readable: false })],
+      [],
+    );
     const menu = await openBranchMenu(user, "master");
     expect(
       within(menu)
@@ -656,11 +659,20 @@ describe("RepositoryCard: the branch table", () => {
     const { code, card } = mount(
       [
         branch({ my_status: "member", my_role: "viewer" }),
-        branch({ namespace: "b", branch: "25.8", my_status: "member", my_role: "" }),
+        branch({ namespace: "b", branch: "25.8", my_status: "member", my_role: "", readable: false }),
       ],
       [],
     );
     await openActionMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Leave all 2 branches" }));
+    expect(code.onLeaveAll).toHaveBeenCalledWith(must(card.code, "code").branches);
+  });
+
+  it("a card whose branches are all held has no verb, and still offers Leave all", async () => {
+    const user = userEvent.setup();
+    const held = { my_status: "member" as const, my_role: "" as const, readable: false };
+    const { code, card } = mount([branch(held), branch({ ...held, namespace: "b", branch: "25.8" })], []);
+    await user.click(screen.getByRole("button", { name: "Actions for ClickHouse/ClickHouse" }));
     await user.click(screen.getByRole("menuitem", { name: "Leave all 2 branches" }));
     expect(code.onLeaveAll).toHaveBeenCalledWith(must(card.code, "code").branches);
   });

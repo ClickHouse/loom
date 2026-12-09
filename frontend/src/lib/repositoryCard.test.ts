@@ -232,11 +232,18 @@ describe("primaryAction: exactly one primary button", () => {
 
 describe("a delegated token's own grant its gate ignores", () => {
   // code.repos: the token's own row (`my_status`), and no role its gate admits (`my_role`).
-  const own = branch({ my_status: "member", my_role: "", join_policy: "open" });
+  const own = branch({ my_status: "member", my_role: "", join_policy: "open", readable: false });
   it("is not read, offers no join that would change nothing, and a leave still ends it", () => {
     expect([branchState(own), leavable(own)]).toEqual(["held", true]);
     const [c] = buildCards([own], []);
     expect(c.code).toMatchObject({ joinedCount: 0, joinable: [] });
+  });
+});
+
+describe("a branch read with no role (an org-readable repository)", () => {
+  it("is read, and a grant of the caller's own there is still one to leave", () => {
+    const own = branch({ my_status: "member", my_role: "", join_policy: "open", readable: true });
+    expect([branchState(own), leavable(own)]).toEqual(["member", true]);
   });
 });
 

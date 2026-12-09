@@ -277,6 +277,8 @@ function StandingChip({
 }
 
 const TOKEN_SCOPE_HINT = "Restricted, and this token does not name it — a token that names it reads it";
+const RESTRICTED_HELD_HINT =
+  "Your own grant, which counts with a token that names this restricted scope, beside a grant of the account that created it; Leave ends your grant";
 
 /** A branch chip (the repository detail's branch switcher): member → Open, open/approval
  *  → the request dialog, pending → withdraw. A chip never joins directly. */
@@ -329,7 +331,18 @@ function RecordChip({
   const onClick =
     st === "member" ? onOpen : st === "open" || st === "approval" ? onRequest : st === "pending" ? onCancel : undefined;
   const name = r.scope === "private" ? `${r.label} (restricted)` : r.label;
-  return <StandingChip name={name} state={st} disabled={busy} onClick={onClick} extraTip={r.ns.repos.join(", ")} />;
+  // On a restricted scope the token's own grant counts once its claim names the scope.
+  const hint = st === "held" && r.scope === "private" ? RESTRICTED_HELD_HINT : undefined;
+  return (
+    <StandingChip
+      name={name}
+      state={st}
+      disabled={busy}
+      onClick={onClick}
+      extraTip={r.ns.repos.join(", ")}
+      hint={hint}
+    />
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -812,7 +825,13 @@ function RowAction({
 }) {
   const delegated = useStore((s) => !!s.whoami?.delegated);
   const primary = primaryAction(card);
-  if (!primary) return null;
+  if (!primary) {
+    // No verb, but the repository's own may stand: Leave all over held branches.
+    const rest = actionMenu(card, code, record, delegated).flat();
+    return rest.length ? (
+      <RowMenu name={card.repo} items={rest.map((m) => ({ label: m.label, onSelect: m.onSelect, disabled: busy }))} />
+    ) : null;
+  }
   if (primary.verb === "Withdraw request") {
     return (
       <span className="inline-flex items-center gap-1">

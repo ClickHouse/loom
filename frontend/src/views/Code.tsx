@@ -950,8 +950,8 @@ function JoinDialog({
 // Choose branches: one checklist for a whole repository. Each row is a branch with where
 // you stand; the checkbox means "I read this". Ticking a branch you do not read joins it
 // (or requests it, said inline); unticking one you read leaves it; unticking a request
-// withdraws it. A grant of your own the gate does not read with (a delegated token's own,
-// off its creator's) starts ticked too, and unticking it leaves it. The footer counts what
+// withdraws it. A grant of your own that admits no read (a delegated token's own, which its
+// gate does not count there) starts ticked too, and unticking it leaves it. The footer counts what
 // Apply will do, so nothing happens by surprise.
 // ---------------------------------------------------------------------------
 
@@ -970,9 +970,7 @@ function BranchesDialog({
     if (group)
       setWant(
         new Set(
-          group.branches
-            .filter((b) => ["member", "pending", "held"].includes(branchState(b)))
-            .map((b) => b.namespace),
+          group.branches.filter((b) => ["member", "pending", "held"].includes(branchState(b))).map((b) => b.namespace),
         ),
       );
   }, [group]);

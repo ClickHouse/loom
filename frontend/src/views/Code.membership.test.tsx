@@ -97,7 +97,13 @@ it("Choose branches keeps a branch read through an inheriting account's creator 
 it("Choose branches keeps a delegated token's own grant its gate does not read with until it is unticked, even on a closed branch", async () => {
   // code.repos: the token's own row (`my_status`), and no role its gate admits (`my_role`).
   const rows = [
-    { ...BRANCHES[0], my_status: "member" as const, my_role: "" as const, join_policy: "closed" as const },
+    {
+      ...BRANCHES[0],
+      my_status: "member" as const,
+      my_role: "" as const,
+      join_policy: "closed" as const,
+      readable: false,
+    },
     BRANCHES[1],
   ];
   stubCodeFetch(() => rows, { "/v1/namespace.leave": { left: true } });

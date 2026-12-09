@@ -20,8 +20,9 @@ import { invalidateShared } from "./sharedReads";
  *              read through a creator (an inheriting account's, or a delegated token's)
  *              — `my_role` on a code branch, `held_role` on a tracker namespace
  *   pending  — a request on file
- *   held     — a grant of the caller's own its gate does not read with (a delegated
- *              token's own, off a restricted namespace): no join changes it, a leave ends it
+ *   held     — a grant of the caller's own that admits no read (a delegated token's own,
+ *              which its gate reads only on a restricted namespace its claim names, beside
+ *              its creator's grant): no join changes it, a leave ends it
  *   open     — not joined; the rule admits a reader at once
  *   approval — not joined; a maintainer approves
  *   closed   — not joinable from here

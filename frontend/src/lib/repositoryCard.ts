@@ -49,15 +49,17 @@ export function verbForState(st: TrackerNamespaceState): Verb | null {
 /** Where the caller stands on a branch — the one rule tracker namespaces share
  * (`lib/joinActions.ts`). The role its gate admits makes a member (`my_role`): an
  * inheriting service account's creator's role too, which a join leaves as it is and a
- * leave cannot end (`leavable`). Beside that role, a request of its own may wait
- * (`waiting`). A grant of its own with no such role is `held` (a delegated token's own its
- * gate ignores), which a leave ends. A restricted branch the token does not name
- * (`token_scope`) reads as closed: no join or request admits the token there. */
+ * leave cannot end (`leavable`). A branch read with no role (an org-readable repository)
+ * where the caller holds a grant of its own is a member too, with that grant to leave.
+ * Beside that role, a request of its own may wait (`waiting`). A grant of its own on a
+ * branch it does not read is `held` (a delegated token's own its gate ignores), which a
+ * leave ends. A restricted branch the token does not name (`token_scope`) reads as closed:
+ * no join or request admits the token there. */
 export function branchState(
-  r: Pick<CodeRepoSummary, "my_status" | "my_role" | "join_policy" | "unreadable_reason">,
+  r: Pick<CodeRepoSummary, "my_status" | "my_role" | "join_policy" | "unreadable_reason" | "readable">,
 ): JoinState {
   return joinState({
-    member: !!r.my_role,
+    member: !!r.my_role || (leavable(r) && r.readable !== false),
     pending: r.my_status === "pending",
     held: leavable(r),
     join_policy: r.unreadable_reason === "token_scope" ? "closed" : r.join_policy,

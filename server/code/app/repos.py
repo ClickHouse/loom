@@ -469,9 +469,9 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
             spelled = await _a_few_at_a_time(lambda o: subject_aliases(o, subject, ch=ch), orgs)
             return [(o, s) for o, each in zip(orgs, spelled, strict=True) for s in lowered(each)]
 
-        # The three independent reads leave together
-        # (policies, maintainers, the caller's aliases); only the grants read
-        # waits, on the aliases.
+        # The three independent reads leave together (policies, maintainers, the
+        # caller's aliases); a delegated token's own aliases follow, and the grants
+        # read waits on both.
         rows, maintained_now, subs = await asyncio.gather(
             ch.query_all(
                 """
@@ -506,7 +506,9 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
                 """,
                 params={"subs": list(dict.fromkeys(subs + own_subs)), "keys": keys},
             )
-            # A row may count for both: a token minted for its creator's own subject.
+            # The gate's rows: every row but the token's own, so any other caller's fold
+            # reads no spelling; one under both counts for both (a token minted for its
+            # creator's own subject).
             theirs, mine = set(subs), set(own_subs)
             gate_rows = [g for g in grants if not _spelled(g, mine) or _spelled(g, theirs)]
             _fold_grants(gate_rows, roles, standing)
