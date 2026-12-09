@@ -42,6 +42,7 @@ from server.core import org_patterns
 from server.core.document_formats import route_key
 from server.core.embedding_space import inferred_provider
 from server.core.numbers import parse_budget_value
+from server.core.ttl_cache import parse_entries as parse_cache_entries
 from server.settings._env import (
     DEV_JWT_SECRET,
     CaseFolded,
@@ -915,6 +916,10 @@ class ClickHouseSettings(BaseModel):
     # UPDATE, a column type change) to finish on every replica; past it the
     # file fails unrecorded.
     migrate_mutation_wait_s: int = 600
+    # Seconds a migration that changes a refreshable view's query waits, with the
+    # view stopped, for a refresh still running on any replica; past it the file
+    # fails unrecorded and the view stays stopped until a retry.
+    migrate_view_drain_timeout_s: int = 900
 
     # --- vector search ---
     # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose
@@ -4800,7 +4805,8 @@ class ObservabilitySettings(BaseModel):
     # which bounds span loss at SIGTERM.
     otel_metrics_export_interval_s: int = 60
     # Most series per metric; past it, new attribute sets join one `otel.metric.overflow`
-    # series. Request metrics need about operations x namespaces x transports x outcomes.
+    # series. loom.requests and loom.request.duration need operations x 3 transports x 3
+    # status classes; loom.request.errors error codes x 3 transports x 2.
     otel_metrics_cardinality_limit: int = Field(default=20_000, ge=1)
     # Delta temporality for counters and histograms (an idle synchronous
     # series writes no row). Off: the dashboards (deploy/hyperdx_dashboards.md)
@@ -5819,6 +5825,16 @@ class RateLimitSettings(BaseModel):
 # ===== Runtime ================================================================
 
 
+def _process_cache_entries(raw: str) -> str:
+    parse_cache_entries(raw)
+    return raw
+
+
+# Startup refuses a cap that is not a positive integer. A cache name is not checked
+# here: builds N-1 and N read one settings file (server.core.ttl_cache logs it).
+ProcessCacheEntries = AfterValidator(_process_cache_entries)
+
+
 class RuntimeSettings(BaseModel):
     """Process shape, deployment, event stream and cost budgets."""
 
@@ -5862,6 +5878,9 @@ class RuntimeSettings(BaseModel):
     # uvicorn processes per container (the image's default: server.core.web_workers);
     # the rate limiter counts N workers as N replicas.
     web_workers: int = Field(default=1, ge=1)
+    # JSON map {cache name: entries}, each replacing the cap of the process cache it
+    # names (the `cache` attribute of loom.cache.evictions); "" keeps every default.
+    process_cache_entries: Annotated[str, JsonObject, ProcessCacheEntries] = ""
     # Directory of the files one server's web processes share (the rate-limit
     # table); "" = chosen per process by server/core/runtime_files.py.
     # scripts/serve.sh sets it once, before the workers start, so all of them
@@ -6143,11 +6162,15 @@ class StorageSettings(BaseModel):
     # ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for
     # their next pass.
     pg_admission_rounds: int = Field(default=3, ge=1)
-    # Milliseconds a Postgres commit or a `memory.redact` waits for any one lock before
-    # answering a retryable 503, so a long erasure or forget does not hold every pooled
-    # connection it blocks. It is also how long a read that judges a head once it settles
-    # (a write whose commit answer was lost, a sensitivity relabel's close of its owed
-    # facts, by the sweep or the projection repair) waits on each head's lock.
+    # Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a
+    # ClickHouse send, an intake check, a shared-row write, the digest) or a
+    # `memory.redact` waits for any one lock before answering a retryable 503, so a long
+    # knowledge erasure, a forget or a slow commit does not hold every pooled connection
+    # it blocks. A memory write does not wait for its organization's or namespace's
+    # refusal lock: an erasure holding one answers it 503 at once. It is also how long a
+    # read that judges a head once it settles (a write whose commit answer was lost, a
+    # sensitivity relabel's close of its owed facts, by the sweep or the projection
+    # repair) waits on each head's lock.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
@@ -6187,15 +6210,20 @@ class StorageSettings(BaseModel):
     # a row whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Background delivery of committed memory revisions and knowledge documents a request
-    # did not publish (the pg_delivery and knowledge_pg_delivery workers).
+    # did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention
+    # sweep workers run whatever it says.
     pg_delivery_enabled: bool = True
-    # Seconds between delivery passes while there is work.
+    # Seconds between delivery and retention sweep passes while there is work.
     pg_delivery_interval_seconds: int = 2
-    # Seconds between delivery passes that found nothing.
+    # Seconds between delivery and retention sweep passes that found nothing.
     pg_delivery_idle_interval_seconds: int = 10
-    # Deliveries one delivery pass publishes; also the expired deletion evidence and settled
-    # knowledge deliveries one pass sweeps, and the revisions one payload clearing batch checks.
+    # Deliveries one delivery pass publishes, the rows one retention sweep batch deletes,
+    # and the revisions one payload clearing batch checks.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
+    # Seconds between a retention sweep's walks from the head of its index, which find the
+    # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
+    # older time, a delivery settled after its lease).
+    pg_sweep_rescan_seconds: Annotated[int, LIVE] = Field(default=600, ge=60)
     # The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse
     # backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md).
     pg_payload_clear_enabled: bool = False
@@ -7101,6 +7129,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
+    # At most 50 clusters, each a candidate read, one embedding, one summary and its
+    # members' tombstones; no cluster starts after 30 s and the last one started ends.
+    "memory.consolidate_apply": 35000,
     # A save is a claim, three point reads and one insert, four reads for a new rule,
     # which also counts the namespace's live rules; a list one FINAL read of at most 100
     # rows on the full sort-key prefix.

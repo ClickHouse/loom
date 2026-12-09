@@ -15,7 +15,7 @@ import pytest
 import server.code.app.blame as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBlameRangeInput
-from server.code.app.index.gitrepo import GitError
+from server.code.app.index.gitrepo import GitError, GitTimedOut
 from server.code.domain.index import blame_range as br
 from server.observability import degradations
 from server.operations.base import Role
@@ -222,7 +222,7 @@ def test_verdicts_name_what_was_missing() -> None:
         ledger_ok=True,
         path_indexed=True,
         blame_error="timeout",
-    ) == ("unknown", ["blame_failed"])
+    ) == ("unknown", ["blame_timed_out"])
     assert br.verdict_of(
         candidates=[],
         window_ok=True,
@@ -231,6 +231,14 @@ def test_verdicts_name_what_was_missing() -> None:
         path_indexed=True,
         blame_error="no_such_path",
     ) == ("unknown", ["path_not_indexed"])
+    assert br.verdict_of(
+        candidates=[],
+        window_ok=True,
+        blame_ok=False,
+        ledger_ok=True,
+        path_indexed=True,
+        blame_error="range_past_end",
+    ) == ("unknown", ["range_past_end"])
     # the ledger answers while blame failed: candidates, lower_bound, cause kept
     assert br.verdict_of(
         candidates=c, window_ok=True, blame_ok=False, ledger_ok=True, path_indexed=True
@@ -293,13 +301,19 @@ class _Git:
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.blame_text = _porcelain([(C1, 10, "a();"), (C1, 11, "b();"), (C2, 12, "c();")])
-        self.blame_error = ""
+        self.blame_error: str | GitError = ""
         self.times = {BASE: 1769000000, TO: 1771000000}
+        self.fail: dict[str, GitError] = {}  # git command -> the error it raises
+        self.branch_tip = ""  # the mirror's refs/heads/master; '' when it lacks the branch
 
     async def __call__(self, git_dir: str, *args: str, timeout_s: float = 20.0) -> str:
         self.calls.append(args)
         cmd = args[0]
+        if cmd in self.fail:
+            raise self.fail[cmd]
         if cmd == "for-each-ref":
+            if "refs/heads/master" in args:
+                return f"refs/heads/master {self.branch_tip}\n" if self.branch_tip else ""
             if "refs/tags/v*.1.1-new" in args:
                 return f"v26.2.1.1-new {BASE} 1769452776\nv26.3.1.1-new {'3' * 40} 1771937490\n"
             if any("26.2" in a for a in args):
@@ -310,11 +324,15 @@ class _Git:
         if cmd == "merge-base":
             return BASE + "\n"
         if cmd == "log":
+            if "" in args:
+                raise GitError("fatal: ambiguous argument ''", 128)  # as git answers
             return "".join(f"{sha} {self.times[sha]}\n" for sha in args[3:] if sha in self.times)
         if cmd == "rev-list":
             return REV_LIST + "\n"
         if cmd == "blame":
             if self.blame_error:
+                if isinstance(self.blame_error, GitError):
+                    raise self.blame_error
                 raise GitError(self.blame_error)
             return self.blame_text
         if cmd == "diff":
@@ -349,7 +367,7 @@ def wired(monkeypatch, tmp_path):
     monkeypatch.setattr(h, "CodeRepo", lambda: repo)
     monkeypatch.setattr(h, "require_code_intel", lambda: None)
     monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
-    monkeypatch.setattr(h.gitrepo, "run", git)
+    monkeypatch.setattr(h.gitrepo, "_git", git)  # `run` and the module's readers
     cfgs = [_Cfg(NS, "master"), _Cfg("code-clickhouse-26-3", "26.3")]
     import server.code.domain.index.repos as repos
 
@@ -590,22 +608,24 @@ async def test_trunk_and_sibling_namespaces_are_read_only_when_the_caller_may_re
 async def test_blame_failure_falls_back_to_the_ledger_floor_and_names_the_cause(wired) -> None:
     repo, git, state = wired
     git.blame_error = "git blame rc=128: fatal: no such path 'x' in " + TO
-    out = await h.handle_code_blame_range(
-        CodeBlameRangeInput(
-            stage="last_touched",
-            org=ORG,
-            namespace=NS,
-            path="src/Nope.cpp",
-            start_line=1,
-            end_line=3,
-            to_version="26.3",
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path="src/Nope.cpp",
+                start_line=1,
+                end_line=3,
+                to_version="26.3",
+            )
         )
-    )
+        assert degradations.current() == []  # git's answer: the path is not there
     assert out.verdict == "unknown" and out.causes == ["path_not_indexed"]
     assert out.epistemic == "lower_bound" and not out.path_indexed and out.candidates == []
     assert out.window["from_ref"] == "v26.2.1.1-new" and out.window["sources"]["from"] == "default"
 
-    git.blame_error = "git blame timed out after 5.0s"
+    git.blame_error = GitTimedOut("git blame: past its limit")  # the type, not the words
     repo.rows[NS] = [
         {
             "pr_number": 300,
@@ -615,18 +635,20 @@ async def test_blame_failure_falls_back_to_the_ledger_floor_and_names_the_cause(
             "merge_commit_sha": ("c" * 40).encode(),
         }
     ]
-    out = await h.handle_code_blame_range(
-        CodeBlameRangeInput(
-            stage="last_touched",
-            org=ORG,
-            namespace=NS,
-            path=PATH,
-            start_line=1,
-            end_line=3,
-            to_version="26.3",
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=1,
+                end_line=3,
+                to_version="26.3",
+            )
         )
-    )
-    assert out.verdict == "candidates" and out.causes == ["blame_failed"]
+        assert degradations.current() == []  # a timeout is a limit, not a failed read
+    assert out.verdict == "candidates" and out.causes == ["blame_timed_out"]
     assert out.epistemic == "lower_bound" and out.candidates[0]["evidence"] == "ledger"
     assert out.legs["blame"]["status"] == "timeout" and out.latest_pr == 0
 
@@ -639,17 +661,19 @@ async def test_blame_failure_falls_back_to_the_ledger_floor_and_names_the_cause(
 
     state["src"] = _Down()
     git.blame_error = ""
-    out = await h.handle_code_blame_range(
-        CodeBlameRangeInput(
-            stage="last_touched",
-            org=ORG,
-            namespace=NS,
-            path=PATH,
-            start_line=10,
-            end_line=12,
-            to_version="26.3",
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                to_version="26.3",
+            )
         )
-    )
+        assert degradations.current() == ["tracker: blame_facts_unread (TrackerUnavailable)"]
     assert (
         out.verdict == "candidates"
         and out.causes == ["tracker_unavailable"]
@@ -692,6 +716,205 @@ async def test_unresolved_window_and_ledger_failure_are_named(wired) -> None:
     assert out.verdict == "candidates" and out.causes == ["ledger_failed"]
     assert out.legs["ledger"]["status"] == "failed" and out.epistemic == "exact"
     assert [c["evidence"] for c in out.candidates] == ["blame", "blame"]
+
+
+_WINDOW_UNREAD = "git_mirror: window_unread (GitError)"
+_BAD = GitError("bad pack", 128)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cmd", "from_sha", "error", "notes", "cause"),
+    [
+        ("merge-base", "", _BAD, [_WINDOW_UNREAD], "window_unresolved"),
+        ("log", "", _BAD, [_WINDOW_UNREAD], "window_unresolved"),  # the window's commit times
+        ("for-each-ref", "", _BAD, [_WINDOW_UNREAD], "window_unresolved"),
+        ("rev-parse", "a" * 40, _BAD, [_WINDOW_UNREAD], "window_unresolved"),
+        # git's own answers: no such commit, unrelated histories
+        ("rev-parse", "a" * 40, GitError("", 1), [], "window_unresolved"),
+        # rev-parse prints why for an object of another type too: still no such commit
+        ("rev-parse", "a" * 40, GitError("", 1, "error: expected commit"), [], "window_unresolved"),
+        ("merge-base", "", GitError("", 1), [], "window_unresolved"),
+        ("blame", "", _BAD, ["git_mirror: blame_unread (GitError)"], "blame_failed"),
+    ],
+)
+async def test_a_failed_git_read_is_noted_and_an_answer_of_absence_is_not(
+    wired, cmd, from_sha, error, notes, cause
+) -> None:
+    """A window git could not read does not resolve, as one whose ref is absent does, and
+    a blame git could not read falls back to the ledger, as a timed-out one does; either
+    failure is named in `degraded`."""
+    _repo, git, _ = wired
+    git.fail[cmd] = error
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha=from_sha,
+                to_version="26.3",
+            )
+        )
+        assert degradations.current() == notes
+    assert out.verdict == "unknown" and out.causes == [cause]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_release_cut_read_after_the_window_resolved_is_not_a_window_note(
+    wired,
+) -> None:
+    """Both ends are shas, so the window reads no release cut; the legs' read of the cuts
+    for first-release labels fails and is named as that read, not as the window's."""
+    _repo, git, _ = wired
+    git.fail["for-each-ref"] = _BAD
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha=BASE,
+                to_sha=TO,
+            )
+        )
+        assert degradations.current() == ["git_mirror: release_points_unread (GitError)"]
+    assert not out.window.get("error") and out.legs["blame"]["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_range_past_the_end_of_the_file_is_not_noted(wired) -> None:
+    """git's answer that the file is shorter than the range is an absence, not a failure."""
+    _repo, git, _ = wired
+    git.blame_error = "git blame rc=128: fatal: file src/a.cpp has only 1 line"
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                to_version="26.3",
+            )
+        )
+        assert degradations.current() == []
+    assert out.causes == ["range_past_end"] and out.legs["blame"]["status"] == "range_past_end"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "notes"),
+    [
+        (_BAD, ["git_mirror: change_diff_unread (GitError)"]),
+        (GitTimedOut("git diff timed out after 5.0s"), []),  # a limit
+    ],
+)
+async def test_a_failed_change_diff_is_noted_unless_it_timed_out(wired, error, notes) -> None:
+    _repo, git, _ = wired
+    git.fail["diff"] = error
+    with degradations.unit():
+        got = await h.diff_kind(GIT, C1, PATH, ["f"])
+        assert degradations.current() == notes
+    assert got == ("", None, True)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ref_read_of_the_window_end_is_noted(wired) -> None:
+    """The end's tag read alone fails: the start is a sha, so no release cut is read."""
+    _repo, git, _ = wired
+    git.fail["for-each-ref"] = _BAD
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha="a" * 40,
+                to_version="26.3.1.1",
+            )
+        )
+        assert degradations.current() == [_WINDOW_UNREAD]
+    assert out.causes == ["window_unresolved"]
+    assert [c[0] for c in git.calls].count("for-each-ref") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_without_the_branch_and_nothing_indexed_notes_nothing(wired) -> None:
+    repo, git, _ = wired
+    repo.state.clear()
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha="a" * 40,
+            )
+        )
+        assert degradations.current() == []
+    assert out.window["error"] == "to did not resolve: (namespace head)"
+    assert out.window["sources"]["to"] == "namespace_head"  # no tip, so not `mirror_ref`
+    assert [c for c in git.calls if c[0] == "for-each-ref"]  # the tip was read
+
+
+@pytest.mark.asyncio
+async def test_with_nothing_indexed_the_window_ends_at_the_mirror_branch_tip(wired) -> None:
+    repo, git, _ = wired
+    repo.state.clear()
+    git.branch_tip = TO
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha=BASE,
+            )
+        )
+        assert degradations.current() == []
+    assert out.window["to_sha"] == TO and out.window["sources"]["to"] == "mirror_ref"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_branch_tip_read_with_nothing_indexed_is_noted(wired) -> None:
+    """With nothing indexed the window ends at the mirror's branch tip; a read of it that
+    fails leaves the end unresolved, and `degraded` names it."""
+    repo, git, _ = wired
+    repo.state.clear()
+    git.fail["for-each-ref"] = _BAD
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                from_sha="a" * 40,
+            )
+        )
+        assert degradations.current() == [_WINDOW_UNREAD]
+    assert out.causes == ["window_unresolved"]
+    assert out.window["error"] == "to did not resolve: (namespace head)"
+    assert out.window["sources"]["to"] == "namespace_head"  # no end was read off the mirror
 
 
 @pytest.mark.asyncio
@@ -815,7 +1038,7 @@ async def test_the_default_window_end_is_the_indexed_head_or_no_answer(wired) ->
         CodeBlameRangeInput(from_sha=BASE, start_line=10, end_line=12, **args)
     )
     assert out.window["to_sha"] == TO and out.window["sources"]["to"] == "namespace_head"
-    assert not [c for c in git.calls if c[0] == "rev-parse" and "refs/heads/master" in c]
+    assert not [c for c in git.calls if "refs/heads/master" in c]
 
     async def _down(org: str, ns: str) -> dict[str, dict[str, Any]]:
         raise RuntimeError("state read failed")

@@ -67,6 +67,7 @@ _SKIP_OPS = {
     "namespace.delete",
     "namespace.rollback",
     "memory.consolidate",
+    "memory.consolidate_apply",
     "memory.reindex",
     "memory.import_curated",
     "memory.import",
@@ -6809,6 +6810,95 @@ def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_test_to
     assert served_today(owner) is False
     nothing_then(owner, "no longer admitted")
     nothing_then(outsider, "never admitted")
+
+
+def test_a_previewed_cluster_is_applied_only_by_a_writer_of_its_namespace(
+    control_plane_url, mint_test_token
+) -> None:
+    """`memory.consolidate_apply` writes a cluster only for a writer of the namespace it
+    was previewed in. Fails when a viewer of the namespace applies it, when a writer of
+    another namespace who sends it to their own gets anything written or an answer
+    other than the one an edited member gets, or when a caller outside the namespace is
+    answered at all."""
+    org = unique_org("merge-leak")
+    tag = uuid.uuid4().hex[:6]
+    ns, other = f"team-{tag}", f"other-{tag}"
+    nonce = _canary()
+
+    def person(subject: str, namespace: str, role: str, in_org: str = org) -> str:
+        return mint_test_token(
+            org=in_org,
+            namespaces=[namespace],
+            roles=[role],
+            subject=f"{subject}-{tag}",
+            is_service_account=False,
+        )
+
+    writer, viewer = person("wanda", ns, "writer"), person("vera", ns, "viewer")
+    outsider = person("olga", other, "writer")
+    foreign = person("finn", ns, "writer", unique_org("merge-leak-x"))
+
+    def ask(token: str, op: str, namespace: str, **body: Any) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            sent = {"org": org, "namespace": namespace, "agent": "a", **body}
+            r = _post(control_plane_url, token, op, sent)
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    def ok(token: str, op: str, namespace: str, **body: Any) -> dict[str, Any]:
+        r = ask(token, op, namespace, **body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    def live(token: str, namespace: str) -> dict[str, tuple[str, str]]:
+        entries = ok(token, "memory.list", namespace, limit=100)["entries"]
+        return {e["memory_key"]: (e["version_text"], e["content_sha256"]) for e in entries}
+
+    days = {"plant_water": "Monday", "plant_feed": "Thursday", "plant_turn": "Sunday"}
+    for token, namespace in ((writer, ns), (outsider, other)):
+        for key, day in days.items():
+            text = f"The office plant {nonce} gets its {key.removeprefix('plant_')} on {day}."
+            row = {"memory_key": key, "value": text, "memory_type": "semantic"}
+            ok(token, "memory.set", namespace, **row, entities=[nonce], classify=False)
+
+    def previewed() -> dict[str, Any] | None:
+        dry = {"dry_run": True, "min_age_seconds": 0, "similarity_threshold": 0.3}
+        out = ok(writer, "memory.consolidate", ns, **dry)
+        return out["consolidated"][0] if out["examined"] == 3 and out["consolidated"] else None
+
+    cluster = wait_until(previewed, max_wait=90, description="the three rows to be a cluster")
+    assert len(cluster["members"]) == 3 and len(cluster["cluster_hash"]) == 64
+    before = {ns: live(writer, ns), other: live(outsider, other)}
+    assert len(before[ns]) == len(before[other]) == 3
+
+    # A viewer of the namespace reads the rows and may not merge them.
+    r = ask(viewer, "memory.consolidate_apply", ns, clusters=[cluster])
+    assert r.status_code == 403, f"viewer: {r.status_code} {r.text[:300]}"
+    # A writer of another namespace who sends the cluster to their own: the answer an
+    # edited member gets, and nothing written there. Sent to the cluster's namespace,
+    # the call is refused as for any namespace the caller cannot reach.
+    theirs = ok(outsider, "memory.consolidate_apply", other, clusters=[cluster])["clusters"]
+    assert [(c["status"], c["reason"], c["retired_keys"]) for c in theirs] == [
+        ("skipped", "changed", [])
+    ]
+    r = ask(outsider, "memory.consolidate_apply", ns, clusters=[cluster])
+    assert r.status_code in (403, 404), f"outsider: {r.status_code} {r.text[:300]}"
+    assert nonce not in r.text
+    # A principal of another organization, by the same namespace name.
+    r = ask(foreign, "memory.consolidate_apply", ns, clusters=[cluster])
+    assert r.status_code in (403, 404), f"foreign: {r.status_code} {r.text[:300]}"
+    assert nonce not in r.text
+    assert {ns: live(writer, ns), other: live(outsider, other)} == before
+    for token, namespace in ((writer, ns), (outsider, other)):
+        assert ok(token, "consolidations.list", namespace)["rows"] == []
+
+    # Positive control: the namespace's writer applies what it previewed.
+    [applied] = ok(writer, "memory.consolidate_apply", ns, clusters=[cluster])["clusters"]
+    assert (applied["status"], sorted(applied["retired_keys"])) == ("applied", sorted(days))
+    assert live(outsider, other) == before[other]
 
 
 # memory.record.query and memory.definitions.list at another time read the version

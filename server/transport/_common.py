@@ -3,8 +3,10 @@ budget violations, op audits."""
 
 from __future__ import annotations
 
+import math
 import re
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_auth
@@ -14,6 +16,7 @@ from server.core.errors import (
     IdentityIncompleteError,
     loads_keeping_non_finite,
 )
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 
 if TYPE_CHECKING:
@@ -240,9 +243,20 @@ async def emit_budget_violation(
 BUDGET_VIOLATED_EVENT = "budget.violated"
 
 
-_BUDGET_LAST_EMIT: dict[str, float] = {}
-_BUDGET_WINDOW_ROWS: dict[str, int] = {}
-_BUDGET_SUPPRESSED: dict[str, int] = {}
+@dataclass
+class _Window:
+    """One key's rate-limit window: when it began, the rows it wrote, and the
+    violations counted since its last row."""
+
+    start: float
+    rows: int = 1
+    suppressed: int = 0
+
+
+# A key the cap drops loses only its own suppressed count.
+_BUDGET_WINDOWS: TtlCache[str, _Window] = TtlCache(
+    math.inf, name="transport.budget_windows", maxsize=10_000, fresh_s=RECENT_USE_S
+)
 
 
 def _budget_violation_gate(
@@ -265,19 +279,14 @@ def _budget_violation_gate(
     t = time.monotonic() if now is None else now
     if interval <= 0:
         return 0
-    start = _BUDGET_LAST_EMIT.get(key)
-    if start is None or t - start >= interval:
-        if len(_BUDGET_LAST_EMIT) > 10_000:  # bounded: bench namespace churn must not grow it
-            _BUDGET_LAST_EMIT.clear()
-            _BUDGET_WINDOW_ROWS.clear()
-            _BUDGET_SUPPRESSED.clear()
-        _BUDGET_LAST_EMIT[key] = t
-        _BUDGET_WINDOW_ROWS[key] = 1
-        return _BUDGET_SUPPRESSED.pop(key, 0)
-    if _BUDGET_WINDOW_ROWS.get(key, 0) < burst:
-        _BUDGET_WINDOW_ROWS[key] = _BUDGET_WINDOW_ROWS.get(key, 0) + 1
+    window = _BUDGET_WINDOWS.get(key)
+    if window is None or t - window.start >= interval:
+        _BUDGET_WINDOWS.put(key, _Window(start=t))
+        return 0 if window is None else window.suppressed
+    if window.rows < burst:
+        window.rows += 1
         return 0
-    _BUDGET_SUPPRESSED[key] = _BUDGET_SUPPRESSED.get(key, 0) + 1
+    window.suppressed += 1
     return None
 
 

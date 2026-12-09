@@ -28,7 +28,11 @@ from server.memory.app.search.graph import (
     _count_graph_evidence,
     _run_graph_stages,
 )
-from server.memory.app.search.key_match import _run_key_match_pool, key_match_enabled
+from server.memory.app.search.key_match import (
+    _run_key_match_pool,
+    key_match_enabled,
+    launch_key_match,
+)
 from server.memory.app.search.output import (
     _build_search_output,
     _finish_search_output,
@@ -43,7 +47,7 @@ from server.memory.app.search.plan import (
     _resolve_rerank_endpoint,
     _size_candidate_pool,
 )
-from server.memory.app.search.query_plan import _is_fast_posture, _is_llm_free
+from server.memory.app.search.query_plan import _is_llm_free
 from server.memory.app.search.ranking import (
     _apply_chronological_sort,
     _apply_global_fusion,
@@ -81,6 +85,7 @@ async def _run_retrieval_stages(
     _summary_task: asyncio.Task[Any],
     _observation_task: asyncio.Task[Any] | None,
     _entity_summary_task: asyncio.Task[Any] | None,
+    _key_match_task: asyncio.Task[Any] | None,
 ) -> None:
     """Phase 16: the retrieval pipeline over ctx, in order — vector legs, sub-queries, set
     expansion, anchor and key-match pools, the shared-definition check, global fusion,
@@ -124,7 +129,7 @@ async def _run_retrieval_stages(
     await _staged(
         ctx,
         "key_match",
-        _run_key_match_pool(ctx),
+        _run_key_match_pool(ctx, _key_match_task),
         active=bool(key_match_enabled(input) and _not_fast),
     )
     _clock.mark("key_match")
@@ -200,10 +205,6 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         fresh_result.top_k_ceiling = _top_k_ceiling
         return fresh_result
 
-    # Fast posture skips set expansion (the fast budget also pins the 1x pool); the LLM
-    # gates read _is_llm_free.
-    fast_posture = _is_fast_posture(input)
-
     embedder = get_embedder()
     actual_work, _clock = await _start_actual_work(input)
     run = _launch_scope_reads(input)
@@ -223,7 +224,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             ),
         ) = await _resolve_query_enrichment(input, actual_work)
 
-        set_expansion_phrases = _collect_set_expansion(input, fast_posture, actual_work)
+        set_expansion_phrases = _collect_set_expansion(input, actual_work)
 
         (
             _derived_aggregate_cache,
@@ -326,7 +327,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         run.side_tasks = [_entity_boost_task, _summary_task]
         _entity_summary_task = await _launch_entity_summary_leg(ctx)
         _observation_task = _launch_observation_leg(ctx)
-        run.side_tasks += [_entity_summary_task, _observation_task]
+        # The key-match read, when the pool cannot change it: joined at its stage.
+        _key_match_task = launch_key_match(ctx)
+        run.side_tasks += [_entity_summary_task, _observation_task, _key_match_task]
 
         await _run_retrieval_stages(
             ctx,
@@ -334,6 +337,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             _summary_task,
             _observation_task,
             _entity_summary_task,
+            _key_match_task,
         )
 
         _count_graph_evidence(ctx, run)

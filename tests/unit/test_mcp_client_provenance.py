@@ -97,6 +97,20 @@ def test_remember_ignores_blank_and_default() -> None:
     assert "sess-default" not in _MCP_AGENT_BY_SESSION
 
 
+def test_past_its_cap_a_recent_session_without_a_slug_keeps_its_client(monkeypatch) -> None:
+    """A session id the client chose carries no slug: only the cache names its agent, so
+    the cap drops the least recent session, never every one."""
+    monkeypatch.setattr(_MCP_AGENT_BY_SESSION, "maxsize", 2)
+    call = {"method": "tools/call", "params": {"name": "loom_memory_set"}}
+    _remember_client_for_session("own-a", "Cursor")
+    _remember_client_for_session("own-b", "Cursor")
+    assert _resolve_client_name(call, "own-a") == "cursor"
+    _remember_client_for_session("own-c", "Cursor")
+    assert _resolve_client_name(call, "own-a") == "cursor"
+    assert _resolve_client_name(call, "own-c") == "cursor"
+    assert _resolve_client_name(call, "own-b") is None
+
+
 # ---- _caller_defaults integrated agent derivation (CH-free) ----
 
 

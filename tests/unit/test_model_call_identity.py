@@ -216,6 +216,32 @@ def test_an_unreadable_identity_holds_the_call_and_a_stale_copy_serves(
     assert _sent()["X-Tenant"] == "t1"  # the copy in hand
 
 
+def test_past_its_cap_a_recent_copy_still_serves_a_failed_re_read(monkeypatch) -> None:
+    """The cap drops the least recently used copy, not every copy: one ClickHouse blip
+    after a full cache does not hold every call."""
+    import time
+
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(identity._kept, "maxsize", 2)
+
+    async def read() -> str:
+        return "v"
+
+    async def fail() -> str:
+        raise ConnectionError("clickhouse is away")
+
+    def kept(subject: str, how: Any) -> str:
+        return asyncio.run(identity._kept_read(("email", "acme", subject), how, subject))
+
+    for subject in ("a", "b", "a", "c"):
+        kept(subject, read)
+    now[0] += 61  # past _KEEP_S: each call re-reads
+    assert kept("a", fail) == "v" and kept("c", fail) == "v"
+    with pytest.raises(identity.IdentityUnread):
+        kept("b", fail)
+
+
 def test_a_deployment_call_names_no_one(directory) -> None:
     with customer.system():
         assert _sent() == {}

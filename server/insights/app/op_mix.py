@@ -119,6 +119,7 @@ _DELETE = {
 }
 _MAINTAIN = {
     "memory.consolidate",
+    "memory.consolidate_apply",
     "memory.dedup_list",
     "memory.dedup_resolve",
     "memory.dedup_collapse",

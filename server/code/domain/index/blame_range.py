@@ -615,6 +615,14 @@ def merge_legs(
     return out[:limit]
 
 
+# A blame error's own cause; any other is `blame_failed`.
+_BLAME_CAUSES = {
+    "no_such_path": "path_not_indexed",
+    "range_past_end": "range_past_end",
+    "timeout": "blame_timed_out",
+}
+
+
 def verdict_of(
     *,
     candidates: list[Candidate],
@@ -626,13 +634,14 @@ def verdict_of(
 ) -> tuple[str, list[str]]:
     """`candidates` when either leg named one; `no_candidates` when both
     legs ran and found nothing in the window; `unknown` with the cause when
-    the window did not resolve, the path is not in the tree / index, or
-    the blame failed with nothing to fall back on."""
+    the window did not resolve, the path is not in the tree / index, the
+    range starts past the file's end, or the blame timed out or failed with
+    nothing to fall back on."""
     if not window_ok:
         return UNKNOWN, ["window_unresolved"]
     causes: list[str] = []
     if not blame_ok:
-        causes.append("path_not_indexed" if blame_error == "no_such_path" else "blame_failed")
+        causes.append(_BLAME_CAUSES.get(blame_error, "blame_failed"))
     if not ledger_ok:
         causes.append("ledger_failed")
     if candidates:

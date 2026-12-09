@@ -15,7 +15,7 @@ import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -2178,49 +2178,182 @@ async def test_a_commit_checks_refusals_before_its_namespace_lock_and_a_forget_w
     assert refused.value.extra["reason"] == "forgotten"
 
 
-@pytest.mark.parametrize("holder", ["erasure", "forget"])
+async def _unqueued[T](holding: Holding, pid: int, work: Awaitable[T]) -> T:
+    """`work`'s answer, checked while it runs: no backend ever waits on a lock `pid`
+    holds, as a write queued behind the holder would."""
+    task = asyncio.ensure_future(work)
+    holding.tasks.append(task)
+    while not task.done():
+        assert await _blocked_by(holding.watcher, pid) == 0, "a write queued behind the holder"
+        await asyncio.sleep(0.01)
+    return await task
+
+
+def _copy(head: dict[str, Any], org: str, ns: str) -> dict[str, Any]:
+    """A new memory of `head`'s value, in `org`'s namespace `ns`."""
+    from server.memory.store import rows
+
+    return {
+        **head,
+        "org": org,
+        "namespace": ns,
+        "memory_key": uuid.uuid4().hex,
+        "memory_id": str(uuid.uuid4()),
+        "version": rows.next_version(),
+    }
+
+
 @pytest.mark.usefixtures("process_ch")
-async def test_a_commit_waits_for_an_erasure_or_a_forget_holding_its_refusal_locks(
-    call: Any,
-    pg_conn: Any,
-    org: str,
-    holder: str,
-    holding: Holding,
+async def test_a_commit_an_erasure_holds_back_answers_at_once_and_its_retry_is_refused(
+    call: Any, pg_conn: Any, org: str, holding: Holding
 ) -> None:
-    """A commit that reaches its refusal locks while an erasure or a forget holds them
-    waits, then reads what that transaction wrote: the erased memory answers 404 and the
-    forgotten value is refused."""
-    from server.core.errors import ValidationError
+    """A commit does not queue behind an erasure holding its namespace's refusal lock: it
+    answers a retryable 503 at once, and its retry after the erasure answers 404."""
     from server.memory.store import pg_memory, refusals, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     assert (await call("memory.set", _set(ns, "k", "the safe opens at 7"))).status_code == 200
     head = await _head_row(pg_conn, org, ns)
-    if holder == "erasure":
-        await refusals.lock_postgres(pg_conn, [], erasure=("namespace", org, ns))
-        await pg_conn.execute(
-            "INSERT INTO loom.erased_memories (org, namespace, memory_id) VALUES ($1, $2, $3)",
-            org,
-            ns,
-            uuid.UUID(str(head["memory_id"])),
+    await refusals.lock_postgres(pg_conn, [], erasure=("namespace", org, ns))
+    await pg_conn.execute(
+        "INSERT INTO loom.erased_memories (org, namespace, memory_id) VALUES ($1, $2, $3)",
+        org,
+        ns,
+        uuid.UUID(str(head["memory_id"])),
+    )
+    with pytest.raises(refusals.RefusalLocked) as refused:
+        await _unqueued(
+            holding, pg_conn.get_server_pid(), _commit({**head, "version": rows.next_version()})
         )
-    else:
-        await refusals.lock_postgres(pg_conn, [head], forgetting=True)
-        await refusals.record_postgres(pg_conn, [head])
+    assert refused.value.status_code == 503 and refused.value.code == "POSTGRES_UNAVAILABLE"
+    await holding.tx.commit()
+    with pytest.raises(pg_memory.MemoryErased):
+        await _commit({**head, "version": rows.next_version()})
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_commit_waits_for_a_forget_holding_its_user_lock(
+    call: Any, pg_conn: Any, org: str, holding: Holding
+) -> None:
+    """A forget shares the namespace's refusal lock and takes the user's exclusively: a
+    commit waits for it, then reads what it wrote, and the forgotten value is refused."""
+    from server.core.errors import ValidationError
+    from server.memory.store import refusals, rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "the safe opens at 7"))).status_code == 200
+    head = await _head_row(pg_conn, org, ns)
+    await refusals.lock_postgres(pg_conn, [head], forgetting=True)
+    await refusals.record_postgres(pg_conn, [head])
     commit = asyncio.create_task(_commit({**head, "version": rows.next_version()}))
     holding.tasks.append(commit)
     await eventually(
         lambda: _blocked_by(holding.watcher, pg_conn.get_server_pid()),
-        description=f"the commit waits for the {holder}",
+        description="the commit waits for the forget",
     )
     await holding.tx.commit()
-    if holder == "erasure":
-        with pytest.raises(pg_memory.MemoryErased):
-            await asyncio.wait_for(commit, timeout=30)
-    else:
-        with pytest.raises(ValidationError) as refused:
-            await asyncio.wait_for(commit, timeout=30)
-        assert refused.value.extra["reason"] == "forgotten"
+    with pytest.raises(ValidationError) as refused:
+        await asyncio.wait_for(commit, timeout=30)
+    assert refused.value.extra["reason"] == "forgotten"
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_user_erasure_answers_its_organizations_writes_at_once_and_holds_back_no_other(
+    call: Any, pg_conn: Any, org: str, holding: Holding
+) -> None:
+    """A user erasure holds its organization's refusal lock exclusively: a write to any
+    namespace of the organization answers 503 at once instead of holding a pooled
+    connection, another organization's commit lands, and the write lands once the
+    erasure ends."""
+    from server.memory.store import refusals
+
+    ns, elsewhere = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    assert (await call("memory.set", _set(ns, "k", "a fact", user_id="u"))).status_code == 200
+    head = await _head_row(pg_conn, org, ns)
+    other = unique_org("pgauth-other")
+    await refusals.lock_postgres(pg_conn, [], erasure=("user_id", org, "u"))
+    write = call("memory.set", _set(elsewhere, "k", "another fact"))
+    refused = await _unqueued(holding, pg_conn.get_server_pid(), write)
+    assert refused.status_code == 503, refused.text
+    assert refused.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE"
+    await _commit(_copy(head, other, ns))
+    await holding.tx.rollback()
+    landed = await call("memory.set", _set(elsewhere, "k", "another fact"))
+    assert landed.status_code == 200, landed.text
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_delivery_pass_releases_an_erased_namespaces_claims_and_publishes_the_rest(
+    call: Any, pg_conn: Any, org: str, holding: Holding
+) -> None:
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_memory, refusals
+    from server.memory.store.pg_publish import audit_row_for
+
+    source, erased, kept = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(3))
+    assert (await call("memory.set", _set(source, "k", "a fact"))).status_code == 200
+    head = await _head_row(pg_conn, org, source)
+    for ns in (erased, erased, kept):
+        row = _copy(head, org, ns)
+        audits = [audit_row_for(row, request_id="", writer="")]
+        await pg_memory.commit_versions([row], audits, publisher_lease=False)
+    await refusals.lock_postgres(pg_conn, [], erasure=("namespace", org, erased))
+    held_back = await pg_memory.claim_due(10, scope=(org, erased))
+    published = await pg_memory.claim_due(10, scope=(org, kept))
+    assert (len(held_back), len(published)) == (2, 1)
+    assert await pg_delivery.publish_claims(held_back + published, worker=False) == (1, 0)
+    deliveries = await holding.watcher.fetch(
+        "SELECT namespace, settled, held, attempts FROM loom.memory_deliveries "
+        "WHERE org = $1 AND namespace = ANY($2::text[]) ORDER BY namespace",
+        org,
+        [erased, kept],
+    )
+    by_ns = {
+        ns: [tuple(r)[1:] for r in deliveries if r["namespace"] == ns] for ns in (erased, kept)
+    }
+    assert by_ns[erased] == [(False, False, 0), (False, False, 0)]
+    assert [settled for settled, _, _ in by_ns[kept]] == [True]
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_commit(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, holding: Holding
+) -> None:
+    """A user erasure holding one organization's refusal lock refuses the flush's send at
+    once: each commit is sent alone, the other organization's lands, and the erased
+    organization's is handed to the delivery worker."""
+    from server.core import pg_lease
+    from server.core.ch import get_client
+    from server.memory.store import pg_batch, refusals
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "a fact", user_id="u"))).status_code == 200
+    await _published(pg_conn, org)
+    head = await _head_row(pg_conn, org, ns)
+    other = unique_org("pgauth-other")
+    erased_row, other_row = _copy(head, org, ns), _copy(head, other, ns)
+    held_back, landing = await _commit(erased_row), await _commit(other_row)
+    await refusals.lock_postgres(pg_conn, [], erasure=("user_id", org, "u"))
+    client = get_client()
+    done = await asyncio.gather(
+        pg_batch.submit(held_back, ch=client),
+        pg_batch.submit(landing, ch=client),
+        return_exceptions=True,
+    )
+    assert isinstance(done[0], pg_lease.PublicationPending) and done[1] is None, done
+    sent = ch_client.query(
+        "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND memory_id = {id:UUID}",
+        parameters={"o": other, "id": other_row["memory_id"]},
+        settings=_SEQUENTIAL,
+    ).result_rows[0][0]
+    assert sent == 1
+    handed_over = await holding.watcher.fetchrow(
+        "SELECT bool_and(lease_until <= now()) AS ended, bool_or(held) AS held "
+        "FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 AND NOT settled",
+        org,
+        ns,
+    )
+    assert (handed_over["ended"], handed_over["held"]) == (True, False)
 
 
 @pytest.mark.parametrize("scope", ["namespace", "user"])
@@ -8018,3 +8151,70 @@ async def test_an_erasure_refuses_what_a_delivery_landed_after_its_refusal_step(
     returned = await call("memory.set", _set(target, "again", text, user_id=user, classify=False))
     assert returned.status_code == 422, returned.text
     assert returned.json()["detail"]["reason"] == "forgotten"
+
+
+async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluster(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A delete the authority holds and ClickHouse has not received leaves the member a
+    candidate in ClickHouse's copy. Fails when `memory.consolidate_apply` decides the
+    cluster from that copy: the summary would be written from a memory its writer
+    deleted."""
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    notes = {"k1": "on Monday", "k2": "on Thursday", "k3": "on Sunday"}
+    for key, day in notes.items():
+        body = _set(ns, key, f"The office plant is watered {day}.", entities=["plant"])
+        made = await call("memory.set", {**body, "classify": False})
+        assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+
+    async def previewed() -> dict[str, Any] | None:
+        dry = {"dry_run": True, "min_age_seconds": 0, "similarity_threshold": 0.3}
+        answer = await call("memory.consolidate", {"namespace": ns, "agent": "a", **dry})
+        assert answer.status_code == 200, answer.text
+        out = answer.json()
+        return dict(out["consolidated"][0]) if out["examined"] == 3 else None
+
+    cluster = await eventually(previewed, max_wait=60, description="three rows to be candidates")
+    assert sorted(cluster["merged_keys"]) == sorted(notes)
+
+    async with contextlib.AsyncExitStack() as cleanup:
+        # The hour-leased delivery must not outlive the test.
+        cleanup.push_async_callback(
+            pg_conn.execute,
+            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        # The delete is committed and is the head; its delivery is owed and leased for an
+        # hour, so nothing lands it in ClickHouse during the test.
+        deleted = {"tombstoned_at": "2026-01-01T00:00:00"}
+        await _unpublished(
+            pg_conn, org, ns, "k2", deleted, pg_memory.MEMORY_ROW, timedelta(hours=1)
+        )
+        answer = await call(
+            "memory.consolidate_apply", {"namespace": ns, "agent": "a", "clusters": [cluster]}
+        )
+        assert answer.status_code == 200, answer.text
+        [result] = answer.json()["clusters"]
+        assert (result["status"], result["reason"], result["retired_keys"]) == (
+            "skipped",
+            "changed",
+            [],
+        )
+        # The authority's heads: the two live members, the deleted one and no summary.
+        heads = await pg_conn.fetch(
+            "SELECT memory_key, row->>'tombstoned_at' IS NULL AS live FROM loom.memory_current "
+            "WHERE org = $1 AND namespace = $2 ORDER BY memory_key",
+            org,
+            ns,
+        )
+        assert [(h["memory_key"], h["live"]) for h in heads] == [
+            ("k1", True),
+            ("k2", False),
+            ("k3", True),
+        ]
+        runs = await call("consolidations.list", {"namespace": ns})
+        assert runs.status_code == 200 and runs.json()["rows"] == [], runs.text

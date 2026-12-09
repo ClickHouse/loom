@@ -169,9 +169,7 @@ async def approve(new: dict[str, Any], *, read: int, doc_id: str) -> Literal["sw
     reviewed = int(new["doc_version"])
     try:
         async with pg.transaction() as conn:
-            await conn.execute(
-                f"SET LOCAL lock_timeout = {int(settings.pg_commit_lock_timeout_ms)}"
-            )
+            await pg.bound_lock_waits(conn)
             await conn.execute(
                 f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
             )

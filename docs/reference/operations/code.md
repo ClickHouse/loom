@@ -219,7 +219,7 @@ Which merged PRs last touched these lines, between release A and B?
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `verdict` | `str` | candidates \| no_candidates \| unknown \| introduced_unknown (stage introduced: blame saw no in-window line; the list is the file-touching fallback) |
-| `causes` | `list[str]` | window_unresolved \| path_not_indexed \| blame_failed \| ledger_failed \| tracker_unavailable |
+| `causes` | `list[str]` | window_unresolved \| path_not_indexed \| range_past_end \| blame_timed_out \| blame_failed \| ledger_failed \| tracker_unavailable |
 | `epistemic` | `str` | exact when the blame leg ran (line attribution), lower_bound when only the ledger answered (file-level) or the introduced stage is blameless |
 | `stage` | `Literal['introduced', 'last_touched']` | the order `candidates` is in |
 | `note` | `str` | What the answer can and cannot claim (last touched, not introduced), plus lines blame could not map to a PR. |
@@ -299,7 +299,7 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 | `overlay` | `bool` | On the wire only when `pr_number` was given. |
 | `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files. |
-| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; when it is on, "" or how many changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when a brief would place its added lines). |
+| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it… |
 | `resolved_by` | `str` | How a read-side name spelling bound — `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a namespace the definition does not carry dropped; one definition fit), or `registration` when a SQL-level name (`sumMap`… |
 | `ambiguous` | `bool` | A bare short name that resolves to many unrelated definitions (setColumns on 60 classes) is not walked: `ambiguous` is set, `candidates` lists the qualified names to pick from, and edges is empty. |
 | `candidates` | `list[str]` | With `ambiguous`: up to 20 qualified names to pick from. |
@@ -353,7 +353,7 @@ Find callers before editing shared code.
 | `overlay` | `bool` | On the wire only when `pr_number` was given. |
 | `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files. |
-| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; when it is on, "" or how many changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when a brief would place its added lines). |
+| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it… |
 | `resolved_by` | `str` | How a read-side name spelling bound — `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a namespace the definition does not carry dropped; one definition fit), or `registration` when a SQL-level name (`sumMap`… |
 | `ambiguous` | `bool` | A bare short name that resolves to many unrelated definitions (setColumns on 60 classes) is not walked: `ambiguous` is set, `candidates` lists the qualified names to pick from, and edges is empty. |
 | `candidates` | `list[str]` | With `ambiguous`: up to 20 qualified names to pick from. |
@@ -921,7 +921,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `overlay` | `bool` | On the wire only when `pr_number` was given — see CodeCallersOutput. |
 | `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files, each a `touched_symbols` seed. |
-| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; when it is on, "" or how many changed files it did not fully read (a file over `code_ingest_max_file_bytes` only when a brief would place its added lines). |
+| `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.index_errors`
@@ -1471,11 +1471,12 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `source` | `Literal['precomputed', 'built', 'built_from_mirror', 'missing']` | precomputed (the ingest built it) \| built (this call built it from the ledger's row) \| built_from_mirror (no ledger row; the files, and the title when the tracker record has none, came from the mirror at the named merge commit, else at the… |
 | `ledger` | `Literal['', 'present', 'absent']` | what the ledger said: present (this build read its row) \| absent (this or the stored build came from the mirror because the ledger had no row) \| "" (not consulted: the ingest built the row) |
 | `stored` | `bool` | True when this call built the brief and stored it |
+| `complete` | `bool` | True when a brief was served that its build would store (no read failed, fell back or may come out differently) and the response has no `degraded` entry; a cap or token cut leaves it true |
 | `provenance` | `dict[str, Any]` | A mirror-built brief's disclosure — source, ledger, merge_commit (mirror_first_parent: placed by PR number on the first-parent chain \| named_commit: the commit the read or the stored row named), files, title (tracker \| mirror), tracker… |
 | `overlay` | `bool` | On the wire only for `open: true`. |
 | `overlay_head_sha` | `str` | The open PR's head the brief was read or built at; '' when the mirror lacks it. |
 | `overlay_added` | `int` | Functions the open PR adds (the symbols section's `via: added` rows). |
-| `overlay_note` | `str` | On a miss, why no open brief exists: `no_git_mirror: ...`, `no_git_history: ...`, `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`; on a served one, why its overlay was off or how many changed files it did not fully read; else ''. |
+| `overlay_note` | `str` | With no brief: why (`head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap such as `no_git_mirror: ...` or `no_git_history: ...`, or `error` for a failed read of the head, the branch tip or the merge base, which `degraded`… |
 | `tier` | `str` | The tier served. |
 | `built_at` | `str` | When the brief was built (ISO-8601 UTC); '' when `source` is missing. |
 | `indexed_commit` | `str` | The fast-tier watermark the brief was built against; '' when it was unread. |
@@ -1483,7 +1484,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `tokens_used` | `int` | Estimated tokens of the sections served. |
 | `token_budget` | `int` | The budget the sections were cut to: the request's, else the tier's. |
 | `decisions` | `dict[str, bool]` | one-bit answers read off the section verdicts: test_only, symbol_with_regressions, uncovered_symbol, randomized_setting, deleted_lines_blamed |
-| `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `rows_total` counts every row, of which `paths` stores the first 200; `failed` names the reads of a section that raised, among its causes except the advice… |
+| `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `rows_total` counts every row, of which `paths` stores the first 200; `failed` names the reads of a section that raised, or the PR's diff when the brief… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.scip_ingest`

@@ -476,17 +476,32 @@ async def _pg_store(
         log.warning("idempotency.store failed for key=%s: %s", key, error_summary(e))
 
 
-async def sweep_expired(limit: int) -> int:
-    """Delete up to `limit` idempotency keys past their retention, oldest first: a retry
-    with one of them runs as a new request."""
-    n = await pg.fetchval(
+async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
+    """Delete up to `limit` idempotency keys past their retention, oldest first from
+    `after` (the retention worker's cursor; None: the head of the index): a retry with
+    one of them runs as a new request. Returns how many, and the latest expiry deleted."""
+    row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.idempotency WHERE ctid IN ("
         "  SELECT ctid FROM loom.idempotency WHERE expires_at < now() "
-        "  ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING 1) "
-        "SELECT count(*) FROM gone",
+        "  AND expires_at >= coalesce($2::timestamptz, '-infinity') "
+        "  ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING expires_at) "
+        "SELECT count(*), max(expires_at) FROM gone",
         limit,
+        after,
     )
-    return int(n or 0)
+    return int(row[0]), row[1]
+
+
+async def expired_age(after: datetime | None = None) -> float:
+    """Seconds since the first key `sweep_expired` would delete from `after` expired; 0
+    for none."""
+    age = await pg.fetchval(
+        "SELECT extract(epoch FROM now() - expires_at) FROM loom.idempotency "
+        "WHERE expires_at < now() AND expires_at >= coalesce($1::timestamptz, '-infinity') "
+        "ORDER BY expires_at LIMIT 1",
+        after,
+    )
+    return float(age or 0)
 
 
 async def _pg_release(org: str, key: str, token: int, renewing: Any = None) -> None:

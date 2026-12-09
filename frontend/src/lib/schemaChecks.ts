@@ -2,7 +2,8 @@ import type { BadgeState } from "@clickhouse/click-ui/Badge";
 import { readSession, writeSession } from "./afterPaint";
 
 // The words of a schema check, one place for the section of a document's preview and of the
-// memory drawer. Nothing here is derived: each value is the server's, worded.
+// memory drawer and for the Review queue's Schema checks tab. Nothing here is derived: each
+// value is the server's, worded.
 
 /** One label per state the server sends (`flows/SchemaCheckPanel.test.tsx` checks these three
  *  tables against the generated SDK's values). */

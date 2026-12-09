@@ -3191,6 +3191,23 @@ fn memory_consolidate() {
     );
 }
 #[test]
+fn memory_consolidate_apply() {
+    let value: clickhouse_loom::MemoryConsolidateApplyInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"clusters\":[]}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryConsolidateApplyOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["clusters"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.consolidate_apply:clusters"
+    );
+}
+#[test]
 fn consolidations_list() {
     let value: clickhouse_loom::ConsolidationsListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
@@ -11952,6 +11969,11 @@ fn code_review_brief() {
         encoded["stored"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.review_brief:stored"
+    );
+    assert_eq!(
+        encoded["complete"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.review_brief:complete"
     );
     assert_eq!(
         encoded["provenance"],
