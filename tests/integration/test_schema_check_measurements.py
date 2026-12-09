@@ -376,7 +376,7 @@ async def test_view_column_types_under_the_family_comparison(
     for view in views:
         declared = {column: type_ for v, column, _, type_ in VIEW_COLUMNS if v == view}
         result = await measurement.check(view, view, declared, source="views")
-        # A run that could not judge lists no finding either: it measures no column.
+        # A run whose read of the source failed is `unable` with no finding: it measures no column.
         assert result.outcome != "unable", result.reason
         assert source.can_select("views", view, list(declared))
         findings |= {f.column: f.finding for f in result.findings}
