@@ -83,6 +83,7 @@ def world(monkeypatch):
         first_error=None,
         wide_error=None,
         content="private",
+        metadata="",
     )
 
     async def check(candidates, **_kwargs):
@@ -99,7 +100,10 @@ def world(monkeypatch):
 
     async def hydrate(_plan, pools, **_kwargs):
         return {
-            leg: [Hydrated(entry, {"content": state.content}) for entry in entries]
+            leg: [
+                Hydrated(entry, {"content": state.content, "chunk_metadata": state.metadata})
+                for entry in entries
+            ]
             for leg, entries in pools.items()
         }
 
@@ -147,7 +151,7 @@ def world(monkeypatch):
     monkeypatch.setattr("server.embedding.get_embedder", Embedder)
     monkeypatch.setattr(search, "hybrid_search", ranked)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    yield SimpleNamespace(state=state, plan=plan, clock=clock)
+    yield SimpleNamespace(state=state, plan=plan, clock=clock, item=item)
     request_work._current.reset(token)
 
 
@@ -380,3 +384,39 @@ def test_a_hit_that_did_not_fit_carries_no_item():
     assert [e.memory_key for e in out.entries] == ["short.md"] and out.truncated
     assert [e._document.key for e in out.entries] == ["short.md"]
     assert list(notes) == [(DOCUMENT, "docs", "short.md")]
+
+
+@pytest.mark.parametrize("stored", [11, 0])
+async def test_a_discarded_mirrored_stack_leaves_no_note_beside_the_ordinary_passage(world, stored):
+    """A mirrored copy and the ordinary copy at its address share a revision and differ in
+    stored version. The mirrored stack is rendered under private work, where no note is
+    kept, and so is the stack that replaces it once its document is lost. The notes then
+    hold nothing of either, and a render outside private work notes the ordinary passage
+    at its own stored version: neither a disagreement of two nor the mirrored copy's."""
+    from server.memory.app import read_receipts as rr
+    from server.memory.domain.read_receipts import DOCUMENT, Item, Noted, receipts
+
+    world.item.candidate["revision"] = world.item.document["revision"] = 4
+    world.state.metadata = '{"revision": 4}'
+    # The first width holds no ordinary copy to shadow the mirrored one, and a rule of
+    # another agent that sends the ordinary selection to the wider width, which does.
+    public = replace(hit("gdrive:file", content="public copy"), revision=4, doc_version=stored)
+    rule = hit("rule", tags=("source-kind:assistant_turn", "agent:other"))
+    world.state.first, world.state.wide = [rule, hit("first-b")], [public]
+    passage = Item(DOCUMENT, "docs", "gdrive:file", 4, 0)
+
+    def shown(output):
+        return [(e.value, e._document) for e in output.entries if e.section == "knowledge"]
+
+    asked = request()
+    with _noting() as notes:
+        checked = await stack.run_checked_stack(asked, world.plan)
+        assert shown(await checked.current())[0] == ("private", passage)
+        assert notes == {}
+        world.state.revoked = True
+        assert shown(await checked.current()) == [("public copy", passage)]
+        assert checked.lost and notes == {}
+        output = await checked.ordinary()
+    assert shown(output) == [("public copy", passage)]
+    assert notes == {(DOCUMENT, "docs", "gdrive:file"): {4: Noted(4, "", stored)}}
+    assert receipts(rr.stack_items(asked, output), notes) == [(passage, Noted(4, "", stored))]
