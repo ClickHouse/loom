@@ -7,13 +7,27 @@ from __future__ import annotations
 import contextlib
 import os
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
 from server.core.schema import pg_migrate
+
+
+def require_pg_dsn(authority: str, environ: Mapping[str, str]) -> None:
+    """Refuse a run of the Postgres authority whose environment has no LOOM_PG_DSN.
+
+    The fixtures read the DSN from the environment only, while the mode may come from
+    the dotenv or settings file too: without this check every Postgres test of such a
+    run skips and the run passes."""
+    if authority == "postgres" and not environ.get("LOOM_PG_DSN"):
+        raise pytest.UsageError(
+            "the run is of the Postgres authority (LOOM_STORAGE_AUTHORITY=postgres from the "
+            "environment, the dotenv file or the settings file) but LOOM_PG_DSN is not in "
+            "the environment: export LOOM_PG_DSN"
+        )
 
 
 def with_database(dsn: str, name: str) -> str:

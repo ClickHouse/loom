@@ -356,6 +356,13 @@ an index was ranked by brute force it says why in words, such as "index building
 "filtered search", with the place in a search of several. A search with no vector leg
 names no method.
 
+The panel lists **Live sources** when the person has connected sources that keep no copy
+in the places searched. Up to three can be picked; the next **Find** searches them in the
+same call, and their hits and one line per source (searched, skipped, unavailable, cut
+off or not found, with the reason) show under the passages. A live hit links to its
+source and opens no document. See
+[searching named live sources](knowledge.md#searching-named-live-sources).
+
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
 sentences name what you see, never an operation or an API path; an operation's name shows
