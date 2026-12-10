@@ -137,7 +137,9 @@ _TOOL = re.compile(r"\bloom_[a-z_]+\b")
 @dataclass(frozen=True)
 class Note:
     """One refusal or finding: the rule's code, the file, the 1-based line (0 when the
-    rule is about the file or the package) and a message that names no value."""
+    rule is about the file or the package) and a message. The message quotes no value of
+    the package, except a printable frontmatter key and, for `unknown_argument`, the
+    names of the operation and of the argument, each shaped as an identifier."""
 
     code: str
     path: str
@@ -684,9 +686,9 @@ def check_package(files: Sequence[tuple[str, str]], namespace: str = "") -> Pack
     )
 
 
-def code_spans(text: str) -> Iterator[tuple[int, str]]:
-    """Each code span of a Markdown text with its line: every line of a fenced block, its
-    fence lines included, and each inline span of a line outside one.
+def _placed_lines(text: str) -> Iterator[tuple[int, str, str]]:
+    """Each line of a Markdown text with its 1-based number and its place: "fence" for a
+    line that opens or closes a fenced block, "block" for a line inside one, "" outside.
 
     A fence closes on a bare run of the character that opened it, at least as long; a
     backtick run with another backtick later on its line is inline code, not a fence.
@@ -697,15 +699,41 @@ def code_spans(text: str) -> Iterator[tuple[int, str]]:
         run = marker.group(1) if marker else ""
         if run and not fence and not (run[0] == "`" and "`" in line.strip()[len(run) :]):
             fence = run
-            yield number, line
+            yield number, line, "fence"
         elif run and fence and line.strip() == run and run.startswith(fence):
             fence = ""
-            yield number, line
-        elif fence:
+            yield number, line, "fence"
+        else:
+            yield number, line, "block" if fence else ""
+
+
+def code_spans(text: str) -> Iterator[tuple[int, str]]:
+    """Each code span of a Markdown text with its line: every line of a fenced block, its
+    fence lines included, and each inline span of a line outside one (`_placed_lines`
+    holds the fence rule)."""
+    for number, line, place in _placed_lines(text):
+        if place:
             yield number, line
         else:
             for span in _INLINE_SPAN.findall(line):
                 yield number, span
+
+
+def code_blocks(text: str) -> Iterator[tuple[int, str]]:
+    """Each fenced block of a Markdown text whole: the 1-based line of its first content
+    line and its content lines joined by a line feed, the fence lines left out. The fence
+    rule is the one `code_spans` has; a block with no content line is not answered."""
+    first = 0
+    held: list[str] = []
+    for number, line, place in _placed_lines(text):
+        if place == "block":
+            first = first or number
+            held.append(line)
+        elif held:
+            yield first, "\n".join(held)
+            first, held = 0, []
+    if held:
+        yield first, "\n".join(held)
 
 
 def operation_mentions(text: str, op_groups: Collection[str], *, path: str = "") -> list[Mention]:

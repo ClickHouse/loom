@@ -17,7 +17,7 @@ vi.mock("../../api", async (importOriginal) => ({
 import { ApiError, checkSkill, type SkillCheckResponse } from "../../api";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
-import { CheckFolder } from "./CheckFolder";
+import { CheckFolder, FINDING_DOCS } from "./CheckFolder";
 
 // Check a folder: what the browser sends of a picked folder, what stops it before anything
 // is sent, and how the server's answer is drawn.
@@ -236,6 +236,44 @@ describe("Check a folder", () => {
     expect(named).toHaveLength(1);
     expect(named[0]).toHaveTextContent("memory.teleport");
     expect(named[0]).toHaveTextContent("not held by this server's build");
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails if a code in the map is drawn without the link to its docs section, if the link
+  // leads to another section, or if a code outside the map gains a link.
+  it("links a finding to its docs section", async () => {
+    expect(Object.keys(FINDING_DOCS).sort()).toEqual(["literal_namespace", "unknown_argument"]);
+    vi.mocked(checkSkill).mockResolvedValue({
+      ...ACCEPTED,
+      findings: [
+        {
+          code: "unknown_argument",
+          path: "SKILL.md",
+          line: 12,
+          message: "SKILL.md line 12: `memory.update` takes no argument `pinned`",
+        },
+        { code: "literal_namespace", path: "SKILL.md", line: 3, message: "SKILL.md line 3: the namespace's own name" },
+        { code: "external_link", path: "SKILL.md", line: 5, message: "SKILL.md line 5: a link to an address" },
+        { code: "toString", path: "SKILL.md", line: 6, message: "SKILL.md line 6: a code of a later server" },
+      ],
+    });
+    render(<CheckFolder />);
+    pick([picked("deploy-notes/SKILL.md")]);
+    const dialog = await screen.findByRole("dialog", { name: "Check a folder" });
+    const items = within(await within(dialog).findByRole("list", { name: "Worth a look" })).getAllByRole("listitem");
+    expect(items).toHaveLength(4);
+    const docs = "https://loom.clickhouse.com/docs/features/skills";
+    expect(within(items[0]).getByRole("link", { name: /^What to do/ })).toHaveAttribute(
+      "href",
+      `${docs}#an-argument-the-operation-does-not-take`,
+    );
+    expect(items[0]).toHaveTextContent("`memory.update` takes no argument `pinned` unknown_argument");
+    expect(within(items[1]).getByRole("link", { name: /^What to do/ })).toHaveAttribute(
+      "href",
+      `${docs}#name-the-namespace-in-a-skill`,
+    );
+    expect(within(items[2]).queryByRole("link")).toBeNull();
+    expect(within(items[3]).queryByRole("link")).toBeNull();
     expect(await axeViolations(dialog)).toEqual([]);
   });
 

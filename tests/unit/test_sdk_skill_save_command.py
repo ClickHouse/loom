@@ -48,6 +48,13 @@ ALICE = principal(
     "writer", org="dev", namespaces=("team",), subject="alice@example.com", service_account=False
 )
 SKILL_MD = "---\nname: deploy-notes\ndescription: How this team deploys.\n---\n\n{body}\n"
+# The description writes out `team`, the namespace the folder is saved to: every save of
+# it answers this finding, and a save that wrote prints it first.
+NAMED = (
+    "finding    literal_namespace        SKILL.md line 3: the checked namespace's own name; "
+    "`{{loom.skill_namespace}}` in its place names the namespace that holds the skill, in a "
+    "copy saved elsewhere too"
+)
 
 
 class _Server:
@@ -166,6 +173,7 @@ def test_apply_sends_zero_when_no_revision_is_given_and_prints_the_conflict(
     first = capsys.readouterr().out
     sha = server.store.rows[0]["content_sha256"]
     assert first == (
+        f"{NAMED}\n"
         f"saved team/deploy-notes revision 1 as a draft (content_sha256 {sha})\n"
         "Waits for an administrator other than its author, signed in as a person.\n"
     )
@@ -557,7 +565,9 @@ def test_command_says_when_the_server_ignored_evidence(
         "This server did not record the evidence: it is one release behind. Save again "
         "after the upgrade.\n"
     )
-    assert streams.out.startswith("saved team/deploy-notes revision 1 as a draft")
+    named, saved, _ = streams.out.splitlines()
+    assert named == NAMED
+    assert saved.startswith("saved team/deploy-notes revision 1 as a draft")
     assert json.loads(server.store.rows[-1]["origin"]) == {}
 
 
@@ -696,7 +706,8 @@ def test_saved_line_names_cause_and_remedy(
     # The author is the namespace's only administrator.
     server.store.admins = ["Alice@Example.com"]
     assert _save(folder, "--apply") == 0
-    saved, reason = capsys.readouterr().out.splitlines()
+    named, saved, reason = capsys.readouterr().out.splitlines()
+    assert named == NAMED
     assert saved.startswith("saved team/deploy-notes revision 1 as a draft")
     assert reason == (
         "No other administrator of team holds a grant, so this draft may have nobody to "
@@ -722,6 +733,37 @@ def test_saved_line_is_unchanged_without_a_code_or_with_an_unknown_one(
     # A save that wrote nothing prints no waiting line, whatever the field holds.
     unchanged = cli_skill.render_saved(_saved(written=False, no_publisher="sign_in_off"), 0)
     assert unchanged.startswith("unchanged: ") and "Nobody" not in unchanged
+
+
+def test_a_written_save_prints_its_findings(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a save that wrote prints no line for a finding of its answer, prints it
+    after the lines of the save, exits non-zero, changes what `--json` prints, or a fork
+    prints a finding twice."""
+    call = '`loom_op {op: "memory.update", arguments: {memory_key: "a", pinned: true}}`'
+    (folder / "SKILL.md").write_text(SKILL_MD.format(body=call))
+    assert _save(folder, "--apply") == 0
+    named, finding, saved, waits = capsys.readouterr().out.splitlines()
+    assert named == NAMED
+    assert finding == (
+        "finding    unknown_argument         "
+        "SKILL.md line 6: `memory.update` takes no argument `pinned`"
+    )
+    assert saved.startswith("saved team/deploy-notes revision 1 as a draft")
+    assert waits == WAITS
+
+    (folder / "reference.md").write_text("# Reference, second cut\n")
+    assert _save(folder, "--apply", "--expected-revision", "1", "--json") == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["written"]
+    assert [f["code"] for f in answer["findings"]] == ["literal_namespace", "unknown_argument"]
+
+    # A save that wrote nothing prints no finding, and a fork prints each once.
+    assert "finding" not in cli_skill.render_saved({**answer, "written": False}, 2)
+    from loom import cli_skill_fork
+
+    assert cli_skill_fork.render_forked(answer, 1).count("unknown_argument") == 1
 
 
 def test_the_command_and_the_dashboard_print_the_same_sentences() -> None:
