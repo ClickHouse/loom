@@ -85,6 +85,7 @@ async def test_a_local_embedder_is_saved_and_queues_a_rebuild(dependencies) -> N
     activation.validate_providers.assert_awaited_once()
     sealed = activation.seal_configuration.call_args.args[0]
     assert (sealed.embedding.provider, sealed.embedding.model) == ("local", "local:bge-base")
+    assert sealed.embedding.dimensions == 768  # the model's own width, whatever was sent
     row = activation.write_configuration.await_args.args[0]
     assert row["state"] == "queued" and row["envelope"] == "ciphertext"
     activation.apply_configuration.assert_not_called()
