@@ -643,6 +643,7 @@ async def test_a_commit_is_unknown_when_the_state_read_fails(
         "git_head": {"value": a, "detail": "", "updated_at": None},
         "clone_head": {"value": tip, "detail": "main", "updated_at": None},
         "index_shipment": {"value": "batch-1", "detail": json.dumps(shipped)},
+        "tier_health:ingest": {"value": '{"state": "failing"}'},
     }
     down = {"read": False}
 
@@ -685,6 +686,8 @@ async def test_a_commit_is_unknown_when_the_state_read_fails(
         assert cov is not None and not cov.ready and cov.fast is None
         assert (cov.waiting_on, cov.paths_changed_count) == ([cc.STATE_UNREAD], -1)
         assert out.fast_tier_lag == -1  # not the lag the cached status counted
+        [row] = [t for t in out.tier_health if t.tier == "ingest"]
+        assert row.lag_commits == -1  # the tier that advances the head, alike
     finally:
         index_status.reset_repo_status_cache()
 
@@ -756,6 +759,7 @@ async def test_the_fast_tier_lag_is_unknown_while_a_shipment_is_half_applied(
         "git_head": {"value": HEAD, "detail": "snapshot", "updated_at": None},
         "clone_head": {"value": tip, "detail": "main", "updated_at": None},
         "index_shipment": {"value": "batch-1", "detail": json.dumps(shipped)},
+        "tier_health:ingest": {"value": '{"state": "failing"}'},
     }
 
     class Repo:
@@ -777,15 +781,27 @@ async def test_the_fast_tier_lag_is_unknown_while_a_shipment_is_half_applied(
     async def calibrated(org: str, ns: str) -> list[str]:
         return []
 
+    spans: list[dict[str, Any]] = []
     monkeypatch.setattr(index_status, "CodeRepo", Repo)
     monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
     monkeypatch.setattr(index_status, "_calibration_warnings", calibrated)
+    monkeypatch.setattr(index_status, "set_code_span_attributes", lambda **kw: spans.append(kw))
     asked = CodeIndexStatusInput(org=ORG, namespace=NS)
+
+    def ingest_lag(out: Any) -> int:
+        [row] = [t for t in out.tier_health if t.tier == "ingest"]
+        return int(row.lag_commits)
+
     index_status.reset_repo_status_cache()
     try:
-        assert (await index_status.handle_code_index_status(asked)).fast_tier_lag == 0
+        out = await index_status.handle_code_index_status(asked)
+        assert (out.fast_tier_lag, ingest_lag(out), spans[-1]["stale"]) == (0, 0, False)
         state["index_shipment_unfinished"] = {"value": "batch-2", "detail": "b" * 40}
-        assert (await index_status.handle_code_index_status(asked)).fast_tier_lag == -1
+        # over the status cached from before: the headline, the tier's row and the span
+        out = await index_status.handle_code_index_status(asked)
+        assert (out.fast_tier_lag, ingest_lag(out), spans[-1]["stale"]) == (-1, -1, True)
+        cached = await index_status._repo_status_cached(_entry())
+        assert ingest_lag(cached) == 0  # the cached row itself is left as it was
         assert (await index_status._repo_status(_entry(), state=state)).fast_tier_lag == -1
         state["index_shipment_unfinished"]["value"] = ""  # the shipment has reached its end
         assert (await index_status._repo_status(_entry(), state=state)).fast_tier_lag == 0

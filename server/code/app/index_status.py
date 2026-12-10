@@ -738,9 +738,10 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     st.unit_risk_rows, st.unit_risk_at = await unit_risk_summary_cached(
         org, ns, published=state.get("unit_risk_summary")
     )
-    if shipment_unfinished(state, external=external) or (external and read is None):
+    unknown_lag = shipment_unfinished(state, external=external) or (external and read is None)
+    if unknown_lag:
         # this call's read, whatever the cached status counted; unread: not known either
-        st.fast_tier_lag = -1
+        _lag_unknown(st)
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields
@@ -774,11 +775,26 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         st.op_maturity, st.op_reach, st.op_toolsets = {}, {}, {}
     set_code_span_attributes(
         lag_commits=st.fast_tier_lag,
-        stale=st.fast_tier_lag > settings.code_stale_after_commits,
+        # a lag no one can tell is no index caught up: stale, as the answer's block says
+        stale=unknown_lag or st.fast_tier_lag > settings.code_stale_after_commits,
         tier="scip" if st.scip_commit else "treesitter",
         consumer=input.consumer,
     )
     return st
+
+
+def _lag_unknown(st: CodeIndexStatusOutput) -> None:
+    """The fast tier's lag in `st` is unknown (-1): the headline and the row of the tier
+    that advances `git_head` alike, on copies, not on the cached status's rows."""
+    from server.code.domain.index import tier_health
+
+    st.fast_tier_lag = -1
+    st.tier_health = [
+        t.model_copy(update={"lag_commits": -1})
+        if tier_health.WATERMARK_FOR_TIER.get(t.tier) == "git_head"
+        else t
+        for t in st.tier_health
+    ]
 
 
 # (when read, rows, stamp, the failed read's kind or "")
