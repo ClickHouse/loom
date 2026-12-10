@@ -11222,6 +11222,7 @@ class CuratorProposals(TypedDict, total=False):
     decided_7d: NotRequired[int]
     over_scan_cap: NotRequired[bool]
     with_opinion: NotRequired[int]
+    opinion_withheld: NotRequired[int]
     unavailable: NotRequired[str]
 
 
@@ -11271,6 +11272,7 @@ class CuratorOpinions(TypedDict, total=False):
     "The opinions on the namespace's pending proposals, the newest proposal first."
 
     items: NotRequired[list["CuratorOpinion"]]
+    withheld: NotRequired[list["CuratorWithheldOpinion"]]
     unavailable: NotRequired[str]
 
 
@@ -11283,13 +11285,21 @@ class CuratorOpinion(TypedDict, total=False):
     reason: Required["CuratorCode"]
     guide_revision: Required[int]
     prompt_version: Required[int]
-    earlier_guide: NotRequired[bool]
 
 
 class CuratorCode(TypedDict, total=False):
     "A code of a closed set and the words for it, the same on every surface."
 
     code: Required[str]
+    title: Required[str]
+
+
+class CuratorWithheldOpinion(TypedDict, total=False):
+    "A pending proposal whose stored opinion is not served: the model read other text"
+
+    memory_id: Required[str]
+    memory_key: Required[str]
+    reason: Required[str]
     title: Required[str]
 
 

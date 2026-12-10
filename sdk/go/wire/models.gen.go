@@ -4363,13 +4363,13 @@ type CuratorOpinion struct {
 	Reason        CuratorCode `json:"reason"`
 	GuideRevision int64       `json:"guide_revision"`
 	PromptVersion int64       `json:"prompt_version"`
-	EarlierGuide  *bool       `json:"earlier_guide,omitempty"`
 }
 
 // CuratorOpinions is a model used by Loom operations.
 type CuratorOpinions struct {
-	Items       *[]CuratorOpinion `json:"items,omitempty"`
-	Unavailable *string           `json:"unavailable,omitempty"`
+	Items       *[]CuratorOpinion         `json:"items,omitempty"`
+	Withheld    *[]CuratorWithheldOpinion `json:"withheld,omitempty"`
+	Unavailable *string                   `json:"unavailable,omitempty"`
 }
 
 // CuratorPrimer is a model used by Loom operations.
@@ -4385,13 +4385,14 @@ type CuratorPrimer struct {
 
 // CuratorProposals is a model used by Loom operations.
 type CuratorProposals struct {
-	Pending     *int64  `json:"pending,omitempty"`
-	OldestDays  *int64  `json:"oldest_days,omitempty"`
-	Filed7D     *int64  `json:"filed_7d,omitempty"`
-	Decided7D   *int64  `json:"decided_7d,omitempty"`
-	OverScanCap *bool   `json:"over_scan_cap,omitempty"`
-	WithOpinion *int64  `json:"with_opinion,omitempty"`
-	Unavailable *string `json:"unavailable,omitempty"`
+	Pending         *int64  `json:"pending,omitempty"`
+	OldestDays      *int64  `json:"oldest_days,omitempty"`
+	Filed7D         *int64  `json:"filed_7d,omitempty"`
+	Decided7D       *int64  `json:"decided_7d,omitempty"`
+	OverScanCap     *bool   `json:"over_scan_cap,omitempty"`
+	WithOpinion     *int64  `json:"with_opinion,omitempty"`
+	OpinionWithheld *int64  `json:"opinion_withheld,omitempty"`
+	Unavailable     *string `json:"unavailable,omitempty"`
 }
 
 // CuratorQuestionCount is a model used by Loom operations.
@@ -4451,6 +4452,14 @@ type CuratorStewardship struct {
 	InboxOk       *bool                         `json:"inbox_ok,omitempty"`
 	LastReminder  Optional[CuratorLastReminder] `json:"last_reminder,omitempty"`
 	Unavailable   *string                       `json:"unavailable,omitempty"`
+}
+
+// CuratorWithheldOpinion is a model used by Loom operations.
+type CuratorWithheldOpinion struct {
+	MemoryID  string `json:"memory_id"`
+	MemoryKey string `json:"memory_key"`
+	Reason    string `json:"reason"`
+	Title     string `json:"title"`
 }
 
 // DatasetClarificationOut is a model used by Loom operations.

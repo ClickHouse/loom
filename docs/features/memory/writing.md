@@ -1060,6 +1060,12 @@ proposal: whether the fact fits the namespace's guide (`fits`, `does_not_fit` or
 revision of the guide, and `curator.status` serves the answers in its `opinions`
 section, with how many pending proposals have one in `proposals.with_opinion`.
 
+A verdict is served only for the text the proposal holds now, under the guide's current
+revision. An opinion on a proposal edited since, or given under an earlier revision of
+the guide, is withheld: `curator.status` lists the proposal under `opinions.withheld`
+with the reason, `proposal_changed` or `evidence_changed`, and no verdict, and counts
+it in `proposals.opinion_withheld`. The next pass asks about it again.
+
 In this mode the curator sends content of this namespace to the deployment's model
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking
@@ -1067,18 +1073,19 @@ that no search answered, and the passages of its shared documents that answer th
 namespace with no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
-and the `advice` of `memory.proposals` does not read it. An opinion on a proposal that
-was edited since is not served.
+and the `advice` of `memory.proposals` does not read it.
 
 ```console
 $ loom curator status --namespace support
 curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
-model: ok; the model answered; 2 calls, $0.0004
-proposals: 2 pending, oldest 3 days; 2 filed and 0 decided in the last 7 days
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3
+model: ok; the model answered; 3 calls, $0.0006
+proposals: 3 pending, oldest 3 days; 3 filed and 0 decided in the last 7 days
 opinions: 2
   Fits the guide (The guide covers it): refund-window
   Does not fit the guide (True for a moment, a task or one person only): lunch-order
+needs a new opinion: 1
+  Text changed since opinion: standup-time
 ```
 
 The calls are the namespace's spend, under the operation `worker.curator`, and stop at

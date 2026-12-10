@@ -279,7 +279,6 @@ OPINIONS = {
             "reason": {"code": "in_scope", "title": "In the guide's scope"},
             "guide_revision": 3,
             "prompt_version": 1,
-            "earlier_guide": False,
             # No field of an opinion holds the proposal's text or a model's sentence. One
             # that did would stay off the terminal.
             "value": "the text of refund-window",
@@ -289,38 +288,117 @@ OPINIONS = {
             "memory_key": "lunch-order",
             "verdict": {"code": "does_not_fit", "title": "Does not fit the guide"},
             "reason": {"code": "not_durable", "title": "Not a durable fact"},
-            "guide_revision": 2,
+            "guide_revision": 3,
             "prompt_version": 1,
-            "earlier_guide": True,
         },
     ],
+    "withheld": [],
     "unavailable": "",
 }
+ASSIST_HEAD = [
+    "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
+    "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+    "counted proposals 3, flagged 2",
+    "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
+    "2 calls, $0.0013",
+    REPORT[0],
+]
+SERVED = [
+    "opinions: 2",
+    "  Fits the guide (In the guide's scope): refund-window",
+    "  Does not fit the guide (Not a durable fact): lunch-order",
+]
 
 
 def test_an_assist_pass_prints_its_model_line_and_one_line_per_opinion(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the report leaves out how the model work ended or what it cost, when
-    an opinion is printed without its reason or its key, or when an opinion made on an
-    earlier guide reads like one made on the current guide."""
+    an opinion is printed without its reason or its key, or when a namespace with
+    nothing withheld prints a line about it."""
     _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **ASSIST, "opinions": OPINIONS}))
     code, out, _ = _status(capsys, prog="python -m loom")
     assert code == 0
+    assert out.splitlines() == [*ASSIST_HEAD, *SERVED, *REPORT[1:]]
+    assert "the text of" not in out
+
+
+def _entry(key: str, reason: str, title: str = "") -> dict[str, str]:
+    """A withheld entry as `curator.status` lists it; a server that sends no title for
+    a code sends ""."""
+    return {"memory_id": f"id-of-{key}", "memory_key": key, "reason": reason, "title": title}
+
+
+def test_status_prints_the_withheld_count_and_lines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a withheld opinion has no line, which reads as a proposal no model was
+    asked about, when the count is the cut list's length, or when a line carries a
+    verdict."""
+    withheld = [
+        _entry("standup-time", "proposal_changed", "Text changed since opinion"),
+        _entry("pager-rota", "evidence_changed", "Guide changed since opinion"),
+        # A code this build has no words for is printed as the server sent it.
+        _entry("on-call", "prompt_changed"),
+    ]
+    answer = {
+        **ANSWER,
+        **ASSIST,
+        "proposals": {**ANSWER["proposals"], "with_opinion": 2, "opinion_withheld": 5},
+        "opinions": {**OPINIONS, "withheld": withheld},
+    }
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    lines = [
+        "  Text changed since opinion: standup-time",
+        "  Guide changed since opinion: pager-rota",
+        "  prompt_changed: on-call",
+    ]
     assert out.splitlines() == [
-        "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
-        "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
-        "counted proposals 3, flagged 2",
-        "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
-        "2 calls, $0.0013",
-        REPORT[0],
-        "opinions: 2",
-        "  Fits the guide (In the guide's scope): refund-window",
-        "  Does not fit the guide (Not a durable fact): lunch-order"
-        "  (on an earlier revision of the guide)",
+        *ASSIST_HEAD,
+        *SERVED,
+        "needs a new opinion: 5, 3 listed",
+        *lines,
         *REPORT[1:],
     ]
-    assert "the text of" not in out
+
+    # Every entry is listed: the count stands alone. With no served verdict the
+    # withheld lines are the section.
+    answer["proposals"] = {**ANSWER["proposals"], "opinion_withheld": 3}
+    answer["opinions"] = {"items": [], "withheld": withheld, "unavailable": ""}
+    _, out, _ = _status(capsys, prog="python -m loom")
+    assert out.splitlines() == [*ASSIST_HEAD, "needs a new opinion: 3", *lines, *REPORT[1:]]
+
+    # An answer without the count: the entries listed are counted.
+    answer["proposals"] = ANSWER["proposals"]
+    _, out, _ = _status(capsys, prog="python -m loom")
+    assert out.splitlines() == [*ASSIST_HEAD, "needs a new opinion: 3", *lines, *REPORT[1:]]
+
+
+def test_an_older_replicas_earlier_guide_item_prints_as_withheld(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server one release behind serves an opinion given under an earlier revision of
+    the guide in `items`, marked `earlier_guide`, with no `withheld` list and no count.
+    Fails when its verdict is printed: it answers a guide the namespace no longer has."""
+    first, second = OPINIONS["items"]
+    older = {
+        "items": [{**first, "earlier_guide": False}, {**second, "earlier_guide": True}],
+        "unavailable": "",
+    }
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **ASSIST, "opinions": older}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines() == [
+        *ASSIST_HEAD,
+        "opinions: 1",
+        SERVED[1],
+        "needs a new opinion: 1",
+        "  Guide changed since opinion: lunch-order",
+        *REPORT[1:],
+    ]
+    assert "Does not fit" not in out
 
 
 @pytest.mark.parametrize(
