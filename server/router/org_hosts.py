@@ -29,10 +29,13 @@ class Placements:
         """Read the feed past the cursor, or from seq 0 into a new set before the first
         load and when the feed's top is below the cursor (a directory restored from an
         earlier backup). Raises DirectoryUnavailable, keeping what it has read."""
-        cells, cursor = ({}, 0) if self.loaded_at is None else (self.cells, self.cursor)
+        # After a load, pages apply to the live set and each one read counts; a load
+        # from seq 0 builds a new set and replaces the old one only once it is whole.
+        in_place = self.loaded_at is not None
+        cells, cursor = (self.cells, self.cursor) if in_place else ({}, 0)
         top, rows = await directory.org_feed(cursor, PAGE)
         if top < cursor:
-            cells, cursor = {}, 0
+            in_place, cells, cursor = False, {}, 0
             top, rows = await directory.org_feed(0, PAGE, top)
         while True:
             for row in rows:
@@ -43,8 +46,8 @@ class Placements:
                     cells[row["org"]] = sys.intern(row["cell"])
             if rows:
                 cursor = rows[-1]["seq"]
-            if cells is self.cells:
-                self.cursor = cursor  # pages applied in place count as read
+            if in_place:
+                self.cursor = cursor
             if len(rows) < PAGE:
                 break
             _, rows = await directory.org_feed(cursor, PAGE, top)

@@ -16,15 +16,17 @@ import logging
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
+from server.core import org_names
 from server.core.cell import normalise_host
-from server.core.org_names import label_refusal
 
 log = logging.getLogger("loom.router")
+_NO_ORGS: Mapping[str, str] = MappingProxyType({})
 # A label `inet_aton` reads as a number (decimal, octal or hex).
 _NUMBER = re.compile(r"0[xX][0-9a-fA-F]*|[0-9]+")
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
@@ -54,6 +56,8 @@ class Table:
     # The cells whose current fingerprint carries that suffix, by name: only these take
     # their orgs' hosts.
     org_host_cells: dict[str, CellRoute] = field(default_factory=dict)
+    # Names that have no org host: the deployment may serve such a host itself.
+    org_host_reserved: frozenset[str] = frozenset()
 
     @property
     def first_serving(self) -> bool:
@@ -82,7 +86,7 @@ def build(
 ) -> Table:
     """The table from the directory's `cells` rows (cell, host, state, is_first,
     issuers, upstream_url, org_host_suffix) and `hosts` rows (host, cell)."""
-    suffix = normalise_host(org_host_suffix) if org_host_suffix else ""
+    suffix = normalise_host(org_host_suffix)
     routes: dict[str, CellRoute] = {}
     org_host_cells: dict[str, CellRoute] = {}
     by_host: dict[str, CellRoute] = {}
@@ -118,7 +122,19 @@ def build(
         # routes it nowhere rather than to whichever row it read first.
         log.warning("routing: issuer %s is listed by more than one cell; refused", issuer)
         del by_issuer[issuer]
-    return Table(frozenset(shared), by_host, by_issuer, first, passthrough, suffix, org_host_cells)
+    # The reserved names as org.create reads them (`directory.reserved_for`): an admin may
+    # create an org of one, and it has no org host.
+    labels = (h.split(".", 1)[0] for h in [*by_host, normalise_host(shared_host)] if h)
+    return Table(
+        frozenset(shared),
+        by_host,
+        by_issuer,
+        first,
+        passthrough,
+        org_host_suffix=suffix,
+        org_host_cells=org_host_cells,
+        org_host_reserved=org_names.reserved(labels) if suffix else frozenset(),
+    )
 
 
 def covered(host: str, suffix: str) -> bool:
@@ -127,13 +143,13 @@ def covered(host: str, suffix: str) -> bool:
     return bool(suffix) and host.endswith(f".{suffix}")
 
 
-def org_of_host(host: str, suffix: str) -> str:
+def org_of_host(host: str, table: Table) -> str:
     """The org a host `<org>.<suffix>` names, '' for any other host: one label that
-    passes the name rule for new orgs."""
-    if not suffix:
+    passes the name rule for new orgs, a DNS label that is not reserved."""
+    if not table.org_host_suffix:
         return ""
     label, _, rest = host.partition(".")
-    if rest != suffix or label_refusal(label):
+    if rest != table.org_host_suffix or org_names.refusal(label, table.org_host_reserved):
         return ""
     return label
 
@@ -235,7 +251,7 @@ def decide(
     path: str,
     authorization: str = "",
     revoked: str = "",
-    org_cells: Mapping[str, str] | None = None,
+    org_cells: Mapping[str, str] = _NO_ORGS,
 ) -> Decision:
     """Rule 1 by host, 2 SCIM, 3 by issuer, 4 the first cell; `revoked` is the token a
     `POST /oauth/revoke` names. `org_cells` maps each routable org to its cell: an org
@@ -243,8 +259,8 @@ def decide(
     h = normalise_host(host)
     if h not in table.shared:
         route = table.by_host.get(h)
-        if route is None and (org := org_of_host(h, table.org_host_suffix)):
-            route = table.org_host_cells.get((org_cells or {}).get(org, ""))
+        if route is None and (org := org_of_host(h, table)) and org in org_cells:
+            route = table.org_host_cells.get(org_cells[org])
         if route is None:
             return Decision(status=421, reason=f"no cell answers for host {h or host!r}")
         return _to(route.upstream, f"cell {route.cell!r} has no upstream address yet")

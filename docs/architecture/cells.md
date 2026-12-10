@@ -412,10 +412,12 @@ the name rule for new orgs ([The org directory](#the-org-directory)) names that 
 router sends it to the org's cell, under the same rules as that cell's own host, only while
 the cell's current fingerprint carries the same `org_host_suffix`, so each cell takes its
 orgs' hosts when its own configuration says so and no other cell waits for it. Any other
-host under the suffix, an org placed nowhere, a legacy name, a deleted org and an org with a
-placement and no directory row answer 421 with the unknown-host reason, and a client retries
-a 421. The `Host` header is forwarded as sent, and a token goes by its issuer as before:
-tokens do not depend on the host they were minted on.
+host under the suffix answers 421 with the unknown-host reason, and a client retries a 421:
+a reserved name (the deployment may serve such a host itself, and an org a platform admin
+created under one signs in on its cell's host), an org placed nowhere, a legacy name, a
+deleted org and an org with a placement and no directory row. The `Host` header is forwarded
+as sent, and a token goes by its issuer as before: tokens do not depend on the host they
+were minted on.
 
 Each router process holds every routable org and its cell in memory, so a host names an org
 at the cost of one dictionary lookup and a request for a random label reads no directory. It
@@ -426,11 +428,11 @@ commit order, so a refresh skips no change: a new org routes within one refresh 
 create, and a deletion or a backfilled row (with its legacy mark) within one refresh of its
 write. A feed whose highest seq is below the cursor (a directory restored from an older
 backup) is read again from seq 0. A failed read keeps the last set, and `GET /readyz`
-answers its size and age (`placement_set`: `orgs`, `age_s`). A stale set costs one org's
-availability, never isolation, since the cell admits an org host only for an org it serves:
-a deleted org still in the set reaches its cell, which answers the deletion. The set takes
-about 90 bytes an org, about 90 MB at a million orgs, for which each router process's memory
-is sized.
+answers the set's age (`placement_set.age_s`) but not its size, since it answers on every
+host, an org host included. A stale set costs one org's availability, never isolation, since
+the cell admits an org host only for an org it serves: a deleted org still in the set
+reaches its cell, which answers the deletion. The set takes about 90 bytes an org, about
+90 MB at a million orgs, for which each router process's memory is sized.
 
 `loom router serve` refuses a suffix that is not a valid host, or under which the shared
 host or any registered cell host or alias sits (`LOOM_ORG_HOST_SUFFIX covers <host>`); it

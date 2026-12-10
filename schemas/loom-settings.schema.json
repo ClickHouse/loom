@@ -6369,7 +6369,7 @@
         "org_host_suffix": {
           "default": "",
           "type": "string",
-          "description": "The parent host of org hosts (`orgs.example.com`): the router sends `<org>.orgs.example.com` to the cell the org is placed on, once that cell's fingerprint carries the same suffix. \"\" = no org hosts."
+          "description": "The parent host of org hosts (`orgs.example.com`): the router sends `<org>.orgs.example.com` to the cell the org is placed on, once that cell's fingerprint carries the same suffix; read by the router. \"\" = no org hosts."
         },
         "org_owner_claim_ttl_hours": {
           "default": 72,

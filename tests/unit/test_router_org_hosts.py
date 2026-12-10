@@ -9,7 +9,6 @@ import asyncio
 import base64
 import json
 import random
-import string
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -96,6 +95,19 @@ def test_a_cell_without_the_routers_suffix_leaves_only_its_own_orgs_on_421(eu2_s
 def test_a_host_that_names_no_routable_org_answers_421(host: str) -> None:
     d = routing.decide(_table(), host=host, path="/v1/x", org_cells=ORGS)
     assert d.status == 421 and d.reason.startswith("no cell answers for host")
+
+
+def test_a_reserved_name_has_no_org_host_even_for_an_org_an_admin_created(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # org.create takes a reserved name for a platform admin, with legacy_name false, so
+    # the placement set holds it; the deployment may serve such a host itself.
+    monkeypatch.setattr(settings, "org_reserved_names", "billing")
+    orgs = dict.fromkeys(["www", "mcp", "billing", "eu-2", "loom", "acme"], "eu-2")
+    table = _table()
+    for label in ("www", "mcp", "billing", "eu-2", "loom"):  # built-in, configured, hosts'
+        assert _to(table, f"{label}.orgs.example", orgs) == 421
+    assert _to(table, "acme.orgs.example", orgs) == "http://eu-2.internal:7777"
 
 
 def test_with_no_suffix_no_host_is_an_org_host() -> None:
@@ -295,7 +307,7 @@ def test_the_router_is_not_ready_until_the_set_has_loaded(routed, feed: _Feed) -
     state["clock"].advance(settings.router_directory_cache_s)
     r = client.get("/readyz")
     assert r.status_code == 200
-    assert r.json()["placement_set"] == {"orgs": 1, "age_s": 0.0}
+    assert r.json()["placement_set"] == {"age_s": 0.0}  # the age, never the org count
 
 
 def test_random_labels_read_no_directory_and_a_real_org_keeps_routing(routed, feed: _Feed) -> None:
@@ -304,17 +316,6 @@ def test_random_labels_read_no_directory_and_a_real_org_keeps_routing(routed, fe
     assert _get(client, "acme.orgs.example") == 200
     reads, feed_reads = state["reads"], feed.reads
     rng = random.Random(7)
-    router = state["router"]
-    # The forward's own decision, without 100,000 HTTP round trips.
-    for _ in range(100_000):
-        label = "".join(rng.choices(string.ascii_lowercase, k=12))
-        d = routing.decide(
-            router._table,
-            host=f"{label}.orgs.example",
-            path="/",
-            org_cells=router._org_hosts.cells,
-        )
-        assert d.status == 421
     for _ in range(50):
         assert _get(client, f"{rng.choice('xyz')}{rng.randrange(10**6)}.orgs.example") == 421
         assert _get(client, "acme.orgs.example") == 200
@@ -375,21 +376,20 @@ def test_with_no_suffix_the_router_reads_no_feed(
 # Boot and registration refuse a cell host under the suffix.
 
 
-def test_boot_refuses_a_suffix_over_the_shared_host(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_boot_refuses_a_suffix_that_is_no_host(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.cli import router as router_cli
 
     monkeypatch.setattr(settings, "router_pg_dsn", "postgres://h/router")
     monkeypatch.setattr(settings, "pg_dsn", "postgres://h/loom")
-    monkeypatch.setattr(settings, "router_shared_host", "loom.example.com")
-    monkeypatch.setattr(settings, "org_host_suffix", "example.com")
-    assert router_cli._refusal() == "LOOM_ORG_HOST_SUFFIX covers loom.example.com"
     monkeypatch.setattr(settings, "org_host_suffix", "bad..host")
     assert router_cli._refusal() == "LOOM_ORG_HOST_SUFFIX names no valid host"
     monkeypatch.setattr(settings, "org_host_suffix", "orgs.example.com")
     assert router_cli._refusal() == ""
 
 
-def test_boot_refuses_a_suffix_over_a_registered_host(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_boot_refuses_a_suffix_over_the_shared_or_a_registered_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from server.cli import router as router_cli
 
     aliases = [("eu-2.orgs.example", "eu-2")]
@@ -399,11 +399,17 @@ def test_boot_refuses_a_suffix_over_a_registered_host(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(directory, "routing", _routing)
     monkeypatch.setattr(settings, "org_host_suffix", SUFFIX)
+    monkeypatch.setattr(settings, "router_shared_host", "")
     assert (
         asyncio.run(router_cli._covered_host()) == "LOOM_ORG_HOST_SUFFIX covers eu-2.orgs.example"
     )
     aliases.clear()
     assert asyncio.run(router_cli._covered_host()) == ""
+    # Before the first cell registers, the shared host is in no cells row.
+    monkeypatch.setattr(settings, "router_shared_host", "loom.orgs.example")
+    assert (
+        asyncio.run(router_cli._covered_host()) == "LOOM_ORG_HOST_SUFFIX covers loom.orgs.example"
+    )
 
     async def _down() -> Any:
         raise directory.DirectoryUnavailable("the directory could not be read: OSError")

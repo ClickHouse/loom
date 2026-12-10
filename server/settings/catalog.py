@@ -429,7 +429,7 @@ class AuthSettings(BaseModel):
     org_reserved_names: Annotated[str, LIVE] = ""
     # The parent host of org hosts (`orgs.example.com`): the router sends
     # `<org>.orgs.example.com` to the cell the org is placed on, once that cell's
-    # fingerprint carries the same suffix. "" = no org hosts.
+    # fingerprint carries the same suffix; read by the router. "" = no org hosts.
     org_host_suffix: str = ""
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.

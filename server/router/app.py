@@ -616,7 +616,7 @@ class Router:
             path=request.url.path,
             authorization=request.headers.get("authorization", ""),
             revoked=revoked,
-            org_cells=self._org_hosts.cells if self._org_hosts is not None else None,
+            org_cells=self._org_hosts.cells if self._org_hosts is not None else {},
         )
         if not decision.upstream:
             # A 401 says how to recover, as a cell's own does (RFC 6750 3).
@@ -1311,8 +1311,8 @@ class Router:
             return _refused(503, reason)
         if self._org_hosts is None:
             return JSONResponse({"status": "ok"})
-        held = {"orgs": len(self._org_hosts.cells), "age_s": self._org_hosts_age()}
-        return JSONResponse({"status": "ok", "placement_set": held})
+        # The age only: /readyz answers on every host, an org host included.
+        return JSONResponse({"status": "ok", "placement_set": {"age_s": self._org_hosts_age()}})
 
 
 # Headers that describe one connection, not the message (RFC 9110 7.6.1).
