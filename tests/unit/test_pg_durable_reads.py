@@ -398,16 +398,16 @@ def test_the_pending_heads_of_a_decision_are_the_authoritys(
 ) -> None:
     """Under Postgres a decision picks among the authority's live heads of its keys that
     are still proposed, whole as the authority holds them, so a proposal ClickHouse has
-    not published is decided and one it still shows as pending is not. Fails when the
-    read asks ClickHouse, or keeps a head of another status."""
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    not published is decided and one it still shows as pending is not. The statement
+    keeps the proposed heads, so the rows of a key in another status are not fetched.
+    Fails when the read asks ClickHouse, or filters the status after the fetch."""
     from server.memory.store import reads
 
-    asked: list[tuple[Any, ...]] = []
+    sent: list[tuple[str, tuple[Any, ...]]] = []
 
-    def head(memory_id: str, key: str, status: str, user: str) -> dict[str, Any]:
-        row = pg_memory.decode_row(
-            {
+    def head(memory_id: str, key: str, user: str) -> dict[str, Any]:
+        return {
+            "row": {
                 "memory_id": memory_id,
                 "org": "o",
                 "namespace": "n",
@@ -417,34 +417,34 @@ def test_the_pending_heads_of_a_decision_are_the_authoritys(
                 "memory_key": key,
                 "memory_type": "semantic",
                 "value": "the text",
-                "status": status,
+                "status": "proposed",
                 "version": 3,
                 "confidence": 0.5,
                 "pinned": 0,
                 "created_at": "2026-01-01T00:00:00",
                 "content_sha256": "ab" * 32,
-            }
-        )
-        return row
+            },
+            "folded_evidence": None,
+            "folded_recall": None,
+            "folded_recalled_at": None,
+        }
 
-    async def live_key_heads(org, namespace, keys, *, scope):  # type: ignore[no-untyped-def]
-        asked.append((org, namespace, list(keys), scope))
-        return [
-            head("m1", "k1", "proposed", "u1"),
-            head("m2", "k1", "proposed", "u2"),
-            head("m3", "k2", "rejected", "u1"),
-            head("m4", "k3", "active", "u1"),
-        ]
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [head("m1", "k1", "u1"), head("m2", "k1", "u2")]
 
     class _NoClickHouse:
         async def query_all(self, *a: Any, **k: Any) -> list[Any]:
             raise AssertionError("the authority answers, not ClickHouse")
 
-    monkeypatch.setattr(pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ch: Any = _NoClickHouse()
     heads = asyncio.run(reads.pending_heads_by_keys("o", "n", ["k2", "k1", "k1"], cap=10, ch=ch))
-    assert asked == [("o", "n", ["k1", "k2"], WHOLE_NAMESPACE)]
+    ((sql, args),) = sent
+    # Every identity of the namespace, and only the heads still proposed.
+    assert args == ("o", "n", ["k1", "k2"], "proposed")
+    assert "coalesce(row->>'status', 'active') = $4" in sql
     assert [(h["memory_id"], h["memory_key"], h["content_sha256"]) for h in heads] == [
         ("m1", "k1", "ab" * 32),
         ("m2", "k1", "ab" * 32),
