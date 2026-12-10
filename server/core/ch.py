@@ -49,7 +49,7 @@ from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
-from server.core.errors import OverloadedError
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.traffic_context import traffic_class_var
@@ -985,14 +985,16 @@ def start_guard(deadline_ms_sql: str) -> str:
     )
 
 
-def late_send(e: BaseException, what: str) -> Exception | None:
+class LateSendError(BackendUnavailableError):
+    """A send the start guard refused for starting after its deadline (`late_send`)."""
+
+
+def late_send(e: BaseException, what: str) -> LateSendError | None:
     """The answer to `what` refused for starting after its deadline (`start_guard`), or
     None for any other error."""
-    from server.core.errors import BackendUnavailableError
-
     if not is_throw_if_refusal(e, DEADLINE_MESSAGE):
         return None
-    return BackendUnavailableError(f"{what} reached the server too late; retry")
+    return LateSendError(f"{what} reached the server too late; retry")
 
 
 def _fenced_condition(table: str, stored: frozenset[str] | None, deadline: float) -> str:
@@ -1619,8 +1621,6 @@ class CHClient:
                 except Exception as retry_error:
                     if not is_transient_network_error(retry_error):
                         raise
-                    from server.core.errors import BackendUnavailableError
-
                     raise BackendUnavailableError(
                         "ClickHouse is unavailable; check /v1/health and the server logs, "
                         "then restart it with `loom up`.",
@@ -2042,8 +2042,6 @@ class CHClient:
                     )
                     rmt_carry.note_ended(str(fenced["query_id"]))
                 except Exception as e:
-                    from server.core.errors import BackendUnavailableError
-
                     if error_code(e) not in (None, *_NOT_ENDED_CODES):
                         # The server's own error for this query: it is over.
                         rmt_carry.note_ended(str(fenced["query_id"]))
