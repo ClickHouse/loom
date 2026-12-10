@@ -217,9 +217,9 @@ The revisions of one memory, document or skill that reads were served in a windo
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace that holds the item. |
-| `kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `key` names. |
-| `key` | `str` | `''` | The memory key, the document's source URI or the skill's name. |
-| `report_id` | `str` | `''` | The id of a problem report (`knowledge.reports.submit`): the answer is the one for the memory key or document the report is about. |
+| `kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `key` names; not sent with `report_id`. |
+| `key` | `str` | `''` | The memory key, the document's source URI or the skill's name; sent unless `report_id` is, and never with it. |
+| `report_id` | `str` | `''` | The id of a problem report (`knowledge.reports.submit`), sent instead of `kind` and `key`: the answer is the one for the memory key or document the report is about. |
 | `since` | `datetime \| None` | `None` | Start of the window; unset = 30 days before `until`. |
 | `until` | `datetime \| None` | `None` | End of the window, exclusive; unset or later than now = now. |
 | `limit` | `int` | `10` | Revisions listed, the most recently served first (1–50). |

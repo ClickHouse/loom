@@ -23,13 +23,13 @@ class RunRevisionRunsInput(BaseModel):
     org: str
     # The namespace that holds the item.
     namespace: str
-    # What `key` names. Not sent with `report_id`.
+    # What `key` names; not sent with `report_id`.
     kind: Literal["memory", "document", "skill"] = "memory"
-    # The memory key, the document's source URI or the skill's name. Not sent with
-    # `report_id`.
+    # The memory key, the document's source URI or the skill's name; sent unless
+    # `report_id` is, and never with it.
     key: str = Field(default="", max_length=4096)
-    # The id of a problem report (`knowledge.reports.submit`): the answer is the one for
-    # the memory key or document the report is about. Sent instead of `kind` and `key`.
+    # The id of a problem report (`knowledge.reports.submit`), sent instead of `kind` and
+    # `key`: the answer is the one for the memory key or document the report is about.
     report_id: str = Field(default="", max_length=64)
     # Start of the window; unset = 30 days before `until`. A window spans at most 190
     # days, as long as a read receipt is kept.

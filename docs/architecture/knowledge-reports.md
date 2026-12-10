@@ -186,8 +186,8 @@ for an id that does not exist to anyone else and to a caller who may not know th
 address of the report's document. For an admin it also counts the reports on the
 namespace's own item under the revision each names
 ([problem reports on a revision](../features/runs.md#problem-reports-on-a-revision)),
-from a read that selects each report's id, state and version numbers. It serves no one's
-words and no content hash.
+from a read that selects each report's id, state, version numbers and content hash, and
+none of its words. The answer serves no one's words and no content hash.
 
 `knowledge.reports.list` (viewer) serves the namespace's queue to an admin and their own
 reports to anyone else, newest change first, filtered by state, kind, target, assignee
