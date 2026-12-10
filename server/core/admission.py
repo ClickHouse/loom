@@ -27,8 +27,8 @@ JSON_VALUE_BYTES = 320  # not a setting: measured
 # process's resident high-water mark (tests/integration/test_upload_peak_memory.py): the
 # bytes read and the copy that holds them, then the ClickHouse client's block and its
 # compressed copy beside them, about 4.0x. 5 leaves a quarter of headroom for a different
-# client block size or allocator. The same test holds chDB, whose engine shares the
-# process, to this factor.
+# client block size or allocator. Where chdb is installed, the same test holds chDB, whose
+# engine shares the process, to this factor.
 UPLOAD_PEAK_FACTOR = 5  # not a setting: measured
 # A body with no Content-Length reserves as it arrives, a step at a time.
 STEP_BYTES = MIB

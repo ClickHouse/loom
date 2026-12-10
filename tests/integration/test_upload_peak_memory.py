@@ -1,9 +1,8 @@
-"""An upload's peak memory stays within the factor the upload pool reserves for it
-(`server.core.admission`), UPLOAD_PEAK_FACTOR, against a ClickHouse server and on chDB,
-whose engine shares the server's process. Measured on
-the resident high-water mark of a fresh process (`_upload_peak`); tracemalloc cannot see
-the engine's allocations, and over-counts a buffer the ClickHouse client reserves and
-never touches."""
+"""An upload's peak memory stays within UPLOAD_PEAK_FACTOR (`server.core.admission`),
+against a ClickHouse server and on chDB, whose engine shares the server's process. Measured
+on the resident high-water mark of a fresh process (`_upload_peak`); tracemalloc cannot see
+the engine's allocations, and over-counts a buffer the ClickHouse client reserves and never
+touches."""
 
 from __future__ import annotations
 

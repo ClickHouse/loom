@@ -451,11 +451,11 @@ raise it with `retry_after`. Health checks take nothing.
   413 `PAYLOAD_TOO_LARGE`: at the defaults, a body with more than about 600,000 values.
   The op transports, the assistant route, OAuth client registration and SCIM reserve it;
   the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
-- **Uploads have their own byte pool**, so concurrent uploads can refuse only other
-  uploads. The peak factor is measured on the process's resident high-water mark, against
-  a ClickHouse server and on chDB, by `tests/integration/test_upload_peak_memory.py`. A
-  file larger than the pool allows gets 413; at the default the pool admits one full-size
-  file per process, or several smaller.
+- **Uploads have their own byte pool**, so concurrent uploads can refuse only other uploads.
+  The peak factor is measured on the process's resident high-water mark against a ClickHouse
+  server by `tests/integration/test_upload_peak_memory.py`, which holds chDB to the same
+  factor where chdb is installed. A file larger than the pool allows gets 413; at the
+  default the pool admits one full-size file per process, or several smaller.
 - **Bytes are reserved when the route first reads the body**, which an op route and an
   upload do after verifying the bearer; `POST /mcp` reads its body first, to know whether
   its methods need a token. A body that stalls keeps its reservation; the bundled proxy
