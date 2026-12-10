@@ -576,6 +576,10 @@ async def test_without_namespaces_the_answer_is_the_runs_namespace(
 ) -> None:
     m = _Member(control_plane_url, mint_test_token, "rel-alone")
     await m.share()
+    # The namespace kept receipts before the run began: only then is its answer complete.
+    _store(
+        ch_client, [_receipt(m.org, m.home, "earlier", "", _this_second() - timedelta(minutes=1))]
+    )
     run = await m.begin()
     at = _this_second()
     _store(
