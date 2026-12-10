@@ -180,6 +180,19 @@ def _record(org: str, ns: str, tier: str, failing: str = "") -> dict[str, Any]:
     return {"org": org, "namespace": ns, "tier": tier, "failing": failing}
 
 
+def _refresh_over(monkeypatch: pytest.MonkeyPatch, cfgs: list[_Cfg], rows: list[Any]) -> _Store:
+    store = _Store(rows)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda ch=None: store)
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: cfgs)
+    monkeypatch.setattr("server.code.app.index.repo_registry.registry_read", lambda: True)
+
+    async def _open(org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr(recorder, "_restricted", _open)
+    return store
+
+
 @pytest.mark.asyncio
 async def test_the_refresh_reads_every_record_in_one_statement_and_counts_the_configured(
     monkeypatch: pytest.MonkeyPatch,
@@ -194,15 +207,7 @@ async def test_the_refresh_reads_every_record_in_one_statement_and_counts_the_co
     rows = [_record(c.org, c.namespace, "clang") for c in cfgs[3:5000]]
     rows += [_record(c.org, c.namespace, "clang", _failing("disk").to_json()) for c in cfgs[:3]]
     rows.append(_record("gone", "old", "clang", _failing("disk").to_json()))
-    store = _Store(rows)
-    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda ch=None: store)
-    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: cfgs)
-    monkeypatch.setattr("server.code.app.index.repo_registry.registry_read", lambda: True)
-
-    async def _open(org: str, ns: str) -> bool:
-        return False
-
-    monkeypatch.setattr(recorder, "_restricted", _open)
+    store = _refresh_over(monkeypatch, cfgs, rows)
     await recorder.refresh_failing()
     assert store.asked == 1
     counts = recorder.fleet_counts()
@@ -215,17 +220,6 @@ async def test_the_refresh_reads_every_record_in_one_statement_and_counts_the_co
     }
     assert _points(counts, "orgs")[("clang_full",)] == 400
     assert _points(counts, "failing")[("clang", "disk", "operator", "warn")] == 3
-
-
-def _refresh_over(monkeypatch: pytest.MonkeyPatch, cfgs: list[_Cfg], rows: list[Any]) -> None:
-    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda ch=None: _Store(rows))
-    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: cfgs)
-    monkeypatch.setattr("server.code.app.index.repo_registry.registry_read", lambda: True)
-
-    async def _open(org: str, ns: str) -> bool:
-        return False
-
-    monkeypatch.setattr(recorder, "_restricted", _open)
 
 
 @pytest.mark.asyncio

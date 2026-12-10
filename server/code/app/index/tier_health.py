@@ -181,7 +181,7 @@ RECORDED_BY: dict[str, str] = {
 def enabled_tiers() -> frozenset[str]:
     """The tiers whose worker is enabled. An ok record stays until the worker drops it
     (`forget`), so a tier's records count the entries it runs only while its worker
-    does. A failing record is rewritten by every pass that fails, whoever runs it."""
+    does."""
     from server.workers.registry import enabled_worker_names
 
     enabled = set(enabled_worker_names())
@@ -203,11 +203,12 @@ async def refresh_failing(ch: Any | None = None) -> None:
     and ingest on every configured entry this deployment indexes itself, counted from
     the configuration; a compiler tier on the entries holding its record; clang_full on
     clang's, or on its own while the clang delta worker is off. A failing record counts
-    whoever wrote it. Called on the code_repos refresh timer. A record of an entry no
-    longer configured (removed from the config, or retired), or kept while code
-    intelligence is off, is not a problem: nothing runs it. Until the registry is first
-    read, which entries are configured is unknown, and the snapshot stays as it was.
-    Never raises: a failed read keeps the last snapshot."""
+    whoever wrote it: it stays until a pass of its tier succeeds or drops it (`forget`).
+    Called on the code_repos refresh timer. A record of an entry no longer configured
+    (removed from the config, or retired), or kept while code intelligence is off, is
+    not a problem: nothing runs it. Until the registry is first read, which entries are
+    configured is unknown, and the snapshot stays as it was. Never raises: a failed read
+    keeps the last snapshot."""
     global _FAILING, _RUNNING
     from server.code.domain.index.repos import configured_repos, derived_once, externally_indexed
     from server.code.store.index import CodeRepo
