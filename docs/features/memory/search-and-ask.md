@@ -205,8 +205,10 @@ says what taking a namespace up is).
   the value reads as `all_mine`: the hits of every namespace the caller reads are in
   `results`, and `taken_up_results` is empty.
 
-Only `memory.search` takes the value: `memory.ask`, `memory.search_trace`, `search.query`
-and the other operations with a `namespace_scope` answer 422 to it.
+`memory.search` and `context.pack` take the value; a pack prints the hits in its
+`taken_up_memories` section ([`context.pack`](../unified-search.md#contextpack)).
+`memory.ask`, `memory.search_trace`, `search.query` and the other operations with a
+`namespace_scope` answer 422 to it.
 
 ### Kinds
 

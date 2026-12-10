@@ -3366,6 +3366,7 @@ type ContextPackInput struct {
 	TopK                 *int64            `json:"top_k,omitempty"`
 	ExcludeKeys          *[]string         `json:"exclude_keys,omitempty"`
 	ReadScope            *string           `json:"read_scope,omitempty"`
+	NamespaceScope       Optional[string]  `json:"namespace_scope,omitempty"`
 	Mode                 *string           `json:"mode,omitempty"`
 	IncludeKnowledge     *bool             `json:"include_knowledge,omitempty"`
 	IncludeConversations *bool             `json:"include_conversations,omitempty"`
