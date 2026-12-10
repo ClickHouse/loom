@@ -179,8 +179,8 @@ async def test_clickhouse_stopping_a_namespace_voids_the_run(
 
 
 async def test_the_audit_outbox_stopping_a_pass_voids_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], float]:
-        return [{"seq": 1}], 0.0
+    async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], int, float]:
+        return [{"seq": 1}], 0, 0.0
 
     async def publish_audits(rows: list[dict[str, Any]], start_by: float) -> Exception:
         return pg_publish.ClaimExpired("start_by passed")
