@@ -838,12 +838,19 @@ async def _assist(org: _Org) -> str:
 
 
 async def _proposed(org: _Org, namespace: str, prefix: str, count: int) -> list[str]:
-    """The ids of `count` proposals filed in the namespace, in the order filed."""
+    """The ids of `count` proposals filed in the namespace, in the order filed. Each
+    text names the namespace, so `_sent` tells the prompts about them from any other."""
     filed = [
-        await _propose(org, namespace, f"{prefix}-{i}", f"Rule {prefix}-{i} of the checklist.")
+        await _propose(org, namespace, f"{prefix}-{i}", f"Rule {prefix}-{i} of {namespace}.")
         for i in range(count)
     ]
     return [str(f["memory_id"]) for f in filed]
+
+
+def _sent(model: _Model, namespace: str) -> list[str]:
+    """The prompts the model was sent about the namespace's proposals. A tick reads
+    every namespace of the store, so the count is taken of the test's own."""
+    return [p for p in model.prompts if f"of {namespace}." in p]
 
 
 async def _file(org: _Org, namespace: str, ids: list[str], filed_s: int | None = None) -> str:
@@ -931,7 +938,7 @@ async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend
     # The scheduled pass of the tick came after the request and asked nothing again.
     (passed,) = await org.passes(team)
     assert (passed["metadata"]["llm_calls"], passed["metadata"]["opinions"]) == (0, [])
-    assert len(model.prompts) == 3
+    assert len(_sent(model, team)) == 3
 
     done = await _opinions(org, team)
     assert done["request"] == reported | {
@@ -1027,6 +1034,9 @@ async def test_run_list_and_run_get_leave_a_request_row_out(org: _Org, ch_client
     ((stored_id, status, _),) = await _requests(org, team)
     assert (stored_id, status) == (request_id, "active")
     assert (await _opinions(org, team))["request"]["request_id"] == request_id
+    # Closed, so the tick of a test that follows has no request of this one to serve.
+    (row,) = await run.request_rows(org.org, [team], 1)
+    await run.close_request(row, failed=True, metadata={"asked": 1, "outcome": "expired"})
 
 
 _STRESS_REQUESTS = 150
@@ -1050,7 +1060,7 @@ async def test_150_requests_keep_the_scheduled_opinions_served_and_ask_none_agai
         _plant(ch_client, org, team, now - 40 * 86400 - i, "completed", RAN)
     scheduled = await _proposed(org, team, "kept", 3)
     assert (await worker.run_pass())["failed"] == 0
-    assert len(model.prompts) == 3
+    assert len(_sent(model, team)) == 3
     asked = await _proposed(org, team, "asked", _STRESS_REQUESTS)
 
     # A second apart, the last one in the past: each request has its own id.
@@ -1061,7 +1071,8 @@ async def test_150_requests_keep_the_scheduled_opinions_served_and_ask_none_agai
         # The worker's serving of one namespace, as a tick calls it.
         assert await worker._request(org.org, team) == (1, 0), i
 
-    assert len(model.prompts) == 3 + _STRESS_REQUESTS == len(set(model.prompts))
+    sent = _sent(model, team)
+    assert len(sent) == 3 + _STRESS_REQUESTS == len(set(sent))
     stored = await _requests(org, team)
     assert len(stored) == _STRESS_REQUESTS > codes.REQUEST_LOOKBACK_ROWS
     assert all((status, meta["llm_calls"]) == ("completed", 1) for _, status, meta in stored)
@@ -1107,21 +1118,23 @@ async def test_two_replicas_tick_at_once_and_the_request_is_served_once(
     ((served_id, status, meta),) = await _requests(org, team)
     assert (served_id, status, meta["outcome"]) == (request_id, "completed", "done")
     assert (meta["llm_calls"], _named(meta["opinions"])) == (3, sorted(ids))
-    assert len(model.prompts) == 3 == len(set(model.prompts))
+    sent = _sent(model, team)
+    assert len(sent) == 3 == len(set(sent))
 
 
 class _Stalling(_Model):
-    """A model whose second call does not answer while `stalled`: a request's first
-    opinion is in hand and its second is not."""
+    """A model whose second call about the proposals of `namespace` does not answer
+    while `stalled`: a request's first opinion is in hand and its second is not."""
 
     def __init__(self) -> None:
         super().__init__(FITS)
         self.stalled = True
+        self.namespace = ""
         self.second = asyncio.Event()
 
     async def complete(self, system: str, user: str, **kw: Any) -> Any:
         answer = await super().complete(system, user, **kw)
-        if self.stalled and len(self.prompts) == 2:
+        if self.stalled and self.namespace and len(_sent(self, self.namespace)) == 2:
             self.second.set()
             await asyncio.Event().wait()
         return answer
@@ -1136,7 +1149,7 @@ async def test_a_worker_stopped_mid_request_stores_no_partial_opinion(
     age gone, or when it blocks the request filed after it."""
     model = _Stalling()
     _asks(monkeypatch, model)
-    team = await _assist(org)
+    team = model.namespace = await _assist(org)
     assert (await worker.run_pass())["failed"] == 0
     ids = await _proposed(org, team, "rule", 3)
     stopped = await _file(org, team, ids, int(time.time()) - 2)
