@@ -7,8 +7,8 @@ ALTER TABLE loom.orgs ADD COLUMN IF NOT EXISTS owner_claim_version integer NOT N
 ALTER TABLE loom.orgs ADD COLUMN IF NOT EXISTS claimed_at timestamptz;
 
 -- The subjects an owner claim made org admins of an org. Sign-in reads the live row of
--- (the token's org, its subject): a subject with one gets org_admin in place of writer, and
--- a revoked row demotes the subject's next refresh. A revoked row is kept.
+-- (the token's org, its subject): a subject with one gets org_admin in place of writer.
+-- Revoking a row also ends the subject's tokens issued before it. A revoked row is kept.
 CREATE TABLE IF NOT EXISTS loom.org_admins (
     org text COLLATE "C" NOT NULL,
     subject text COLLATE "C" NOT NULL,

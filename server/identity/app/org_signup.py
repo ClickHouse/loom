@@ -4,10 +4,11 @@ first cell while `self_signup_new_org` is on.
 `POST /v1/auth/org-signup` names an org and an email and mails a link; nothing is written to
 the org directory and the name is not held. The link's `GET /org/signup/verify` changes
 nothing (mail scanners open links): its page posts the link back, and only that POST creates
-the org, origin `self_service`, with an owner claim for the verified email. The link is a
-MAC under the root secret over the org, the display name, the email, its expiry and a
-nonce; the create's request hash covers the nonce, never the email, so a second POST of one
-link answers the same org and claim, counting no limit.
+the org, origin `self_service`, with an owner claim for the verified email, and shows the
+claim. The link is the org, the display name, the email, its expiry and a nonce, sealed
+under the root secret, so a URL log holds no email; the create's request hash covers the
+nonce, never the email. A second POST of one link answers the org it created without the
+claim, counting no limit: whoever reads the link in a log later gets no claim.
 
 These routes mint no token and make no account, so they skip self-signup's gate: the owner's
 account is made only at the claim's redeem, through the deployment's own sign-in method.
@@ -17,9 +18,6 @@ mailbox, and the org-count limits are admitted only in the POST of a verified li
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import html
 import json
 import logging
@@ -27,6 +25,7 @@ import secrets
 import time
 import unicodedata
 from typing import Any
+from urllib.parse import urlencode
 
 import idna
 from fastapi import APIRouter, HTTPException, Request
@@ -35,10 +34,11 @@ from pydantic import BaseModel, Field
 
 from server.auth import attempts, oauth, org_claims, tenancy
 from server.auth.attempts import Attempts, client_address
-from server.auth.self_signup import _human_signups, valid_signup_email
+from server.auth.self_signup import human_signups, valid_signup_email
 from server.core import cell, org_names
 from server.core.ch import set_query_tag
 from server.core.errors import LoomServerError, NotFoundError
+from server.core.secrets_at_rest import open_sealed, seal
 from server.identity.app import mail
 from server.observability import metrics
 from server.settings import settings
@@ -47,6 +47,7 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 VERIFY_PATH = "/org/signup/verify"
+_LINK_PURPOSE = "org_signup_link"
 LINK_TTL_S = 24 * 3600  # not a setting: the 24-hour window every org-count limit counts in
 _ACTOR = "self-service sign-up"  # the router's audit actor: no email reaches the directory
 # Providers whose mailboxes ignore dots in the local part, each alias folded to one domain.
@@ -97,38 +98,21 @@ def _gate() -> None:
         )
 
 
-def _mac(payload: bytes) -> bytes:
-    key = hashlib.sha256(b"loom.org_signup_link:" + str(settings.jwt_secret).encode()).digest()
-    return hmac.new(key, payload, hashlib.sha256).digest()
-
-
-def _b64(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
-
-
 def link_token(org: str, display_name: str, email: str) -> str:
-    payload = json.dumps(
-        {
-            "org": org,
-            "display_name": display_name,
-            "email": email,
-            "exp": int(time.time()) + LINK_TTL_S,
-            "nonce": secrets.token_urlsafe(32),
-        },
-        separators=(",", ":"),
-    ).encode()
-    return f"{_b64(payload)}.{_b64(_mac(payload))}"
+    payload = {
+        "org": org,
+        "display_name": display_name,
+        "email": email,
+        "exp": int(time.time()) + LINK_TTL_S,
+        "nonce": secrets.token_urlsafe(32),
+    }
+    return seal(_LINK_PURPOSE, json.dumps(payload, separators=(",", ":")))
 
 
 def opened(token: str) -> dict[str, Any] | None:
-    """The link's fields while its MAC holds and it is unexpired, else None."""
-    body, _, mac = token.partition(".")
-    try:
-        payload = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
-        given = base64.urlsafe_b64decode(mac + "=" * (-len(mac) % 4))
-    except ValueError:
-        return None
-    if not hmac.compare_digest(given, _mac(payload)):
+    """The link's fields while it opens under the root secret and is unexpired, else None."""
+    payload = open_sealed(_LINK_PURPOSE, token)
+    if payload is None:
         return None
     fields: dict[str, Any] = json.loads(payload)
     return fields if fields["exp"] > time.time() else None
@@ -146,7 +130,7 @@ async def org_signup(input: OrgSignupInput, request: Request) -> dict[str, bool]
     email = input.email.strip()
     if not valid_signup_email(email.lower()):
         raise _refused(400, code="INVALID_EMAIL", message="email must be a valid address")
-    gates = [(_human_signups, client_address(request)), (_mails, mailbox_key(email))]
+    gates = [(human_signups, client_address(request)), (_mails, mailbox_key(email))]
     if not await attempts.allow_all(gates):
         raise _refused(
             429, code="RATE_LIMITED", message="too many sign-ups from here or for this email"
@@ -159,7 +143,8 @@ async def org_signup(input: OrgSignupInput, request: Request) -> dict[str, bool]
         raise _refused(
             409, code="ORG_EXISTS", message=f"org {input.org!r} exists; pick another name"
         )
-    url = f"{mail.link_base()}{VERIFY_PATH}?token={link_token(input.org, shown, email)}"
+    query = urlencode({"token": link_token(input.org, shown, email)})
+    url = f"{mail.link_base()}{VERIFY_PATH}?{query}"
     if not await mail.send_org_signup(email, org=input.org, url=url):
         raise _refused(503, code="MAIL_UNAVAILABLE", message="the email was not sent; retry")
     return {"sent": True}
@@ -221,10 +206,11 @@ async def verify(request: Request) -> Response:
         row = await org_claims.directory_row(org)
     except NotFoundError:
         row = None
-    if row is not None and row["request_hash"] != digest:
-        return _page(f"<h2>Org {html.escape(org)} exists</h2><p>Sign up for another.</p>", 409)
-    first = row is None
-    if first and (refused := await _admitted(email, client_address(request))):
+    if row is not None:
+        if row["request_hash"] != digest:
+            return _page(f"<h2>Org {html.escape(org)} exists</h2><p>Sign up for another.</p>", 409)
+        return _claim_page(org, email, "")  # the first POST of this link showed the claim
+    if refused := await _admitted(email, client_address(request)):
         return refused
     try:
         row, claim = await org_claims.create(
@@ -234,8 +220,7 @@ async def verify(request: Request) -> Response:
         if e.code == "ORG_EXISTS":
             return _page(f"<h2>Org {html.escape(org)} exists</h2><p>Sign up for another.</p>", 409)
         raise
-    if first:
-        metrics.record_org_signup()
+    metrics.record_org_signup()
     return _claim_page(org, email, claim)
 
 
@@ -258,7 +243,7 @@ async def _admitted(email: str, address: str) -> Response | None:
     for gate, key in daily:
         if await gate.blocked(key):
             return busy
-    if not await _human_signups.allow(address):
+    if not await human_signups.allow(address):
         return busy
     if daily and not await attempts.allow_all(daily):
         return busy
@@ -268,8 +253,9 @@ async def _admitted(email: str, address: str) -> Response | None:
 def _claim_page(org: str, email: str, claim: str) -> Response:
     if not claim:
         return _page(
-            f"<h2>Org {html.escape(org)} was created</h2><p>Its owner claim was redeemed or "
-            "has expired; a platform admin can reissue it.</p>"
+            f"<h2>Org {html.escape(org)} was created</h2><p>Its owner claim is shown only "
+            "when this link creates the org. If you do not have it, a platform admin can "
+            "reissue it.</p>"
         )
     hidden = "".join(
         f'<input type="hidden" name="{k}" value="{html.escape(v)}">'

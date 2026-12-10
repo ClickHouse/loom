@@ -33,7 +33,7 @@ Create an active org on the first cell, with a one-time owner claim.
 | `owner_claim_version` | `int` | How many owner claims were issued for the org; 0 for none. |
 | `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
 | `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
-| `owner_claim` | `str` | The one-time owner claim: hand it to the org's owner, who posts it at `claim_url` to become the org's admin. |
+| `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 
 ## `org.get`
@@ -122,7 +122,7 @@ Switch the org's model calls off or on.
 
 ## `org.update`
 
-At its version: rename an org's display name, reissue its owner claim, or revoke an org admin a claim made.
+At its version: rename an org's display name, reissue its owner claim, or revoke an org admin a claim made, ending its tokens.
 
 `POST /v1/org.update` · not served over MCP · role `platform_admin` · idempotent · audited
 
@@ -132,7 +132,7 @@ At its version: rename an org's display name, reissue its owner claim, or revoke
 | `version` | `int` | required | The version org.get or org.list answered: a row changed since answers 409 `PRECONDITION_FAILED`. |
 | `display_name` | `str \| None` | `None` | The new display name; null leaves it. |
 | `reissue_owner_claim` | `bool` | `False` | Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. |
-| `remove_org_admin` | `str` | `''` | A subject whose org admin role an owner claim gave: revoked, so its next sign-in or refresh carries writer. |
+| `remove_org_admin` | `str` | `''` | A subject an owner claim made org admin: revoked, and its tokens and sessions issued before now end, so it signs in again as a writer. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -148,7 +148,7 @@ At its version: rename an org's display name, reissue its owner claim, or revoke
 | `owner_claim_version` | `int` | How many owner claims were issued for the org; 0 for none. |
 | `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
 | `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
-| `owner_claim` | `str` | The one-time owner claim: hand it to the org's owner, who posts it at `claim_url` to become the org's admin. |
+| `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 
 <!-- prettier-ignore-end -->

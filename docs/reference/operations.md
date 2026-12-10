@@ -726,7 +726,7 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.list`](operations/org.md#orglist) |  | platform_admin | idempotent | hidden |  |
 | [`org.model_calls`](operations/org.md#orgmodel_calls) | The org's current setting; enabled and unlocked when it was never set. | org_admin | idempotent | no |  |
 | [`org.set_model_calls`](operations/org.md#orgset_model_calls) | Switch the org's model calls off or on. | org_admin | idempotent | no | yes |
-| [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, or revoke an org admin a claim made. | platform_admin | idempotent | hidden | yes |
+| [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, or revoke an org admin a claim made, ending its tokens. | platform_admin | idempotent | hidden | yes |
 
 ### policy
 

@@ -762,7 +762,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.org_admins": (
         "auth plane: the account subjects a redeemed owner claim made org admins of an org, "
         "and when each was granted or revoked; no memory content. A revoked row is kept, as "
-        "a revoked grant is; the org's deletion removes its rows. Move class: fenced."
+        "a revoked grant is, and no erasure deletes a row: org.update remove_org_admin "
+        "revokes one. Move class: fenced."
     ),
     "loom.org_sync_state": (
         "the org directory sync worker's place in the router's feed; no tenant data. Move "

@@ -39,6 +39,7 @@ _CLAIM_TTL_MAX_S = 30 * 86400  # not a setting: org_owner_claim_ttl_hours' upper
 # A create of the build before owner claims names only the first four.
 _CREATE_KEYS = {"name", "display_name", "origin", "actor"}
 _CLAIM_KEYS = {"nonce", "owner_claim_sha256", "owner_claim_ttl_s"}
+_BAD_CLAIM = "an owner claim is a SHA-256 in hex and a lifetime in seconds"
 
 
 def _refused(status: int, reason: str, *, code: str = "", retry_after_s: int = 0) -> JSONResponse:
@@ -70,8 +71,12 @@ def _claim(body: dict[str, Any]) -> tuple[bytes, int] | None:
         return None
     digest, ttl = _sha256(body["owner_claim_sha256"]), body.get("owner_claim_ttl_s")
     if digest is None or type(ttl) is not int or not 0 < ttl <= _CLAIM_TTL_MAX_S:
-        raise ValueError("an owner claim is a SHA-256 in hex and a lifetime in seconds")
+        raise ValueError(_BAD_CLAIM)
     return digest, ttl
+
+
+def _nonce_ok(nonce: str) -> bool:
+    return len(nonce) <= _NONCE_MAX and nonce.isascii() and nonce.isprintable()
 
 
 def _text(body: dict[str, Any], key: str, limit: int) -> str | None:
@@ -118,14 +123,16 @@ class OrgRoutes:
         name = cell_state.named_org(body["name"])
         shown = _text(body, "display_name", org_names.DISPLAY_NAME_MAX_BYTES)
         actor = _text(body, "actor", _ACTOR_MAX)
-        nonce = _text({"nonce": body.get("nonce") or ""}, "nonce", _NONCE_MAX)
+        nonce = body.get("nonce", "")
         origin = body["origin"]
         try:
             claim = _claim(body)
-        except ValueError as e:
-            return _refused(400, str(e))
-        if name is None or shown is None or actor is None or nonce is None:
+        except ValueError:
+            return _refused(400, _BAD_CLAIM)
+        if name is None or shown is None or actor is None:
             return _refused(400, "a create's name, display_name and actor are text")
+        if not isinstance(nonce, str) or not _nonce_ok(nonce):
+            return _refused(400, f"a create's nonce is printable ASCII of at most {_NONCE_MAX}")
         if origin not in _CREATE_ORIGINS:
             return _refused(400, f"a create's origin is {' or '.join(_CREATE_ORIGINS)}")
         reason = org_names.label_refusal(name) or org_names.display_name_refusal(shown)
@@ -159,20 +166,21 @@ class OrgRoutes:
         claim_version = body.get("owner_claim_version")
         try:
             claim = _claim(body)
-        except ValueError as e:
-            return _refused(400, str(e))
+        except ValueError:
+            return _refused(400, _BAD_CLAIM)
         if name is None or actor is None:
             return _refused(400, "an update's name and actor are text")
         if type(version) is not int or version < 1:
             return _refused(400, "an update's version is a positive integer")
         if claim is not None and (type(claim_version) is not int or claim_version < 1):
             return _refused(400, "a reissued claim names its claim version")
-        if body.get("display_name") is not None and (
-            shown is None or org_names.display_name_refusal(shown)
-        ):
-            return _refused(
-                400, org_names.display_name_refusal(shown or ""), code="VALIDATION_FAILED"
-            )
+        if body.get("display_name") is not None:
+            if shown is None:
+                limit = org_names.DISPLAY_NAME_MAX_BYTES
+                reason = f"an update's display_name is text of at most {limit} bytes"
+                return _refused(400, reason, code="VALIDATION_FAILED")
+            if reason := org_names.display_name_refusal(shown):
+                return _refused(400, reason, code="VALIDATION_FAILED")
         reissued = None
         if claim is not None and type(claim_version) is int:
             reissued = (claim[0], claim_version, claim[1])
@@ -277,8 +285,10 @@ class OrgRoutes:
 
 
 def _carried(body: dict[str, Any] | None) -> dict[str, Any] | None:
-    """A carry's row, or None when it is malformed."""
-    if body is None or set(body) != {"org", "version", *orgs.CARRIED}:
+    """A carry's row, or None when it is malformed. A cell of the build before owner claims
+    posts no claim columns."""
+    keys = {"org", "version", *orgs.CARRIED}
+    if body is None or set(body) not in (keys, keys - set(orgs.CLAIM)):
         return None
     org, version = cell_state.named_org(body["org"]), body["version"]
     if org is None or type(version) is not int or version < 1:
@@ -288,6 +298,8 @@ def _carried(body: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     if body["origin"] not in get_args(org_names.OrgOrigin):
         return None
+    if "owner_claim_version" not in body:
+        return {**body, "org": org}
     digest, claim_version = body["owner_claim_sha256"], body["owner_claim_version"]
     if (digest is not None and _sha256(digest) is None) or type(claim_version) is not int:
         return None

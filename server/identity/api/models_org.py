@@ -43,8 +43,8 @@ class Org(BaseModel):
 
 class OrgClaimed(Org):
     owner_claim: str = Field(
-        description="The one-time owner claim: hand it to the org's owner, who posts it at "
-        "`claim_url` to become the org's admin. Shown once; empty when none was issued."
+        description="The one-time owner claim its owner posts at `claim_url` to become org "
+        "admin. A replayed create answers it again while unredeemed and unexpired; else empty."
     )
     claim_url: str = Field(description="Where the owner posts the claim.")
 
@@ -90,8 +90,8 @@ class OrgUpdateInput(BaseModel):
     remove_org_admin: str = Field(
         default="",
         max_length=320,
-        description="A subject whose org admin role an owner claim gave: revoked, so its next "
-        "sign-in or refresh carries writer. Empty removes none.",
+        description="A subject an owner claim made org admin: revoked, and its tokens and "
+        "sessions issued before now end, so it signs in again as a writer. Empty removes none.",
     )
 
 

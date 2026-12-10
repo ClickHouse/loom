@@ -12042,7 +12042,7 @@ export interface OrgClaimed {
   owner_claim_expires_at: string | null;
   /** When the last owner claim was redeemed (ISO 8601); null while unclaimed. */
   claimed_at: string | null;
-  /** The one-time owner claim: hand it to the org's owner, who posts it at `claim_url` to become the org's admin. Shown once; empty when none was issued. */
+  /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. */
   owner_claim: string;
   /** Where the owner posts the claim. */
   claim_url: string;
@@ -12132,7 +12132,7 @@ export interface OrgUpdateInput {
   display_name?: string | null;
   /** Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. */
   reissue_owner_claim?: boolean;
-  /** A subject whose org admin role an owner claim gave: revoked, so its next sign-in or refresh carries writer. Empty removes none. */
+  /** A subject an owner claim made org admin: revoked, and its tokens and sessions issued before now end, so it signs in again as a writer. Empty removes none. */
   remove_org_admin?: string;
 }
 

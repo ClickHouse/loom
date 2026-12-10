@@ -561,7 +561,10 @@ async def test_an_owner_claim_is_spent_once_and_copied_to_the_cell(first_cell: A
         "owner_claim_sha256": org_admins.stored_hash(made.owner_claim, "acme").hex(),
     }
     spends = await asyncio.gather(
-        *(org_claims._router("acme", "org claim", "POST", "/claimed", json=body) for _ in "ab"),
+        *(
+            org_claims.ask_directory("acme", "org claim", "POST", "/claimed", json=body)
+            for _ in "ab"
+        ),
         return_exceptions=True,
     )
     assert sorted(type(s).__name__ for s in spends) == ["OwnerClaimSpentError", "dict"]
@@ -570,7 +573,7 @@ async def test_an_owner_claim_is_spent_once_and_copied_to_the_cell(first_cell: A
     assert found is not None and found.claimed_at is not None and found.claim_hash is None
     assert not found.admits(made.owner_claim)  # a later apply keeps it spent
     with pytest.raises(OwnerClaimSpentError):
-        await org_claims._router("acme", "org claim", "POST", "/claimed", json=body)
+        await org_claims.ask_directory("acme", "org claim", "POST", "/claimed", json=body)
     # A reissue on a claimed org leaves it unclaimed with a new claim; the old one is dead.
     version = (await org_claims.directory_row("acme"))["version"]
     with acting_as(principal(Role.PLATFORM_ADMIN)):
@@ -620,7 +623,7 @@ async def test_a_restore_that_rewound_a_redeem_carries_the_claimed_row_back(
     made = await _create("acme")
     digest = org_admins.stored_hash(made.owner_claim, "acme")
     body = {"org": "acme", "owner_claim_version": 1, "owner_claim_sha256": digest.hex()}
-    await org_claims._router("acme", "org claim", "POST", "/claimed", json=body)
+    await org_claims.ask_directory("acme", "org claim", "POST", "/claimed", json=body)
     await org_directory_sync.sync(FIRST)
     # The restore puts the unspent claim back at version 1 and turns every generation.
     await first_cell.execute(
@@ -630,7 +633,7 @@ async def test_a_restore_that_rewound_a_redeem_carries_the_claimed_row_back(
     )
     await first_cell.execute("UPDATE loom_router.cells SET mutation_generation = gen_random_uuid()")
     with pytest.raises(Exception, match="has not read"):
-        await org_claims._router("acme", "org claim", "POST", "/claimed", json=body)
+        await org_claims.ask_directory("acme", "org claim", "POST", "/claimed", json=body)
     await org_directory_sync.sync(FIRST)
     held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
     assert held["claimed_at"] is not None and held["owner_claim_sha256"] is None
@@ -643,9 +646,50 @@ async def test_org_admin_rows_grant_revoke_and_grant_again(first_cell: Any) -> N
     await org_admins.grant("acme", "ann")
     assert await org_admins.is_admin("acme", "ann")
     assert not await org_admins.is_admin("other", "ann")
-    assert await org_admins.revoke("acme", "ann")
-    assert not await org_admins.revoke("acme", "ann")
+    revoked_at = await org_admins.revoke("acme", "ann")
+    assert revoked_at is not None
+    assert await org_admins.revoke("acme", "ann") == revoked_at  # a repeat keeps the time
+    assert await org_admins.revoke("acme", "bob") is None
     row = await pg.fetchrow("SELECT * FROM loom.org_admins WHERE org = 'acme'")
-    assert row["subject"] == "ann" and row["revoked_at"] is not None  # kept, revoked
+    assert row["subject"] == "ann" and row["revoked_at"] == revoked_at  # kept, revoked
     await org_admins.grant("acme", "ann")
     assert await org_admins.is_admin("acme", "ann")
+
+
+async def test_a_reissue_names_the_claim_version_it_is_not(first_cell: Any) -> None:
+    from server.auth import org_claims
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    body = {
+        "name": "acme",
+        "version": 1,
+        "actor": "admin",
+        "owner_claim_sha256": "00" * 32,
+        "owner_claim_version": 3,
+        "owner_claim_ttl_s": 3600,
+    }
+    with pytest.raises(PreconditionFailedError, match="claim version 1, so a reissue is claim"):
+        await org_claims.ask_directory("acme", "org update", "POST", "/update", json=body)
+
+
+async def test_a_carry_from_a_cell_before_owner_claims_keeps_the_spend(first_cell: Any) -> None:
+    """A cell of the build before owner claims posts no claim columns: the carry keeps the
+    directory's claimed_at and claim version and drops a live claim, which the restore may
+    have rewound."""
+    from server.router import org_routes
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    await first_cell.execute(
+        "UPDATE loom_router.org_directory SET claimed_at = now() - interval '1 hour'"
+    )
+    body = {"org": "acme", "version": 5, "display_name": "Acme", "legacy_name": False}
+    row = org_routes._carried({**body, "origin": "admin"})
+    assert row is not None
+    credential = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+    answer = await orgs.carry(FIRST, credential, row.pop("org"), row)
+    assert answer["version"] == 6 and answer["display_name"] == "Acme"
+    held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
+    assert held["claimed_at"] is not None and held["owner_claim_version"] == 1
+    assert held["owner_claim_sha256"] is None and held["owner_claim_expires_at"] is None

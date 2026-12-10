@@ -6,7 +6,7 @@ admins. Sign-in reads one row of it per token (`is_admin`).
 The claim itself, S, is an HMAC under a key derived from the first cell's root secret, over
 the org, its create request's hash and its claim version, so the first cell recomputes it
 for a replayed create and stores nothing it could leak. The stored hash also covers the
-email a self-service claim was made for: S is 32 bytes of key material, so the hash cannot
+email a sign-up's own claim was made for: S is 32 bytes of key material, so the hash cannot
 be tested against candidate emails.
 """
 
@@ -33,8 +33,8 @@ _GRANT = (
     "ON CONFLICT (org, subject) DO UPDATE SET granted_at = now(), revoked_at = NULL"
 )
 _REVOKE = (
-    "UPDATE loom.org_admins SET revoked_at = now() "
-    "WHERE org = $1 AND subject = $2 AND revoked_at IS NULL RETURNING subject"
+    "UPDATE loom.org_admins SET revoked_at = coalesce(revoked_at, now()) "
+    "WHERE org = $1 AND subject = $2 RETURNING revoked_at"
 )
 _LIVE = (
     "SELECT EXISTS (SELECT 1 FROM loom.org_admins "
@@ -55,7 +55,7 @@ def secret(org: str, request_hash: bytes, claim_version: int) -> str:
 
 def stored_hash(claim: str, org: str, email: str = "") -> bytes:
     """What the directory stores of `claim`: a SHA-256 over it, the org and the email a
-    self-service claim was made for ('' for a platform admin's)."""
+    sign-up's own claim was made for ('' for a claim a platform admin issued)."""
     parts = _fields(claim.encode(), org.encode(), email.strip().lower().encode())
     return hashlib.sha256(parts).digest()
 
@@ -72,6 +72,12 @@ class Claimable:
     claim_version: int
     claimed_at: datetime | None
     now: datetime
+
+    @property
+    def binds_email(self) -> bool:
+        """Whether the claim's hash covers an email: a sign-up's own claim does, a claim a
+        platform admin reissued does not."""
+        return self.origin == "self_service" and self.claim_version == 1
 
     def admits(self, claim: str, email: str = "") -> bool:
         """Whether `claim` posted with `email` is this org's live claim."""
@@ -105,9 +111,11 @@ async def grant(org: str, subject: str) -> None:
     await pg.execute(_GRANT, org, subject)
 
 
-async def revoke(org: str, subject: str) -> bool:
-    """Revoke `subject`'s org admin row of `org`; False when it held no live one."""
-    return await pg.fetchval(_REVOKE, org, subject) is not None
+async def revoke(org: str, subject: str) -> datetime | None:
+    """Revoke `subject`'s org admin row of `org`. When it was revoked (now, or by an earlier
+    call), or None when the subject never held one."""
+    revoked_at: datetime | None = await pg.fetchval(_REVOKE, org, subject)
+    return revoked_at
 
 
 async def is_admin(org: str, subject: str) -> bool:
