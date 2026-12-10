@@ -284,10 +284,12 @@ working memory, profile, pins or a guide change.
   ([filters and scope](./memory/search-and-ask.md#filters-and-scope)), at most three accepted rows of the first
   three namespaces the caller took up, pinned or not, in the search's order. A line is
   `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`: it names the namespace that holds the row and
-  its writer, the caller's own row included; a row with no recorded writer reads `by=unknown`. Every hit has a
-  line: the section's budget is shared between them, a line shorter than its share leaves the rest to the longer
-  ones, and a line longer than its share is cut and ends with `[cut here: memory.get(...) reads the whole record]`,
-  the call that reads that row. The section is printed whatever the pack's own namespace found, also when its
+  its writer, the caller's own row included; a row with no recorded writer reads `by=unknown`. The section's
+  budget is shared between the hits: a line shorter than its share leaves the rest to the longer ones, and a line
+  longer than its share is cut and ends with `[cut here: memory.get(...) reads the whole record]`, the call that
+  reads that row, or with `[cut here]` where that call leaves the share no text. A hit whose label fills its share
+  is left out, and `section_meta.taken_up_memories.evidence_truncated` is true; when every hit is left out, no
+  section is printed. The section is printed whatever the pack's own namespace found, also when its
   search abstains or has no hit; a decision-typed row stays a line here, and `decisions` holds the pack's own
   namespace's. `only_sections` has no value for it: it is printed whenever `memories` is wanted.
   `section_meta.taken_up_memories` names the `namespaces` of its lines and `namespaces_skipped`, the taken-up

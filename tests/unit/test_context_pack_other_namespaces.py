@@ -812,6 +812,57 @@ def test_a_taken_up_row_as_long_as_the_section_is_cut_and_every_hit_has_a_line(
     assert [key for _, key in out._served_rows] == ["rules/0", "rules/1", "rules/2"]
 
 
+def test_a_share_too_small_for_the_get_call_is_cut_with_the_bare_mark(world: _World) -> None:
+    """Fails when a hit whose share holds its label but not the `memory.get` that reads
+    its row has no line: its text is cut and ends with the bare mark."""
+    world.take_up("team")
+    long = _hit("team", "rules/0", "Deploys go out on Tuesday. " * 60)
+    long.content_excerpt = build_excerpt(long.content_excerpt, memory_key=long.memory_key)
+    world.search_answers(
+        taken=[
+            long.model_copy(update={"memory_key": f"rules/{n}", "similarity": 0.9 - n / 10})
+            for n in range(3)
+        ]
+    )
+    out = world.pack(**_SCOPED, section_token_budgets={"taken_up_memories": 80})
+    body = out.sections["taken_up_memories"]
+    assert body.splitlines() == [
+        f"- [memory:team/rules/{n} by=human:lee date=2026-01-02] "
+        "Deploys go out on Tuesday. Deploys go out [cut here]"
+        for n in range(3)
+    ]
+    assert len(body) <= 80 * 4
+    meta = out.section_meta["taken_up_memories"]
+    assert meta["truncated"] is False and meta["evidence_truncated"] is False
+    assert [key for _, key in out._served_rows] == ["rules/0", "rules/1", "rules/2"]
+
+
+def test_a_hit_whose_label_fills_its_share_is_left_out_and_named_as_cut(world: _World) -> None:
+    """Fails when a hit left out for its label's length is not reported: the section
+    prints the other hits and `evidence_truncated` is true."""
+    world.take_up("team")
+    long = _hit("team", "rules/0", "Deploys go out on Tuesday. " * 60)
+    long.content_excerpt = build_excerpt(long.content_excerpt, memory_key=long.memory_key)
+    wide = "rules/" + "deploys-" * 20
+    keys = ["rules/0", wide, "rules/2"]
+    world.search_answers(
+        taken=[
+            long.model_copy(update={"memory_key": key, "similarity": 0.9 - n / 10})
+            for n, key in enumerate(keys)
+        ]
+    )
+    out = world.pack(**_SCOPED, section_token_budgets={"taken_up_memories": 80})
+    lines = out.sections["taken_up_memories"].splitlines()
+    assert [line.split(" ")[1] for line in lines] == [
+        "[memory:team/rules/0",
+        "[memory:team/rules/2",
+    ]
+    assert all(line.endswith(" [cut here]") for line in lines)
+    meta = out.section_meta["taken_up_memories"]
+    assert meta["evidence_truncated"] is True and meta["truncated"] is False
+    assert [key for _, key in out._served_rows] == ["rules/0", "rules/2"]
+
+
 def test_the_stable_other_namespaces_section_is_unchanged(world: _World) -> None:
     """Fails when the scope moves the bytes of `other_namespaces`, `stable_prefix_chars`
     or `stable_hash`."""

@@ -1147,9 +1147,11 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
     is the reader's own. A decision-typed hit stays a line here; the `decisions` section
     holds the pack's own namespace's. A taken-up hit is never an abstained one, so each
     printed row is named as served, under the namespace that holds it. A hit's text is
-    its excerpt, which alone can be as long as the section: every hit has a line, and one
-    longer than its share of the section is cut and ends with the `memory.get` that reads
-    the row (`cut_to_fit`)."""
+    its excerpt, which alone can be as long as the section: a line longer than its share
+    of the section is cut and ends with the `memory.get` that reads the row, or with the
+    bare mark where that call leaves the share no text (`cut_to_fit`). A hit whose label
+    fills its share is left out and `evidence_truncated` is true; with every hit left
+    out there is no section."""
     input = st.input
     budget = _section_budget(
         input, "taken_up_memories", st.default_section_tokens["taken_up_memories"]
@@ -1165,7 +1167,8 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         for h in taken
     ]
     evidence = cut_to_fit(
-        # Escaped as `put` stores it, so a line is measured at its stored length.
+        # Escaped as `put` stores it, so the text is measured at its stored length; a
+        # `<` or `>` in a key or a writer is three characters longer in the stored label.
         [replace(item, text=escape_data(item.text)) for item in whole],
         [_get_call(h, input) for h in taken],
         char_budget=budget,
@@ -1184,7 +1187,7 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         extra_meta={
             "namespaces": list(dict.fromkeys(str(h.namespace) for h in printed)),
             "namespaces_skipped": list(out.namespaces_skipped),
-            # also when a hit's share held no text beside its label and its cut mark
+            # also when a hit's label filled its share and the hit has no line
             "evidence_truncated": packed.truncated or not all(item.text for item in evidence),
         },
     )

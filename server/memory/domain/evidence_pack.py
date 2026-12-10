@@ -130,8 +130,9 @@ def cut_to_fit(
     """`items` as `pack_evidence` prints a line for each of them inside `char_budget`. A
     line longer than its share of the budget (`_shares`) has its text cut and ends with
     the mark that names its call of `calls`, the one that reads its whole record, or
-    with the bare mark where that call is "". An item whose share holds no text beside
-    its label and that mark has an empty text, which `pack_evidence` leaves out."""
+    with the bare mark where that call is "" or its mark leaves the share no text: the
+    label names the record. An item whose share holds no text beside its label and the
+    bare mark has an empty text, which `pack_evidence` leaves out."""
     said = _opening([_state(item) for item in items], any(item.changed_in for item in items))
     lines = [_line(item) for item in items]
     # Each opening sentence and each line but the last ends with the newline that joins it.
@@ -143,13 +144,16 @@ def cut_to_fit(
         if len(line) <= share:
             fitted.append(item)
             continue
-        marked = replace(item, rest_call=item.rest_call or call)
-        # `_line` ends a line with the mark of a call; a cut with no call ends its text
-        # with the bare one.
-        bare = "" if marked.rest_call else cut_mark("")
-        # A character off the text is at least one off the line (`one_item`).
-        keep = max(0, len(item.text) - (len(_line(marked)) + len(bare) - share))
-        text = item.text[:keep].rstrip()
+        for rest_call in dict.fromkeys([item.rest_call or call, ""]):
+            marked = replace(item, rest_call=rest_call)
+            # `_line` ends a line with the mark of a call; a cut with no call ends its
+            # text with the bare one.
+            bare = "" if rest_call else cut_mark("")
+            # A character off the text is at least one off the line (`one_item`).
+            keep = max(0, len(item.text) - (len(_line(marked)) + len(bare) - share))
+            text = item.text[:keep].rstrip()
+            if text:
+                break
         fitted.append(replace(marked, text=text + bare if text else ""))
     return fitted
 
