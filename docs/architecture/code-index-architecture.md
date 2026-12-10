@@ -771,6 +771,9 @@ differs between the two. A shipment that begins and ends inside the read names n
 at either end: it leaves another `index_shipment`, and another head unless it is a
 complete snapshot of the head's own commit. Every handler that carries the block goes
 through `as_of_watch`, `as_of_beside` or `as_of_across`, which a test holds the tree to.
+What a search keeps for a later call is kept under `index_shipment` as the marks read
+it: the memo's key holds it, and a ranked pool carries it for its later pages
+(`page_stale`).
 `git_head` and the published tip still name the commit before while the row names a
 batch, so a reader that would call the index settled or caught up from those two asks
 the row too (`shipment_unfinished` in `server/code/domain/index/state.py`): discovery of

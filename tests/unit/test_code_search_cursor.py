@@ -6,6 +6,7 @@ diversification, and a continuation page never touches the embedder."""
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from typing import Any
 
@@ -160,6 +161,10 @@ def test_disclose_marks_drift_and_fallback() -> None:
     assert d["page_stale"] is True and d["page_offset"] == 5 and "page_fallback" not in d
     d = paging.disclose({"commit": "a" * 40}, page_commit="a" * 40, offset=0, fallback="expired")
     assert d["page_stale"] is False and d["page_fallback"] == "expired"
+    # a shipment applied since the pool was ranked moved the index, at whatever commit
+    at_a = {"commit": "a" * 40}
+    d = paging.disclose(at_a, page_commit="a" * 40, offset=0, fallback="", applied_since=True)
+    assert d["page_stale"] is True
 
 
 # ---- exclude_unit_ids in the search service -------------------------------
@@ -524,6 +529,103 @@ def test_search_cursor_research_preserves_verified_offset(
     reissued = paging.decode(out.next_cursor, kind="s", params=_ph(inp))
     assert reissued["o"] == offset + 2
     assert reissued["r"].endswith(f".{paging.search_scope_digest(shared._scope_of(inp))}")
+
+
+def test_what_a_search_of_a_shipped_index_keeps_is_kept_under_its_last_shipment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search keeps two things for a later call: its memo and its ranked pool. Both
+    name the commit the index was at, and a complete snapshot of that same commit ends
+    with the head where it was. So for an entry another Loom instance indexes the memo
+    is looked up under the shipment the entry had applied last when the search began,
+    and the pool carries it: after the next shipment's end the memo is not found, and
+    a page of the pool says `page_stale` although its commit is the head."""
+    from server.code.app import search as service
+    from server.code.app import search_memo as memo
+
+    entry = {"org": "o", "namespace": "n", "repo": "acme/x", "indexer": "external"}
+    for name, value in {
+        "code_self_service_enabled": False,
+        "code_repos_json": json.dumps([entry]),
+        "code_repo": "",
+        "code_search_memo_enabled": True,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    inp = _inp(bodies="none")
+    repo, get_pool = _drive(monkeypatch, inp, None)
+    head, applied = "b" * 40, ["batch-1"]
+    probed: list[str] = []
+    keyed: list[str] = []
+    pools: list[tuple[str, dict[str, Any]]] = []
+    key_for = memo.key_for
+
+    def key_under(inp: CodeSearchInput, *, shipment: str, **shaping: Any) -> str:
+        keyed.append(shipment)
+        return key_for(inp, shipment=shipment, **shaping)
+
+    async def state_rows(org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        return {"git_head": {"value": head}, "index_shipment": {"value": applied[0]}}
+
+    async def as_of(repo_: Any, org: str, ns: str, *, since: Any) -> dict[str, Any]:
+        return {"commit": head}
+
+    async def search(*args: Any, top_k: int, **kwargs: Any) -> Any:
+        units = [CodeUnit(unit_id=f"c{i}", path=f"src/f{i}.cpp", score=1.0) for i in range(6)]
+        return service.CodeSearchResult(units=units[:top_k], pool=units, route="hybrid")
+
+    async def thresholds(*args: Any) -> tuple[float, float, float]:
+        return (0, 0, 0)
+
+    async def no_note(*args: Any) -> str:
+        return ""
+
+    async def no_memo(org: str, ns: str, key: str) -> None:
+        probed.append(key)
+
+    repo.state_rows = state_rows  # type: ignore[attr-defined]
+    monkeypatch.setattr(h, "index_as_of", as_of)
+    monkeypatch.setattr(h, "resolve_code_thresholds", thresholds)
+    monkeypatch.setattr(h, "embedding_coverage_note", no_note)
+    monkeypatch.setattr(h, "_search_embedder", lambda inp: (None, "m"))
+    monkeypatch.setattr(service, "search", search)
+    monkeypatch.setattr(memo, "key_for", key_under)
+    monkeypatch.setattr(memo, "get", no_memo)
+    monkeypatch.setattr(memo, "put", lambda *args, **kw: None)
+    monkeypatch.setattr(
+        paging, "put_pool", lambda org, ns, key, payload, **kw: pools.append((key, payload))
+    )
+    first = asyncio.run(h.handle_code_search(inp))
+    assert first.next_cursor and pools[0][1]["shipment"] == "batch-1"
+
+    applied[0] = "batch-2"  # a complete snapshot of the same commit was applied since
+    asyncio.run(h.handle_code_search(inp))
+    assert keyed == ["batch-1", "batch-2"]
+    assert len(set(probed)) == 2  # the memo of the index before is not looked up
+
+    async def pool_row(org: str, ns: str, key: str) -> dict[str, Any]:
+        payload = json.loads(json.dumps(pools[0][1]))
+        return {"payload": payload, "indexed_commit": head, "created_at": None}
+
+    monkeypatch.setattr(paging, "get_pool", pool_row)
+    page = asyncio.run(h.handle_code_search(inp.model_copy(update={"cursor": first.next_cursor})))
+    assert [u.unit_id for u in page.results] == ["c2", "c3"]
+    assert (page.as_of["page_commit"], page.as_of["page_stale"]) == (head, True)
+    applied[0] = "batch-1"  # the page of a pool no shipment was applied since
+    page = asyncio.run(h.handle_code_search(inp.model_copy(update={"cursor": first.next_cursor})))
+    assert (page.as_of["page_commit"], page.as_of["page_stale"]) == (head, False)
+
+    # an entry this deployment indexes itself names no shipment: its key and its pool
+    # are what they were
+    monkeypatch.setattr(settings, "code_repos_json", "[]")
+    keyed.clear()
+    pools.clear()
+
+    async def as_of_here(repo_: Any, org: str, ns: str) -> dict[str, Any]:
+        return {"commit": head}
+
+    monkeypatch.setattr(h, "index_as_of", as_of_here)
+    asyncio.run(h.handle_code_search(inp))
+    assert "shipment" not in pools[0][1] and keyed == [""]
 
 
 @pytest.mark.parametrize("budget", [None, 0, 3000, 20000])

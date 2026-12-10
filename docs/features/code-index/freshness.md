@@ -69,6 +69,11 @@ answer never says fresh over rows that were read while a shipment was written, a
 cost of one more small read for each answer of such an entry. An entry this deployment
 indexes itself reads nothing more.
 
+What a search keeps for a later call follows the same state. The search memo of such an
+entry is found only until its next shipment ends, and a continuation page says
+`page_stale` when a shipment was applied since its pool was ranked, whatever commit that
+shipment ended at.
+
 - `code.index_status` (one namespace) and `code.repos` (every readable entry) return
   `clone_head`, `clone_fetched_at` and `fetch_overdue` (older than
   `LOOM_CODE_FETCH_STALE_AFTER_SECONDS`, default 3600). Beside them: `git_head`,

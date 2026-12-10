@@ -467,6 +467,15 @@ class AsOfAcross:
     ns: str
     watch: ShipmentWatch | None
 
+    @property
+    def applied(self) -> str | None:
+        """The shipment the entry had applied last when the marks were taken; None for an
+        entry this deployment indexes itself. What an answer keeps for a later call (a
+        memo, a ranked pool) is kept under it, since the commit alone does not tell a
+        later call that a shipment was applied in between: a complete snapshot of the
+        head's own commit ends with the head where it was."""
+        return self.watch.applied if self.watch is not None else None
+
     async def after(self) -> dict[str, Any]:
         """The block, made after the answer's last read of index rows."""
         if self.watch is None:

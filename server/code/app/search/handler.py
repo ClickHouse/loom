@@ -167,6 +167,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         token_budget=token_budget,
         recent_dirs=recent_dirs,
         thresholds=(abstain_threshold, noise_floor, confident_similarity),
+        shipment=across.applied or "",
     )
     # a seen-set shapes the result but is not in the memo key: skip the memo
     memo_on = memo.enabled(input) and not input.exclude_unit_ids
@@ -378,6 +379,7 @@ async def _finish_search(
         indexed_commit=str(as_of.get("commit") or ""),
         scope=scope,
         degraded=pool_noted,
+        shipment=across.applied,
     )
     out = CodeSearchOutput(
         results=res.units,
@@ -559,11 +561,13 @@ def _issue_search_cursor(
     indexed_commit: str,
     scope: SearchScope,
     degraded: Sequence[str] = (),
+    shipment: str | None = None,
 ) -> str:
     """Store the ranked pool (fire-and-forget) and return the cursor for
     the page after the served one; "" when nothing remains, the search
     abstained (the agent was told to grep), the route ranked no pool
-    (symbol routes) or the tier is off."""
+    (symbol routes) or the tier is off. `shipment`: `AsOfAcross.applied` of the
+    search, kept with the pool."""
     from server.code.app import search_cursor as paging
 
     pool = list(getattr(res, "pool", []) or [])
@@ -589,6 +593,7 @@ def _issue_search_cursor(
             "score_explanation": res.score_explanation,
         },
         degraded=list(degraded),
+        shipment=shipment,
     )
     paging.put_pool(
         org,
@@ -729,6 +734,8 @@ async def _serve_search_page(
                 page_commit=str(row["indexed_commit"] or ""),
                 offset=offset,
                 fallback="",
+                # a pool an earlier build ranked carries no shipment and is not judged by it
+                applied_since=payload.get("shipment", across.applied) != across.applied,
             ),
             retrieval_risk=calib.get("retrieval_risk") or "low",
             retrieval_confidence=float(calib.get("retrieval_confidence") or 0.0),
