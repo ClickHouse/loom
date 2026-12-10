@@ -469,6 +469,24 @@ describe("Runs starts from the memory its address names", () => {
     expect(screen.queryByText("Runs that read")).toBeNull();
   });
 
+  // Fails when a move of the address while the page is open takes the key alone: the list
+  // keeps the agent of the address left, or stays unfolded on an address that names no key
+  // and no agent, and a reload of the same address shows other runs.
+  it("a navigation to the key takes the agent and the fold from the address too", async () => {
+    const last = () => {
+      const opts = vi.mocked(listRunsPage).mock.calls.at(-1)?.[1];
+      return [opts?.agent ?? "", opts?.servedKey ?? "", opts?.memoryActivity ?? ""];
+    };
+    show(`${HOME}&agent=reporter`);
+    await waitFor(() => expect(last()).toEqual(["reporter", "", ""]));
+    act(() => useStore.getState().navigate("runs", { query: { served_key: "deploy/window" } }));
+    await waitFor(() => expect(last()).toEqual(["", "deploy/window", ""]));
+    // Back to an entry that names neither lists every agent's runs with the fold on.
+    window.history.replaceState(null, "", HOME);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() => expect(last()).toEqual(["", "", "with"]));
+  });
+
   // Fails when the page of a server that did not read the key, which is every run, is drawn
   // under the chip as the runs that read the memory.
   it("an answer with no coverage is not drawn as the runs that read the key", async () => {

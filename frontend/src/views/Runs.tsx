@@ -698,15 +698,17 @@ export function Runs() {
     setViewParam("served_key", null);
   };
   // The address moved while the page is open: a memory's "Runs that read this" chosen on
-  // this page, or Back or Forward between two of its entries. The list is the one the
-  // address names, from its first page and unfolded as a link opens it, and the open run
-  // is the one the address names, or none.
+  // this page, or Back or Forward between two of its entries. The list is the one a link
+  // to the address opens: its key and its agent, from the first page, folded only when
+  // the address names neither, and the open run is the one the address names, or none.
   useStore((s) => s.navSeq); // a navigation to this page while it is open draws it again
   const linkedKey = urlParam("served_key") ?? "";
   if (linkedKey !== servedKey) {
+    const linkedAgent = urlParam("agent") ?? "";
     setServedKey(linkedKey);
+    setAgent(linkedAgent);
     setPage(0);
-    if (linkedKey) setHideConn(false);
+    setHideConn(!linkedAgent && !linkedKey);
     setOpened(linkedRun);
   }
 
