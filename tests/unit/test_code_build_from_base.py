@@ -237,6 +237,45 @@ async def test_a_spent_path_is_tombstoned_once_and_its_callers_are_owed(
     assert repo.tombstoned == ["src/a.py"]
 
 
+async def test_an_ignore_rule_added_between_two_calls_retires_the_copied_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reconcile judges scope only for the paths a branch lacks, so a copied file a new
+    ignore rule excludes would stay searchable at the published head."""
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    repo = _HealRepo(["src/a.py", "src/b.py"])
+    await _heal_world(monkeypatch, repo)
+    taken = {"src/a.py", "src/b.py"}
+
+    async def find_stale_paths(repo_: Any, git_dir: str, org: str, ns: str, head: str, **_kw: Any):
+        live = {p for p in repo.live if p not in repo.tombstoned}
+        return reconcile.ReconcileResult(head=head, indexed=live)
+
+    async def heal_batch(
+        repo_: Any, cfg: Any, head: str, paths: Any, owed: Any, result: Any, stop_after: Any
+    ) -> tuple[list[str], dict[str, str]]:
+        for p in paths[2]:
+            repo.owed.append([p])
+            repo.tombstoned.append(p)
+        return [], {}
+
+    async def scope(cfg: Any, head: str) -> Any:
+        return lambda path: path in taken
+
+    monkeypatch.setattr(reconcile, "find_stale_paths", find_stale_paths)
+    monkeypatch.setattr(seed, "_heal_batch", heal_batch)
+    monkeypatch.setattr(seed, "_scope", scope)
+    head = "c" * 40
+    assert await seed._heal_phase(repo, _cfg(), head, {"base": "code-main"}, None, None) == 0
+    assert repo.tombstoned == []
+    taken.discard("src/b.py")  # an ignore rule lands between the two calls
+    await seed._heal_phase(repo, _cfg(), head, {"base": "code-main"}, None, None)
+    assert repo.tombstoned == ["src/b.py"]
+    assert repo.owed == [["src/b.py"]]
+
+
 async def test_a_stale_path_past_its_tries_is_tombstoned_not_published(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

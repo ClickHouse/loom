@@ -544,11 +544,15 @@ async def _heal_phase(
             await _record()
         stale = [p for p in found.stale if p not in given_up]
         missing = {p: b for p, b in found.missing.items() if p not in given_up}
-        owed = len(stale) + len(missing) + len(found.gone)
+        # A copied row the branch's scope no longer takes (an ignore rule added since the
+        # base was indexed) is as gone as one head lacks: the reconcile judges only the
+        # missing paths by scope.
+        gone = sorted(set(found.gone) | {p for p in found.indexed if not in_scope(p)})
+        owed = len(stale) + len(missing) + len(gone)
         if not (owed or record) or (stop_after is not None and time.monotonic() >= stop_after):
             break
         attempted, refused = await _heal_batch(
-            repo, cfg, head, (stale, missing, list(found.gone)), record, result, stop_after
+            repo, cfg, head, (stale, missing, gone), record, result, stop_after
         )
         for p in attempted:
             tries[p] = tries.get(p, 0) + 1
