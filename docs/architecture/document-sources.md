@@ -2431,6 +2431,11 @@ statements and census keys against these, and its tests pin each one:
   failure reveals no special code or failed stage. Full internal evidence remains
   available for recovery and authorized
   platform-admin status reads.
+- An owner's deletion and a namespace erasure remove the upstream token a person
+  authorized for a source worker account, which the worker's secret mount holds: the
+  worker deletes it before the account row that names it goes, and the erasure fails as
+  retryable until every worker the routes file names has confirmed
+  ([worker account stores](mcp-source-worker-boundary.md#worker-account-stores)).
 - A person's connected accounts and the sources they own, with every mirrored copy those
   wrote, are erased when an org admin asks; afterwards no source row names them.
   Canonical-person deletion runs from the required SCIM lifecycle; it never infers that a

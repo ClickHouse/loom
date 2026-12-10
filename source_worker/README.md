@@ -798,6 +798,17 @@ token presented twice, that can cost the person one reconnect. A record without
 a refresh token is used until its `expires_at` and answers `reconnect` after
 it.
 
+**Erasure.** Loom sends the same revocation for each account of a person it
+deletes and of a collection it erases, and for a connection whose finish it could
+not link, and completes an erasure only after the worker confirmed each one. It
+can ask only the workers and profiles its routes file names. Before removing a
+worker or a profile from the routes file, delete that worker's or profile's
+token records (`<mount>/metadata/<worker id>/<connection id>/token`) in the
+mount: Loom skips their accounts and logs `worker_credential_unreached` with the
+worker's id. Token records that no account in Loom names, after a restore of
+Loom's Postgres, a rollback or a `worker_account.orphaned` audit row, are deleted
+the same way.
+
 **The mount policy.** Give the token of a worker with a block `create`, `update`
 and `read` on `<mount>/data/<worker id>/*`, and `delete` on
 `<mount>/metadata/<worker id>/+/token`, which removes every version of a token
@@ -807,7 +818,12 @@ worker with no block keeps `read` alone.
 **Upgrade order.** Upgrade every worker replica before adding a block to any
 profile: a worker build that knows no block refuses to start on a configuration
 that holds one, and answers `unavailable` for every read and enrollment of an
-`oauth` record. Before rolling back to such a build, remove the blocks.
+`oauth` record. Before rolling back to such a build, remove the blocks. Add
+`person_authorization` to Loom's routes file only once every Loom server and
+every worker replica serve the revocation. Before rolling a Loom server back to
+a build that does not send it, remove the key and delete the token records under
+the worker's prefix: that build erases its account rows without asking the
+worker. People connect again after it.
 
 ## Responses
 
