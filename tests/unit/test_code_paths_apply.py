@@ -3524,3 +3524,126 @@ async def test_an_answer_at_the_indexed_head_is_refused_when_a_shipment_begins_u
     assert "the index is not at its head while a shipped index is half applied" in (
         half_applied.value.message
     )
+
+
+LEAD = "code-y"  # a second entry another Loom instance indexes, added by `_fanning`
+
+
+def _fanning(env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements) -> SimpleNamespace:
+    """`code.search` over several namespaces, with a leg per namespace that does what
+    the single-namespace search does around its reads: the marks before them
+    (`as_of_watch`), its read of the namespace's live file rows, then its block
+    (`after`). `meanwhile` is what an apply on another process does while the file rows
+    of acme/code-x are read."""
+    from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+    from server.code.app import common, search_fanout
+    from server.code.domain.units import CodeUnit
+
+    entries = [
+        *json.loads(settings.code_repos_json),
+        {"org": ORG, "namespace": LEAD, "repo": "acme/y", "indexer": "external"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    fanning = SimpleNamespace(meanwhile=[])
+
+    async def leg(sub: CodeSearchInput) -> CodeSearchOutput:
+        across = await common.as_of_watch(common.index_as_of, answers, ORG, sub.namespace)
+        rows = env.store.live("code_files", ORG, sub.namespace)
+        while sub.namespace == NS and fanning.meanwhile:
+            await fanning.meanwhile.pop(0)()
+        units = [
+            CodeUnit(unit_id=f"{sub.namespace}:{r['path']}", path=str(r["path"]), start_line=1)
+            for r in sorted(rows, key=lambda r: str(r["path"]))
+        ]
+        return CodeSearchOutput(
+            results=units, route="hybrid", retrieval_risk="low", as_of=await across.after()
+        )
+
+    async def authorized(org: str, namespaces: list[str], *, op: str = "") -> None:
+        return None
+
+    async def of(*namespaces: str) -> CodeSearchOutput:
+        for ns in namespaces:
+            common.invalidate_index_as_of(ORG, ns)
+        asked = CodeSearchInput(org=ORG, namespaces=list(namespaces), query="f", top_k=8)
+        return await search_fanout.fan_out(asked, leg)
+
+    async def settled_lead() -> None:
+        cfg = _cfg(LEAD)
+        records = [_file("src/y.py", "y", commit=A)]
+        head, payloads = kit.parts(records, cfg=cfg, commit_sha=A, remote_head=A, ahead=0)
+        env.store.stage(_id(7), head, payloads, ns=LEAD, at=7)
+        batch = await env.store.get_paths_batch(ORG, LEAD, _id(7))
+        assert await apply.apply_batch(env.store, cfg, batch, stop_after=1.0) == "applied"
+
+    monkeypatch.setattr(search_fanout, "authorize", authorized)
+    fanning.of, fanning.leg, fanning.settled_lead = of, leg, settled_lead
+    return fanning
+
+
+@pytest.mark.parametrize("how", ["half applied", "applied whole"])
+async def test_a_fan_out_says_which_namespace_was_read_while_a_shipment_was_applied(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements, how: str
+) -> None:
+    """A search over two entries another Loom instance indexes. The lead is settled at
+    A; while the other is read, a shipment to B is applied to it, half or whole. The
+    answer's `as_of` is the lead's and fresh. The other namespace's entry in
+    `fanout.per_namespace` carries its own block's freshness: stale, with the reason.
+    With nothing applied across the reads, both entries say fresh."""
+    fanning = _fanning(env, monkeypatch, answers)
+    await fanning.settled_lead()
+    delta = await _at_a_then_a_delta(env)
+
+    async def applied() -> None:
+        await (_half if how == "half applied" else _whole)(env, delta)
+
+    fanning.meanwhile.append(applied)
+    out = await fanning.of(LEAD, NS)
+    assert [u.namespace for u in out.results] == [LEAD, NS]
+    assert (out.as_of["commit"], out.as_of["status"], out.as_of["stale"]) == (A, "fresh", False)
+    lead, other = (out.fanout["per_namespace"][ns] for ns in (LEAD, NS))
+    assert (lead["commit"], lead["stale"], lead["status"]) == (A, False, "fresh")
+    assert "stale_reason" not in lead
+    assert {k: other[k] for k in _STALE} == _STALE
+    assert other["commit"] == (A if how == "half applied" else B)
+
+    if how == "half applied":
+        await _whole(env, delta)
+    out = await fanning.of(LEAD, NS)
+    for ns, commit in ((LEAD, A), (NS, B)):
+        entry = out.fanout["per_namespace"][ns]
+        assert (entry["commit"], entry["stale"], entry["status"]) == (commit, False, "fresh")
+        assert "stale_reason" not in entry
+
+
+async def test_a_fan_out_entry_of_a_namespace_indexed_here_is_its_block_with_no_statement_added(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
+) -> None:
+    """A namespace this deployment indexes itself, beside a shipped one: its entry in
+    `fanout.per_namespace` carries the freshness its block has, and the fan-out issues
+    the statements its legs issue alone."""
+    from server.code.api.models_search import CodeSearchInput
+    from server.code.app import common
+
+    fanning = _fanning(env, monkeypatch, answers)
+    here = "code-here"
+    await env.store.set_state(ORG, here, "git_head", A)
+    await _at_a_then_a_delta(env)  # the shipped entry is settled at A
+    out = await fanning.of(NS, here)
+    fanned = sorted(answers.issued)
+    entry = out.fanout["per_namespace"][here]
+
+    answers.issued.clear()
+    blocks = {}
+    for ns in (NS, here):
+        common.invalidate_index_as_of(ORG, ns)
+        blocks[ns] = (await fanning.leg(CodeSearchInput(org=ORG, namespace=ns, query="f"))).as_of
+    assert sorted(answers.issued) == fanned
+    # the shipped entry's marks, then each namespace's block, built as it is not cached
+    assert fanned == ["all_state", "all_state", "state_rows"]
+    assert {k: entry[k] for k in ("commit", "stale", "status")} == {
+        "commit": A,
+        "stale": blocks[here]["stale"],
+        "status": blocks[here]["status"],
+    }
+    assert "stale_reason" not in entry and blocks[here]["stale"] is False
