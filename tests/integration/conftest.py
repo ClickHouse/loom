@@ -44,7 +44,6 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from tests.integration._pg_database import require_pg_dsn
 from tests.integration._redact import redact
 from tests.integration._resources import (
     NO_CH_TARGET,
@@ -77,6 +76,7 @@ _TIER_BY_FIXTURE = {
 
 def pytest_configure(config: pytest.Config) -> None:
     from server.settings import settings
+    from tests.integration._pg_database import require_pg_dsn
 
     require_pg_dsn(settings.storage_authority, os.environ)
     for name, doc in _TIERS.items():

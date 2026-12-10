@@ -558,16 +558,24 @@ def _stop(process: subprocess.Popen[bytes] | None) -> None:
         process.wait()
 
 
+def suite_base(environ: dict[str, str]) -> dict[str, str]:
+    """The caller's environment without its stores, storage mode or settings files, plus
+    the suite's: both processes start from it."""
+    stores = ("LOOM_CH_", "LOOM_PG_", "LOOM_ROUTER_PG_")
+    base = {k: v for k, v in environ.items() if not k.startswith(stores)}
+    for name in ("LOOM_STORAGE", "LOOM_CHDB_PATH", "LOOM_BASE_URL", "LOOM_STORAGE_AUTHORITY"):
+        base.pop(name, None)
+    base.update(_SUITE_ENV)
+    base.setdefault("LOOM_JWT_SECRET", secrets.token_hex(32))
+    return base
+
+
 def run(pytest_args: list[str], *, keep: bool = False) -> int:
     """Start the extractor and the Lite process on a fresh directory, run pytest
     against them, stop both and remove the directory (`keep` leaves it)."""
     scratch = Path(tempfile.mkdtemp(prefix="loom-lite-it-"))
     password = secrets.token_hex(16)
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("LOOM_CH_", "LOOM_PG_"))}
-    for name in ("LOOM_STORAGE", "LOOM_CHDB_PATH", "LOOM_BASE_URL", "LOOM_STORAGE_AUTHORITY"):
-        base.pop(name, None)
-    base.update(_SUITE_ENV)
-    base.setdefault("LOOM_JWT_SECRET", secrets.token_hex(32))
+    base = suite_base(dict(os.environ))
     extractor = server = None
     try:
         extractor, extractor_env = _extractor(base, scratch / "extractor.log")

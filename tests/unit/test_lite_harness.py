@@ -234,10 +234,23 @@ def test_lite_markers_skip_only_under_the_harness(
     result.stdout.fnmatch_lines(["*while chdb-core reports a zero serverUUID()*"])
 
 
-def test_the_harness_gives_pytest_no_settings_source() -> None:
-    # An exported dotenv or settings file could declare the Postgres authority, which a
-    # Lite run has no Postgres for.
-    from tests.integration._lite_server import _SUITE_ENV
+def test_the_harness_gives_pytest_no_store_or_settings_source() -> None:
+    # An exported DSN, dotenv or settings file would point a Lite run, which has no
+    # Postgres, at the Postgres authority or at a database beside its chDB store.
+    from tests.integration._lite_server import suite_base
 
-    assert _SUITE_ENV["LOOM_ENV_FILE"] == ""
-    assert _SUITE_ENV["LOOM_SETTINGS_FILE"] == ""
+    exported = {
+        "PATH": "/usr/bin",
+        "LOOM_STORAGE_AUTHORITY": "postgres",
+        "LOOM_PG_DSN": "postgres://x/cell",
+        "LOOM_ROUTER_PG_DSN": "postgres://x/router",
+        "LOOM_CH_HOST": "ch.example",
+        "LOOM_ENV_FILE": "/tmp/loom.env",
+        "LOOM_SETTINGS_FILE": "/tmp/loom.yaml",
+    }
+    base = suite_base(exported)
+    assert base["PATH"] == "/usr/bin"
+    assert base["LOOM_ENV_FILE"] == base["LOOM_SETTINGS_FILE"] == ""
+    assert "LOOM_STORAGE_AUTHORITY" not in base
+    assert "LOOM_CH_HOST" not in base
+    assert not [k for k in base if k.startswith(("LOOM_PG_", "LOOM_ROUTER_PG_"))]

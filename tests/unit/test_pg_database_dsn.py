@@ -5,12 +5,16 @@ Postgres test (`tests/integration/_pg_database.require_pg_dsn`)."""
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
-from server.settings import Settings
+from server.settings import Settings, settings
 from tests.integration._pg_database import require_pg_dsn
 
+pytest_plugins = ("pytester",)
+
+ROOT = Path(__file__).resolve().parents[2]
 DSN = "postgres://x/y"
 
 
@@ -19,7 +23,6 @@ DSN = "postgres://x/y"
     [
         ("postgres", {}, True),
         ("postgres", {"LOOM_PG_DSN": ""}, True),
-        ("postgres", {"LOOM_STORAGE_AUTHORITY": "postgres"}, True),
         ("postgres", {"LOOM_PG_DSN": DSN}, False),
         # The ClickHouse-only parts and the Lite run.
         ("clickhouse", {}, False),
@@ -38,7 +41,6 @@ def test_a_run_under_the_postgres_authority_needs_a_dsn(authority, environ, refu
 def unexported(monkeypatch):
     for name in ("LOOM_STORAGE_AUTHORITY", "LOOM_PG_DSN", "LOOM_SETTINGS_FILE"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("LOOM_ENV_FILE", "")
     return monkeypatch
 
 
@@ -59,3 +61,16 @@ def test_a_dotenv_authority_without_an_exported_dsn_stops(unexported, tmp_path):
     assert authority == "postgres"
     with pytest.raises(pytest.UsageError, match="export LOOM_PG_DSN"):
         require_pg_dsn(authority, os.environ)
+
+
+def test_the_integration_suite_stops_at_start(pytester: pytest.Pytester, unexported) -> None:
+    pytester.makeconftest("from tests.integration.conftest import pytest_configure")
+    pytester.makepyfile(test_x="def test_x():\n    pass\n")
+    pytester.syspathinsert(ROOT)
+    unexported.setattr(settings, "storage_authority", "postgres")
+    result = pytester.runpytest("-p", "no:randomly")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*export LOOM_PG_DSN*"])
+    # The ClickHouse authority runs without one.
+    unexported.setattr(settings, "storage_authority", "clickhouse")
+    pytester.runpytest("-p", "no:randomly").assert_outcomes(passed=1)

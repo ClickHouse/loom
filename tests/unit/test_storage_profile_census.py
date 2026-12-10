@@ -10,9 +10,10 @@ pytest commands from ci.yml and the integration modules with ast:
 - A Postgres source is a top-level function that holds a Postgres skip, calls a source,
   or is a fixture taking a Postgres fixture; imports and `name = alias.attr` carry it
   from module to module.
-- A file that imports _pg_database, binds a source, holds a skip at module level, has a
-  helper that is a source, or has a test that holds a DSN skip or uses a source is named
-  whole. Elsewhere a test holding a Postgres skip is named whole or by node id.
+- A file that imports _pg_database, binds a source, skips at module level (`pytestmark`
+  or a module-level skip), has a helper that is a source, or has a test that holds a DSN
+  skip or uses a source is named whole. Elsewhere a test holding a Postgres skip, its
+  own or a mark bound to a name at module level, is named whole or by node id.
 """
 
 from __future__ import annotations
@@ -32,9 +33,6 @@ JOB = "integration-postgres"
 DSN_NAMES = {"LOOM_PG_DSN", "LOOM_ROUTER_PG_DSN"}
 PACKAGE = "tests.integration"
 
-# A file the job cannot run yet, mapped to the plan item that fixes it.
-EXEMPT: dict[str, str] = {}
-
 _NAMED = re.compile(r"(tests/integration/[\w/]*test_\w+\.py)(?:::(\w+))?")
 
 
@@ -50,8 +48,9 @@ def _job(root: Path) -> dict:
 
 
 def named_in_job(root: Path) -> tuple[set[str], set[str]]:
-    """The files the job names whole, and the `path::name` node ids it names."""
-    text = "\n".join(step.get("run", "") for step in _job(root)["steps"])
+    """The files the job's steps name whole, and the `path::name` node ids they name."""
+    lines = (line for step in _job(root)["steps"] for line in step.get("run", "").splitlines())
+    text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
     files, node_ids = set(), set()
     for path, name in _NAMED.findall(text):
         if name:
@@ -164,9 +163,13 @@ def _skips(nodes: list[ast.AST]) -> tuple[bool, bool]:
                     condition = keyword.value
             authority |= condition is not None and _not_postgres(condition)
             dsn |= condition is not None and _missing_dsn(condition)
-        elif isinstance(node, ast.If) and _calls_skip(node.body):
-            authority |= _not_postgres(node.test)
-            dsn |= _missing_dsn(node.test)
+        elif isinstance(node, ast.If):
+            if _calls_skip(node.body):
+                authority |= _not_postgres(node.test)
+                dsn |= _missing_dsn(node.test)
+            if _calls_skip(node.orelse):
+                authority |= _is_pg_enabled(node.test) or _postgres_compare(node.test, ast.Eq)
+                dsn |= _is_dsn_read(node.test)
         elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             for i, value in enumerate(node.values[:-1]):
                 if any(_is_skip(later) for later in node.values[i + 1 :]):
@@ -197,8 +200,14 @@ class _Function:
     fixtures: set[str]
 
     @classmethod
-    def read(cls, node: ast.FunctionDef | ast.AsyncFunctionDef) -> _Function:
-        authority, dsn = _skips([node])
+    def read(
+        cls, node: ast.FunctionDef | ast.AsyncFunctionDef, marks: dict[str, ast.AST]
+    ) -> _Function:
+        # A decorator naming a module-level mark, `@PG_ONLY`, skips as the mark does.
+        named = [
+            marks[d.id] for d in node.decorator_list if isinstance(d, ast.Name) and d.id in marks
+        ]
+        authority, dsn = _skips([node, *named])
         calls, attribute_calls = set(), set()
         for call in ast.walk(node):
             if not isinstance(call, ast.Call):
@@ -235,13 +244,38 @@ def _load(path: Path, root: Path) -> tuple[str, _Module]:
     relative = path.relative_to(root)
     tree = ast.parse(path.read_text(), filename=str(path))
     module = _Module(path=relative.as_posix())
-    top_level = []
+    top_level = [
+        s
+        for s in tree.body
+        if not isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+    ]
+    # `name = pytest.mark.skipif(...)`: a mark the tests that wear it apply one by one.
+    marks = {
+        s.targets[0].id: s.value
+        for s in top_level
+        if isinstance(s, ast.Assign)
+        and len(s.targets) == 1
+        and isinstance(s.targets[0], ast.Name)
+        and s.targets[0].id != "pytestmark"
+    }
     for stmt in tree.body:
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
-            module.functions[stmt.name] = _Function.read(stmt)
-        elif not isinstance(stmt, ast.ClassDef):
-            top_level.append(stmt)
-    module.skips_at_top_level = any(_skips(top_level))
+            module.functions[stmt.name] = _Function.read(stmt, marks)
+    # The file skips whole through `pytestmark` or a skip taken at import.
+    file_skips: list[ast.AST] = []
+    for stmt in top_level:
+        if isinstance(stmt, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "pytestmark" for t in stmt.targets
+        ):
+            file_skips.append(stmt)
+            file_skips += [
+                marks[n.id]
+                for n in ast.walk(stmt.value)
+                if isinstance(n, ast.Name) and n.id in marks
+            ]
+        elif isinstance(stmt, ast.If) or _calls_skip([stmt]):
+            file_skips.append(stmt)
+    module.skips_at_top_level = any(_skips(file_skips))
     # Imports inside a function count as the module's: a fixture may import its helper.
     for stmt in ast.walk(tree):
         if isinstance(stmt, ast.ImportFrom) and stmt.module:
@@ -343,32 +377,31 @@ def census(root: Path) -> Census:
 
 def missing_files(root: Path) -> list[str]:
     files, _ = named_in_job(root)
-    return sorted(census(root).whole - files - EXEMPT.keys())
+    return sorted(census(root).whole - files)
 
 
 def missing_cases(root: Path) -> list[str]:
     files, node_ids = named_in_job(root)
-    named = files | EXEMPT.keys()
     return sorted(
         case
         for case in census(root).cases
-        if case not in node_ids and case.split("::")[0] not in named
+        if case not in node_ids and case.split("::")[0] not in files
     )
 
 
-def test_every_postgres_only_integration_file_runs_whole_in_the_storage_profile():
+def test_every_postgres_only_integration_file_runs_whole_in_the_postgres_job():
     missing = missing_files(ROOT)
     assert not missing, (
-        f"these files need a Postgres; name them whole in the {JOB} storage step "
-        f"(.github/workflows/ci.yml): {missing}"
+        f"these files need a Postgres; name them whole in a pytest step of the {JOB} "
+        f"job (.github/workflows/ci.yml): {missing}"
     )
 
 
 def test_every_postgres_authority_case_is_named():
     missing = missing_cases(ROOT)
     assert not missing, (
-        f"these cases run only under the Postgres authority; name them in the {JOB} "
-        f"storage step (.github/workflows/ci.yml): {missing}"
+        f"these cases run only under the Postgres authority; name them in a pytest step "
+        f"of the {JOB} job (.github/workflows/ci.yml): {missing}"
     )
 
 
@@ -381,11 +414,6 @@ def test_a_named_node_id_exists_in_its_file():
             s.name for s in tree.body if isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef)
         }
         assert name in functions, f"{node_id} names no top-level function of {path}"
-
-
-def test_an_exempt_file_is_still_postgres_only():
-    stale = sorted(EXEMPT.keys() - census(ROOT).whole)
-    assert not stale, f"no longer Postgres-only, drop from EXEMPT: {stale}"
 
 
 def test_the_job_declares_the_postgres_authority_and_both_dsns():
@@ -469,6 +497,77 @@ _CASES = {
                 pytest.skip("needs the Postgres authority")
         """,
         "case",
+    ),
+    "pg_enabled_else_skip": (
+        """
+        import pytest
+        from server.core import pg
+        def test_x():
+            if pg.enabled():
+                pass
+            else:
+                pytest.skip("needs the Postgres authority")
+        """,
+        "case",
+    ),
+    "authority_else_skip": (
+        """
+        import pytest
+        from server.settings import settings
+        def test_x():
+            if settings.storage_authority == "postgres":
+                pass
+            else:
+                pytest.skip("needs the Postgres authority")
+        """,
+        "case",
+    ),
+    "clickhouse_else_skip": (
+        """
+        import pytest
+        from server.core import pg
+        def test_x():
+            if not pg.enabled():
+                pass
+            else:
+                pytest.skip("ClickHouse only")
+        """,
+        None,
+    ),
+    "named_mark": (
+        """
+        import pytest
+        from server.core import pg
+        PG_ONLY = pytest.mark.skipif(not pg.enabled(), reason="needs the Postgres authority")
+        @PG_ONLY
+        def test_x():
+            pass
+        def test_clickhouse():
+            pass
+        """,
+        "case",
+    ),
+    "pytestmark_named_mark": (
+        """
+        import pytest
+        from server.core import pg
+        PG_ONLY = pytest.mark.skipif(not pg.enabled(), reason="needs the Postgres authority")
+        pytestmark = [PG_ONLY]
+        def test_x():
+            pass
+        """,
+        "whole",
+    ),
+    "module_level_skip": (
+        """
+        import pytest
+        from server.core import pg
+        if not pg.enabled():
+            pytest.skip("needs the Postgres authority", allow_module_level=True)
+        def test_x():
+            pass
+        """,
+        "whole",
     ),
     "environment_skipif": (
         """
