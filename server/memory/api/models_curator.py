@@ -249,6 +249,80 @@ class CuratorOpinions(BaseModel):
     request: CuratorRequest | None = None
 
 
+class CuratorOpinionsRequestInput(BaseModel):
+    """Ask the deployment's model whether each named pending proposal fits the
+    namespace's guide, for a namespace admin. The curator's worker serves the request
+    at its next check: it sends the guide and each proposal's text, cut to 2,000
+    characters, to the deployment's model provider, and `curator.status` then serves
+    the opinions. The default `dry_run=true` answers the plan and the estimated cost,
+    sends nothing and stores nothing. A sent request cannot be withdrawn."""
+
+    org: str
+    namespace: str
+    # The proposals to ask about, 1 to 20, by the id `memory.proposals` lists each under.
+    memory_ids: list[str] = Field(min_length=1, max_length=20)
+    # True (the default) answers the plan and the estimated cost and stores nothing;
+    # false files the request.
+    dry_run: bool = True
+
+
+class CuratorAsked(BaseModel):
+    """A proposal a request asks about."""
+
+    # The proposal's stable id.
+    memory_id: str
+    # The proposal's key.
+    memory_key: str
+
+
+class CuratorPassedOver(BaseModel):
+    """A named id a request does not ask about; it costs nothing."""
+
+    # The id as sent.
+    memory_id: str
+    # The proposal's key; "" for `not_pending`.
+    memory_key: str = ""
+    # The first that holds: `not_pending` (no pending proposal of this namespace has the
+    # id), `sensitive` (marked `high`, or its text reads as sensitive), `scoped` (filed
+    # under a user or a session), `has_opinion` (an opinion on this text at the guide's
+    # revision is stored).
+    code: str
+    # The words for `code`, the same on every surface.
+    title: str
+
+
+class CuratorEstimate(BaseModel):
+    """What the model calls of a request are estimated to cost: four characters a token
+    of each prompt and the whole output limit of each call, so it leans high."""
+
+    # The model calls the request makes: one for each proposal asked about.
+    calls: int = 0
+    # The estimated cost in USD; null when the model has no listed price.
+    usd: float | None = 0.0
+    # Whether the model has a listed price.
+    priced: bool = True
+
+
+class CuratorOpinionsRequestOutput(BaseModel):
+    """The plan of a request for opinions, and for a sent one the row that was filed."""
+
+    # As sent.
+    dry_run: bool
+    # The proposals the request asks about, in the order sent, each id once.
+    asked: list[CuratorAsked] = Field(default_factory=list)
+    # The ids it does not ask about, each with why.
+    passed_over: list[CuratorPassedOver] = Field(default_factory=list)
+    estimate: CuratorEstimate = Field(default_factory=CuratorEstimate)
+    # The longest the request waits before the curator's worker reads it, in seconds.
+    starts_within_s: int
+    # The id of the request filed, which `curator.status` reports under
+    # `opinions.request`; "" for a plan and when nothing was asked.
+    request_id: str = ""
+    # `queued` when the request was filed; `nothing_to_ask` when every id was passed
+    # over, which files nothing; "" for a plan.
+    state: str = ""
+
+
 class CuratorSetup(BaseModel):
     """One thing the curator needs in the namespace, and who can change it.
     Read on every call, in every mode; one that cannot be read is not met."""

@@ -6930,6 +6930,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
+    # Side by side, the eight prerequisites of a request; then the namespace's newest
+    # request row; the guide; the chosen rows; and, side by side, the two lookback
+    # ranges of the stored opinions and the cut texts. Filing adds the namespace's
+    # lease, two sequential reads, one insert and the audit row.
+    "curator.opinions_request": 1000,
     # Up to twenty-four reads, and one more for each further slice of a list of ids or
     # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
     # usage totals and one over its failed runs with the rows they name; the stale links

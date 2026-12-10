@@ -988,6 +988,15 @@ class CuratorOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def opinions_request(
+        self, body: _ops.CuratorOpinionsRequestBody | None = None, /, **options: Any
+    ) -> _ops.CuratorOpinionsRequestOutput:
+        """`curator.opinions_request`."""
+        return cast(
+            "_ops.CuratorOpinionsRequestOutput",
+            await self._agent.call("curator.opinions_request", body, **options),
+        )
+
     async def status(
         self, body: _ops.CuratorStatusBody | None = None, /, **options: Any
     ) -> _ops.CuratorStatusOutput:

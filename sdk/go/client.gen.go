@@ -974,6 +974,9 @@ type CostSummaryRow = wire.CostSummaryRow
 // Coverage is a model used by Loom operations.
 type Coverage = wire.Coverage
 
+// CuratorAsked is a model used by Loom operations.
+type CuratorAsked = wire.CuratorAsked
+
 // CuratorBudget is a model used by Loom operations.
 type CuratorBudget = wire.CuratorBudget
 
@@ -988,6 +991,9 @@ type CuratorDraftEvidence = wire.CuratorDraftEvidence
 
 // CuratorDrafts is a model used by Loom operations.
 type CuratorDrafts = wire.CuratorDrafts
+
+// CuratorEstimate is a model used by Loom operations.
+type CuratorEstimate = wire.CuratorEstimate
 
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding = wire.CuratorFinding
@@ -1006,6 +1012,15 @@ type CuratorOpinion = wire.CuratorOpinion
 
 // CuratorOpinions is a model used by Loom operations.
 type CuratorOpinions = wire.CuratorOpinions
+
+// CuratorOpinionsRequestInput is the request to curator.opinions_request.
+type CuratorOpinionsRequestInput = wire.CuratorOpinionsRequestInput
+
+// CuratorOpinionsRequestOutput is the response from curator.opinions_request.
+type CuratorOpinionsRequestOutput = wire.CuratorOpinionsRequestOutput
+
+// CuratorPassedOver is a model used by Loom operations.
+type CuratorPassedOver = wire.CuratorPassedOver
 
 // CuratorPrimer is a model used by Loom operations.
 type CuratorPrimer = wire.CuratorPrimer
@@ -6084,6 +6099,17 @@ func (s CostService) Summary(ctx context.Context, in CostSummaryInput) (*CostSum
 	return callOperation[CostSummaryOutput](s.client, ctx, "cost.summary", in)
 }
 
+// OpinionsRequest calls curator.opinions_request.
+func (s CuratorService) OpinionsRequest(ctx context.Context, in CuratorOpinionsRequestInput) (*CuratorOpinionsRequestOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CuratorOpinionsRequestOutput](s.client, ctx, "curator.opinions_request", in)
+}
+
 // Status calls curator.status.
 // Use WithInput to supply additional request fields.
 func (s CuratorService) Status(ctx context.Context, opts ...Option[CuratorStatusInput]) (*CuratorStatusOutput, error) {
@@ -11064,6 +11090,7 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.budget_status":                 {idempotent: true, readOnly: true},
 	"cost.record_turns":                  {idempotent: true, readOnly: false},
 	"cost.summary":                       {idempotent: true, readOnly: true},
+	"curator.opinions_request":           {idempotent: true, readOnly: false},
 	"curator.status":                     {idempotent: true, readOnly: false},
 	"decision.chain":                     {idempotent: true, readOnly: true},
 	"decision.outcome":                   {idempotent: false, readOnly: false},

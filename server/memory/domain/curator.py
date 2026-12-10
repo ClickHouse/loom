@@ -10,6 +10,7 @@ runs."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, get_args
@@ -488,6 +489,34 @@ REQUEST_MODEL_TITLES: dict[str, str] = {
     MODEL_OVER_CAP: "The curator's share of the namespace's daily cost cap is spent",
     MODEL_UNAVAILABLE: "Three calls in a row failed",
 }
+
+
+# How long a filed request waits for the worker at the most before a tick reads it.
+REQUEST_STARTS_WITHIN_SECONDS = 300  # not a setting: the worker's tick
+
+# Why `curator.opinions_request` passes over a chosen id, which then costs nothing and is
+# not asked about: the first that holds, in this order.
+PASSED_NOT_PENDING = "not_pending"
+PASSED_SENSITIVE = "sensitive"
+PASSED_SCOPED = "scoped"
+PASSED_HAS_OPINION = "has_opinion"
+PASSED_OVER_TITLES: dict[str, str] = {
+    PASSED_NOT_PENDING: "Not a pending proposal of this namespace",
+    PASSED_SENSITIVE: "Marked or read as sensitive",
+    PASSED_SCOPED: "Filed under a user or a session",
+    PASSED_HAS_OPINION: "Has an opinion on this text and guide",
+}
+# What an applied request answers when every id was passed over: it files nothing.
+REQUEST_NOTHING_TO_ASK = "nothing_to_ask"
+
+
+def is_memory_id(raw: str) -> bool:
+    """Whether `raw` is an id as `memory.proposals` lists one: a UUID in its canonical
+    text, which a statement can bind and compare with a row's id as text."""
+    try:
+        return str(uuid.UUID(raw)) == raw
+    except ValueError:
+        return False
 
 
 def request_state(*, status: str, outcome: str, filed_s: int, taken_s: int, now_s: int) -> str:

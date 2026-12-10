@@ -1586,6 +1586,22 @@ each one left pending, with the reason: its text changed, someone decided it fir
 reviewer proposed it, or an earlier deletion refuses its text. Decided rows leave the
 selection and the rows left pending stay selected.
 
+Beside them the toolbar holds **Get opinions…**, which asks the deployment's model whether
+each selected proposal fits the namespace's guide
+([filing a request](../architecture/curator.md#filing-a-request)). It takes at most 20
+rows. Its dialog reads the plan first and sends nothing to a model: the proposals that
+would be asked about, by key; the rows passed over at no cost, each with why (not pending,
+sensitive, filed under a user or a session, or already holding an opinion on this text and
+guide); the estimated cost, or "unknown" for a model with no listed price; what is sent
+(the namespace's guide and each proposal's text, cut to 2,000 characters, to the
+deployment's model provider); and that the request starts at the curator's next check,
+within 5 minutes, and cannot be withdrawn once sent. **Cancel** holds the focus when the
+dialog opens. **Ask the model** files the request and closes the dialog; it is unavailable
+when every selected row was passed over. A prerequisite of the curator that is not met is
+shown with its title and who can change it, a request that is already queued or running
+is said, and a busy curator offers **Retry**. The rows stay selected when the dialog
+closes.
+
 The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)
 with the badge **Curator draft** and, under its key, the question it answers. The key
