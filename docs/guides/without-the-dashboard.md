@@ -90,6 +90,7 @@ are on `agent.account` and `agent.deployment`.
 | Work the report queue             | `knowledge.reports.list`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.evidence` ([each call](#work-the-report-queue))    | `agent.client.knowledge.reports_list(...)`, `.reports_get(...)`, `.reports_update(...)`, `.reports_evidence(...)`                                        |
 | Corrections                       | `knowledge.corrections.open --data @open.json`; `loom corrections list`, `show`, `cancel`, `accept` ([corrections](../architecture/corrections.md))  | `agent.client.knowledge.corrections_open(...)`, `.corrections_get(...)`, `.corrections_list(...)`, `.corrections_cancel(...)`, `.corrections_apply(...)` |
 | Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> kinds:='[]'`; `loom worklist` ([what waits for a decision](#what-waits-for-a-decision))                           | `agent.client.namespace.worklist(...)`                                                                                                                   |
+| Ask AI: the draft cards           | `namespace.tune`, then `namespace.tune_apply` with the chosen ids ([reviewed drafts](#apply-reviewed-tune-drafts))                                   | `agent.client.namespace.tune(...)`, `.tune_apply(...)`                                                                                                   |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                                                |
 | Review queue (merge duplicates)   | `loom memory consolidate --out`, then `--apply` ([chosen clusters](#merge-chosen-near-duplicates)); `memory.consolidate`, `memory.consolidate_apply` | `agent.client.memory.consolidate(...)`, `.consolidate_apply(...)`                                                                                        |
 | Review queue (proposals)          | `loom proposals list`, `show <key>` with citations, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script)) | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                            |
@@ -276,6 +277,36 @@ the preview, or whose memories changed since, is answered `skipped` with `change
 nothing of it is written; preview again. A cluster answered `not_reached` is sent again
 ([what each answer means](../features/memory/conflicts-and-refusal.md#duplicates)).
 
+## Apply reviewed tune drafts
+
+`namespace.tune` drafts changes to a namespace's guide and categories.
+`namespace.tune_apply` applies the drafts a person chose from that answer, each named by
+its `target`, `id` and `current_revision`, never by a value:
+
+```console
+$ loom call namespace.tune namespace=<ns> > drafts.json
+$ jq '.proposals[] | select(.target == "namespace.guide") | {id, current_revision, proposed}' drafts.json
+$ loom call namespace.tune_apply namespace=<ns> \
+    proposals:='[{"target":"namespace.guide","id":"<id>","current_revision":<n>}]' \
+    | jq '.results[] | {target, status, code, detail, revision, undo}'
+```
+
+Pass the `min_rows` and `max_category_proposals` the first call was made with when they
+were not the defaults. A draft that changed since it was read is answered `refused` or
+`not_proposed` and nothing of it is written; read the drafts again
+([what each status means](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)).
+
+An applied guide draft answers `undo` with a `restore_revision` and an
+`expected_revision`. To put the guide back, read the earlier text and save it over the
+draft's revision; with a `restore_revision` of 0 there was no guide, and `content=""`
+clears it:
+
+```console
+$ loom call namespace.guide_get namespace=<ns> revision:=<restore_revision> | jq '{content}' > earlier.json
+$ jq '. + {namespace: "<ns>", expected_revision: <expected_revision>}' earlier.json > undo.json
+$ loom call namespace.guide_set --data @undo.json
+```
+
 ## Work the report queue
 
 An admin of the namespace lists every report and acts on it. Anyone else lists and reads
@@ -317,14 +348,15 @@ dashboard shows the same report on the **Review queue**'s **Curator** tab.
 ```console
 $ loom curator status --namespace support
 curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 0, primer 1, unpin 1
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
 flagged: 1
   Reported harmful (4): refund-window  fix with memory.update_by_id
 stale: 1
   Linked code changed: upload-backoff (src/uploads/retry.py::retry_upload)  fix with memory.update_by_id
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
-pin: 0
+pin: 1
+  Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it (served on 5 of 7 days to 4 readers in 9 sessions): deploy-checklist  fix with memory.pin
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
 stewardship: 3 overdue, 1 due, 2 with nobody to act
@@ -374,6 +406,12 @@ $ loom call memory.update_by_id memory_id=<memory_id> if_match_sha256=<hash> val
 The write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
 report. An `unpin` finding's arguments are complete: pass them to `memory.unpin` as they
 are.
+
+A pin candidate's line says the days of the last 7 it was served on, then the readers and
+sessions it was served to, as counts; it says the days alone when its readers were not
+counted. When the namespace's read record could not be counted, the section line says so
+after its count, `pin: 2 (Facts read by many readers are not listed: the read record
+could not be counted)`, and the list holds only the facts served on 3 days or more.
 
 The last lines are about [stewardship](../architecture/stewardship.md#reminders): how
 many items wait for a person, by state, and how many name nobody who can act, or

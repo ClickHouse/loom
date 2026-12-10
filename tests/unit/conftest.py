@@ -138,6 +138,23 @@ def mirror_latch_world(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_retention_stamp_reads() -> Iterator[None]:
+    """`ch.insert` stamps each row bound for a table under namespace retention from the
+    namespace directory (`server/identity/app/retention_stamp.py`). The unit fakes of the
+    driver hold no directory, so here an insert leaves the rows as the test built them;
+    the stamper's own tests call it directly."""
+    from server.core import retention_stamps
+
+    async def _unread(ch: Any, table: str, rows: list[dict[str, Any]]) -> None:
+        return None
+
+    before = retention_stamps._stamper
+    retention_stamps.set_row_stamper(_unread)
+    yield
+    retention_stamps._stamper = before
+
+
+@pytest.fixture(autouse=True)
 def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
     """A `knowledge.search` page reads its hits' documents for their title, link and
     date (`hit_documents`). The unit fakes rank chunks and hold no document rows, so
@@ -564,8 +581,10 @@ def _no_repo_job_sandbox() -> Iterator[None]:
 
     before = sandbox._available
     sandbox._available = False
+    sandbox._choom.cache_clear()  # _choom caches what a test's stubbed shutil.which returned
     yield
     sandbox._available = before
+    sandbox._choom.cache_clear()
 
 
 @pytest.fixture(autouse=True)

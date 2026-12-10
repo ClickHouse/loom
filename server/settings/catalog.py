@@ -6107,12 +6107,16 @@ class StorageSettings(BaseModel):
     # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
     retention_documents_days: int = 0
     # The supervisor re-applies table TTLs from settings + namespace rows on
-    # this timer as metadata changes (materialize_ttl_after_modify = 0): rows
-    # already past a new TTL leave at their part's next merge or a manual
-    # MATERIALIZE TTL.
+    # this timer as metadata changes (materialize_ttl_after_modify = 0). A manual
+    # MATERIALIZE TTL recalculates each part's recorded expiry
+    # (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge.
+    # Also runs the retention_recalc worker.
     retention_reconcile_enabled: bool = True
-    # Seconds between TTL re-apply passes.
+    # Seconds between TTL re-apply passes, and between retention_recalc passes.
     retention_reconcile_interval_seconds: int = 300
+    # Seconds a writer keeps a namespace's and its org's retention for the stamps it
+    # writes on each row; a change reaches new rows within this time.
+    namespace_retention_cache_ttl_s: Annotated[int, LIVE] = Field(default=60, ge=1, le=300)
 
     # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a tiering_*_warm_days setting moves a table's
@@ -6891,11 +6895,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
-    # Up to eighteen reads, and one more for each further slice of a list of ids. Side by
-    # side: the three proposal counts; a GROUP BY over the namespace's usage totals and
-    # one over its failed runs with the rows they name; the stale links and a tag read
-    # over the namespace's rows; a GROUP BY over the served days of the last 7 days and
-    # which of those ids are not pinned; the pinned rows, the lengths of their values,
+    # Up to twenty-one reads, and one more for each further slice of a list of ids or
+    # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
+    # usage totals and one over its failed runs with the rows they name; the stale links
+    # and a tag read over the namespace's rows; a GROUP BY over the served days of the
+    # last 7 days beside one over the namespace's memory receipts of those days, refused
+    # past 4,000,000 rows or 1 second, then the rows under the keys it returned, which
+    # of the ids are not pinned and the served days of the facts listed for their
+    # readers; the pinned rows, the lengths of their values,
     # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
     # the revisions and hashed values of the facts the lists show. For a namespace in
     # `assist` mode, four more: the mode, the pending proposals without their values,
@@ -7318,6 +7325,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # format fails, every extractor's capabilities read at once (5 s in all, cached for a
     # minute).
     "namespace.tune": 8000,
+    # Four reads (plain tags, categories, guide, key prefixes), then at most 20 writes,
+    # a category write with its embedding call.
+    "namespace.tune_apply": 5000,
     "namespace.browse": 120,
     "namespace.cancel_request": 80,
     "namespace.delete": 60,

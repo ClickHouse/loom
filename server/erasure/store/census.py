@@ -861,6 +861,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.revoked_tokens": "auth plane: revoked JWT ids.",
     "loom.machine_identities": "auth plane: registered bots and their public keys; no memory.",
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
+    "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
+    "loom.retention_restamps": (
+        "the retention ledger: org, namespace and table names with the times of the "
+        "lowerings each table's TTL recalculation covered; no memory."
+    ),
     "loom.extraction_policies": "the operator's rules for what extraction stores; no memory.",
     "loom.sso_links": (
         "auth plane: verified account links and signed issuer/domain evidence; no memory content."

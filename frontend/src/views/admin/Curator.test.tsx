@@ -92,7 +92,14 @@ const held = (id: string, key: string, over: Partial<MemoryById> = {}): MemoryBy
   ...over,
 });
 
-const PIN_TITLE = "Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it";
+const PIN_TITLE =
+  "Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it";
+const BREADTH_UNREAD = {
+  code: "breadth_unread",
+  title: "Facts read by many readers are not listed: the read record could not be counted",
+};
+/** A pin candidate as the server lists it. */
+const candidate = (key: string, over: Partial<CuratorFinding>) => finding(key, "served_often", PIN_TITLE, over);
 
 /** Every section, as a server on this build answers an admin. One finding carries a code
  *  and a title this build has no words for. */
@@ -246,6 +253,74 @@ describe("CuratorPanel", () => {
     // A section that was computed and lists nothing says so.
     expect(within(card("Out of date")).getByText("Nothing to do")).toBeInTheDocument();
     expect(cards()).toEqual(CARDS);
+  });
+
+  it("shows days, readers and sessions", async () => {
+    const { container } = await show({
+      pin: {
+        items: [
+          candidate("deploy-checklist", { count: 5, readers: 4, sessions: 9 }),
+          candidate("oncall-rota", { count: 1, readers: 4, sessions: 0 }),
+          candidate("vpn-setup", { count: 0, readers: 1, sessions: 1 }),
+        ],
+        unavailable: "",
+        partial: null,
+      },
+    });
+    // The sentence under the title; the Count column keeps the days.
+    const both = within(rowOf("Worth pinning", "deploy-checklist"));
+    expect(both.getByText(PIN_TITLE)).toBeInTheDocument();
+    expect(both.getByText("Served on 5 of 7 days to 4 readers in 9 sessions")).toBeInTheDocument();
+    expect(both.getByText("5")).toBeInTheDocument();
+    // No read named a session: none is printed as 0.
+    expect(
+      within(rowOf("Worth pinning", "oncall-rota")).getByText("Served on 1 of 7 days to 4 readers"),
+    ).toBeInTheDocument();
+    expect(
+      within(rowOf("Worth pinning", "vpn-setup")).getByText("Served on 0 of 7 days to 1 reader in 1 session"),
+    ).toBeInTheDocument();
+    // A whole section says nothing above its table.
+    expect(within(card("Worth pinning")).queryByText(BREADTH_UNREAD.title)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows days alone when readers were not read", async () => {
+    await show({
+      ...FULL,
+      pin: {
+        items: [
+          candidate("not-counted", { count: 5, readers: null, sessions: null }),
+          // A server one release behind sends neither field.
+          candidate("from-an-older-server", { count: 4 }),
+        ],
+        unavailable: "",
+      },
+    });
+    const pins = within(card("Worth pinning"));
+    expect(within(rowOf("Worth pinning", "not-counted")).getByText("Served on 5 of 7 days")).toBeInTheDocument();
+    expect(
+      within(rowOf("Worth pinning", "from-an-older-server")).getByText("Served on 4 of 7 days"),
+    ).toBeInTheDocument();
+    expect(pins.queryByText(/days to \d/)).toBeNull();
+    // A finding of another code carries no such line.
+    expect(within(card("Pins to remove")).queryByText(/Served on \d/)).toBeNull();
+  });
+
+  it("prints the section line when breadth was not read", async () => {
+    await show({
+      pin: {
+        items: [candidate("deploy-checklist", { count: 3, readers: null, sessions: null })],
+        unavailable: "",
+        partial: BREADTH_UNREAD,
+      },
+      unpin: { items: [], unavailable: "", partial: null },
+    });
+    const pins = within(card("Worth pinning"));
+    // Above the table, in the server's words: the list is not every candidate.
+    const line = pins.getByText(BREADTH_UNREAD.title);
+    expect(line.compareDocumentPosition(pins.getByRole("table")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(rowOf("Worth pinning", "deploy-checklist")).getByText("Served on 3 of 7 days")).toBeVisible();
+    expect(within(card("Pins to remove")).queryByText(BREADTH_UNREAD.title)).toBeNull();
   });
 
   it("skips a section the server did not send", async () => {

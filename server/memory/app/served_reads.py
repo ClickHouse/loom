@@ -38,6 +38,18 @@ log = logging.getLogger(__name__)
 # (namespace, memory_key) pairs an answer returned.
 Keys = list[tuple[str, str]]
 
+# The ops whose handler `records_served` wraps: a count of recall reads over the read
+# record names these operations, so it counts the reads a served day is written for.
+RECALL_OPS: tuple[str, ...] = (
+    "memory.search",
+    "memory.ask",
+    "context.pack",
+    "memory.stack",
+    "memory.for_file",
+    "procedure.match",
+    "search.query",
+)
+
 
 def _counted_agent(agent: str) -> bool:
     """False for a reader whose reads are not an agent's: the dashboard, the assistant,

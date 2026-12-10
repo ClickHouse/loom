@@ -452,7 +452,8 @@ Operators can add retention to `audit_log`, `agent_events`, `memory`, `memory_em
 `conversations`, `chunks` and `documents` with `LOOM_RETENTION_<TABLE>_DAYS`, and tiering
 with `LOOM_TIERING_<TABLE>_WARM_DAYS` plus `LOOM_TIERING_WARM_VOLUME_NAME`. Per-namespace
 `retention_days` or `warm_days` overrides become a `multiIf` in the same TTL expression
-(`server/storage/retention_overrides.py`). Audit deletion uses only its dedicated
+(`server/storage/retention_overrides.py`), and every row records its own
+([retention stamps](#retention-stamps)). Audit deletion uses only its dedicated
 `LOOM_RETENTION_AUDIT_LOG_DAYS`; namespace `warm_days` can still tier audit rows.
 The memory window reaches `memory_versions` too, as `created_at + N days` with no warm
 tier, so a key's version history leaves with the key
@@ -462,6 +463,38 @@ The worker leader applies them at boot and
 `MODIFY TTL` is a mutation. When the last window on a table is cleared, the same pass
 issues `ALTER TABLE … REMOVE TTL`; none of these tables has a schema TTL. Every window
 defaults to 0 (off).
+
+### Retention stamps
+
+A `multiIf` with a branch per namespace grows with the namespaces that set a window, and
+past about 2,600 of them the `MODIFY TTL` passes `max_query_size`. So every row of the
+tables under namespace retention (all of them but `audit_log`) carries its retention as
+columns: `retention_days` and `warm_days` from its namespace, `org_retention_days` from
+its org's default in `loom.org_retention`. `ch.insert` stamps each batch through the seam
+in `server/core/retention_stamps.py`, which `server/wiring.py` fills with
+`server/identity/app/retention_stamp.py`: one keyed read of `loom.namespaces` and one of
+`loom.org_retention` per batch on a miss, cached per process for
+`namespace_retention_cache_ttl_s`, an entry aging from the start of its read. A read
+that fails fails the insert: a row stamped 0 would follow the table default. An insert
+outside `ch.insert` sets the stamps of its target or copies within one
+`(org, namespace)`, and `tests/unit/test_retention_stamp_census.py` lists each one;
+`memory_versions_mv` copies them from `memory`.
+
+The clauses still dispatch on `(org, namespace)`; a later release replaces them with an
+expression of the stamps whose size does not grow with namespaces, after it has set every
+row's stamps to its namespace's current values.
+
+A metadata-only `MODIFY TTL` leaves each part's recorded expiry as it was, so a namespace
+whose window was shortened keeps rows that automatic TTL merges do not pick.
+`namespace.register` sets `retention_lowered_at` on such a change, and the
+`retention_recalc` worker (`server/erasure/workers/retention_recalc.py`) follows it on each
+table once the reconcile pass has put the lowering in the table's TTL. It records the start
+of a round in `loom.retention_restamps`, submits `MATERIALIZE TTL IN PARTITION ID` for each
+partition holding the namespaces' rows, and at later passes counts only a recalculation
+created after that start, since the command text is the same on every run. When every
+partition has one that finished, it records the lowerings as covered. No pass waits on a
+mutation. `materialize_ttl_recalculate_only = 1` on these tables makes each recalculation a
+rewrite of each part's `ttl.txt`, with the rows left to the next TTL merge.
 
 ### Merges and skip indexes
 
@@ -1892,9 +1925,13 @@ single Keeper node, as in `deploy/clickhouse-config/keeper.xml`, needs nothing.
 - The server applies pending migrations at boot (`LOOM_BOOT_MIGRATE`). Set it to `false`
   for a branch server against a shared database. Every process serialises on the KeeperMap
   lock `loom._migration_lock`; a server without a Keeper is refused.
-- Every `ALTER` is sent with `alter_sync`, a mutating one also with `mutations_sync`, where
-  the user may change them. After a file the runner polls `system.mutations`; a failed
-  mutation, or one still running after `LOOM_MIGRATE_MUTATION_WAIT_S`, fails the file.
+- Every `ALTER` is sent with `alter_sync` where the user may change it. A statement that
+  mutates a loom table goes out with `mutations_sync = 0` (a `DELETE FROM` with
+  `lightweight_deletes_sync = 0`); the runner finds its mutation in `system.mutations` by
+  its command and polls it on every replica until it is done, before the next statement.
+  A failed mutation, or one still running after `LOOM_MIGRATE_MUTATION_WAIT_S`, fails the
+  file. The next run waits on a running one instead of issuing the statement again; a
+  failed one stops every run until it is removed with `KILL MUTATION`.
 - `-- loom: tolerate-error <code>` lets a statement that only some servers accept fail with
   that code (for example `MODIFY SETTING index_granularity` on OSS `ReplacingMergeTree`,
   code 472).

@@ -395,9 +395,10 @@ def judge(
 
 def _window(registration: Registration | None, now: datetime) -> Window | None:
     """The retention window in force: the namespace's `retention_days` when above zero,
-    else `retention_memory_days` when above zero, else none; none under the Postgres
-    authority, where no memory window is applied. `registration` is the namespace's
-    directory row, which the statement that reads the bounds and the heads carries."""
+    else its org's default when above zero, else `retention_memory_days` when above zero,
+    else none; none under the Postgres authority, where no memory window is applied.
+    `registration` is the namespace's directory row, which the statement that reads the
+    bounds and the heads carries."""
     if pg.enabled():
         return None
     days = (registration.retention_days if registration else 0) or int(

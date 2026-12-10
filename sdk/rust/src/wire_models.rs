@@ -1369,6 +1369,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("namespace.audit", true, true, &["org"], &["namespace"]),
     ("namespace.tune", true, true, &["org"], &["namespace"]),
     (
+        "namespace.tune_apply",
+        true,
+        false,
+        &["org"],
+        &["namespace"],
+    ),
+    (
         "namespace.register_ontology",
         true,
         false,
@@ -2729,6 +2736,13 @@ pub enum ContextPackInputReadScope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ContextPackInputNamespaceScope {
+    #[serde(rename = "taken_up")]
+    TakenUp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ContextPackInputMode {
     #[serde(rename = "startup")]
     Startup,
@@ -2857,6 +2871,12 @@ pub struct ContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace_scope: Option<Option<ContextPackInputNamespaceScope>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub mode: Option<ContextPackInputMode>,
@@ -2948,6 +2968,7 @@ impl ContextPackInput {
             top_k: None,
             exclude_keys: None,
             read_scope: None,
+            namespace_scope: None,
             mode: None,
             include_knowledge: None,
             include_conversations: None,
@@ -3019,6 +3040,14 @@ impl ContextPackInput {
     }
     pub fn read_scope(mut self, read_scope: ContextPackInputReadScope) -> Self {
         self.read_scope = Some(read_scope);
+        self
+    }
+    pub fn namespace_scope(mut self, namespace_scope: ContextPackInputNamespaceScope) -> Self {
+        self.namespace_scope = Some(Some(namespace_scope));
+        self
+    }
+    pub fn namespace_scope_null(mut self) -> Self {
+        self.namespace_scope = Some(None);
         self
     }
     pub fn mode(mut self, mode: ContextPackInputMode) -> Self {
@@ -22501,10 +22530,21 @@ pub struct CuratorFinding {
     pub title: String,
     #[serde(default = "default_curator_finding_count")]
     pub count: Integer,
+    #[serde(default = "default_curator_finding_readers")]
+    pub readers: Option<Integer>,
+    #[serde(default = "default_curator_finding_sessions")]
+    pub sessions: Option<Integer>,
     #[serde(rename = "ref", default = "default_curator_finding_ref")]
     pub r#ref: String,
     #[serde(default = "default_curator_finding_apply")]
     pub apply: Option<TuneApply>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorCode {
+    pub code: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22514,6 +22554,8 @@ pub struct CuratorFindings {
     pub items: Vec<CuratorFinding>,
     #[serde(default = "default_curator_findings_unavailable")]
     pub unavailable: String,
+    #[serde(default = "default_curator_findings_partial")]
+    pub partial: Option<CuratorCode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22527,13 +22569,6 @@ pub struct CuratorPrimer {
     pub over: bool,
     #[serde(default = "default_curator_primer_unavailable")]
     pub unavailable: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct CuratorCode {
-    pub code: String,
-    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61499,6 +61534,189 @@ impl NamespaceTuneInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum TuneApplyResultTarget {
+    #[serde(rename = "extraction_instructions.request")]
+    ExtractionInstructionsRequest,
+    #[serde(rename = "namespace.category")]
+    NamespaceCategory,
+    #[serde(rename = "namespace.guide")]
+    NamespaceGuide,
+    #[serde(rename = "settings.knowledge_chunking")]
+    SettingsKnowledgeChunking,
+    #[serde(rename = "settings.document_extractors_json")]
+    SettingsDocumentExtractorsJson,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TuneApplyResultStatus {
+    #[serde(rename = "applied")]
+    Applied,
+    #[serde(rename = "noop")]
+    Noop,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "not_proposed")]
+    NotProposed,
+    #[serde(rename = "not_applicable")]
+    NotApplicable,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TuneUndo {
+    pub op: String,
+    pub restore_revision: Integer,
+    pub expected_revision: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TuneApplyResult {
+    pub id: String,
+    pub target: TuneApplyResultTarget,
+    pub status: TuneApplyResultStatus,
+    #[serde(default = "default_tune_apply_result_code")]
+    pub code: String,
+    #[serde(default = "default_tune_apply_result_detail")]
+    pub detail: String,
+    #[serde(default = "default_tune_apply_result_revision")]
+    pub revision: Option<Integer>,
+    #[serde(default = "default_tune_apply_result_undo")]
+    pub undo: Option<TuneUndo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceTuneApplyOutput {
+    pub results: Vec<TuneApplyResult>,
+    #[serde(default = "default_namespace_tune_apply_output_applied")]
+    pub applied: Integer,
+    #[serde(default = "default_namespace_tune_apply_output_noop")]
+    pub noop: Integer,
+    #[serde(default = "default_namespace_tune_apply_output_refused")]
+    pub refused: Integer,
+    #[serde(default = "default_namespace_tune_apply_output_not_proposed")]
+    pub not_proposed: Integer,
+    #[serde(default = "default_namespace_tune_apply_output_not_applicable")]
+    pub not_applicable: Integer,
+    #[serde(default = "default_namespace_tune_apply_output_failed")]
+    pub failed: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TuneApplyProposalTarget {
+    #[serde(rename = "extraction_instructions.request")]
+    ExtractionInstructionsRequest,
+    #[serde(rename = "namespace.category")]
+    NamespaceCategory,
+    #[serde(rename = "namespace.guide")]
+    NamespaceGuide,
+    #[serde(rename = "settings.knowledge_chunking")]
+    SettingsKnowledgeChunking,
+    #[serde(rename = "settings.document_extractors_json")]
+    SettingsDocumentExtractorsJson,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TuneApplyProposal {
+    pub target: TuneApplyProposalTarget,
+    pub id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub current_revision: Option<Option<Integer>>,
+}
+impl TuneApplyProposal {
+    pub fn new(target: TuneApplyProposalTarget, id: impl Into<String>) -> Self {
+        Self {
+            target,
+            id: id.into(),
+            current_revision: None,
+        }
+    }
+    pub fn current_revision(mut self, current_revision: impl Into<Integer>) -> Self {
+        self.current_revision = Some(Some(current_revision.into()));
+        self
+    }
+    pub fn current_revision_null(mut self) -> Self {
+        self.current_revision = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceTuneApplyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub proposals: Vec<TuneApplyProposal>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub min_rows: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_category_proposals: Option<Integer>,
+}
+impl NamespaceTuneApplyInput {
+    pub fn new(proposals: Vec<TuneApplyProposal>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            proposals,
+            min_rows: None,
+            max_category_proposals: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn min_rows(mut self, min_rows: impl Into<Integer>) -> Self {
+        self.min_rows = Some(min_rows.into());
+        self
+    }
+    pub fn max_category_proposals(mut self, max_category_proposals: impl Into<Integer>) -> Self {
+        self.max_category_proposals = Some(max_category_proposals.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceTuneApplyOutput>, crate::CallFailure> {
+        client.call("namespace.tune_apply", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NamespaceValidateFindingKind {
     #[serde(rename = "contract_violation")]
     ContractViolation,
@@ -79125,6 +79343,12 @@ fn default_curator_status_output_proposals() -> Option<CuratorProposals> {
 fn default_curator_finding_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_curator_finding_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_finding_sessions() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_curator_finding_ref() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -79142,6 +79366,9 @@ fn default_curator_findings_items() -> Vec<CuratorFinding> {
 }
 fn default_curator_findings_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_findings_partial() -> Option<CuratorCode> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_curator_status_output_flagged() -> Option<CuratorFindings> {
     serde_json::from_str("null").expect("schema default")
@@ -84444,6 +84671,36 @@ fn default_namespace_tune_output_skipped() -> Vec<String> {
 }
 fn default_namespace_tune_output_model_used() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_tune_apply_result_code() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tune_apply_result_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tune_apply_result_revision() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_tune_apply_result_undo() -> Option<TuneUndo> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_tune_apply_output_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_tune_apply_output_noop() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_tune_apply_output_refused() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_tune_apply_output_not_proposed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_tune_apply_output_not_applicable() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_tune_apply_output_failed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_namespace_validate_finding_window_seconds() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

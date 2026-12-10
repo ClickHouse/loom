@@ -8,13 +8,18 @@ written, so those and `results` are the ones of scope `this`. From then on the h
 answer waits `BUDGET_S` at most for the reads still running and the row read together.
 A failed or slow read answers fewer taken-up hits: never a wider read, and never a
 failed search.
+
+A caller that has read the take-up itself hands it over with `resolved`, with the time
+the scope may add to its own answer and the time that answer is due.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -40,7 +45,8 @@ log = logging.getLogger(__package__)
 TAKEN_UP_NAMESPACES = 3  # not a setting: the taken-up namespaces one search reads
 HITS_PER_NAMESPACE = 3  # not a setting: the rows one namespace's read returns
 TAKEN_UP_HITS = 3  # not a setting: the hits `taken_up_results` answers
-# not a setting: the documented 300 ms the scope adds at most, less room to build the answer
+BOUND_S = 0.3  # not a setting: the documented time the scope adds to a search at most
+# not a setting: the share of `BOUND_S` the home answer waits, less room to build the answer
 BUDGET_S = 0.25
 # not a setting: the end of the budget kept for the row read, its p95 beside three reads
 ROW_READ_RESERVE_S = 0.1
@@ -51,6 +57,53 @@ _ACCEPTED_ONLY = {
     "include_superseded": False,
     "include_duplicates": False,
 }
+
+
+@dataclass(frozen=True, slots=True)
+class _Resolved:
+    """What `resolved` hands the searches inside it."""
+
+    namespaces: list[str]
+    seconds: float
+    due: float | None
+
+
+_RESOLVED: ContextVar[_Resolved | None] = ContextVar("taken_up_resolved", default=None)
+
+
+@contextmanager
+def resolved(namespaces: list[str], *, seconds: float, due: float | None = None) -> Iterator[None]:
+    """A search inside this block reads `namespaces` as the ones the caller took up, in
+    that order, with no take-up read of its own, and holds its home answer for the
+    taken-up hits `seconds` at most where it would hold it `BOUND_S`. `due` is the loop
+    time the caller's own answer is due: the hold is then also at most half of the time
+    left to it when the home answer is built, and the other half is the caller's, for
+    what it does with the answer. The caller read the list for this request
+    (`taken_up_memory_namespaces`). The search keeps its own cut: the first three are
+    read and the rest are named in `namespaces_skipped`."""
+    token = _RESOLVED.set(_Resolved(list(namespaces), min(seconds, BOUND_S), due))
+    try:
+        yield
+    finally:
+        _RESOLVED.reset(token)
+
+
+async def _handed_over(namespaces: list[str]) -> list[str]:
+    return list(namespaces)
+
+
+def _budget() -> tuple[float, float]:
+    """The time the home answer waits for the taken-up hits and, of it, the end kept
+    for the row read: `BUDGET_S` and `ROW_READ_RESERVE_S`, each cut to the share of
+    `BOUND_S` that `resolved` gives now, when the home answer is built."""
+    given = _RESOLVED.get()
+    if given is None:
+        return BUDGET_S, ROW_READ_RESERVE_S
+    seconds = given.seconds
+    if given.due is not None:
+        seconds = min(seconds, (given.due - asyncio.get_running_loop().time()) / 2)
+    share = max(0.0, seconds) / BOUND_S
+    return BUDGET_S * share, ROW_READ_RESERVE_S * share
 
 
 @dataclass(slots=True)
@@ -75,7 +128,8 @@ def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | N
     `input`. None when the request gets no taken-up hit: another scope, a read below the
     whole namespace, a promoted-scope read, whose rows have no head `_writers` reads, a
     pass its parent merges, or a re-read of the home pool, whose parent holds the one
-    taken-up read of the request."""
+    taken-up read of the request. Inside `resolved` the task answers the list handed
+    over."""
     from server.identity.app.namespace_membership import taken_up_memory_namespaces
 
     if (
@@ -87,7 +141,12 @@ def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | N
         or input._pass_depth
     ):
         return None
-    task = create_deferred_task(taken_up_memory_namespaces(input.org, input.namespace))
+    given = _RESOLVED.get()
+    task = create_deferred_task(
+        taken_up_memory_namespaces(input.org, input.namespace)
+        if given is None
+        else _handed_over(given.namespaces)
+    )
     task.add_done_callback(_retain_task_result)
     return task
 
@@ -203,17 +262,19 @@ async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchH
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the read `launch` started and set `taken_up_results`, the namespaces it
     searched and skipped, and the two `retrieval_work` counters on `output`. The home
-    answer is built when this runs, and waits `BUDGET_S` from here at most: a namespace
-    with no answer `ROW_READ_RESERVE_S` before that end is cut and named, and the rest of
-    the budget is the row read's. That one read of the current rows of the hits says
-    which hit is still served and who wrote it; without it no taken-up hit is answered."""
+    answer is built when this runs, and waits `BUDGET_S` from here at most (`_budget`): a
+    namespace with no answer `ROW_READ_RESERVE_S` before that end is cut and named, and
+    the rest of the budget is the row read's. That one read of the current rows of the
+    hits says which hit is still served and who wrote it; without it no taken-up hit is
+    answered."""
     read: _Read | None = ctx.taken_up
     if read is None or read.task is None:
         return
     input = ctx.input
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + BUDGET_S
-    await asyncio.wait([read.task], timeout=BUDGET_S - ROW_READ_RESERVE_S)
+    budget, reserve = _budget()
+    deadline = loop.time() + budget
+    await asyncio.wait([read.task], timeout=budget - reserve)
     cut = not read.task.done()
     if cut:
         read.task.cancel()
