@@ -3344,7 +3344,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_retention_restamp.py` and `tests/integration/test_instances.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-180. **The receipt of a document passage a packed answer shows** (rows of
+181. **The receipt of a document passage a packed answer shows** (rows of
      `loom.read_receipts`, no migration, no column): N writes one receipt for each
      document passage that a `context.pack` or a `memory.stack` prints and for each
      passage of the block a `memory.ask` or a `memory.brief` gave the model
@@ -3387,7 +3387,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a `context.pack` with documents and a `memory.ask` that this build serves under a run
   leave a receipt for the document passage each shows, which `run.reliance` lists on
   either build; the same reads served by a base build that writes no passage receipt
-  list the run's memory and no document (`passage_receipts_across`, rule 180);
+  list the run's memory and no document (`passage_receipts_across`, rule 181);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);

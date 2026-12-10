@@ -1089,7 +1089,7 @@ read has a receipt or none by the replica that answered it, and a missing receip
 receipt, no gate holds the rollout, and a rollback has nothing to undo.
 
 An older build writes no receipt for a document passage that a `context.pack`, a
-`memory.stack`, a `memory.ask` or a `memory.brief` shows (rule 180). It writes the
+`memory.stack`, a `memory.ask` or a `memory.brief` shows (rule 181). It writes the
 answer's memory rows, so a run it served lists no document from those four reads, and
 nothing is written for them later. Both builds read and erase the rows this build
 writes, which have columns both know. No gate holds the rollout, and a rollback has
