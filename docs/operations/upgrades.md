@@ -774,7 +774,7 @@ newer build serves alone and the setting is raised
 index takes the same step before a rollback to a build without it: set
 `memory_vector_index_max_namespaces_per_org` to `0`, then run
 `SELECT count() FROM loom.memory_vectors` until it answers 0, with the
-`memory_vector_index` worker running (rule 170). A rollback to a
+`memory_vector_index` worker running (rule 173). A rollback to a
 build that does not know a curator's drafted answers is not supported while a
 `curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
 namespace and delete those rows first
