@@ -152,7 +152,7 @@ atomic transaction with later directory changes.
 that cell's current bot registrations. It uses the existing native cell control owner,
 registration comparison and directory generation claim. The directory stores only the two
 purposes, names and public thumbprints in `break_glass`, with an operator audit in the same
-transaction. Registration reruns preserve this pair. A later cell, which stays `attaching`,
+transaction. Registration reruns preserve this pair. A later cell whose attach has not begun
 may provision when it is enforced, holds no placements, and its complete local accepted pair
 matches the exact registration. Its separate canonical main and probe origins must already
 be published. The fenced directory mutation repeats the directory-side checks and requires
@@ -340,8 +340,9 @@ lookup of an org it has not cached and a placement answer 503.
 The operator's routes, each with the router's operator credential, are under
 `/cells/v1/operator/cells/<cell>`: `limit`, `credential` and `register` (prepare's), the row
 itself (`GET`, with the name of any other row, which attach reads for its refusals, its done
-check and its resume), the first cell's attach (`attach/begin`, `attach/place`,
-`attach/enforced` and `attach/serving`, in that order), `restore-read`
+check and its resume), a cell's attach (`attach/begin`, `attach/place`, `attach/enforced`
+and `attach/serving`, in that order; a later cell's directory mode is `enforced` from
+registration, so its attach posts no `attach/enforced`), `restore-read`
 ([restoring a cell](#restoring-a-cell)), and `DELETE`. Each but `register` answers a cell
 the directory does not hold 404 with the code `NO_SUCH_CELL`, so a 404 without it is a
 router replica of an earlier build. Every call that succeeds, the read included, is written
@@ -353,9 +354,10 @@ runs a fixed number of statements, each bounded by the directory's statement tim
 runs a build with these routes before a first cell's attach starts: an earlier build's
 placement collides with an attach batch's as a transient 503, and its registration can add a
 later cell mid-attach, which every attach call then refuses until it is removed. Each attach
-call refuses unless the row is the first cell's, `attaching`, and records the deployment id
-the call names, and while any other row exists (registration refuses a later cell until the
-first is `serving`, and a router replica of an earlier build could still register one):
+call refuses unless the row is `attaching` and records the deployment id the call names, and
+on the first cell while any other row exists (registration refuses a later cell until the
+first is `serving`, and a router replica of an earlier build could still register one); a
+later cell attaches beside the serving first cell, which never stops serving:
 
 - `attach/begin` carries the cell's fingerprints exactly as `loom.cell_self` stores them,
   its root-secret fingerprint, the allow lists attach judged the stores by, and fresh
@@ -370,12 +372,21 @@ first is `serving`, and a router replica of an earlier build could still registe
   `keys_fp` on every call, and audits the allow lists. It is idempotent. Its body has its
   own bound, 256 KiB, past which it answers 413.
 - `attach/place` places a batch of at most 500 orgs (within the 64 KiB body bound) once
-  `begin` has run and the directory mode is `enforced`, past the cell's closed mark and
-  quota. It runs a fixed number of statements: one insert of the batch that skips an org
-  placed already, one read refusing the batch (rolled back, naming the org) when an org is
-  placed in another cell, one count, and one audit row per org it placed and one for the
-  call. A live placement of the same org runs beside it once the mode is `enforced`; both
-  hold the cell's row lock, a live placement reads the winner again once it holds it, and
+  `begin` has run and the directory mode is `enforced`. It takes the name and placement
+  locks of its orgs first, as every placer does, then the directory lock and the cell's row
+  lock, and runs a fixed number of statements: on the first cell, past its closed mark and
+  quota, one insert of the batch that skips an org placed already, one read refusing the
+  batch (rolled back, naming the org) when an org is placed in another cell, one count, and
+  one audit row per org it placed and one for the call. A later cell's batch names only
+  orgs its pair reserves: its configured orgs, placed past the closed mark and quota (its
+  `loom cell update` refuses while one is not held), and its end-user issuers' exact orgs,
+  placed as a serving cell's configuration update places them, while the cell is open and
+  has quota for them, the others at their first sign-in. A placed org of the batch, or
+  another spelling of a configured one, held by another cell refuses the batch, naming it
+  and the cell, and writes nothing; an end-user org another spelling of which is placed is
+  skipped. The same transaction writes a directory row (origin `config`) for each org of
+  the batch the cell holds. A live placement of the same org runs beside it once it may
+  place; it waits on the org's name lock, reads the winner again once it holds it, and
   every insert skips an org placed already and counts only what it wrote, so the org is
   placed and counted once.
 - `attach/enforced` records the directory mode `enforced`, after which the first cell places
@@ -403,6 +414,13 @@ skip deactivation on unassignment, so the operator configures each application t
 require assignment and to deactivate on unassignment. Each cell keeps its SCIM users,
 deactivations and tombstones exactly as a single deployment does ([SSO and
 SCIM](../operations/sso.md)); the router holds no identity.
+
+A later cell's orgs sign in at its own host, through its own application, as on a single
+deployment. Every sign-in resolves the accounts of the cell its host reaches, so the rule
+that a verified email lands in exactly one org and fails closed across two holds among the
+orgs of one cell: a person assigned to two cells' applications holds one account on each,
+each signed in at its own host, as with two separate deployments. Nothing reads accounts
+across cells.
 
 A cell in `enforced` with SCIM on admits a person only while its SCIM data
 qualifies that person's complete identity graph. `scim.refuses_subject` checks the
@@ -622,8 +640,8 @@ request starts a fresh read, and requests are answered from the previous table u
 read finishes; other replicas read them within `LOOM_ROUTER_DIRECTORY_CACHE_S`. An unknown
 commit or reply stops prepare before it writes locally; a rerun reads and verifies the row.
 
-A prepared later cell is not attached ([attaching a cell](#attaching-a-cell)); its host
-forwards to it from registration on.
+A prepared later cell serves only once its attach finishes ([attaching a
+cell](#attaching-a-cell)); its host forwards to it from registration on.
 
 `loom cell update --probe-url` replaces a later cell's probe address under the directory
 lock once the new probe listener reports the cell's deployment id and echoes a fresh nonce;
@@ -765,8 +783,8 @@ updates stay local. Later registration also records the root-secret fingerprint 
 of prepare's own settings, so `loom cell update` on a prepared later cell takes the
 directory path from then on; a rerun with another one refuses
 ([preparing a cell](#preparing-a-cell)). Prepare creates neither placements nor tenancy. A
-prepared later cell stays `attaching` ([attaching a cell](#attaching-a-cell)), and its
-reserved issuers are not routed.
+prepared later cell is `attaching`, its reserved issuers not routed, until its attach
+places its pair's orgs and marks it `serving` ([attaching a cell](#attaching-a-cell)).
 
 A change to what a cell accepts goes through `loom cell update --config <file>`
 ([operator procedure](../operations/cell-update.md)). The nonsecret settings file
@@ -780,9 +798,9 @@ commit together before local tenancy repair and acceptance of the pair.
 same-cell immutable placement winners for both reserved values, using an operator read
 fenced by the generation, exact registration and pair, locked root-secret fingerprint, audit
 and synchronous WAL acknowledgement. First-cell lookup fallback is not evidence of a
-placement. An attaching first cell may still lack placements for its preexisting configured
-orgs, which its attach places; a later cell's configured orgs stay unplaced while it is
-attaching. Other missing placements require directory metadata recovery.
+placement. An attaching cell may still lack placements for its configured orgs, which its
+attach places (a later cell's before it serves). Other missing placements require directory
+metadata recovery.
 
 Finalization durably narrows local acceptance while the directory keeps both
 reservations. It then takes a complete post-cutoff participant census and requires
@@ -1264,11 +1282,12 @@ read-only scope, lists any tenancy row the directory does not place.
 - **Configured orgs are placed at attach.** The cell's `oidc_jit_org`, the `self_signup_org`
   of a cell with signup on, and its code orgs (`LOOM_CODE_ORG` and the org of each
   `LOOM_CODE_REPOS_JSON` entry the code config keeps) and tracker org are placed as its own
-  when it is attached, in step 2's snapshot; a later cell is not attached ([attaching a
+  when it is attached: on the first cell in step 2's snapshot, on a later cell in its
+  attach's place step, with their tenancy rows written after the placements ([attaching a
   cell](#attaching-a-cell)). JIT and self-signup pass the tenancy check as any request does,
   and nothing refuses at boot: in the first cell's `recording` they record their org while
   the directory answers `attaching`, and elsewhere a configured org the cell does not hold
-  answers 503 (on the first cell until it is placed, on a later cell always; 422 for one
+  answers 503 (until the cell's attach places it; 422 for one
   past `ORG_MAX_BYTES`, which the directory refuses), which `loom doctor` names; every
   attach, new or resumed, runs the overlap refusals on and places the configured orgs of
   both values of `loom.cell_self`, so one an update put in `next` before attach is placed
@@ -1279,8 +1298,8 @@ read-only scope, lists any tenancy row the directory does not place.
   row in the cell; on a later cell, `loom cell update` refuses a configured-org change. In
   `enforced`, a worker writes for an org only once the cell holds it (the tenancy check with
   no principal), so a later cell indexes, imports and sweeps nothing under its configured
-  orgs; in `recording`, workers run as before, and step 2's snapshot and step 4's second
-  read find every org they write under.
+  orgs until its attach holds them; in `recording`, workers run as before, and step 2's
+  snapshot and step 4's second read find every org they write under.
 - **Rows are never deleted.** A tenancy row and a placement name an org, not its memory:
   both are classified for erasure as holding no memory content, as a namespace's claim
   is, and stay after any erasure, so an org name never comes free for another cell. A
@@ -1557,18 +1576,19 @@ created before owner claims: a platform admin issues one with
 - **The owner's identity** comes through the deployment's one sign-in method. Under
   `oauth_login_provider='oidc'` the redeem starts a platform IdP sign-in with the claim
   sealed in its round trip, and at the callback refuses an email that already reaches an
-  account, spending nothing: sign-in by a verified email lands in exactly one org and fails
-  closed across two. So the owner redeems with an email that has not signed in to the
-  platform yet. Otherwise the callback makes an SSO account (no password) in the org, named
-  as JIT names one, and the owner's later sign-ins resolve to it; a sign-up's own claim
-  needs the email it was made for. The name is the email's, so an account of it in the org,
-  active or not, refuses the redeem and spends nothing. Under `'password'` the owner chooses
-  an account name (its subject and first namespace, under self-signup's rules) and a
-  password, and signs in on the shared host as any password account does; under `'oidc'` a
-  password redeem answers 404 `PASSWORD_LOGIN_SSO`. Either way the redeem checks that the
-  name is free, and for a password account that no other password account of the org has its
-  email, under the name, account and email claims a sign-up holds, so a sign-up of the same
-  name cannot pass the same checks meanwhile.
+  account, spending nothing: sign-in by a verified email lands in exactly one org of the
+  cell and fails closed across two ([SCIM and sign-in across
+  cells](#scim-and-sign-in-across-cells)). So the owner redeems with an email that has not
+  signed in to the platform yet. Otherwise the callback makes an SSO account (no password)
+  in the org, named as JIT names one, and the owner's later sign-ins resolve to it; a
+  sign-up's own claim needs the email it was made for. The name is the email's, so an
+  account of it in the org, active or not, refuses the redeem and spends nothing. Under
+  `'password'` the owner chooses an account name (its subject and first namespace, under
+  self-signup's rules) and a password, and signs in on the shared host as any password
+  account does; under `'oidc'` a password redeem answers 404 `PASSWORD_LOGIN_SSO`. Either
+  way the redeem checks that the name is free, and for a password account that no other
+  password account of the org has its email, under the name, account and email claims a
+  sign-up holds, so a sign-up of the same name cannot pass the same checks meanwhile.
 - **The role.** Sign-in reads the token org's `loom.org_admins` row for the subject: a live
   row gives `org_admin` in place of `writer`, and a platform admin keeps `platform_admin`. A
   refresh keeps `org_admin` only while the row is live. A password sign-in's token never
@@ -1642,8 +1662,9 @@ no row still serves as the claim its tokens carry.
 
 ## Attaching a cell
 
-`loom cell attach`, run against the router, attaches the first cell only (a later cell stays
-prepared) and refuses on any failure, naming it:
+`loom cell attach`, run against the router, attaches a prepared cell, the first cell first
+and a later cell once the first is serving ([a later cell's attach](#a-later-cells-attach)),
+and refuses on any failure, naming it:
 
 - the cell answers on its own host with the deployment id its `probe_url` reports, every
   live process has `LOOM_CELL` set to its name, it runs the Postgres authority with a
@@ -1711,7 +1732,7 @@ audit; a later failure leaves it in force and the census incomplete. Rerun with 
 flag to finish. A dry run and a serving rerun never revoke.
 
 The first attach (`loom cell attach`, its procedure on
-[attaching the first cell](../operations/cell-attach.md)) turns the existing deployment
+[attaching a cell](../operations/cell-attach.md)) turns the existing deployment
 into the first cell. It aliases nothing (an `oauth_issuer_host` on another host refuses at
 `attach/begin`). With SCIM on, it freshly checks the complete provisioning precondition
 while still recording, before each mode-commit try, after enforcement and before serving.
@@ -1876,10 +1897,33 @@ and bucket match the directory registration. It then reads the cell's mode: `enf
 done (exit 0), and any other mode refuses: the directory and the cell's Postgres disagree,
 as after a restore of one of them, and attach lowers and repairs neither.
 
-Attach refuses a directory row that is not the first cell's, so no later cell is attached: a
-prepared later cell stays `attaching` in `enforced` mode and holds and places no org. A cell
-nearing its stores' limits is closed to new orgs: its placement calls answer 503, so its
-issuers' new orgs wait for capacity rather than spill elsewhere.
+A cell nearing its stores' limits is closed to new orgs: its placement calls answer 503, so
+its issuers' new orgs wait for capacity rather than spill elsewhere.
+
+### A later cell's attach
+
+A later cell is `enforced` from prepare and holds no org, so its attach has no scan, no mode
+commit and no step 4 wait. It runs the same refusals (`loom.cell_first` must read `(false,
+<cell>)`, and its own host's `/v1/health/deployment` must answer its deployment id: the one
+end-to-end proof that the host reaches the cell through the router), then `attach/begin`,
+the triggers, its pair's orgs in `attach/place` batches, the tenancy rows of its configured
+orgs, the cheap checks with the heartbeats, the root-secret fingerprint `begin` wrote, the
+directory's fingerprints against `loom.cell_self`, the mode, and `attach/serving`. It places
+the configured orgs of both values of its pair (`oidc_jit_org`, the `self_signup_org` of a
+cell with signup on, its code and tracker orgs) and its end-user issuers' exact orgs; a
+trailing-star pattern's orgs cannot be listed and are placed at their first sign-in. The
+tenancy rows follow the placements, so a refused batch leaves no org held on the cell that
+another cell holds. A configured org another cell took between registration and attach
+refuses the attach, naming the org and the cell; the recovery is the one a reservation names
+([the cell's own row](#the-cells-own-row)). A rerun finds the placements held and places
+nothing. Once it is serving, `loom cell update` finds every configured org held, a create of
+one of them answers 409 `ORG_EXISTS`, and its JIT, self-signup and workers serve its
+configured orgs (the cell's `org_directory_sync` applies their directory rows within its
+interval). A later cell serves the orgs it places itself, as a single deployment does; the
+first cell keeps placing every created org (`org.create`, self-service sign-up).
+
+This changes nothing in a ClickHouse-only deployment: it runs no router and no cells, and
+`loom cell attach` refuses it ("a cell keeps its state in Postgres").
 
 A resumed first attach reruns every refusal and continues by the directory row and the
 cell's mode: in `recording` from the scan, in `enforced` from the durable read; whenever
@@ -2294,7 +2338,10 @@ whether a tenancy or own row exists, and only under the Postgres authority, wher
 deployment never prepared has none (the tables are created empty), so builds N-1 and N
 serve side by side unchanged. The router routes by host, issuer and the first cell,
 never by a cell's ops, so a cell's release does not wait on the router's, but for the one
-the next paragraph names.
+the next paragraph names. A later cell's attach is judged by the router: a replica of a
+build before it refuses each attach call for a later cell (409) and writes nothing, so
+attach a later cell only once every `loom router serve` replica runs the release that
+attaches it; a refused attach is rerun then and resumes by the directory row.
 
 The keys beside a heartbeat's fingerprint ([the heartbeat's keys](#the-heartbeats-keys)) are
 the attach release's own heartbeat keys: a build before them reads only a fingerprint's
@@ -2652,6 +2699,16 @@ An integration test with two cells and a router in CI's Postgres job:
   shared host at processes with `LOOM_CELL` set until `loom cell prepare` is rerun, and
   then serves; SCIM on a deployment with `LOOM_CELL` unset works as before at N, through
   prepare, the `LOOM_CELL` rollout and attach;
+- a later cell attaches beside the serving first cell
+  (`tests/unit/test_cell_attach_later.py`, `tests/unit/test_router_attach.py`,
+  `tests/integration/test_cell_update_directory.py`): its configured orgs and its end-user
+  issuers' exact orgs are placed with their directory rows, the configured ones past a
+  closed mark and quota and their tenancy rows after the placements; a configured or
+  end-user org another cell holds, or another spelling of a configured one, refuses the
+  batch and writes nothing; a batch naming an org its pair does not reserve is refused; its
+  batch runs beside a live placement and a configuration update with no deadlock; once
+  serving, its `loom cell update` passes and a create of its JIT org answers 409
+  `ORG_EXISTS`;
 - the first cell's SCIM keeps answering its unnamed token through the cutover, a later cell
   refuses an unnamed token, no cell accepts another cell's token, `lsc_b_…` and a malformed
   `lsc_` token are refused in the first cell; a token of cell `a-b` is refused in cell `a`,

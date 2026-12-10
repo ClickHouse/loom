@@ -846,7 +846,7 @@ async def _attaching_first(own_dsn: str) -> tuple[str, str]:
     return name, dep
 
 
-async def _waits_on_the_row_lock(conn: Any, sql_part: str) -> None:
+async def _waits_on_a_lock(conn: Any, sql_part: str) -> None:
     """Until a router connection whose statement holds `sql_part` waits on a lock, for at
     most ten seconds."""
     for _ in range(200):
@@ -875,9 +875,9 @@ async def _placements_of(conn: Any, name: str) -> tuple[int, list[tuple[str, str
 async def test_a_batch_racing_a_live_placement_of_the_same_org_skips_it(
     own_dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A live placement holds the cell's row lock from its insert to its commit: a batch
-    naming the same org waits on that lock, then its insert skips the org, so it is placed,
-    counted and audited once."""
+    """A live placement holds the org's name lock from its first statement to its commit: a
+    batch naming the same org waits on that lock, then its insert skips the org, so it is
+    placed, counted and audited once."""
     import asyncpg
 
     name, dep = await _attaching_first(own_dsn)
@@ -900,7 +900,7 @@ async def test_a_batch_racing_a_live_placement_of_the_same_org_skips_it(
             batch = asyncio.ensure_future(
                 directory.attach_place(name, dep, ["acme", "beta"], expected=await _observed(name))
             )
-            await _waits_on_the_row_lock(conn, "FOR UPDATE")
+            await _waits_on_a_lock(conn, "pg_advisory_xact_lock(lock, key)")
             release.set()
             assert await live == (name, dep)
             assert await batch == (1, 2)  # beta alone is new
@@ -917,23 +917,23 @@ async def test_a_batch_racing_a_live_placement_of_the_same_org_skips_it(
 async def test_a_live_placement_racing_a_batch_of_the_same_org_answers_it_placed(
     own_dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A batch holds the cell's row lock, not the org's: a live placement that read no
-    winner waits on the row lock, reads the batch's placement once it holds it, and answers
-    it as placed, with no quota judged and nothing counted twice."""
+    """A batch holds its orgs' name locks to its commit: a live placement of one waits on
+    its name lock, reads the batch's placement once it holds it, and answers it as placed,
+    with no quota judged and nothing counted twice."""
     import asyncpg
 
     name, dep = await _attaching_first(own_dsn)
     written, release = asyncio.Event(), asyncio.Event()
     real = directory._attach_change
 
-    async def _held(cell_name: str, expected: directory.Control, change) -> Any:
+    async def _held(cell_name: str, expected: directory.Control, change, **kw: Any) -> Any:
         async def hold(conn, found):
             result = await change(conn, found)
             written.set()
             await release.wait()  # the batch's writes are done, its commit held
             return result
 
-        return await real(cell_name, expected, hold)
+        return await real(cell_name, expected, hold, **kw)
 
     monkeypatch.setattr(directory, "_attach_change", _held)
     conn = await asyncpg.connect(own_dsn)
@@ -948,7 +948,7 @@ async def test_a_live_placement_racing_a_batch_of_the_same_org_answers_it_placed
             live = asyncio.ensure_future(
                 directory.place("acme", name, lambda _row: "", actor=f"cell:{name}")
             )
-            await _waits_on_the_row_lock(conn, "FOR UPDATE")
+            await _waits_on_a_lock(conn, "pg_advisory_xact_lock")
             release.set()
             assert await batch == (1, 1)
             assert await live == (name, dep)

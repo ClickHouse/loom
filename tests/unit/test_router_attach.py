@@ -79,9 +79,19 @@ class _Store:
         self.cells = {r["cell"]: r for r in rows}
         self.hosts = {r["host"]: r["cell"] for r in rows}
         self.placements: dict[str, str] = {}
+        self.org_directory: dict[str, str] = {}  # org -> origin
+        self.locked: list[list[str]] = []  # the names each batch locked first
         self.audit: list[tuple[str, str, dict[str, Any]]] = []
         self.statements = 0
         self.down = False
+
+    def saved(self) -> Any:
+        return copy.deepcopy(
+            (self.cells, self.hosts, self.placements, self.org_directory, self.audit)
+        )
+
+    def restore(self, saved: Any) -> None:
+        self.cells, self.hosts, self.placements, self.org_directory, self.audit = saved
 
 
 class _Conn:
@@ -110,6 +120,9 @@ class _Conn:
         if sql.startswith(("SELECT pg_advisory_xact_lock", "SELECT pg_logical_emit_message")):
             return ""
         if "pg_advisory_xact_lock($1, key)" in sql:  # the name locks
+            return ""
+        if "pg_advisory_xact_lock(lock, key)" in sql:  # the name and placement locks
+            self.s.locked.append(sorted(a[2]))
             return ""
         if "SET attach_started_at" in sql:
             row = cells[a[0]]
@@ -179,6 +192,23 @@ class _Conn:
 
     async def fetch(self, sql: str, *a: Any) -> list[Any]:
         self._count()
+        if sql.startswith("SELECT n.org AS name, p.org, p.cell"):  # the spellings read
+            return [
+                {"name": n, "org": o, "cell": c}
+                for o, c in sorted(self.s.placements.items())
+                for n in a[0]
+                if o.lower() == n.lower()
+            ]
+        if sql == directory._HOSTS:
+            return [{"host": r["host"]} for r in self.s.cells.values()]
+        if sql.startswith("INSERT INTO loom_router.org_directory"):
+            new = [
+                o
+                for o in a[0]
+                if self.s.placements.get(o) == a[3] and o not in self.s.org_directory
+            ]
+            self.s.org_directory.update(dict.fromkeys(new, a[5]))
+            return [{"org": o} for o in new]
         assert sql.startswith("INSERT INTO loom_router.placements"), sql
         new = [o for o in a[0] if o not in self.s.placements]
         self.s.placements.update(dict.fromkeys(new, a[1]))
@@ -189,7 +219,7 @@ class _Conn:
 
     def terminate(self) -> None:
         if self._tx is not None:
-            self.s.cells, self.s.hosts, self.s.placements, self.s.audit = self._tx.saved
+            self.s.restore(self._tx.saved)
             self._tx = None
 
     def transaction(self) -> Any:
@@ -208,15 +238,13 @@ class _Conn:
             async def __aenter__(self) -> None:
                 conn._tx = self
                 conn._count()
-                self.saved = copy.deepcopy(
-                    (conn.s.cells, conn.s.hosts, conn.s.placements, conn.s.audit)
-                )
+                self.saved = conn.s.saved()
 
             async def __aexit__(self, kind: Any, *_exc: Any) -> None:
                 conn._tx = None
                 conn.s.statements += 1  # the commit, or the rollback
                 if kind is not None:
-                    conn.s.cells, conn.s.hosts, conn.s.placements, conn.s.audit = self.saved
+                    conn.s.restore(self.saved)
 
         return _Tx()
 
@@ -226,7 +254,8 @@ class _Listener:
 
     def __init__(self) -> None:
         self.nonces: dict[str, Any] = dict(NONCES)
-        self.upstream_id = "dep-1"
+        self.deployment_id = self.upstream_id = "dep-1"
+        self.prefix = "eu-1"
         self.asked: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -234,9 +263,9 @@ class _Listener:
         if request.url.port == 7777:
             return httpx.Response(200, json={"deployment_id": self.upstream_id})
         answer = {
-            "deployment_id": "dep-1",
+            "deployment_id": self.deployment_id,
             "nonces": self.nonces,
-            "bucket": {"name": "docs", "prefix": "eu-1"},
+            "bucket": {"name": "docs", "prefix": self.prefix},
         }
         return httpx.Response(200, json=answer)
 
@@ -270,12 +299,17 @@ def client(store: _Store, listener: _Listener) -> TestClient:
 
 
 def _call(
-    client: TestClient, method: str, path: str = "", body: Any = None, token: str = OPERATOR
+    client: TestClient,
+    method: str,
+    path: str = "",
+    body: Any = None,
+    token: str = OPERATOR,
+    cell_name: str = "eu-1",
 ) -> Any:
-    url = "/cells/v1/operator/cells/eu-1" + (f"/{path}" if path else "")
+    url = f"/cells/v1/operator/cells/{cell_name}" + (f"/{path}" if path else "")
     headers = {"Authorization": f"Bearer {token}"}
     if method != "GET" and (body is None or isinstance(body, dict)):
-        row = client.control_store.cells.get("eu-1", _cell_row())
+        row = client.control_store.cells.get(cell_name, _cell_row())
         observed = {name: row[name] for name in directory.CONTROL_FIELDS}
         observed["mutation_generation"] = str(row["mutation_generation"])
         body = {**(body or {}), "expected": observed}
@@ -510,7 +544,6 @@ def test_begin_refuses_an_issuer_host_other_than_the_cells(
 @pytest.mark.parametrize(
     "over,why",
     [
-        ({"is_first": False}, "later cell"),
         ({"state": "serving"}, "serving already"),
         ({"deployment_id": "dep-9"}, "deployment id 'dep-9'"),
     ],
@@ -923,6 +956,166 @@ def test_remove_refuses_a_serving_or_placed_cell(
     r = _call(client, "DELETE")
     assert r.status_code == 409 and why in r.json()["error"]
     assert "eu-1" in store.cells
+
+
+# A later cell's attach.
+
+LATER_FIELDS = {
+    "public_host": "eu-2.example",
+    "oauth_issuer_host": "eu-2.example",
+    "deployment_id": "dep-2",
+    "bucket": "docs",
+    "bucket_prefix": "eu-2",
+    "bearer_issuers": ["https://eu-2.example"],
+    "configured_orgs": ["jit-org", "code-org"],
+    "end_user_orgs": ["partner", "tenant-*"],
+}
+
+
+@pytest.fixture
+def later(store: _Store, listener: _Listener) -> _Store:
+    """The first cell serving, and a later cell registered beside it: `attaching`, its
+    directory mode `enforced` and its pair written by registration."""
+    store.cells["eu-1"].update(state="serving", mode="enforced", attach_started_at=NOW)
+    store.cells["eu-2"] = _cell_row(
+        cell="eu-2",
+        is_first=False,
+        host="eu-2.example",
+        mode="enforced",
+        deployment_id="dep-2",
+        bucket_prefix="eu-2",
+        probe_url="http://eu-2.internal:7790",
+        upstream_url="http://eu-2.internal:7777",
+        current_fp=cell.as_value(LATER_FIELDS),
+        credential_sha256="c" * 64,
+    )
+    store.hosts["eu-2.example"] = "eu-2"
+    listener.deployment_id = listener.upstream_id = "dep-2"
+    listener.prefix = "eu-2"
+    return store
+
+
+def _later(client: TestClient, path: str, body: dict[str, Any]) -> Any:
+    return _call(client, "POST", path, body, cell_name="eu-2")
+
+
+def _later_begun(client: TestClient) -> None:
+    body = _begin(deployment_id="dep-2", current_fp=cell.as_value(LATER_FIELDS))
+    assert _later(client, "attach/begin", body).status_code == 200
+
+
+def test_a_later_cells_attach_places_its_pair_and_serves(client: TestClient, later: _Store) -> None:
+    """With the first cell serving, a later cell's attach calls are accepted: its
+    configured orgs and its end-user issuers' exact orgs are placed, each with a directory
+    row, and `attach/serving` routes its issuers. A rerun places nothing more."""
+    _later_begun(client)
+    batch = {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org", "partner"]}
+    r = _later(client, "attach/place", batch)
+    assert r.status_code == 200 and r.json() == {"cell": "eu-2", "placed": 3, "placed_orgs": 3}
+    assert later.placements == {"code-org": "eu-2", "jit-org": "eu-2", "partner": "eu-2"}
+    assert later.org_directory == dict.fromkeys(["code-org", "jit-org", "partner"], "config")
+    # The name and placement locks of the batch, before the directory lock.
+    assert later.locked[-1] == ["code-org", "jit-org", "partner"]
+    again = _later(client, "attach/place", batch)
+    assert again.json() == {"cell": "eu-2", "placed": 0, "placed_orgs": 3}
+    serving = {"deployment_id": "dep-2", "nonces": dict(NONCES)}
+    r = _later(client, "attach/serving", serving)
+    assert r.status_code == 200 and r.json()["state"] == "serving"
+    assert later.cells["eu-2"]["issuers"] == ["https://eu-2.example"]
+    # Served: a rerun answers at once.
+    assert _later(client, "attach/serving", serving).status_code == 200
+    assert later.audit[-1] == (
+        "operator",
+        "attach_serving",
+        {"cell": "eu-2", "serving_already": True},
+    )
+
+
+def test_a_later_cell_places_its_configured_orgs_past_a_closed_mark_and_a_quota(
+    client: TestClient, later: _Store
+) -> None:
+    """`loom cell update` refuses a serving cell that does not hold every configured org,
+    so attach places them whatever the limits; an end-user org waits for room."""
+    _later_begun(client)
+    later.cells["eu-2"].update(closed=True, placements_max=1)
+    batch = {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org", "partner"]}
+    r = _later(client, "attach/place", batch)
+    assert r.status_code == 200 and r.json()["placed_orgs"] == 2
+    assert later.placements == {"code-org": "eu-2", "jit-org": "eu-2"}
+    assert "partner" not in later.org_directory
+
+
+def test_a_later_cell_skips_an_end_user_org_another_spelling_of_which_is_placed(
+    client: TestClient, later: _Store
+) -> None:
+    later.placements["Partner"] = "eu-1"
+    _later_begun(client)
+    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["jit-org", "partner"]})
+    assert r.status_code == 200 and r.json()["placed"] == 1
+    assert later.placements == {"Partner": "eu-1", "jit-org": "eu-2"}
+
+
+@pytest.mark.parametrize(
+    "placed,why",
+    [
+        ({"jit-org": "eu-1"}, "org 'jit-org' is placed in cell 'eu-1'"),
+        ({"partner": "eu-1"}, "org 'partner' is placed in cell 'eu-1'"),
+        ({"JIT-org": "eu-1"}, "configured org 'jit-org' is another spelling of org 'JIT-org'"),
+    ],
+)
+def test_a_later_cell_refuses_an_org_another_cell_holds_and_writes_nothing(
+    client: TestClient, later: _Store, placed: dict[str, str], why: str
+) -> None:
+    later.placements.update(placed)
+    _later_begun(client)
+    audited = len(later.audit)
+    batch = {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org", "partner"]}
+    r = _later(client, "attach/place", batch)
+    assert r.status_code == 409 and why in r.json()["error"]
+    assert later.placements == placed and later.org_directory == {}
+    assert later.cells["eu-2"]["placed"] == 0 and len(later.audit) == audited
+
+
+def test_a_later_cells_first_batch_refuses_for_an_org_a_later_batch_names(
+    client: TestClient, later: _Store
+) -> None:
+    """Every batch reads the whole pair's orgs, so a refusal comes before any placement and
+    the cell can still be removed."""
+    later.placements["jit-org"] = "eu-1"
+    _later_begun(client)
+    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["code-org"]})
+    assert r.status_code == 409 and "org 'jit-org' is placed in cell 'eu-1'" in r.json()["error"]
+    assert later.placements == {"jit-org": "eu-1"}
+
+
+def test_a_later_cell_places_no_org_its_pair_does_not_reserve(
+    client: TestClient, later: _Store
+) -> None:
+    _later_begun(client)
+    for org in ("acme", "tenant-1"):  # a pattern's orgs cannot be listed
+        r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["jit-org", org]})
+        assert r.status_code == 409 and f"org {org!r} is neither" in r.json()["error"]
+    assert later.placements == {}
+
+
+def test_a_later_cells_place_and_serving_wait_for_begin(client: TestClient, later: _Store) -> None:
+    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["jit-org"]})
+    assert r.status_code == 409 and "has not begun" in r.json()["error"]
+    serving = {"deployment_id": "dep-2", "nonces": dict(NONCES)}
+    r = _later(client, "attach/serving", serving)
+    assert r.status_code == 409 and "has not begun" in r.json()["error"]
+    assert later.placements == {} and later.cells["eu-2"]["state"] == "attaching"
+
+
+def test_a_later_batchs_bound_counts_the_statements_it_sends(
+    client: TestClient, later: _Store
+) -> None:
+    _later_begun(client)
+    before = later.statements
+    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["jit-org", "partner"]})
+    assert r.status_code == 200
+    assert later.statements - before == directory.LATER_PLACE_STATEMENTS
+    assert directory.CONTROL_MAX_S == directory._bound_s(directory.LATER_PLACE_STATEMENTS)
 
 
 # Registration's order.

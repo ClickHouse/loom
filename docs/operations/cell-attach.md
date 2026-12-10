@@ -1,10 +1,12 @@
-# Attaching the first cell
+# Attaching a cell
 
-`loom cell attach` turns a prepared first cell (`loom cell prepare`, mode `recording`,
-directory row `attaching`) into a `serving` one: it places every org the cell holds in the
-router's directory, raises the cell's mode to `enforced` and creates its org triggers. This
-page is the operator's procedure; the design is
-[cells](../architecture/cells.md#attaching-a-cell).
+`loom cell attach` turns a prepared cell (`loom cell prepare`, directory row `attaching`)
+into a `serving` one. On the first cell (mode `recording`) it places every org the cell
+holds in the router's directory, raises the cell's mode to `enforced` and creates its org
+triggers. A later cell, `enforced` from prepare, attaches once the first cell serves
+([a later cell](#a-later-cell)). This page is the operator's procedure; the design is
+[cells](../architecture/cells.md#attaching-a-cell). A ClickHouse-only deployment runs no
+cells: attach refuses it.
 
 ## Before attach
 
@@ -180,6 +182,37 @@ the operator's; doctor does not exempt the role it runs as, so a CI or monitorin
 holding such a right is named. It warns too on a role or database setting or a subscription
 that passes an unchecked writer (`cell_unchecked_writers`). A grant or a writer added after
 `serving` passes attach's checks, which ran once; doctor is how it is found.
+
+## A later cell
+
+A later cell's attach has no scan, no mode commit and no step 4 wait: it places the orgs
+its configuration pair reserves, writes the tenancy rows of its configured orgs and marks
+the cell `serving` ([design](../architecture/cells.md#a-later-cells-attach)). Before it:
+
+1. Every `loom router serve` replica runs the release that attaches a later cell. A replica
+   of an earlier build refuses each attach call for a later cell and writes nothing; rerun
+   attach once every replica runs it, and it resumes by the directory row.
+2. The first cell is `serving`, and the later cell is prepared (`loom cell prepare` with
+   `--probe-url` and `--upstream-url`), its host reaching it through the router: attach
+   reads `https://<its host>/v1/health/deployment`.
+3. The preconditions above that are not the first cell's (items 2 and 4 to 8 of
+   [before attach](#before-attach)) hold for it.
+
+```bash
+loom cell attach --cell <cell> --dry-run   # the configured and end-user orgs it would place
+loom cell attach --cell <cell>
+```
+
+It places the configured orgs of both values of its pair (`oidc_jit_org`, the
+`self_signup_org` of a cell with signup on, its code and tracker orgs), past its closed mark
+and `placements_max`, and its end-user issuers' exact orgs while it has room; an end-user
+org it does not place, and every org of a trailing-star pattern, is placed at its first
+sign-in. A configured org another cell took since prepare refuses the attach before any
+placement, naming the org and the cell: clear the cell's state
+([fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state)), run
+`loom cell remove --cell <cell>`, and prepare it again without that org. Once it serves, a
+later cell serves the orgs it places itself; created orgs (`org.create`, self-service
+sign-up) stay on the first cell.
 
 ## Related
 

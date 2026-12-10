@@ -8,10 +8,10 @@ Every statement the router runs against it is here. Three things serialize place
   (`attach_place`) both take before they insert, so a cell's count and quota are judged one
   placement at a time; a live placement reads the winner again once it holds the lock, so an
   org a batch placed meanwhile is answered as placed;
-- transaction-scoped org locks (`_PLACE_LOCK`) before cell locks for live placements and
-  configuration updates. Configuration takes distinct numeric hash keys in order; the
-  first attach batch needs none while no other cell exists;
-- the placements' primary key, as a backstop. Live placement and first attach use
+- transaction-scoped org locks (`_PLACE_LOCK`) before cell locks for live placements,
+  configuration updates and attach batches. Configuration and attach batches take
+  distinct numeric hash keys in order;
+- the placements' primary key, as a backstop. Live placement and attach use
   `ON CONFLICT DO NOTHING`; configuration inserts after its locked winner read. Only
   inserted rows are counted. Every successful call writes an audit row before committing,
   so a duplicate winner waits for synchronous durability too.
@@ -103,11 +103,15 @@ REFUSAL_READ_MAX_S = _bound_s(REFUSAL_READ_STATEMENTS)
 # The attach calls' statements, which tests/unit/test_router_attach.py counts against the
 # code: the operator's read of a cell's row (the row, any other row, audit); the read before
 # `begin`'s and `serving`'s probe (the row, any other row); `begin`, `enforced` and
-# `serving` (begin, lock, row, other row, WAL, update, audit, read-back, commit); a batch
-# (begin, lock, row, other row, WAL, insert, placements elsewhere, count, audit, commit);
-# removal adds other-row and WAL reads before deleting hosts/row and auditing.
+# `serving` (begin, lock, row, other row, WAL, update, audit, read-back, commit); the first
+# cell's batch (begin, name and placement locks, lock, row, other row, WAL, insert,
+# placements elsewhere, count, audit, commit) and a later cell's (the placements and
+# spellings read in place of the one elsewhere, then the hosts read and the directory rows
+# after the count); removal adds other-row and WAL reads before deleting hosts/row and
+# auditing.
 OPERATOR_READ_STATEMENTS, ATTACH_READ_STATEMENTS = 3, 2
-ATTACH_CHANGE_STATEMENTS, ATTACH_PLACE_STATEMENTS, REMOVE_STATEMENTS = 9, 10, 9
+ATTACH_CHANGE_STATEMENTS, ATTACH_PLACE_STATEMENTS, REMOVE_STATEMENTS = 9, 11, 9
+LATER_PLACE_STATEMENTS = 13
 OPERATOR_READ_MAX_S = _bound_s(OPERATOR_READ_STATEMENTS)  # not a setting: derived
 RESTORE_READ_STATEMENTS = 7  # begin, index, cell lock, other, placements, audit, commit
 RESTORE_READ_MAX_S = _bound_s(RESTORE_READ_STATEMENTS)  # not a setting: derived
@@ -1105,10 +1109,12 @@ def _refuse_long(orgs: Iterable[str]) -> None:
             raise OrgTooLong(reason)
 
 
-# The first cell's attach (docs/architecture/cells.md, "The router"). Every change runs
-# under the directory lock, then the cell's row lock, the order `register`,
-# `_operator_change` and `remove` take, and refuses while another row exists: a later cell
-# registered before the first attach could share the first cell's stores.
+# A cell's attach (docs/architecture/cells.md, "The router"). Every change runs under the
+# directory lock, then the cell's row lock, the order `register`, `_operator_change` and
+# `remove` take; a batch takes the name and placement locks of its orgs before both. The
+# first cell's attach refuses while another row exists: a later cell registered before the
+# first attach could share the first cell's stores. A later cell registers only once the
+# first is serving, which a first cell never stops being.
 
 # The columns attach reads beside a Cell's.
 _ATTACH_EXTRA = (*_REGISTERED, "attach_started_at")
@@ -1134,10 +1140,10 @@ class Attaching:
         return self.row.deployment_id
 
     def served(self, deployment_id: str) -> bool:
-        """Whether this is the first cell, `serving` already, with that deployment id:
-        `attach/serving` is done."""
+        """Whether the cell is `serving` already, with that deployment id: `attach/serving`
+        is done."""
         row = self.row
-        return row.is_first and row.state == "serving" and row.deployment_id == deployment_id
+        return row.state == "serving" and row.deployment_id == deployment_id
 
 
 def _attaching(found: Any, other: str | None) -> Attaching:
@@ -1162,13 +1168,12 @@ class Begin:
 def attach_refusal(
     found: Attaching, deployment_id: str, *, begun: bool = True, enforced: bool = False
 ) -> str:
-    """Why an attach call on this row is refused ('' when it is not): only the first cell,
-    while `attaching`, called with the deployment id the row records, with no other row,
-    (`begun`) once `attach/begin` has written `attach_started_at` and the fingerprints, and
-    (`enforced`) once `attach/enforced` has recorded the directory mode."""
+    """Why an attach call on this row is refused ('' when it is not): only a cell
+    `attaching`, called with the deployment id the row records, the first cell with no
+    other row, (`begun`) once `attach/begin` has written `attach_started_at` and the
+    fingerprints, and (`enforced`) once the directory mode is `enforced` (a later cell's
+    from registration, the first cell's from `attach/enforced`)."""
     row = found.row
-    if not row.is_first:
-        return f"cell {row.cell!r} is a later cell: the router attaches the first cell only"
     if row.state != "attaching":
         return f"cell {row.cell!r} is {row.state} already"
     if deployment_id != row.deployment_id:
@@ -1176,7 +1181,7 @@ def attach_refusal(
             f"cell {row.cell!r} is registered with deployment id {row.deployment_id!r}, "
             f"not {deployment_id!r}"
         )
-    if found.other is not None:
+    if row.is_first and found.other is not None:
         return (
             f"cell {found.other!r} is registered while the first cell attaches: remove it "
             f"first (`loom cell remove --cell {found.other}`)"
@@ -1296,7 +1301,9 @@ async def restore_read(
 # Every acceptance controller compares the full registration and exact JSON pair.
 CONTROL_IDENTITY = ("cell", "is_first", "host", "deployment_id", *_REGISTERED)
 CONTROL_FIELDS = (*CONTROL_IDENTITY, "current_fp", "next_fp")
-CONTROL_MAX_S = _bound_s(10)  # not a setting: transaction, commit and pool release bound
+# Not a setting: transaction, commit and pool release bound of the longest control call,
+# a later cell's attach batch.
+CONTROL_MAX_S = _bound_s(LATER_PLACE_STATEMENTS)
 
 
 @dataclass(frozen=True)
@@ -1476,8 +1483,14 @@ async def _attach_change[T](
     change: Callable[[Any, Attaching], Awaitable[T]],
     *,
     claim: bool = False,
+    names: list[str] | None = None,
 ) -> T:
+    """Run `change` under the directory lock and the cell's row lock, after the name and
+    placement locks of `names`, which every placer takes before those two."""
+
     async def locked(conn: Any) -> T:
+        if names is not None:
+            await _lock_names_and_placements(conn, names)
         await conn.execute("SELECT pg_advisory_xact_lock($1)", _DIRECTORY_LOCK)
         found = await conn.fetchrow(f"{_CELL_ATTACH} WHERE cell = $1 FOR UPDATE", cell_name)
         if found is None:
@@ -1651,19 +1664,7 @@ async def update_configuration(
     _refuse_long(named)
 
     async def locked(conn: Any) -> Attaching:
-        # The name locks, then the placement locks, the order every placer takes them in,
-        # each set in numeric hash order as `lock_names` and live placements take them,
-        # hash collisions included. One statement: the commit's statement budget.
-        await conn.execute(
-            "WITH keys AS MATERIALIZED ("
-            "SELECT DISTINCT 0 AS step, $1::int AS lock, "
-            'hashtext(lower(org COLLATE "C")) AS key FROM unnest($3::text[]) AS org '
-            "UNION SELECT DISTINCT 1, $2::int, hashtext(org) FROM unnest($3::text[]) AS org) "
-            "SELECT pg_advisory_xact_lock(lock, key) FROM keys ORDER BY step, key",
-            _NAME_LOCK,
-            _PLACE_LOCK,
-            named,
-        )
+        await _lock_names_and_placements(conn, named)
         await conn.execute("SELECT pg_advisory_xact_lock($1)", _DIRECTORY_LOCK)
         raw = await conn.fetchrow(
             f"SELECT {CELL_COLUMNS}, {', '.join(_ATTACH_EXTRA)}, keys_fp "
@@ -1715,11 +1716,12 @@ async def update_configuration(
                     "configured org placement is missing; "
                     "restore the directory metadata before updating"
                 )
-            # An attaching cell's original orgs stay unplaced: the first cell's attach
-            # places its own.
+            # An attaching cell's attach places its original orgs: the first cell's scan
+            # finds its own, a later cell's are its pair's (`attach_place`).
             new = sorted(set(new) - prior_orgs)
         if found.row.state == "serving":
-            # An attaching cell's attach places what its scan found; backfill registers it.
+            # An attaching cell's attach places its own: the first cell what its scan found,
+            # which backfill registers, and a later cell its end-user orgs.
             new = sorted(
                 {*new, *_placeable(found.row, refusal, new, set(end_users) - held, variants)}
             )
@@ -1731,6 +1733,22 @@ async def update_configuration(
         )
 
     return await _control_transaction(locked, seconds=CONTROL_MAX_S)
+
+
+async def _lock_names_and_placements(conn: Any, names: list[str]) -> None:
+    """The name locks, then the placement locks, of `names`: the order every placer takes
+    them in, each set in numeric hash order as `lock_names` and live placements take them,
+    hash collisions included. One statement, whatever the count."""
+    await conn.execute(
+        "WITH keys AS MATERIALIZED ("
+        "SELECT DISTINCT 0 AS step, $1::int AS lock, "
+        'hashtext(lower(org COLLATE "C")) AS key FROM unnest($3::text[]) AS org '
+        "UNION SELECT DISTINCT 1, $2::int, hashtext(org) FROM unnest($3::text[]) AS org) "
+        "SELECT pg_advisory_xact_lock(lock, key) FROM keys ORDER BY step, key",
+        _NAME_LOCK,
+        _PLACE_LOCK,
+        names,
+    )
 
 
 async def _spellings(conn: Any, names: list[str]) -> tuple[list[Any], dict[str, str]]:
@@ -1925,43 +1943,47 @@ async def attach_begin(cell_name: str, begin: Begin, *, expected: Control) -> At
 async def attach_place(
     cell_name: str, deployment_id: str, orgs: list[str], *, expected: Control
 ) -> tuple[int, int]:
-    """`attach/place`: place a batch of the first cell's orgs, once its directory mode is
-    `enforced`, past its closed mark and quota (the orgs are the cell's already); the count
-    it placed now and the cell's count. An org already placed in the cell is skipped, so a
-    rerun places nothing twice; one placed in another cell refuses the batch, naming it, and
-    writes nothing. A fixed number of statements, whatever the batch's size. The router
-    cannot read the cell's Postgres: only attach, which posts this once the cell's mode
-    reads `enforced`, judges that."""
+    """`attach/place`: place a batch of the attaching cell's orgs once its directory mode is
+    `enforced`; the count it placed now and the cell's count. An org already placed in the
+    cell is skipped, so a rerun places nothing twice; one placed in another cell refuses the
+    batch, naming it, and writes nothing. The batch takes its orgs' name and placement
+    locks first, as every placer does. A fixed number of statements, whatever the batch's
+    size.
+
+    The first cell's batch is what its scan found, placed past its closed mark and quota
+    (the orgs are the cell's already); the router cannot read the cell's Postgres, so only
+    attach, which posts this once the cell's mode reads `enforced`, judges that. A later
+    cell's batch is the orgs its pair reserves (`_later_batch`)."""
     _refuse_long(orgs)
     batch = sorted(set(orgs))
 
     async def change_locked(conn: Any, found: Attaching) -> tuple[int, int]:
         if reason := attach_refusal(found, deployment_id, enforced=True):
             raise OperatorRefused(reason)
-        new = await conn.fetch(
-            "INSERT INTO loom_router.placements (org, cell) SELECT o, $2 FROM unnest($1::text[]) "
-            "AS o ON CONFLICT DO NOTHING RETURNING org",
-            batch,
-            cell_name,
-        )
-        elsewhere = await conn.fetchrow(
-            "SELECT org, cell FROM loom_router.placements WHERE org = ANY($1::text[]) "
-            "AND cell <> $2 ORDER BY org LIMIT 1",
-            batch,
-            cell_name,
-        )
-        if elsewhere is not None:
-            # A backstop: attach refuses while another cell row exists, under the lock every
-            # writer of the rows takes. Raised inside the transaction, so the inserts roll
-            # back.
-            raise OperatorRefused(
-                f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}"
+        if found.row.is_first:
+            new = await _insert_placements(conn, cell_name, batch)
+            elsewhere = await conn.fetchrow(
+                "SELECT org, cell FROM loom_router.placements WHERE org = ANY($1::text[]) "
+                "AND cell <> $2 ORDER BY org LIMIT 1",
+                batch,
+                cell_name,
             )
+            if elsewhere is not None:
+                # A backstop: the first cell's attach refuses while another cell row exists,
+                # under the lock every writer of the rows takes. Raised inside the
+                # transaction, so the inserts roll back.
+                raise OperatorRefused(
+                    f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}"
+                )
+        else:
+            new = await _later_batch(conn, found.row, batch)
         placed = await conn.fetchval(
             "UPDATE loom_router.cells SET placed = placed + $2 WHERE cell = $1 RETURNING placed",
             cell_name,
             len(new),
         )
+        if not found.row.is_first:
+            await register_orgs(conn, cell_name, batch, "config", await reserved_names(conn))
         # One row per org placed, and one for the call, so a batch that places nothing (a
         # rerun) is audited too.
         await conn.execute(
@@ -1969,14 +1991,65 @@ async def attach_place(
             "SELECT 'operator', 'place', jsonb_build_object('org', o, 'cell', $2::text) "
             "FROM unnest($1::text[]) AS o UNION ALL SELECT 'operator', 'attach_place', "
             "jsonb_build_object('cell', $2::text, 'named', $3::int, 'placed', $4::int)",
-            [str(r["org"]) for r in new],
+            new,
             cell_name,
             len(batch),
             len(new),
         )
         return len(new), int(placed)
 
-    return await _attach_change(cell_name, expected, change_locked)
+    return await _attach_change(cell_name, expected, change_locked, names=batch)
+
+
+async def _insert_placements(conn: Any, cell_name: str, orgs: list[str]) -> list[str]:
+    """Place each of `orgs` not placed yet on the cell; the orgs placed now."""
+    new = await conn.fetch(
+        "INSERT INTO loom_router.placements (org, cell) SELECT o, $2 FROM unnest($1::text[]) "
+        "AS o ON CONFLICT DO NOTHING RETURNING org",
+        orgs,
+        cell_name,
+    )
+    return sorted(str(r["org"]) for r in new)
+
+
+def _closed_refusal(row: Cell) -> str:
+    return f"cell {row.cell!r} is closed to new orgs" if row.closed else ""
+
+
+async def _later_batch(conn: Any, row: Cell, batch: list[str]) -> list[str]:
+    """Place a later cell's batch: each a configured org of its pair or an exact org of
+    its end-user issuers. Every batch first refuses while any of those orgs is placed in
+    another cell, or another spelling of a configured one is placed, so the first batch
+    refuses before anything is placed and the cell can still be removed. A configured org
+    is placed past the closed mark and quota, since `loom cell update` refuses a cell that
+    does not hold all of them. An end-user org is placed as a serving cell's configuration
+    update places it (`_placeable`), while the cell is open with quota left for it; the
+    others are placed at their first sign-in, or never. The orgs placed now; the caller
+    registers a directory row for each org of the batch held here."""
+    pair = [value for value in (row.current_fp, row.next_fp) if value is not None]
+    configured = {org for value in pair for org in value["fields"].get("configured_orgs", [])}
+    end_users = {
+        org
+        for value in pair
+        for org in value["fields"].get("end_user_orgs", [])
+        if not org.endswith("*")
+    }
+    if outside := sorted(set(batch) - configured - end_users):
+        raise OperatorRefused(
+            f"org {outside[0]!r} is neither a configured org of cell {row.cell!r} nor an "
+            "org of its end-user issuers"
+        )
+    placed, variants = await _spellings(conn, sorted(configured | end_users))
+    if elsewhere := next((p for p in placed if p["cell"] != row.cell), None):
+        raise OperatorRefused(f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}")
+    held = {str(p["org"]) for p in placed}
+    for org in sorted(configured - held):
+        if variant := variants.get(org):
+            raise OperatorRefused(f"configured org {org!r} is another spelling of org {variant!r}")
+    new = sorted(configured.intersection(batch) - held)
+    asked = end_users.intersection(batch) - configured - held
+    extra = _placeable(row, _closed_refusal, new, asked, variants)
+    return await _insert_placements(conn, row.cell, sorted({*new, *extra}))
 
 
 async def attach_enforced(cell_name: str, deployment_id: str, *, expected: Control) -> Attaching:
@@ -2015,7 +2088,7 @@ def issuers(row: Cell) -> list[str]:
 
 
 async def attach_serving(cell_name: str, deployment_id: str, *, expected: Control) -> Attaching:
-    """`attach/serving`: mark the first cell `serving`, with the issuers its fingerprints
+    """`attach/serving`: mark the cell `serving`, with the issuers its fingerprints
     accept computed from the row as locked. A `serving` row is answered as it is."""
 
     async def change_locked(conn: Any, found: Attaching) -> Attaching:
