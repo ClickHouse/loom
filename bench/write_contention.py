@@ -3,33 +3,37 @@
 The mixed concurrent-write profile: eight closed-loop clients send `memory.get`,
 `memory.set`, `memory.search`, `memory.bulk_set` (50 entries), `memory.delete`,
 `memory.pin` and working-memory calls round-robin over several server processes, to five
-orgs whose first namespace takes most of the writes. Mode `users` spreads the writes over
-user ids; mode `dash` leaves every write's user id at '-', so the writes of an org share
-the user scope a forget locks. Free: the fake embedder and LLM.
+orgs whose first namespace takes most of the writes. Each delete forgets a key the run
+set. Mode `users` spreads the writes over 20 user ids; mode `dash` leaves every write's
+user id at '-', so the writes of an org share the user scope a forget locks. Free: the
+fake embedder and LLM.
 
-- `serve` runs one server process with probes that append JSON lines to `--probe`: how
-  long each memory commit held its locks (from the refusal locks to the end of the
-  transaction; `bulk_commit` for a `memory.bulk_set` commit), how long each
-  search-document send held its heads (from the head lock to the end of the
-  transaction), and how many passes each `memory.bulk_set` call made through its
-  verdicts.
+- `serve` runs one server process with probes that append timed JSON lines to `--probe`:
+  how long each memory commit held its locks (from the refusal locks to the end of the
+  transaction; `bulk_commit` for a `memory.bulk_set` commit) and the error it rolled back
+  on, how long each search-document send held its KeeperMap fence and, under Postgres,
+  its heads (from the head lock to the end of the transaction), and how many passes each
+  `memory.bulk_set` call made through its verdicts (Postgres only).
 - `slow-send` makes every insert into `loom.memory_embeddings` sleep `--ms` in a
   materialized view of a database of its own (`contention_probe`); `--ms 0` removes it.
-  A search-document send inserts there while it holds its heads `FOR UPDATE`.
+  A search-document send inserts there while it holds its fence and heads.
 - `load` seeds ~2,000 memories in `org00/main` and 20 in each other namespace.
-- `run` drives the profile for `--seconds` and writes every answer's status and 503
-  code to `--out`, with the host's 1-minute load and the statements ClickHouse refused
-  for memory in the run's window: a run with any refused is no verdict.
-- `report` reads a run, the probe files and the Postgres log of the run's window, which
-  needs `log_lock_waits = on` and `deadlock_timeout = 200ms` (a wait is logged once it
-  passes 200 ms), and prints the gate: every op under 1% 503s, no `ADMISSION_CONTENDED`,
-  no lock wait over 200 ms on `memory_current` or `scope_generations`.
+- `run` drives the profile for `--seconds` and writes every answer's status and 5xx
+  code to `--out`, with the deletes that tombstoned a key, the host's 1-minute load and
+  the statements ClickHouse refused for memory in the run's window.
+- `report` reads a run and the probe lines and Postgres log lines of the run's window
+  (the log needs `log_lock_waits = on`, `deadlock_timeout = 200ms` and a
+  `log_line_prefix` starting `%m` in UTC), and prints the gate: every op under 1% 503s,
+  no other 5xx or dropped connection, no `ADMISSION_CONTENDED`, no statement ClickHouse
+  refused, and under Postgres no lock wait over 200 ms on `memory_current` or
+  `scope_generations`.
 
 Under ClickHouse-only (`LOOM_STORAGE_AUTHORITY=clickhouse`) the same profile runs with no
-Postgres: the slowed insert holds the search document's KeeperMap fence instead of its
-heads, only the batch probe fires, and `report` without `--pg-log` judges the answers.
+Postgres: the slowed insert holds the search document's KeeperMap fence alone, and the
+gate has no lock-wait bar.
 
-Point it only at servers and stores of your own: it writes to orgs `org00`..`org04`.
+Each command refuses a ClickHouse holding memory of an org outside `org00`..`org04`, the
+orgs it writes to: point it only at servers and stores of your own.
 
     PYTHONPATH=$PWD .venv/bin/python bench/write_contention.py serve --port 7961 \\
         --probe /tmp/probe_7961.jsonl
@@ -45,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import os
 import random
@@ -56,6 +61,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +86,7 @@ OPS = {
     "working_memory.get": 3,
 }
 GATED_RELATIONS = ("memory_current", "scope_generations")
+OWN_ORG_PREFIX = "org0"
 
 # --- probes, inside a server process ---------------------------------------------------
 
@@ -90,14 +97,17 @@ _passes: ContextVar[list[int] | None] = ContextVar("contention_passes", default=
 
 def install_probes(path: str) -> None:
     """Wrap the commit, the send and the batch's verdict passes to time them."""
-    from server.core import pg
+    from server.core import lease_writes, pg
     from server.memory.app import bulk_set
     from server.memory.store import pg_memory, refusals
 
     out = open(path, "a", buffering=1)  # open for the process's life
 
     def emit(**record: Any) -> None:
-        out.write(json.dumps(record) + "\n")
+        out.write(json.dumps({"t": round(time.time(), 3), **record}) + "\n")
+
+    def held_ms(since: float) -> float:
+        return round((time.monotonic() - since) * 1000, 1)
 
     def mark(what: str) -> None:
         held = _held.get()
@@ -110,17 +120,19 @@ def install_probes(path: str) -> None:
     async def timed_transaction() -> AsyncIterator[Any]:
         held: dict[str, float] = {}
         token = _held.set(held)
-        ok = False
+        error = None
         try:
             async with transaction() as conn:
                 yield conn
-            ok = True
+        except BaseException as e:
+            error = type(e).__name__
+            raise
         finally:
             _held.reset(token)
             kind = _kind.get()
             since = held.get("heads" if kind == "send" else "refusals")
             if kind and since is not None:
-                emit(kind=kind, hold_ms=round((time.monotonic() - since) * 1000, 1), ok=ok)
+                emit(kind=kind, hold_ms=held_ms(since), error=error)
 
     lock_postgres = refusals.lock_postgres
 
@@ -145,16 +157,34 @@ def install_probes(path: str) -> None:
         finally:
             _kind.reset(token)
 
-    publication = refusals.publication
+    fenced_many = lease_writes.fenced_many
 
     @asynccontextmanager
+    async def marked_fenced_many(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        async with fenced_many(*args, **kwargs) as fence_mark:
+            mark("fence")
+            yield fence_mark
+
+    publication = refusals.publication
+
+    # Both authorities hold the send's fence from its admission to the end of its send.
+    @asynccontextmanager
     async def tagged_publication(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
-        token = _kind.set("send" if kwargs.get("embeddings") else "")
+        send = bool(kwargs.get("embeddings"))
+        held: dict[str, float] = {}
+        kind, holds = _kind.set("send" if send else ""), _held.set(held)
+        error = None
         try:
             async with publication(*args, **kwargs) as admitted:
                 yield admitted
+        except BaseException as e:
+            error = type(e).__name__
+            raise
         finally:
-            _kind.reset(token)
+            _held.reset(holds)
+            _kind.reset(kind)
+            if send and "fence" in held:
+                emit(kind="send_fence", hold_ms=held_ms(held["fence"]), error=error)
 
     bulk_once = bulk_set._bulk_set_once
 
@@ -182,6 +212,7 @@ def install_probes(path: str) -> None:
     refusals.lock_postgres = marked_lock_postgres  # type: ignore[assignment]
     pg_memory.heads_on_connection = marked_heads  # type: ignore[assignment]
     pg_memory.commit_versions = tagged_commit  # type: ignore[assignment]
+    lease_writes.fenced_many = marked_fenced_many  # type: ignore[assignment]
     refusals.publication = tagged_publication  # type: ignore[assignment]
     bulk_set._bulk_set_once = counted_once  # type: ignore[assignment]
     bulk_set._write_batch = counted_batch  # type: ignore[assignment]
@@ -197,12 +228,35 @@ def serve(args: argparse.Namespace) -> None:
 # --- the slowed send --------------------------------------------------------------------
 
 
-async def _slow_send(args: argparse.Namespace) -> None:
+@asynccontextmanager
+async def _clickhouse() -> AsyncIterator[Any]:
     from server.core.ch import get_client
 
     ch = get_client()
     await ch.connect()
     try:
+        yield ch
+    finally:
+        await ch.disconnect()
+
+
+async def own_stores(ch: Any) -> None:
+    """Refuse a ClickHouse that holds memory of an org the harness does not write to: it
+    slows every vector insert on the server and writes to orgs `org00`..`org04`."""
+    row = await ch.query_one(
+        "SELECT count() AS n FROM loom.memory WHERE NOT startsWith(org, {p:String})",
+        {"p": OWN_ORG_PREFIX},
+    )
+    if row and row["n"]:
+        raise SystemExit(
+            f"this ClickHouse holds {row['n']} memory rows of other orgs: point the harness "
+            "only at stores of its own"
+        )
+
+
+async def _slow_send(args: argparse.Namespace) -> None:
+    async with _clickhouse() as ch:
+        await own_stores(ch)
         await ch.execute("DROP TABLE IF EXISTS contention_probe.slow_send")
         if args.ms <= 0:
             await ch.execute("DROP DATABASE IF EXISTS contention_probe")
@@ -214,29 +268,39 @@ async def _slow_send(args: argparse.Namespace) -> None:
             "CREATE MATERIALIZED VIEW contention_probe.slow_send TO contention_probe.sink AS "
             f"SELECT sleep({args.ms / 1000:.3f}) AS s FROM loom.memory_embeddings"
         )
+
+
+async def _relation_oids() -> dict[str, int]:
+    """The gated tables' OIDs: a wait queued on another waiter's tuple lock names its
+    relation only by OID."""
+    import asyncpg
+
+    from server.settings import settings
+
+    conn = await asyncpg.connect(settings.pg_dsn)
+    try:
+        return {
+            name: await conn.fetchval("SELECT $1::text::regclass::oid", f"loom.{name}")
+            for name in GATED_RELATIONS
+        }
     finally:
-        await ch.disconnect()
+        await conn.close()
 
 
 async def _memory_refusals(started: float, ended: float) -> int | None:
     """Statements ClickHouse refused for memory in the window: a run with any ran on a
     saturated ClickHouse and is no verdict. None when the count could not be read."""
-    from server.core.ch import get_client
-
-    ch = get_client()
     try:
-        await ch.connect()
-        await ch.execute("SYSTEM FLUSH LOGS query_log")
-        row = await ch.query_one(
-            "SELECT count() AS n FROM system.query_log WHERE exception_code = 241"
-            " AND event_time BETWEEN toDateTime({a:Float64}) AND toDateTime({b:Float64}) + 1",
-            {"a": started, "b": ended},
-        )
+        async with _clickhouse() as ch:
+            await ch.execute("SYSTEM FLUSH LOGS query_log")
+            row = await ch.query_one(
+                "SELECT count() AS n FROM system.query_log WHERE exception_code = 241"
+                " AND event_time BETWEEN toDateTime({a:Float64}) AND toDateTime({b:Float64}) + 1",
+                {"a": started, "b": ended},
+            )
     except Exception as e:  # noqa: BLE001 — a failed count must not lose the run
         print(f"memory refusals not counted: {e}", file=sys.stderr)
         return None
-    finally:
-        await ch.disconnect()
     return int(row["n"]) if row else 0
 
 
@@ -253,11 +317,17 @@ class Clients:
         self.codes: dict[str, Counter[str]] = {}
         self.messages: dict[str, dict[str, set[str]]] = {}
 
-    async def call(self, op: str, body: dict[str, Any], port: int | None = None) -> Any:
-        port = port or self.ports[self.sent % len(self.ports)]
+    async def call(self, op: str, body: dict[str, Any]) -> Any:
+        port = self.ports[self.sent % len(self.ports)]
         self.sent += 1
         started = time.perf_counter()
-        r = await self.http.post(f"http://127.0.0.1:{port}/v1/{op}", json=body)
+        try:
+            r = await self.http.post(f"http://127.0.0.1:{port}/v1/{op}", json=body)
+        except httpx.TransportError as e:
+            # A connection a loaded server dropped is a failed answer, not a lost run.
+            self.latency.setdefault(op, []).append((time.perf_counter() - started) * 1000)
+            self.status.setdefault(op, Counter())["transport"] += 1
+            return {"detail": type(e).__name__}
         self.latency.setdefault(op, []).append((time.perf_counter() - started) * 1000)
         self.status.setdefault(op, Counter())[str(r.status_code)] += 1
         try:
@@ -307,6 +377,8 @@ def _namespaces(org: str) -> list[str]:
 
 
 async def _load(args: argparse.Namespace) -> None:
+    async with _clickhouse() as ch:
+        await own_stores(ch)
     rng = random.Random(7)
     clients = Clients(args.ports)
     gate = asyncio.Semaphore(4)
@@ -335,6 +407,8 @@ async def _load(args: argparse.Namespace) -> None:
 
 
 async def _run(args: argparse.Namespace) -> None:
+    from server.core import pg
+
     # A seed of its own each run: a repeated value would leave its key unchanged.
     seed = args.seed if args.seed is not None else time.time_ns() % 10**9
     rng = random.Random(seed)
@@ -342,12 +416,21 @@ async def _run(args: argparse.Namespace) -> None:
     orgs = list(ORGS)
     org_weights = [1 / (i + 1) for i in range(len(orgs))]
     clients = Clients(args.ports)
-    counter = iter(range(10**9))
+    counter = itertools.count()
+    # The keys this run set, as (org, namespace, user id, key): each delete forgets one.
+    written: list[tuple[str, str, str, str]] = []
+    deletes: Counter[str] = Counter()
+    async with _clickhouse() as ch:
+        await own_stores(ch)
+    oids = await _relation_oids() if pg.enabled() else {}
     started = time.time()
     stop = started + args.seconds
 
     def user(u: str) -> str:
         return "-" if dash else u
+
+    def writer() -> str:
+        return user(f"u{rng.randrange(20)}")
 
     def stored_key(org: str, ns: str) -> str:
         if (org, ns) == ("org00", "main"):
@@ -366,7 +449,8 @@ async def _run(args: argparse.Namespace) -> None:
                 body = {**_ident(org, ns, user("u0")), "memory_key": stored_key(org, ns)}
             elif op == "memory.set":
                 key = f"mixed/{seed}/{i}" if rng.random() < 0.5 else stored_key(org, ns)
-                body = {**_ident(org, ns, user("u3")), "memory_key": key, "value": _sentence(rng)}
+                who = writer()
+                body = {**_ident(org, ns, who), "memory_key": key, "value": _sentence(rng)}
             elif op == "memory.search":
                 body = {**_ident(org, ns), "query": " ".join(rng.sample(WORDS, 4))}
             elif op == "memory.bulk_set":
@@ -374,10 +458,13 @@ async def _run(args: argparse.Namespace) -> None:
                     {"memory_key": f"mixedbulk/{seed}/{i}/{j}", "value": _sentence(rng)}
                     for j in range(50)
                 ]
-                body = {**_ident(org, ns, user("u3")), "entries": entries}
+                body = {**_ident(org, ns, writer()), "entries": entries}
             elif op == "memory.delete":
-                key = f"mixed/{seed}/{max(0, i - rng.randint(1, 200))}"
-                body = {**_ident(org, ns, user("u3")), "memory_key": key}
+                if written:
+                    org, ns, who, key = written.pop(rng.randrange(len(written)))
+                else:  # nothing set yet: a miss, counted as one
+                    who, key = writer(), f"mixed/{seed}/unset"
+                body = {**_ident(org, ns, who), "memory_key": key}
             elif op == "memory.pin":
                 body = {
                     **_ident(org, ns),
@@ -388,7 +475,12 @@ async def _run(args: argparse.Namespace) -> None:
                 body = {**_ident(org, ns), "session_id": f"s{i % 7}", "block_key": "scratch"}
                 if op == "working_memory.set":
                     body["content"] = _sentence(rng, 30)
-            await clients.call(op, body)
+            answer = await clients.call(op, body)
+            if op == "memory.set" and key.startswith("mixed/") and "detail" not in answer:
+                written.append((org, ns, who, key))
+            elif op == "memory.delete":
+                tombstoned = "tombstoned" if answer.get("tombstoned") else "missed"
+                deletes["failed" if "detail" in answer else tombstoned] += 1
 
     loads: list[float] = []
 
@@ -402,6 +494,7 @@ async def _run(args: argparse.Namespace) -> None:
     ended = time.time()
     calls = sum(len(v) for v in clients.latency.values())
     out = {
+        "authority": "postgres" if pg.enabled() else "clickhouse",
         "mode": args.mode,
         "seed": seed,
         "processes": len(args.ports),
@@ -411,6 +504,8 @@ async def _run(args: argparse.Namespace) -> None:
         "rps": round(calls / (ended - started), 1),
         "host_load_1m_max": round(max(loads), 1),
         "clickhouse_memory_refusals": await _memory_refusals(started, ended),
+        "deletes": {k: deletes[k] for k in ("tombstoned", "missed", "failed")},
+        "relation_oids": oids,
         "ops": clients.summary(),
     }
     Path(args.out).write_text(json.dumps(out, indent=1))
@@ -419,21 +514,42 @@ async def _run(args: argparse.Namespace) -> None:
 
 # --- the report ---------------------------------------------------------------------------
 
+_STAMP = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) (\S+) ")
 _WAITING = re.compile(r"\[(\d+)\].*process \d+ still waiting for (.+?) after ([\d.]+) ms")
 _ACQUIRED = re.compile(r"\[(\d+)\].*process \d+ acquired (.+?) after ([\d.]+) ms")
 _RELATION = re.compile(r'(?:relation|index) "([\w.]+)"')
+_RELATION_OID = re.compile(r"of relation (\d+)")
 
 
-def lock_waits(lines: list[str]) -> list[dict[str, Any]]:
-    """Each lock wait the Postgres log reports past `deadlock_timeout`: its lock, the
-    relation its CONTEXT line names (none for an advisory lock) and how long it waited,
-    from the `acquired` line when the wait ended in one."""
+def in_window(lines: list[str], window: list[float]) -> list[str]:
+    """The log lines of the run's window, read from each entry's `%m` stamp; a line with
+    no stamp continues the entry before it."""
+    kept, keep = [], False
+    for line in lines:
+        if m := _STAMP.match(line):
+            if m[2] != "UTC":
+                raise SystemExit(f"the Postgres log is in {m[2]}: set log_timezone = UTC")
+            stamp = datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=UTC)
+            keep = window[0] <= stamp.timestamp() <= window[1]
+        if keep:
+            kept.append(line)
+    return kept
+
+
+def lock_waits(lines: list[str], oids: dict[str, int]) -> list[dict[str, Any]]:
+    """Each lock wait the Postgres log reports past `deadlock_timeout`: its lock, its
+    relation and how long it waited, from the `acquired` line when the wait ended in one.
+    The relation is the one the lock names by OID (a wait queued behind another waiter on
+    a tuple lock) or the CONTEXT line names (a wait on the holder's transaction); an
+    advisory lock has none."""
+    names = {str(oid): name for name, oid in oids.items()}
     waits: list[dict[str, Any]] = []
     open_by_pid: dict[str, dict[str, Any]] = {}
     last: dict[str, Any] | None = None
     for line in lines:
         if m := _WAITING.search(line):
-            last = {"lock": m[2], "relation": None, "ms": float(m[3])}
+            oid = _RELATION_OID.search(m[2])
+            last = {"lock": m[2], "relation": oid and names.get(oid[1]), "ms": float(m[3])}
             waits.append(last)
             open_by_pid[m[1]] = last
         elif m := _ACQUIRED.search(line):
@@ -458,23 +574,41 @@ def _spread(xs: list[float]) -> dict[str, Any]:
     }
 
 
+def _rolled_back(probes: list[dict[str, Any]], kind: str) -> dict[str, Any]:
+    commits = [p for p in probes if p["kind"] == kind]
+    errors = Counter(p["error"] for p in commits if p["error"])
+    return {"of": len(commits), "by_error": dict(errors.most_common())}
+
+
 def report(args: argparse.Namespace) -> None:
     run = json.loads(Path(args.run).read_text())
-    probes = [json.loads(line) for p in args.probe for line in Path(p).read_text().splitlines()]
-    # ClickHouse-only has no Postgres log: its gate is the answers alone.
-    waits = lock_waits(Path(args.pg_log).read_text().splitlines()) if args.pg_log else []
+    start, end = run["window"]
+    probes = [
+        record
+        for p in args.probe
+        for line in Path(p).read_text().splitlines()
+        if start <= (record := json.loads(line))["t"] <= end
+    ]
+    postgres = run["authority"] == "postgres"
+    waits = []
+    if args.pg_log:
+        lines = in_window(Path(args.pg_log).read_text().splitlines(), run["window"])
+        waits = lock_waits(lines, run["relation_oids"])
     ops = run["ops"]
     shares = {op: round(100 * o["status"].get("503", 0) / o["calls"], 2) for op, o in ops.items()}
+    statuses = [s for o in ops.values() for s, n in o["status"].items() if n]
     contended = sum(o["codes_5xx"].get("ADMISSION_CONTENDED", 0) for o in ops.values())
     gated = [w for w in waits if w["relation"] in GATED_RELATIONS]
     calls = [p for p in probes if p["kind"] == "bulk_call"]
     out = {
+        "authority": run["authority"],
         "mode": run["mode"],
         "processes": run["processes"],
         "requests": run["requests"],
         "rps": run["rps"],
         "host_load_1m_max": run.get("host_load_1m_max"),
         "clickhouse_memory_refusals": run.get("clickhouse_memory_refusals"),
+        "deletes": run["deletes"],
         "share_503_pct": shares,
         "codes_5xx": {op: o["codes_5xx"] for op, o in ops.items() if o["codes_5xx"]},
         "admission_contended": contended,
@@ -484,21 +618,25 @@ def report(args: argparse.Namespace) -> None:
         "bulk_commit_hold_ms": _spread(
             [p["hold_ms"] for p in probes if p["kind"] == "bulk_commit"]
         ),
+        "send_fence_hold_ms": _spread([p["hold_ms"] for p in probes if p["kind"] == "send_fence"]),
         "send_head_lock_hold_ms": _spread([p["hold_ms"] for p in probes if p["kind"] == "send"]),
-        "commits_rolled_back": {
-            kind: sum(1 for p in probes if p["kind"] == kind and not p["ok"])
-            for kind in ("commit", "bulk_commit")
-        },
+        "commits_rolled_back": {k: _rolled_back(probes, k) for k in ("commit", "bulk_commit")},
+        # A batch under ClickHouse-only writes once and returns to no verdict.
         "bulk_returns_to_verdicts": dict(
             sorted(Counter(str(max(0, p["passes"] - 1)) for p in calls).items())
-        ),
+        )
+        if postgres
+        else None,
         "gate": {
             "under_1pct_503": all(s < 1 for s in shares.values()),
+            "no_other_5xx": not any(s.isdigit() and int(s) >= 500 and s != "503" for s in statuses),
+            "no_transport_error": "transport" not in statuses,
             "no_admission_contended": contended == 0,
+            "clickhouse_unsaturated": run.get("clickhouse_memory_refusals") == 0,
         },
     }
-    if args.pg_log:
-        out["gate"]["no_gated_lock_wait"] = not gated
+    if postgres:
+        out["gate"]["no_gated_lock_wait"] = args.pg_log is not None and not gated
     out["gate"]["passed"] = all(out["gate"].values())
     print(json.dumps(out, indent=1))
 
