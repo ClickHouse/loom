@@ -261,9 +261,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     deletes, under each namespace's suite lock, the Postgres suite rows with no
     ClickHouse twin of their id, and refuses once a build that writes Postgres alone has
     booted (`loom.suites_backfill.pg_only_since`). The first boot of the Postgres-only
-    build runs the same deletion, before it records `pg_only_since`, in each namespace a
-    completed erasure in the ledger names, so a rollout that skips the command still
-    removes those rows.
+    build runs the same deletion, before it records `pg_only_since`, in every namespace
+    that holds a Postgres suite row, so a rollout that skips the command still removes
+    those rows, however long ago the erasure ran.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
     conflict resolver's queue lives on `memory_embeddings.conflict_checked_at`, where an
     N-1 with the per-write judge on reads the epoch itself as a judgement it owes and

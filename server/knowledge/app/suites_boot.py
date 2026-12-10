@@ -26,7 +26,6 @@ from typing import Any
 from server.core import instances, pg, rmt_carry
 from server.core.ch import query_tag
 from server.core.ch_errors import table_absent
-from server.erasure.app import ledger_reads
 from server.knowledge.store import pg_suites, suite_copies
 
 log = logging.getLogger("loom.knowledge.suites_boot")
@@ -124,14 +123,14 @@ async def _drop_rows_erased_in_clickhouse(ch: Any) -> None:
     """Delete the Postgres rows whose ClickHouse twin an erasure of a ClickHouse-only
     build deleted (rule 14): that erasure kept the rows the build before this one wrote
     to Postgres too, case text included. That build commits a row only after its
-    ClickHouse insert, so in a namespace a completed erasure named, a row with no twin is
-    one the erasure asked to delete. Each namespace runs under its exclusive suite lock,
-    and the walk stops once another process of this build has booted: its rows have no
-    twin."""
+    ClickHouse insert, and no process of this build has written yet, so a row with no
+    twin is one an erasure asked to delete, however long ago it ran. Each namespace
+    holding a suite row runs under its exclusive suite lock, and the walk stops once
+    another process of this build has booted: its rows have no twin."""
     dropped = 0
-    for org, namespace in sorted(await ledger_reads.completed_namespaces(ch=ch)):
-        if pg.unstorable(org) or pg.unstorable(namespace):
-            continue
+    after = ("", "")
+    while (named := await pg_suites.next_namespace(after)) is not None:
+        org, namespace = after = named
         async with pg.transaction() as conn:
             await conn.execute(
                 f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"

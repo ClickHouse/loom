@@ -340,6 +340,20 @@ async def copy(conn: Any, table: str, org: str, namespace: str, rows: list[dict[
     return len(fresh)
 
 
+async def next_namespace(after: tuple[str, str]) -> tuple[str, str] | None:
+    """The first `(org, namespace)` past `after` that holds a suite row, in key order;
+    None past the last. Each table answers with one step of its primary key."""
+    steps = " UNION ALL ".join(
+        f"(SELECT org, namespace FROM {t} WHERE (org, namespace) > ($1, $2) "
+        "ORDER BY org, namespace LIMIT 1)"
+        for t in TABLES
+    )
+    rows = await pg.fetch(
+        f"SELECT org, namespace FROM ({steps}) n ORDER BY org, namespace LIMIT 1", *after
+    )
+    return (str(rows[0]["org"]), str(rows[0]["namespace"])) if rows else None
+
+
 async def stored_ids(conn: Any, table: str, org: str, namespace: str) -> set[str]:
     """Every id `table` holds in the namespace."""
     rows = await conn.fetch(

@@ -207,9 +207,10 @@ async def test_a_boot_keeps_a_marker_ahead_of_its_clock(
     assert (await pg_suites.marker(stores))[0] == ahead
 
 
-async def _pg_revision(conn: Any, org: str, ns: str, revision: int) -> None:
+async def _pg_revision(conn: Any, org: str, ns: str, revision: int, *, twin: bool = False) -> None:
     """A revision the build before this one committed to both stores, whose ClickHouse
-    row is gone."""
+    row is gone unless `twin`."""
+    row_id = uuid.uuid4()
     await conn.execute(
         "INSERT INTO loom.suite_revisions (org, namespace, suite, revision, memory_keys, "
         "memory_key_prefixes, case_ids, case_kinds, cases, required, written_by, "
@@ -219,39 +220,37 @@ async def _pg_revision(conn: Any, org: str, ns: str, revision: int) -> None:
         org,
         ns,
         revision,
-        uuid.uuid4(),
+        row_id,
     )
-
-
-async def _completed_erasure(org: str, ns: str) -> None:
-    await get_client().execute(
-        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, "
-        "status, requested_at, completed_at, verified_at, version) SELECT generateUUIDv4(), "
-        "{org:String}, 'namespace', {ns:String}, 'ops@loom.test', 'completed', "
-        "now() - INTERVAL 1 HOUR, now(), now(), 1",
-        params={"org": org, "ns": ns},
-    )
+    if twin:
+        await get_client().execute(
+            "INSERT INTO loom.knowledge_suites (org, namespace, suite, revision, cases, "
+            "written_by, written_at, id) SELECT {org:String}, {ns:String}, 'billing', "
+            "{revision:UInt32}, '[]', 'human:lead', now64(3), {id:String}",
+            params={"org": org, "ns": ns, "revision": revision, "id": str(row_id)},
+        )
 
 
 async def test_the_first_boot_deletes_the_rows_an_older_builds_erasure_left(
     stores: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Rule 14: an erasure of a ClickHouse-only build deleted the namespace's ClickHouse
-    rows and kept the Postgres ones. The first boot deletes a row with no twin in a
-    namespace a completed erasure named, and keeps a row with a twin, a row in a
-    namespace no erasure named, and every row once a boot was recorded."""
+    rows and kept the Postgres ones, whether or not the ledger still holds it. The first
+    boot deletes a row with no twin in every namespace, and keeps a row with its own id's
+    twin, a copied row, and every row once a boot was recorded."""
     org, ns = scope
     await _pg_revision(stores, org, ns, 5)
-    await _completed_erasure(org, ns)
     with clickhouse_only(monkeypatch):
         assert (await _publish(org, ns, 0, "b")).revision == 1
     await _pg_revision(stores, org, "other", 1)
+    await _pg_revision(stores, org, "kept", 1, twin=True)
     await suites_boot.copy_at_boot(get_client())
     copied = await stores.fetch(
         "SELECT copied FROM loom.suite_revisions WHERE org = $1 AND namespace = $2", org, ns
     )
     assert [r["copied"] for r in copied] == [True]
-    assert await _pg_count(stores, "loom.suite_revisions", org, "other") == 1
+    assert await _pg_count(stores, "loom.suite_revisions", org, "other") == 0
+    assert await _pg_count(stores, "loom.suite_revisions", org, "kept") == 1
     await _pg_revision(stores, org, ns, 6)
     await suites_boot.copy_at_boot(get_client())
     assert await _pg_count(stores, "loom.suite_revisions", org, ns) == 2

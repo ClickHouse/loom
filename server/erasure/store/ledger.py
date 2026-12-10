@@ -148,18 +148,6 @@ async def list_failed_requests(
     return cast("list[LedgerRow]", rows)
 
 
-async def completed_namespace_scopes(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The org, scope type and scope of every namespace saga the ledger holds as
-    `completed`."""
-    ch = ch or _default_client()
-    rows = await ch.query_all(
-        "SELECT DISTINCT org, scope_type, scope_value FROM loom.erasure_requests FINAL "
-        "WHERE status = 'completed' AND scope_type IN ('namespace', 'namespace_list') AND "
-        + LIVE_LEDGER
-    )
-    return [dict(r) for r in rows]
-
-
 async def list_completed_requests(
     *,
     since: datetime,

@@ -153,13 +153,19 @@ async def twin_ids(
     table: str, org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> set[str]:
     """The id of every row `table` holds in the namespace: its own, or for a row sent
-    with none the id its copy has."""
+    with none the id its copy has, read a page at a time (`tail_page`)."""
     ch = ch or _default_client()
-    columns = pg_suites.TABLES[TABLES[table].pg_table]
     with sequential_reads():
         rows = await ch.query_all(
-            f"SELECT id, {', '.join(columns)} FROM {table} "
-            "WHERE org = {org:String} AND namespace = {ns:String}",
+            f"SELECT id FROM {table} "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND id != ''",
             params={"org": org, "ns": namespace},
         )
-    return {str(r["id"]) or derived_id(table, r) for r in rows}
+    ids = {str(r["id"]) for r in rows}
+    after = None
+    while True:
+        page = await tail_page(table, org, namespace, None, after, ch=ch)
+        ids.update(r["id"] for r in page)
+        if len(page) < TABLES[table].page_rows:
+            return ids
+        after = key_of(table, page[-1])

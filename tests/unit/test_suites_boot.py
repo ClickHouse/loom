@@ -16,7 +16,6 @@ from typing import Any
 import pytest
 
 from server.core import instances, pg, rmt_carry
-from server.erasure.app import ledger_reads
 from server.knowledge.app import suites_boot
 from server.knowledge.store import pg_suites, suite_copies
 
@@ -39,7 +38,8 @@ class _Boot:
         self.closed: tuple[str, tuple[Any, ...]] = ("", ())
         # `pg_only_since` as each read of the marker finds it
         self.since: list[datetime | None] = [None]
-        self.erased: set[tuple[str, str]] = set()
+        # the namespaces holding a Postgres suite row
+        self.stored: list[tuple[str, str]] = []
         self.held: dict[str, set[str]] = {}
         self.twins: dict[str, set[str]] = {}
         boot = self
@@ -94,8 +94,8 @@ class _Boot:
             self.log.append(f"copy {table} {len(rows)}")
             return len(rows)
 
-        async def erased(*, ch: Any = None) -> set[tuple[str, str]]:
-            return self.erased
+        async def next_namespace(after: tuple[str, str]) -> tuple[str, str] | None:
+            return next((ns for ns in sorted(self.stored) if ns > after), None)
 
         async def held(conn: Any, table: str, org: str, ns: str) -> set[str]:
             return self.held.get(table, set())
@@ -118,7 +118,7 @@ class _Boot:
         monkeypatch.setattr(suite_copies, "tail_namespaces", namespaces)
         monkeypatch.setattr(suite_copies, "tail_page", page)
         monkeypatch.setattr(pg_suites, "copy", copy)
-        monkeypatch.setattr(ledger_reads, "completed_namespaces", erased)
+        monkeypatch.setattr(pg_suites, "next_namespace", next_namespace)
         monkeypatch.setattr(pg_suites, "stored_ids", held)
         monkeypatch.setattr(suite_copies, "twin_ids", twins)
         monkeypatch.setattr(pg_suites, "delete_ids", delete)
@@ -181,7 +181,7 @@ def test_the_boot_moves_the_marker_to_the_clock_read_before_the_copy(boot: _Boot
 
 
 def test_the_first_boot_deletes_the_rows_an_erasure_left_without_a_twin(boot: _Boot) -> None:
-    boot.erased = {("o", "a")}
+    boot.stored = [("o", "a")]
     boot.held = {"loom.suite_revisions": {"r1", "r2"}, "loom.suite_drafts": {"d1"}}
     boot.twins = {"loom.knowledge_suites": {"r1"}, "loom.knowledge_suite_drafts": {"d1"}}
     boot.run()
@@ -196,7 +196,7 @@ def test_the_first_boot_deletes_the_rows_an_erasure_left_without_a_twin(boot: _B
 
 def test_a_later_boot_deletes_nothing(boot: _Boot) -> None:
     boot.since = [NOW - timedelta(days=1)]
-    boot.erased = {("o", "a")}
+    boot.stored = [("o", "a")]
     boot.held = {"loom.suite_revisions": {"r1"}}
     boot.run()
     assert "lock" not in boot.log and boot.log[-1] == "close"
@@ -205,10 +205,44 @@ def test_a_later_boot_deletes_nothing(boot: _Boot) -> None:
 def test_the_clean_up_stops_once_another_process_has_booted(boot: _Boot) -> None:
     # unset when this boot read the marker, set by the time it holds the namespace's lock
     boot.since = [None, NOW]
-    boot.erased = {("o", "a"), ("o", "b")}
+    boot.stored = [("o", "a"), ("o", "b")]
     boot.held = {"loom.suite_revisions": {"r1"}}
     boot.run()
     assert boot.log.count("lock") == 1 and not any(e.startswith("twins") for e in boot.log)
+
+
+def test_the_twin_read_takes_ids_alone_and_derives_the_rest_a_page_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = "loom.knowledge_suite_drafts"
+    monkeypatch.setitem(
+        suite_copies.TABLES, table, suite_copies.TABLES[table]._replace(page_rows=2)
+    )
+    unnamed = [
+        {
+            "org": "o",
+            "namespace": "a",
+            "suite": "s",
+            "case_id": f"c{i}",
+            "content": "x",
+            "drafted_by": "w",
+            "drafted_at": NOW,
+        }
+        for i in range(3)
+    ]
+    reads: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            reads.append(sql)
+            if "id != ''" in sql:
+                return [{"id": "own"}]
+            return unnamed[:2] if "k0" not in params else unnamed[2:]
+
+    ids = asyncio.run(suite_copies.twin_ids(table, "o", "a", ch=_CH()))  # type: ignore[arg-type]
+    assert reads[0].startswith("SELECT id FROM") and len(reads) == 3
+    assert all("LIMIT 2 WITH TIES" in sql for sql in reads[1:])
+    assert ids == {"own"} | {suite_copies.derived_id(table, r) for r in unnamed}
 
 
 def test_a_fresh_stack_copies_nothing_and_starts(boot: _Boot) -> None:

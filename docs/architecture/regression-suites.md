@@ -74,9 +74,9 @@ and every read and write is Postgres's alone ([rolling upgrades](rolling-upgrade
   in any deployment sharing the ClickHouse, and waits until the newest one's last beat or
   stop is older than the live window plus a send's bound. The copy starts an hour before
   the marker `loom.suites_backfill.copied_through` (every row with none). The first boot
-  then deletes, in each namespace a completed erasure in the ledger names and under its
-  lock held exclusive, the Postgres rows with no ClickHouse twin of their id: an erasure
-  a ClickHouse-only build ran left them ([rolling upgrades](rolling-upgrades.md), rule
+  then deletes, in every namespace that holds a suite row and under its lock held
+  exclusive, the Postgres rows with no ClickHouse twin of their id: an erasure a
+  ClickHouse-only build ran left them ([rolling upgrades](rolling-upgrades.md), rule
   14). Last it moves the marker and records `pg_only_since`, the first boot of a
   Postgres-only build, in one transaction. A copy keeps an id derived from the row's
   columns, so a second copy inserts nothing.
