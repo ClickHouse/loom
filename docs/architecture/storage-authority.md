@@ -806,7 +806,7 @@ ClickHouse retrieves and ranks; Postgres says what is current
   raised, never lowered or deleted, and holds no content, so erasure leaves it. It is
   kept for the barrier's choice of sequential reads; until the barrier reads it, the
   KeeperMap write key and the re-reads make that choice
-  ([rolling-upgrade rule 163](rolling-upgrades.md#the-rules)).
+  ([rolling-upgrade rule 164](rolling-upgrades.md#the-rules)).
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the
