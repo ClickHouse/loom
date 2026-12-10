@@ -43,17 +43,17 @@ def spend_sql(where: str) -> str:
         WITH ({SPEND_MARK_SQL}) AS mark,
              toStartOfHour(now() - INTERVAL 1 DAY) AS since
         SELECT org, namespace,
-               sumIf(cost, scope != 'u') AS spent,
-               sumIf(cost, scope != 'u' AND operation = {{op:String}}) AS own,
-               sumIf(cost, scope = 'u' OR (scope = 't' AND user_id = {{uid:String}}
-                                           AND {{uid:String}} != '')) AS user_spent
+               sumIf(cost, spend_scope != 'u') AS spent,
+               sumIf(cost, spend_scope != 'u' AND operation = {{op:String}}) AS own,
+               sumIf(cost, spend_scope = 'u' OR (spend_scope = 't' AND user_id = {{uid:String}}
+                                                 AND {{uid:String}} != '')) AS user_spent
         FROM (
-            SELECT org, namespace, scope, user_id, operation, cost_usd AS cost
+            SELECT org, namespace, scope AS spend_scope, user_id, operation, cost_usd AS cost
             FROM loom.agent_spend_hourly
             WHERE {where} AND hour >= since
               AND (scope = 'n' OR (scope = 'u' AND user_id = {{uid:String}}))
             UNION ALL
-            SELECT org, namespace, 't' AS scope, user_id, operation,
+            SELECT org, namespace, 't' AS spend_scope, user_id, operation,
                    upstream_cost_usd AS cost
             FROM {ALL_EVENTS}
             WHERE {where} AND ingested_at > mark AND upstream_cost_usd > 0 AND ts >= since

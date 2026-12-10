@@ -1218,12 +1218,15 @@ def test_namespaces_over_cap_is_one_statement_with_the_default_cap_fallback_and_
     )
     assert out == {("o", "a"): True, ("o", "b"): False, ("o", "c"): False, ("o", "d"): False}
     assert len(ch.queries) == 1
+    sql = ch.queries[0]
+    assert "sumIf(cost, spend_scope != 'u') AS spent" in sql
+    assert "FROM loom.namespaces FINAL" in sql
+    assert "(org, namespace) IN {pairs:Array(Tuple(String, String))}" in sql
+    assert "toStartOfHour(now() - INTERVAL 1 DAY) AS since" in sql
+    assert "FROM loom.agent_spend_hourly WHERE" in sql and "hour >= since" in sql
     assert (
-        "sum(upstream_cost_usd) AS spent" in ch.queries[0]
-        and "FROM loom.namespaces FINAL" in ch.queries[0]
+        "upstream_cost_usd AS cost" in sql and "ingested_at > mark" in sql and "ts >= since" in sql
     )
-    assert "(org, namespace) IN {pairs:Array(Tuple(String, String))}" in ch.queries[0]
-    assert "ts > now() - INTERVAL 1 DAY" in ch.queries[0]
 
 
 def test_namespaces_over_cap_is_uncapped_when_both_tiers_are_zero_and_fail_open(
