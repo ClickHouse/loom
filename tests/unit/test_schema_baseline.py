@@ -219,8 +219,9 @@ def test_the_journal_files() -> None:
         "170_agent_spend_hourly.sql",
         "171_retention_stamps.sql",
         "172_usage_meter.sql",
-        "173_read_receipts_as_of.sql",
-        "174_memory_versions_by_key.sql",
+        "173_memory_embeddings_dim_index.sql",
+        "174_read_receipts_as_of.sql",
+        "175_memory_versions_by_key.sql",
     ]
 
 
