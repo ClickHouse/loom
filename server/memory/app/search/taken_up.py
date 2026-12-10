@@ -112,19 +112,13 @@ class _NoRoom(Exception):
     """A taken-up read was not sent: the ClickHouse pool had no free slot for it."""
 
 
-def _need_room(slots: int) -> None:
-    """Raise `_NoRoom` unless `slots` statements would each take a pool slot at once. A
-    statement that waits for a slot stands in the pool's queue ahead of the home
-    statements sent after it, and one of those may then be refused where the same search
-    with scope `this` is served."""
-    if not pool_has_room(slots):
-        raise _NoRoom(f"no {slots} free ClickHouse pool slots")
-
-
 async def _take_up_read(input: MemorySearchInput) -> list[str]:
     from server.identity.app.namespace_membership import taken_up_memory_namespaces
 
-    _need_room(TAKE_UP_READ_SLOTS)
+    # A statement that waits for a slot stands in the pool's queue ahead of the home
+    # statements sent after it; a failed task is what `_read` notes as `taken_up_unread`.
+    if not pool_has_room(TAKE_UP_READ_SLOTS):
+        raise _NoRoom(f"no {TAKE_UP_READ_SLOTS} free ClickHouse pool slots")
     return await taken_up_memory_namespaces(input.org, input.namespace)
 
 

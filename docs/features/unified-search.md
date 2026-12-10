@@ -293,7 +293,8 @@ working memory, profile, pins or a guide change.
   search abstains or has no hit; a decision-typed row stays a line here, and `decisions` holds the pack's own
   namespace's. `only_sections` has no value for it: it is printed whenever `memories` is wanted.
   `section_meta.taken_up_memories` names the `namespaces` of its lines and `namespaces_skipped`, the taken-up
-  namespaces after the third and those of the first three past the scope ceiling (`LOOM_SEARCH_SCOPE_CEILING_ROWS`). The pack resolves the taken-up namespaces once for this section, `other_namespaces`
+  namespaces after the third and, for a pack that names no `user_id`, those of the first three past the scope
+  ceiling (`LOOM_SEARCH_SCOPE_CEILING_ROWS`). The pack resolves the taken-up namespaces once for this section, `other_namespaces`
   and `skills`. No section is printed for a token narrowed to one user or session, for a caller who took no
   namespace up, or where the deployment's default scope is `all_mine`: the search then reads every namespace of
   the caller and its hits are in `memories`.
