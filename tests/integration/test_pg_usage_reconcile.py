@@ -1,7 +1,7 @@
 """The usage reconcile walk on a Postgres database of its own beside the test ClickHouse:
 it raises a counter row the fold left short of its totals, writes nothing for a row that
-is covered, leaves a memory the fold has yet to read alone, and raises nothing for a
-deleted head."""
+is covered and reads no head for it, leaves a memory the fold has yet to read alone, and
+raises nothing for a deleted head."""
 
 from __future__ import annotations
 
@@ -135,6 +135,20 @@ async def test_the_walk_raises_what_the_fold_left_short(
         assert second == {"orgs": 1, "slices": 1, "checked": 2, "raised": 0}
         assert [sorted(s) for s in sent] == [sorted([m1, gone])]
         assert await conn.fetchrow(counter_sql, org, uuid.UUID(m1)) == raised
+
+        # A covered target never reaches the head check: the walk re-sends a day of
+        # covered targets, and each head read is an index probe plus a heap fetch.
+        plan: list[str] = []
+
+        async def _explain(sql: str, *args: Any) -> str:
+            rows = await conn.fetch("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) " + sql, *args)
+            plan.extend(r[0] for r in rows)
+            return "INSERT 0 0"
+
+        monkeypatch.setattr(pg, "execute", _explain)
+        await fold_usage([(org, "n", m1, 1, 3, now)])
+        heads = [line for line in plan if "memory_current" in line]
+        assert heads and all("never executed" in line for line in heads), plan
     finally:
         await ch.disconnect()
         usage_reconcile.reset()
