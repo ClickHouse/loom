@@ -123,6 +123,10 @@ def apply(ch: Any, table: str, create_settings: Callable[[str], dict[str, int]])
             # The old table of a boot that stopped after its exchange, with every row.
             # On a server it is empty, or the operator tool's.
             ch.command(f"DROP TABLE loom.{twin} SYNC")
+            return (
+                f"loom.{table} carries the block-number columns already; the old table a "
+                f"stopped boot left, loom.{twin}, is dropped"
+            )
         return f"loom.{table} carries the block-number columns already; nothing to do"
     rows = table_rebuild.row_count(ch, table)
     if rows and not table_rebuild.copies_at_boot():

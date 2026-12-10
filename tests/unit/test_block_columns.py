@@ -242,7 +242,7 @@ def test_on_chdb_the_old_table_a_boot_stopped_after_its_exchange_left_is_dropped
 
     monkeypatch.setattr(settings, "storage", "chdb")
     ch = _CH({"t": [7, True], "t_rebuild": [7, False]})
-    assert "nothing to do" in bc.apply(ch, "t", _no_settings)
+    assert "loom.t_rebuild, is dropped" in bc.apply(ch, "t", _no_settings)
     assert ch.commands == ["DROP TABLE loom.t_rebuild SYNC"]
     assert ch.tables == {"t": [7, True]}
 
