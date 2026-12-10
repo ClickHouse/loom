@@ -983,6 +983,38 @@ async def test_the_lookback_reads_each_range_with_its_own_bound(
 
 
 @pytest.mark.asyncio
+async def test_the_step_reads_the_lookback_as_of_every_landed_write(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tick closes a request and then runs the namespace's pass. Read from a replica
+    that has not caught up, the pass's lookback would lack the opinions the request
+    just stored, and the pass would pay for each again."""
+    reads: list[tuple[str, bool]] = []
+    pass_rows, request_rows = run.pass_rows, run.request_rows
+
+    async def passes(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
+        if limit == codes.OPINION_LOOKBACK_ROWS:
+            reads.append(("passes", sequential_reads_active()))
+        return await pass_rows(org, namespaces, lower, limit)
+
+    async def requests(org: str, namespaces: list[str], each: int) -> list[Any]:
+        if each == codes.REQUEST_LOOKBACK_ROWS:
+            reads.append(("requests", sequential_reads_active()))
+        return await request_rows(org, namespaces, each)
+
+    monkeypatch.setattr(run, "pass_rows", passes)
+    monkeypatch.setattr(run, "request_rows", requests)
+    assist.proposals = [_proposal(n) for n in (1, 2)]
+    named = [(_id(1), opinions.hash_prefix(_sha(1)))]
+    await run.open_request(ORG, NS, _worker_tests.NOW, codes.request_open_metadata(named))
+    done = await worker.run_pass()
+    assert (done["requests"], done["passes"]) == (1, 1)
+    # The request's lookback, then the pass's: both ranges, each time sequentially.
+    assert sorted(reads) == [("passes", True)] * 2 + [("requests", True)] * 2
+    assert assist.model.asked() == [1, 2]
+
+
+@pytest.mark.asyncio
 async def test_a_findings_pass_makes_no_model_step(assist: _Assist) -> None:
     """`findings` promises that no model is called: its row is the one it always was."""
     assist.world.modes = {NS: "findings"}

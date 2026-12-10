@@ -209,6 +209,14 @@ async def _stored(org: str, namespace: str) -> list[_Stored]:
     return [o for metadata in await _lookback(org, namespace) for o in _opinions_of(metadata)]
 
 
+async def _landed_lookback(org: str, namespace: str) -> list[dict[str, Any]]:
+    """`_lookback` as of every write that landed, for the worker's step. A tick closes
+    a request a moment before the namespace's pass reads what was asked: read from a
+    replica that has not caught up, the pass would ask about each proposal again."""
+    with own_write_reads():
+        return await _lookback(org, namespace)
+
+
 async def _under_cap(org: str, namespace: str) -> bool:
     """Whether the step may spend more in the namespace (`gates.under_cap`). The calls
     finished so far are flushed first, so the read sees them."""
@@ -225,7 +233,7 @@ async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[
     rows = await store.opinion_rows(org, namespace, limit=int(settings.memory_proposals_scan_cap))
     if not rows:
         return []
-    passes = await _lookback(org, namespace)
+    passes = await _landed_lookback(org, namespace)
     asked = {
         (o.memory_id, o.hash_prefix, o.guide_revision) for m in passes for o in _opinions_of(m)
     }
@@ -255,7 +263,11 @@ async def _chosen(
         for r in await store.opinion_rows(org, namespace, limit=len(ids), ids=ids)
         if r["content_sha256"]
     }
-    asked = {(o.memory_id, o.hash_prefix, o.guide_revision) for o in await _stored(org, namespace)}
+    asked = {
+        (o.memory_id, o.hash_prefix, o.guide_revision)
+        for metadata in await _landed_lookback(org, namespace)
+        for o in _opinions_of(metadata)
+    }
     return [
         rows[memory_id]
         for memory_id, prefix in chosen
