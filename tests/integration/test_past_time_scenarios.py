@@ -176,6 +176,25 @@ def test_every_history_command_is_used() -> None:
         assert re.search(rf'cli\(\s*"{command}"', source), (command, module)
 
 
+async def test_an_empty_user_is_the_absent_user(control_plane_url: str) -> None:
+    """A write that sends `user_id` and `session_id` as empty strings is stored under
+    `-`, the absent user and session, and `memory.get` and `memory.history` read it
+    back under either spelling. A build that stored the empty string answered no row
+    to `memory.history` for a key `memory.get` found."""
+    store = Store(control_plane_url, unique_org("past-empty-user"))
+    text = "the tender leaves from the north steps"
+    empty = {"namespace": "empty-user", "agent": _harness.AGENT, "memory_key": "tender"}
+    empty |= {"user_id": "", "session_id": ""}
+    wrote = await store.ok("memory.set", **empty, value=text)
+    for spelling in ("", "-"):
+        key = {**empty, "user_id": spelling, "session_id": spelling}
+        got = await store.ok("memory.get", **key)
+        assert (got["found"], got["value"], got["version"]) == (True, text, wrote["version"]), got
+        assert (got["user_id"], got["session_id"]) == ("-", "-"), got
+        rows = (await store.ok("memory.history", **key))["rows"]
+        assert [(row["version"], row["value"]) for row in rows] == [(wrote["version"], text)], rows
+
+
 async def test_keyless_local_install(written: Written) -> None:
     """A server started with no provider key and the fake providers boots on the
     stores and answers the worked example and one search at a record time, each with

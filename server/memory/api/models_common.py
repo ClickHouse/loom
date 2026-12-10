@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from server.core.naming import SENTINEL, named
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
@@ -53,6 +53,13 @@ class _Identity(BaseModel):
     user_id: str = Field(default=SENTINEL)
     session_id: str = Field(default=SENTINEL)
     run_id: str = Field(default=SENTINEL)
+
+    @field_validator("user_id", "session_id", mode="before")
+    @classmethod
+    def _empty_names_none(cls, value: Any) -> Any:
+        """An empty user or session is the absent one: a write stores `-` and a read
+        asks for `-`, so every op addresses the row a write with no user made."""
+        return SENTINEL if value == "" else value
 
 
 class ChecksHeld(BaseModel):

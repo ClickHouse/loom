@@ -778,6 +778,60 @@ async def keys_at(
     ]
 
 
+# The most heads with no history one read names; a scope that holds more counts this
+# many keys in its `pending` gap.
+# not a setting: bounds what one request holds of the heads the history lacks
+HEADS_BEHIND_MAX = 1000
+
+
+async def heads_behind(
+    query: ScopeQuery,
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    after: KeyId | None,
+    up_to: KeyId | None,
+    since_s: int,
+    margin_s: int,
+    ch: _CHClient | None = None,
+) -> dict[KeyId, Head]:
+    """The heads of `query`'s scope whose key the history holds no row of, in key order
+    after `after` and up to `up_to`, at most `HEADS_BEHIND_MAX` of them: what a write
+    cut off between the head and its history row leaves. `scope_reduction` names keys
+    from the history alone, so it names none of these.
+
+    A deleted head is left out, and so are a head first written later than the settle
+    window after the bound, as the reduction leaves its partition out, and the keys of
+    a user under an unfinished erasure (`_UNFENCED`). One statement, over the scope's
+    range of the heads and of the history. The heads are ClickHouse's under either
+    authority: the question is which key of its head table its history lacks."""
+    ch = ch or _default_client()
+    params = _reduction_params(query, record_ns, since_s, margin_s)
+    params["page"] = HEADS_BEHIND_MAX
+    where = _key_filters(query, scope, params)
+    if after is not None:
+        where += _AFTER
+        params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
+    if up_to is not None:
+        where += _UP_TO
+        params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
+    sql = f"""
+        SELECT {_KEY_COLS}, version AS newest, created_at AS first_write,
+               tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at
+        FROM loom.memory FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE tombstoned_at IS NULL{where}{_UNFENCED}
+          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
+          AND ({_KEY_COLS}) NOT IN (
+              SELECT {_KEY_COLS}
+              FROM loom.memory_versions
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}{where})
+        ORDER BY {_KEY_COLS}
+        LIMIT {{page:UInt32}}
+        """
+    return {_key_id(r): _head(r) for r in await ch.query_all(sql, params)}
+
+
 async def ledger_and_sizes(
     org: str,
     namespace: str,

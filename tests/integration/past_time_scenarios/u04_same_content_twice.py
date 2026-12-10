@@ -76,7 +76,6 @@ async def _record(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U04",
-    title="the same content twice",
     write=_write,
     checks={"exact": _exact, "search": _search, "ask": _ask, "record": _record},
 )

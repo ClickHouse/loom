@@ -9,8 +9,34 @@ from typing import Any
 
 import pytest
 
-from server.memory.api.models_crud import MemoryUpdateInput
+from server.memory.api.models_crud import (
+    MemoryGetInput,
+    MemoryListInput,
+    MemorySetInput,
+    MemoryUpdateInput,
+)
+from server.memory.api.models_temporal import MemoryHistoryInput
 from server.memory.app import update as update_mod
+
+
+@pytest.mark.parametrize(
+    ("model", "more"),
+    [
+        (MemorySetInput, {"memory_key": "k", "value": "v"}),
+        (MemoryGetInput, {"memory_key": "k"}),
+        (MemoryHistoryInput, {"memory_key": "k"}),
+        (MemoryListInput, {}),
+    ],
+)
+def test_an_empty_user_or_session_is_the_absent_one(model: Any, more: dict[str, Any]) -> None:
+    """A write that sends an empty `user_id` or `session_id` stores the row under `-`,
+    and a read that sends one asks for `-`. A write that kept the empty string stored
+    a row `memory.history`, which reads a version's user as `-`, never listed."""
+    scope = {"org": "o", "namespace": "ns", "agent": "a", **more}
+    sent = model(**scope, user_id="", session_id="")
+    assert (sent.user_id, sent.session_id) == ("-", "-")
+    named = model(**scope, user_id="u1", session_id=" ")
+    assert (named.user_id, named.session_id) == ("u1", " ")
 
 
 async def _resolution_params(**identity: str) -> dict[str, Any]:

@@ -464,7 +464,9 @@ not atomic ([failure and recovery](failure-and-recovery.md)).
 ### The identity tuple
 
 Every memory row carries `(org, namespace, agent, user_id, session_id)`: the first three
-required, the rest default `'-'`. Every other tenant table carries at least
+required, the rest default `'-'`. A memory op that is sent an empty `user_id` or
+`session_id` reads it as `'-'`, so a write and every read of the key address one row.
+Every other tenant table carries at least
 `(org, namespace)`. On memory writes the server stamps `actor` (`human:<subject>` /
 `process:<subject>`, `server.memory.app.provenance.writer_actor`) and `source_class`
 (`server.memory.domain.provenance.source_class_for`), never taken from the body except a declared downgrade to `derived`,

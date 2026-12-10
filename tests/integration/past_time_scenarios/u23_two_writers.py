@@ -69,7 +69,6 @@ async def _exact(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U23",
-    title="two writers and a retry",
     write=_write,
     checks={"exact": _exact},
 )

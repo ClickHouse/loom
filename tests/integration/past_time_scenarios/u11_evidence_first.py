@@ -60,7 +60,6 @@ async def _search(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U11",
-    title="evidence before the fact",
     write=_write,
     checks={"exact": _exact, "search": _search},
     commands=frozenset({"document"}),

@@ -891,7 +891,8 @@ jobs:
     name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 6', matrix.part) }}
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # A part's files take about 45 minutes; the limit leaves room above that.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -1292,7 +1293,7 @@ jobs:
     # The storage profile runs its files in one pytest step, then the durability drills
     # and the reconcile drills: the limit covers all of them, with room for the list to
     # grow until the profile is split like the integration parts.
-    timeout-minutes: 90
+    timeout-minutes: 120
     # The oldest supported major and the newest.
     strategy:
       fail-fast: false
@@ -1533,6 +1534,7 @@ jobs:
           tests/integration/test_marked_sql_surface_native.py
           tests/integration/test_past_time_scenarios.py
           tests/integration/test_past_time_questions.py
+          tests/integration/test_past_time_faults.py::test_a_delivery_that_has_not_cleared_refuses_the_read
       - name: Upload native bot bootstrap receipt
         if: ${{ !cancelled() && steps.storage_pytest.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -173,7 +173,6 @@ async def _ask(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U22",
-    title="removed content does not return",
     write=_write,
     checks={"exact": _exact, "search": _search, "ask": _ask},
     commands=frozenset({"search"}),

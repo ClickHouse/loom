@@ -100,9 +100,7 @@ async def _search(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U18",
-    title="an event, a snapshot, a rule, a state",
     write=_write,
     checks={"exact": _exact, "record": _record, "search": _search},
-    sources=BALANCES,
     orders=((0, 1, 2), (2, 0, 1)),
 )

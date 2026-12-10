@@ -59,7 +59,6 @@ async def _ask(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U03",
-    title="a future change, amended and cancelled",
     write=_write,
     checks={"exact": _exact, "search": _search, "ask": _ask},
 )

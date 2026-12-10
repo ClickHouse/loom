@@ -10,9 +10,10 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from tests.integration._eventually import eventually
 from tests.integration._resources import ch_client_from_env
 from tests.integration.past_time_scenarios._harness import AGENT, Place, Scenario, Store, World
 
@@ -24,6 +25,8 @@ KEYS = {
 SCHEMA = "berth_depth"
 READS = 50
 QUESTION = "what does the crane lift"
+# A named consumer: with a run, a search with no time field credits its recall.
+CONSUMER = "u24-reader"
 # The tables a read that touched, credited or cached something would insert into.
 WRITTEN_BY_A_TOUCH = (
     "loom.memory",
@@ -65,17 +68,65 @@ def _recalls(client: Any, store: Store, place: Place) -> list[tuple[Any, ...]]:
     )
 
 
-def _inserts(client: Any, request_ids: Sequence[str]) -> int:
-    """The inserts into a memory table that ran under one of `request_ids`."""
+def _inserts(client: Any, request_ids: Sequence[str], since: datetime) -> int:
+    """The inserts into a memory table that ran under one of `request_ids`, which were
+    sent after `since`."""
     client.command("SYSTEM FLUSH LOGS query_log")
     return int(
         client.query(
-            "SELECT count() FROM system.query_log WHERE type = 'QueryFinish'"
+            "SELECT count() FROM system.query_log"
+            " WHERE event_time >= fromUnixTimestamp({since:UInt32})"
+            " AND type = 'QueryFinish'"
             " AND query_kind = 'Insert' AND hasAny(tables, {tables:Array(String)})"
             " AND multiSearchAny(log_comment, {rids:Array(String)})",
-            parameters={"tables": list(WRITTEN_BY_A_TOUCH), "rids": list(request_ids)},
+            parameters={
+                "since": int((since - timedelta(minutes=1)).timestamp()),
+                "tables": list(WRITTEN_BY_A_TOUCH),
+                "rids": list(request_ids),
+            },
         ).result_rows[0][0]
     )
+
+
+def _credited(facts: dict[str, Any]) -> dict[str, str]:
+    """The run a read is sent under: with `CONSUMER` in its body, a search with no
+    time field is one whose recall is credited."""
+    return {"X-Loom-Run-Id": facts["run_id"]}
+
+
+def _credit(client: Any, store: Store, place: Place) -> int:
+    """The recall credit written for the namespace's keys: the sum of its usage
+    events. The server writes them in batches, under its own statement tag, so the
+    query log does not name the request that earned one."""
+    return int(
+        client.query(
+            "SELECT sum(event_count) FROM loom.memory_usage_events"
+            " WHERE org = {org:String} AND namespace = {ns:String}",
+            parameters={"org": store.org, "ns": place.namespace},
+        ).result_rows[0][0]
+    )
+
+
+async def _control(client: Any, store: Store, place: Place, facts: dict[str, Any]) -> int:
+    """One search with no time field, sent as the reads at another time are sent: it
+    is credited, and its credit lands. Answers the namespace's credit once it has. The
+    server sends its credits every half second, so a credit earned before this search
+    has landed by then too."""
+    base = _credit(client, store, place)
+    today = await store.post(
+        "memory.search",
+        {**store.scope(place), "query": KEYS[next(iter(KEYS))][0], "consumer": CONSUMER},
+        headers=_credited(facts),
+    )
+    assert today.status_code == 200, today.text
+    assert today.json()["reinforcement"] == "credited", today.json()
+
+    async def landed() -> int:
+        return max(_credit(client, store, place) - base, 0)
+
+    await eventually(landed, description="the control search's credit")
+    await asyncio.sleep(1.5)  # every row of that credit, whichever insert carried it
+    return _credit(client, store, place)
 
 
 async def _reads(store: Store, place: Place, facts: dict[str, Any]) -> list[str]:
@@ -87,8 +138,8 @@ async def _reads(store: Store, place: Place, facts: dict[str, Any]) -> list[str]
     ops = (
         ("memory.get", lambda: {**store.key(place, rng.choice(list(KEYS)))}),
         ("memory.list", lambda: {**scope}),
-        ("memory.search", lambda: {**scope, "query": KEYS[key][0]}),
-        ("memory.ask", lambda: {**scope, "query": QUESTION}),
+        ("memory.search", lambda: {**scope, "query": KEYS[key][0], "consumer": CONSUMER}),
+        ("memory.ask", lambda: {**scope, "query": QUESTION, "consumer": CONSUMER}),
         ("memory.record.query", lambda: {"namespace": place.namespace, "schema_name": SCHEMA}),
         (
             "run.reliance",
@@ -103,8 +154,9 @@ async def _reads(store: Store, place: Place, facts: dict[str, Any]) -> list[str]
     for i in range(READS):
         op, body = ops[i % len(ops)]
         when = {} if op == "run.reliance" else {"known_as_of": rng.choice(facts["recorded"])}
-        r = await store.post(op, {**body(), **when})
+        r = await store.post(op, {**body(), **when}, headers=_credited(facts))
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        assert r.json().get("reinforcement") is None, f"{op} says it was credited: {r.text[:300]}"
         request_ids.append(r.headers["X-Request-Id"])
     return request_ids
 
@@ -112,6 +164,12 @@ async def _reads(store: Store, place: Place, facts: dict[str, Any]) -> list[str]
 async def _exact(store: Store, place: Place, facts: dict[str, Any]) -> World:
     client = ch_client_from_env()
     try:
+        # The control: a search with no time field by the consumer and under the run
+        # the reads below are sent with is credited. So a credit the reads earned
+        # would be written, and the checks below can see one.
+        earned = _credit(client, store, place)
+        credited = await _control(client, store, place, facts)
+        assert credited > earned, (earned, credited)
         before = _recalls(client, store, place)
         since = datetime.now(UTC)
         request_ids = await _reads(store, place, facts)
@@ -125,13 +183,17 @@ async def _exact(store: Store, place: Place, facts: dict[str, Any]) -> World:
         )
         assert sentinel.status_code == 200, sentinel.text
         await asyncio.sleep(1.5)  # a deferred write of a read would have been sent by now
-        assert _inserts(client, [sentinel.headers["X-Request-Id"]]) >= 1
-        assert _inserts(client, request_ids) == 0
+        assert _inserts(client, [sentinel.headers["X-Request-Id"]], since) >= 1
+        assert _inserts(client, request_ids, since) == 0
         assert _recalls(client, store, place) == before
+        changed = await store.ok("memory.changes", namespace=place.namespace, since=since)
+        assert changed["changes"] == [], changed
+        # The control again: once its credit has landed, so has any the reads earned.
+        # The namespace's credit grew by one control's worth and nothing more.
+        again = await _control(client, store, place, facts)
+        assert again - credited == credited - earned, (earned, credited, again)
     finally:
         client.close()
-    changed = await store.ok("memory.changes", namespace=place.namespace, since=since)
-    assert changed["changes"] == [], changed
     return {}
 
 
@@ -157,7 +219,6 @@ async def _ask(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U24",
-    title="a read changes no belief",
     write=_write,
     checks={"exact": _exact, "search": _search, "ask": _ask},
 )

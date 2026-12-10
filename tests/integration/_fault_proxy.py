@@ -9,19 +9,18 @@ class FaultProxy:
     """TCP relay 127.0.0.1:<port> → upstream. `mode`: `pass` relays;
     `drop_response` relays the request, then closes the client side the
     moment the first response byte arrives (once, then back to `pass`);
-    `stall` relays the request and never relays the response; `refuse` closes
-    every connection as it opens; `hold` relays the request and holds the first
-    response for `hold_s` seconds (once, then back to `pass`), setting `held`
-    when the hold starts; `cut` closes the client side when a request arrives,
-    before the server sees it. With `match` set, `drop_response`, `hold` and
-    `cut` act only on a request whose bytes hold it, and relay every other."""
+    `stall` relays the request and never relays the response; `hold` relays the
+    request and holds the first response for `hold_s` seconds (once, then back
+    to `pass`), setting `held` when the hold starts; `cut` closes the client
+    side when a request arrives, before the server sees it. With `match` set,
+    `drop_response`, `hold` and `cut` act only on a request whose bytes hold
+    it, and relay every other."""
 
     def __init__(self, upstream_host: str, upstream_port: int) -> None:
         self.upstream = (upstream_host, upstream_port)
         self.mode = "pass"
         self.drops = 0
         self.stalled = 0
-        self.refused = 0
         self.cuts = 0
         self.match = b""
         self.hold_s = 0.0
@@ -42,10 +41,6 @@ class FaultProxy:
             await self._server.wait_closed()
 
     async def _handle(self, cr: asyncio.StreamReader, cw: asyncio.StreamWriter) -> None:
-        if self.mode == "refuse":
-            self.refused += 1
-            cw.transport.abort()
-            return
         try:
             ur, uw = await asyncio.open_connection(*self.upstream)
         except OSError:

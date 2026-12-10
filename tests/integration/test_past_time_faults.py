@@ -9,6 +9,7 @@ server for the rows a case inserts or counts itself.
 from __future__ import annotations
 
 import asyncio
+import os
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -16,8 +17,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 
+from tests.integration._eventually import eventually
 from tests.integration._fault_proxy import FaultProxy
 from tests.integration._resources import unique_org
 from tests.integration.past_time_scenarios._harness import (
@@ -43,6 +46,8 @@ AGENT = "faults"
 MEMORY_INSERT = b"INSERT INTO loom.memory ("
 FENCE_READ = b"FROM loom.erasure_requests"
 READERS = 20
+# How long the poll for the erasure's ledger row runs before it gives up.
+LEDGER_ROW_WAIT_S = 180
 _HOURS = timedelta(hours=1)
 
 
@@ -251,30 +256,48 @@ async def _duplicate(rig: Rig) -> None:
 async def _crash_in_write(rig: Rig) -> None:
     """A head whose history row is missing, as a write cut off between the two leaves
     it, read at a settled record time: by key the answer is `pending`, and a list and
-    a search leave the key out and say so."""
+    a search leave the key out and say so. One key holds an older version in the
+    history; the other is a new key whose first write was cut off, so the history
+    holds no row of it."""
     now = datetime.now(UTC)
     scope, text = rig.scope("crash"), "the crane lifts forty tonnes"
+    fresh = "the gantry spans eighteen metres"
     insert_version(rig.direct, scope, "kept", "the slipway is twelve metres wide", now - _HOURS * 3)
     first = now - _HOURS * 3
     insert_version(rig.direct, scope, "lost", "the crane lifts thirty tonnes", first)
-    cut = insert_version(rig.direct, scope, "lost", text, now - _HOURS, created_at=first)
-    rig.direct.command(
-        "DELETE FROM loom.memory_versions WHERE org = {org:String}"
-        " AND namespace = 'crash' AND memory_key = 'lost' AND version = {version:UInt64}",
-        parameters={"org": rig.org, "version": cut},
-        settings={"lightweight_deletes_sync": 2},
+    cut = {
+        "lost": insert_version(rig.direct, scope, "lost", text, now - _HOURS, created_at=first),
+        "new": insert_version(rig.direct, scope, "new", fresh, now - _HOURS),
+    }
+    for key, version in cut.items():
+        rig.direct.command(
+            "DELETE FROM loom.memory_versions WHERE org = {org:String} AND namespace = 'crash'"
+            " AND memory_key = {key:String} AND version = {version:UInt64}",
+            parameters={"org": rig.org, "key": key, "version": version},
+            settings={"lightweight_deletes_sync": 2},
+        )
+    assert (
+        rig.count(
+            "SELECT count() FROM loom.memory_versions WHERE org = {org:String}"
+            " AND namespace = 'crash' AND memory_key = 'new'"
+        )
+        == 0
     )
     at = now - _HOURS / 2
-    got = await rig.get("crash", "lost", at)
-    assert (got["found"], got["verdict"], got["value"]) == (False, "pending", None), got
-    assert "pending" in gap_reasons(got) and not covered(got)["complete"], got
+    for key in cut:
+        got = await rig.get("crash", key, at)
+        assert (got["found"], got["verdict"], got["value"]) == (False, "pending", None), got
+        assert "pending" in gap_reasons(got) and not covered(got)["complete"], got
     listed = await rig.list("crash", at)
     assert [e["memory_key"] for e in listed["entries"]] == ["kept"], listed
-    assert "pending" in gap_reasons(listed) and not covered(listed)["complete"], listed
-    found = await rig.search("crash", text, at)
-    assert "lost" not in [hit["memory_key"] for hit in found["results"]], found
-    assert text not in str(found), found
-    assert "pending" in gap_reasons(found) and not covered(found)["complete"], found
+    assert not covered(listed)["complete"], listed
+    counts = {gap["reason"]: gap["count"] for gap in covered(listed)["gaps"]}
+    assert counts == {"pending": len(cut)}, listed
+    for query in (text, fresh):
+        found = await rig.search("crash", query, at)
+        assert [hit["memory_key"] for hit in found["results"]] in ([], ["kept"]), found
+        assert text not in str(found) and fresh not in str(found), found
+        assert "pending" in gap_reasons(found) and not covered(found)["complete"], found
 
 
 async def _replica_behind(rig: Rig) -> None:
@@ -381,29 +404,37 @@ async def _erasure_race(rig: Rig) -> None:
                 cold.set()
 
     def ledger_row() -> float:
-        # Polled from a thread: the readers keep the loop busy.
+        # Polled from a thread: the readers keep the loop busy. The thread ends by
+        # itself when no row comes, since nothing can stop it from outside.
+        deadline = time.monotonic() + LEDGER_ROW_WAIT_S
         while not rig.count(ledger):
+            if time.monotonic() > deadline:
+                raise TimeoutError("the erasure request wrote no ledger row")
             time.sleep(0.01)
         return clock()
 
     readers = [asyncio.create_task(reader()) for _ in range(READERS)]
-    seen = asyncio.create_task(asyncio.to_thread(ledger_row))
-    await asyncio.wait_for(warm.wait(), timeout=120)
-    assert all(held for _, held in answers), "a read before the erasure lacks the text"
-    await handle_erasure_request(
-        ErasureRequestInput(
-            org=rig.org,
-            scope_type="user_id",
-            scope_value="erased-reader",
-            requester="owner@loom.test",
+    try:
+        seen = asyncio.create_task(asyncio.to_thread(ledger_row))
+        await asyncio.wait_for(warm.wait(), timeout=120)
+        assert all(held for _, held in answers), "a read before the erasure lacks the text"
+        await handle_erasure_request(
+            ErasureRequestInput(
+                org=rig.org,
+                scope_type="user_id",
+                scope_value="erased-reader",
+                requester="owner@loom.test",
+            )
         )
-    )
-    existed = await asyncio.wait_for(seen, timeout=60)
-    # Each reader may have one read in flight that it sent before the row existed.
-    enough[0] = len(answers) + 2 * READERS
-    await asyncio.wait_for(cold.wait(), timeout=120)
-    done.set()
-    await asyncio.gather(*readers)
+        existed = await asyncio.wait_for(seen, timeout=60)
+        # Each reader may have one read in flight that it sent before the row existed.
+        enough[0] = len(answers) + 2 * READERS
+        await asyncio.wait_for(cold.wait(), timeout=120)
+    finally:
+        done.set()
+        ended = await asyncio.gather(*readers, return_exceptions=True)
+    failed = [e for e in ended if isinstance(e, BaseException)]
+    assert not failed, failed
     late = [sent for sent, held in answers if held and sent >= existed]
     assert late == [], f"{len(late)} answers held the erased text after the ledger row"
     assert sum(1 for sent, _ in answers if sent >= existed) >= READERS
@@ -433,3 +464,83 @@ async def test_fault(rig: Rig, fault: str) -> None:
     """Under the fault, every answer for another time is correct, declared incomplete,
     or refused with the 503."""
     await CASES[fault](rig)
+
+
+async def test_a_delivery_that_has_not_cleared_refuses_the_read(control_plane_url: str) -> None:
+    """Under the Postgres authority a write answers at its commit and its delivery to
+    ClickHouse follows. While a delivery of the namespace is still being published, a
+    read by key at a record time at or after it is refused with the 503
+    `PROJECTION_BEHIND` a caller retries: the history it would read lacks the revision.
+    Once the delivery is parked, which no read waits for, the read answers that the
+    key's history is behind its head."""
+    dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip(
+        "LOOM_PG_DSN is not set: a delivery exists under the Postgres authority alone"
+    )
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as client:
+        health = (await client.get("/v1/health")).json()
+    if health.get("storage_authority") != "postgres":
+        pytest.skip("the server under test is not of the Postgres authority")
+    import asyncpg
+
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.store import inserts, pg_memory, rows
+
+    assert pg.enabled(), "the pytest process needs LOOM_STORAGE_AUTHORITY=postgres too"
+    store, place = Store(control_plane_url, unique_org("past-behind")), Place("behind", "mate")
+    wrote = await store.set(place, "mast", "the mast is thirty metres tall")
+    conn = await asyncpg.connect(dsn)
+    await pg.init_connection(conn)
+    ch = get_client()
+    await ch.connect()
+    try:
+
+        async def landed() -> bool:
+            owed = await conn.fetchval(
+                "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND NOT settled",
+                store.org,
+            )
+            return owed == 0
+
+        await eventually(landed, description="the first write's delivery published")
+        stored = await conn.fetchval(
+            "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "AND memory_key = 'mast'",
+            store.org,
+            place.namespace,
+        )
+        head = rows._hydrate(pg_memory.decode_row(stored))
+        assert head.version == int(wrote["version"]), head
+        # A second revision, committed here and left unpublished.
+        behind = rows.build_memory_version_row(head, version=rows.version_over(head), pinned=1)
+        await inserts.insert_memory_versions([behind], publish_now=False)
+        lease = (
+            "UPDATE loom.memory_deliveries SET {} WHERE org = $1 AND namespace = $2 "
+            "AND NOT settled AND seq = (SELECT max(seq) FROM loom.memory_revisions "
+            "WHERE org = $1 AND namespace = $2) RETURNING seq"
+        )
+        # A writer still publishing: the read waits for it, no longer than its bound.
+        held = await conn.fetchval(
+            lease.format("lease_until = now() + interval '60 seconds'"),
+            store.org,
+            place.namespace,
+        )
+        assert held is not None, "the delivery was published before its lease was held"
+        key = {**store.key(place, "mast"), "known_as_of": stamp_time(behind["version"])}
+        refused = await store.post("memory.get", key)
+        assert refused.status_code == 503, refused.text
+        detail = refused.json()["detail"]
+        assert (detail["code"], detail["retryable"]) == ("PROJECTION_BEHIND", True), detail
+        parked = await conn.fetchval(
+            lease.format("lease_until = 'infinity', fenced_until = now()"),
+            store.org,
+            place.namespace,
+        )
+        assert parked == held
+        got = await store.ok("memory.get", **key)
+        assert (got["found"], got["verdict"], got["value"]) == (False, "pending", None), got
+        assert "pending" in gap_reasons(got) and not covered(got)["complete"], got
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+        await conn.close()

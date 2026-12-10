@@ -69,7 +69,6 @@ async def _search(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U20",
-    title="what a run saw and what it could have seen",
     write=_write,
     checks={"exact": _exact, "search": _search},
     commands=frozenset({"list", "run"}),

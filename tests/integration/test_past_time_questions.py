@@ -37,14 +37,12 @@ async def _answer(store: Store, line: dict[str, Any]) -> list[str]:
     what differs from what the line expects."""
     place = Place(f"questions-{line['category'].replace('_', '-')}", line["id"])
     by_arrival = sorted(line["sources"], key=lambda s: s["arrives"])
-    recorded = []
-    for key in dict.fromkeys(s["key"] for s in by_arrival):
-        mine = [s for s in by_arrival if s["key"] == key]
-        sources = [Source(s["value"], s["valid_from_days"], s["valid_to_days"]) for s in mine]
-        recorded += await store.arrive(place, key, sources, range(len(sources)))
+    sources = [Source(s["value"], s["valid_from_days"], s["valid_to_days"]) for s in by_arrival]
+    # Every line holds one key, so the order of arrival is the order of the writes.
+    recorded = await store.arrive(place, by_arrival[0]["key"], sources, range(len(sources)))
     ask, expect = line["ask"], line["expect"]
     after = ask["known_as_of_after"]
-    known_as_of = None if after is None else sorted(recorded)[after - 1]
+    known_as_of = None if after is None else recorded[after - 1]
     out = await store.ask(place, ask["question"], ask["as_of_days"], known_as_of)
     context = [item["content_excerpt"] for item in out["results"]]
     wrong = []
@@ -86,6 +84,7 @@ def test_fixture_hash_is_pinned() -> None:
     assert hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == SHA256
     lines = _lines()
     assert len(lines) == 60 and len({line["id"] for line in lines}) == 60
+    assert all(len({s["key"] for s in line["sources"]}) == 1 for line in lines)
     assert {c: sum(line["category"] == c for line in lines) for c in CATEGORIES} == dict.fromkeys(
         CATEGORIES, 20
     )

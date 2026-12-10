@@ -119,7 +119,6 @@ async def _search(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U21",
-    title="acting today",
     write=_write,
     checks={"exact": _exact, "search": _search},
 )

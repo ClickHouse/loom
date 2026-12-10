@@ -67,10 +67,8 @@ class Scenario:
     questions, which must be equal in every arrival order."""
 
     id: str
-    title: str
     write: Callable[[Store, Place, Sequence[int]], Awaitable[dict[str, Any]]]
     checks: Mapping[str, Callable[[Store, Place, dict[str, Any]], Awaitable[World]]]
-    sources: tuple[Source, ...] = ()
     orders: tuple[tuple[int, ...], ...] = ((),)
     # The `loom history` commands its checks run.
     commands: frozenset[str] = field(default_factory=frozenset)
@@ -210,10 +208,9 @@ class Store:
         return dict(detail)
 
     def scope(self, place: Place) -> dict[str, Any]:
-        """The scope of a list, a search or a question: one user's keys, or with no
-        user every user's."""
-        body = {"namespace": place.namespace, "agent": AGENT}
-        return {**body, "user_id": place.user_id} if place.user_id else body
+        """The scope of a list, a search or a question: the place's user, where an
+        empty one is the absent user."""
+        return {"namespace": place.namespace, "agent": AGENT, "user_id": place.user_id}
 
     def key(self, place: Place, key: str) -> dict[str, Any]:
         return {**self.scope(place), "memory_key": key}

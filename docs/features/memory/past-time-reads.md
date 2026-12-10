@@ -249,6 +249,13 @@ of the keys the page still needs, and of four times the keys the last read left
 unlisted, up to the keys the page may still judge. A request that cannot find its page
 in time fails as any request does.
 
+A key whose row is stored while the history holds no version of it, as a write cut off
+between the two leaves it, is named by no page: the keys are named from the history. One
+more statement reads the rows of the keys the page covers that the history holds no
+version of, at most 1,000 of them, and the page lists `pending` with their number, so
+`complete` is false. A read of such a key by its key answers `pending`. The figures
+below do not count that statement.
+
 A page answers under one reading of the erasure ledger. A page that reads its keys in
 several runs reads the ledger after each run, and when a later run finds an erasure the
 runs before it did not, the page is read again from its position. No entry judged
@@ -374,6 +381,10 @@ The search reads the version history of the addressed namespace and nothing else
    turn down once its text is read (the erasure fence hides it, or its version has left
    the history) takes none of the `top_k` places: the next kept candidates are served
    in its place, from one further read of at most `top_k` of them.
+5. **A key whose history is behind its row** is no candidate, since the legs rank
+   versions of the history. One statement reads the rows in the request's scope that the
+   history holds no version of, at most 1,000 of them, and the coverage lists `pending`
+   with their number.
 
 Each hit carries, beside the fields of a hit of today's search:
 

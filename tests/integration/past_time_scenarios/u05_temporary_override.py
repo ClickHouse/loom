@@ -29,20 +29,20 @@ async def _write(store: Store, place: Place, order: Sequence[int]) -> dict[str, 
 
 async def _exact(store: Store, place: Place, facts: dict[str, Any]) -> World:
     expected = (
-        (place, -250, A),
-        (place, -150, B),
+        ("plain", place, -250, A),
+        ("plain", place, -150, B),
         # A plain bounded write replaces the standing value: nothing resumes after it.
-        (place, -50, "ended"),
-        (_amended(place), -250, A),
-        (_amended(place), -150, B),
+        ("plain", place, -50, "ended"),
+        ("amended", _amended(place), -250, A),
+        ("amended", _amended(place), -150, B),
         # The correction wrote the head again above it, so the standing value resumes.
-        (_amended(place), -50, A),
+        ("amended", _amended(place), -50, A),
     )
     answers = {}
-    for where, as_of, text in expected:
+    for label, where, as_of, text in expected:
         held = await store.exact(where, KEY, as_of)
         assert said(held) == text, (where, as_of, held)
-        answers[f"{where.user_id[4:] or 'plain'} T0{as_of}d"] = text
+        answers[f"{label} T0{as_of}d"] = text
     return answers
 
 
@@ -68,7 +68,6 @@ async def _ask(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U05",
-    title="a temporary override",
     write=_write,
     checks={"exact": _exact, "search": _search, "ask": _ask},
 )

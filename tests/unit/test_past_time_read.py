@@ -53,6 +53,18 @@ _BEFORE = "before_retained_history"
 # The store's own functions, for a test that counts the statements they send.
 _LEDGER_AND_SIZES = past_time.store.ledger_and_sizes
 _REFUSED_SIZED = past_time.refusal_store.refused_sized
+_HEADS_BEHIND = past_time.store.heads_behind
+
+
+@pytest.fixture(autouse=True)
+def _every_head_has_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scopes these tests stub hold a history row of every head. A test of a head
+    the history holds no row of sets its own heads."""
+
+    async def _none(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(past_time.store, "heads_behind", _none)
 
 
 # ------------------------------------------------------------------ the head check
@@ -1665,6 +1677,109 @@ async def test_a_page_counts_its_gaps_and_only_the_entries_it_lists(
     coverage = page.coverage(INSTANTS, "ns")
     assert [(g.reason, g.count) for g in coverage.gaps] == [("pending", 1)]
     assert not coverage.complete
+
+
+_CUT = ("a", "-", "-", "cut")
+
+
+def _a_head_with_no_history(
+    monkeypatch: pytest.MonkeyPatch, fence: past_time.Fence
+) -> list[tuple[Any, ...]]:
+    """A scope whose key `cut` holds a head and no history row, under `fence`; what
+    each read of those heads asked for is appended to the list returned."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def _heads(_query: Any, record_ns: int, **kw: Any) -> Any:
+        asked.append((record_ns, kw["after"], kw["up_to"]))
+        return {_CUT: _head(INSTANTS.record_ns - 1)}
+
+    async def _fence(*_a: Any, **_k: Any) -> past_time.Fence:
+        return fence
+
+    monkeypatch.setattr(past_time.store, "heads_behind", _heads)
+    monkeypatch.setattr(past_time, "_fence", _fence)
+    return asked
+
+
+async def test_a_page_counts_a_head_the_history_holds_no_row_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key whose first write was cut off before its history row is named by no
+    reduction of the history. The page reads the heads with no history over the keys
+    it covers and counts the key under `pending`; a page that says it is complete
+    while it leaves the key out fails."""
+    _stub_page(monkeypatch, "none")
+    asked = _a_head_with_no_history(monkeypatch, past_time.Fence())
+    page = await _page()
+    assert page.listed == (KEY,) and _CUT not in page.answers
+    coverage = page.coverage(INSTANTS, "ns")
+    assert [(g.reason, g.count) for g in coverage.gaps] == [("pending", 1)]
+    assert not coverage.complete
+    # The page ended the scope: it covers every key after its position.
+    assert asked == [(INSTANTS.record_ns, None, None)]
+
+
+async def test_a_head_with_no_history_under_an_erasure_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The erasure fence is read after the heads: a key it drops answers as one that
+    never existed, so the page counts no gap for it."""
+    _stub_page(monkeypatch, "none")
+    _a_head_with_no_history(monkeypatch, past_time.Fence(whole=True))
+    page = await _page()
+    assert page.behind == ()
+    assert page.coverage(INSTANTS, "ns").gaps == []
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_the_heads_with_no_history_are_read_in_one_statement(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """The statement reads the live heads of the scope between the page's two
+    positions and leaves out each key the history holds a row of. It reads
+    ClickHouse's head table under either authority."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import ScopeQuery
+    from tests.unit.ch_fake import RecordingCH
+
+    monkeypatch.setattr(past_time.store, "heads_behind", _HEADS_BEHIND)
+    row = {
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "cut",
+        "newest": 7,
+        "first_write": NOW,
+        "head_tombstoned_at": None,
+        "head_expires_at": None,
+    }
+    ch = RecordingCH().on("FROM loom.memory FINAL", [row])
+    query = ScopeQuery("o", "ns", "a", "*", "*", prefix="c")
+
+    async def read() -> Any:
+        return await past_time.store.heads_behind(
+            query,
+            INSTANTS.record_ns,
+            scope=WHOLE_NAMESPACE,
+            after=("a", "-", "-", "b"),
+            up_to=("a", "-", "-", "d"),
+            since_s=0,
+            margin_s=0,
+            ch=ch,  # type: ignore[arg-type]
+        )
+
+    monkeypatch.setattr(past_time.store.pg, "enabled", lambda: postgres)
+    assert await read() == {_CUT: Head(7, None, None, NOW)}
+    (sent,) = ch.calls
+    sql = " ".join(sent.sql.split())
+    assert "tombstoned_at IS NULL" in sql and "LIMIT {page:UInt32}" in sql
+    assert "NOT IN ( SELECT agent, user_id, session_id, memory_key FROM loom.memory_versions" in sql
+    # The scope and the two positions bound the heads and the history alike.
+    assert sql.count("startsWith(memory_key, {prefix:String})") == 2
+    assert sql.count("memory_key > {c_key:String}") == 2
+    assert sql.count("memory_key <= {e_key:String}") == 2
+    assert (sent.params["c_key"], sent.params["e_key"]) == ("b", "d")
+    assert sent.params["page"] == past_time.store.HEADS_BEHIND_MAX
 
 
 def _list_input(**fields: Any) -> Any:

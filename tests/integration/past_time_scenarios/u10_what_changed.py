@@ -61,7 +61,6 @@ async def _exact(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U10",
-    title="what changed and for how long",
     write=_write,
     checks={"exact": _exact},
     commands=frozenset({"changes", "versions"}),

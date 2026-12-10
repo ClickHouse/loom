@@ -101,7 +101,6 @@ async def _graph(store: Store, place: Place, facts: dict[str, Any]) -> World:
 
 SCENARIO = Scenario(
     id="U01",
-    title="a change and a correction",
     write=_write,
     checks={"exact": _exact, "search": _search, "ask": _ask, "record": _record, "graph": _graph},
 )

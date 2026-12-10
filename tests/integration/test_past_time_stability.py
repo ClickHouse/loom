@@ -10,9 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
+import subprocess
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -50,6 +54,11 @@ MERGED = (
 )
 # What a read by key says a key held, apart from what happened to the key since.
 HELD = ("found", "verdict", "value", "version", "recorded_at", "coverage")
+ROOT = Path(__file__).resolve().parents[2]
+# The model the worked example's vectors are filed under while they are set aside: no
+# embedder has this name, so no search reads them.
+ASIDE = "past-time-set-aside"
+SEARCHES = ("search first", "search corrected")
 
 
 @dataclass
@@ -227,8 +236,101 @@ async def _after_retention_change(asked: Asked, client: Any) -> None:
     assert covered(after) != covered(before)
 
 
+def _vectors(asked: Asked, client: Any) -> dict[str, int]:
+    """The vector rows of the worked example's namespace, counted by model."""
+    rows = client.query(
+        "SELECT embedding_model, count() FROM loom.memory_embeddings FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} GROUP BY embedding_model",
+        parameters={"org": asked.store.org, "ns": DESK.namespace},
+    ).result_rows
+    return {str(model): int(count) for model, count in rows}
+
+
+def _refile(asked: Asked, client: Any, source: str, target: str) -> int:
+    """File the namespace's vector rows of the model `source` under `target`, and
+    delete them where they were: the model is part of the table's key, so a row
+    cannot be renamed in place. Answers how many rows moved."""
+    scope = {"org": asked.store.org, "ns": DESK.namespace, "source": source}
+    moved = _vectors(asked, client).get(source, 0)
+    # The filter is in the inner query: beside `REPLACE` it would test the new name.
+    client.command(
+        "INSERT INTO loom.memory_embeddings SELECT * REPLACE ({target:String} AS embedding_model)"
+        " FROM (SELECT * FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND embedding_model = {source:String})",
+        parameters={**scope, "target": target},
+    )
+    client.command(
+        "DELETE FROM loom.memory_embeddings WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND embedding_model = {source:String}",
+        parameters=scope,
+        settings={"lightweight_deletes_sync": 2},
+    )
+    return moved
+
+
+async def _searched(asked: Asked) -> dict[str, dict[str, Any]]:
+    """The answers to the two search questions, each stating that the order and the
+    vectors it ranked by are today's."""
+    answers = await asked.answers()
+    out = {name: answers[name] for name in SEARCHES}
+    for name, answer in out.items():
+        assert {"ranking", "vectors"} <= set(covered(answer)["todays"]), (name, answer)
+    return out
+
+
+async def _words_only(asked: Asked, before: dict[str, dict[str, Any]]) -> None:
+    """With no vector of the live model, each search returns the keys and the versions
+    it returned with them, every hit matched by its words."""
+    assert any(answer["results"] for answer in before.values()), before
+    for name, answer in (await _searched(asked)).items():
+        hits = answer["results"]
+        held = [(hit["memory_key"], hit["version"]) for hit in before[name]["results"]]
+        assert [(hit["memory_key"], hit["version"]) for hit in hits] == held, (name, hits, held)
+        assert {hit["matched_on"] for hit in hits} <= {"words"}, (name, hits)
+
+
+async def _after_reembed(asked: Asked, client: Any) -> None:
+    """The namespace's vectors are filed under another model, as after a change of
+    embedder, and `loom reembed` builds them again for the live one. While they are
+    off the live model a search answers by words alone; after the command it reads
+    the same versions, and the order and the vectors are still stated as today's."""
+    before = await _searched(asked)
+    (live,) = _vectors(asked, client)
+    assert _refile(asked, client, live, ASIDE) > 0
+    await _words_only(asked, before)
+    scope = ["--org", asked.store.org, "--namespace", DESK.namespace]
+    ran = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-m", "server.cli", "reembed", *scope, "--delete-old"],
+        cwd=ROOT,
+        env=os.environ,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert ran.returncode == 0, ran.stdout[-400:] + ran.stderr[-400:]
+    built = _vectors(asked, client)
+    assert set(built) == {live} and built[live] > 0, (built, ran.stdout[-400:])
+    await _searched(asked)
+
+
+async def _after_rebuild(asked: Asked, client: Any) -> None:
+    """The namespace's vector rows of the live model are deleted. A search still
+    answers, every hit matched by its words, and with the rows back it answers as
+    before. No command builds a vector for a row that is deleted, so the rows are put
+    back from the copy this case set aside."""
+    before = await _searched(asked)
+    (live,) = _vectors(asked, client)
+    assert _refile(asked, client, live, ASIDE) > 0
+    await _words_only(asked, before)
+    _refile(asked, client, ASIDE, live)
+    assert set(_vectors(asked, client)) == {live}
+
+
 EVENTS: dict[str, Callable[[Asked, Any], Awaitable[None]]] = {
     "merge": _after_merge,
+    "reembed": _after_reembed,
+    "rebuild": _after_rebuild,
     "retention_change": _after_retention_change,
     "rollback": _after_rollback,
 }
@@ -238,6 +340,8 @@ EVENTS: dict[str, Callable[[Asked, Any], Awaitable[None]]] = {
     "event",
     [
         pytest.param("merge", marks=pytest.mark.destructive),
+        "reembed",
+        "rebuild",
         "retention_change",
         "rollback",
     ],
@@ -253,6 +357,7 @@ async def test_stable_after(asked: Asked, ch_client_module: Any, event: str) -> 
     assert moved == [], {name: (before[name], after[name]) for name in moved[:2]}
 
 
+@pytest.mark.destructive
 async def test_same_answer_after_restart_and_merge(asked: Asked, ch_client_module: Any) -> None:
     """Two server processes on one store answer the twenty questions alike; one is
     restarted and the tables are merged, and both answer as before: nothing an answer
