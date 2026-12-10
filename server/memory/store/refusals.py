@@ -96,8 +96,10 @@ def fence_names(rows: Sequence[Mapping[str, Any]], *, forgetting: bool = False) 
         names.add(_name(_scope("user_id", org, uid), stripe))
         if forgetting:
             # A forget's refusal binds the writes of its namespace and user id, and each of
-            # them takes a stripe of both scopes. User id '-' is the default every agent
-            # shares across namespaces, so for it the namespace is the narrower scope.
+            # them takes a stripe of both scopes. User id '-' is the default agents share
+            # across namespaces, so a '-' forget takes its namespace: narrower when an
+            # org's '-' writes span namespaces, wider in one that also has named-user
+            # writes, which then queue behind the forget though its refusal binds none.
             whole = _scope("namespace", org, ns) if uid == "-" else _scope("user_id", org, uid)
             names.update(_name(whole, n) for n in range(_STRIPES))
     return sorted(names)

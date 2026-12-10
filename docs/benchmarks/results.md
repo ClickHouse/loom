@@ -1775,7 +1775,8 @@ delete forgets a key the run set. One profile spreads the writes over 20 user id
 leaves every write's user id at `'-'`, so the writes of an org share one user scope, which a
 Postgres forget locks whole. A materialized view sleeps 100 ms on each insert into
 `loom.memory_embeddings`, so each search-document send holds its KeeperMap fence, and under
-Postgres its heads, 100 ms longer. The ClickHouse authority on the same build is the control.
+Postgres its heads, 100 ms longer. The ClickHouse authority on the same build is the
+control.
 
 - **Holds**: probes in each process time a commit from its refusal locks to the end of its
   transaction (a `memory.bulk_set` commit apart) and name the error each rolled-back commit
@@ -1851,7 +1852,7 @@ flight there. The `'-'` rows ran with that rule. The two runs they replace, unde
 `excluded_runs`, ran while a `'-'` forget took every stripe of the user scope and so waited
 for every `'-'` write of its org: `memory.delete` reached 4,191 and 3,187 ms at p99 there,
 against 2,446 and 1,925 ms now and 1,531 and 1,651 ms with the writes spread; under Postgres
-the `'-'` runs show no such rise. The narrower fence helps this profile because org01 and
+the `'-'` runs show no such rise. The namespace fence helps this profile because org01 and
 org02 write to several namespaces and a quarter of org00's writes go outside `main`. A fleet
 that writes to one namespace at `'-'` keeps the whole cost, since a forget's refusal binds
 every write there ([release gates](../architecture/storage-authority.md#release-gates)).

@@ -2034,14 +2034,18 @@ heads, so one held by a search-document send keeps the namespace's other commits
 The gate bars no latency. A forget keeps out every write its refusal could miss, and the
 refusal binds only the writes of its own namespace and user id, each of which takes one
 stripe of its namespace's and of its user's `memory_refusal/` fence. Under the ClickHouse
-authority a forget therefore takes every stripe of the narrower of the two
-(`refusals.fence_names`): its user's, or its namespace's at user id `'-'`, the default
-agents share across namespaces. Writers take what they took before, so a forget of build N-1
-or N still waits for the writes of either. This helps an organization whose `'-'` writes
-spread over several namespaces, as the `'-'` runs' `memory.delete` p99 shows; it does not
-change a fleet that writes to one namespace at `'-'`, where the refusal binds every write in
-that namespace and a forget waits for all of them in flight. Under Postgres a forget takes
-its user's advisory lock exclusively (`refusals.lock_postgres`), and that cost stays open: a
-writer only tries its namespace's lock and answers `RefusalLocked` while another holds it
-exclusively, so a forget holding the namespace lock would refuse those writes instead of
-queueing them.
+authority a forget therefore takes every stripe of one of the two (`refusals.fence_names`):
+its user's, or its namespace's at user id `'-'`, the default agents share across namespaces.
+Writers take what they took before, so a forget of build N-1 or N still waits for the writes
+of either. This helps an organization whose `'-'` writes spread over several namespaces, as
+the `'-'` runs' `memory.delete` p99 shows; it does not change a fleet that writes to one
+namespace at `'-'`, where the refusal binds every write in that namespace and a forget waits
+for all of them in flight. It costs a namespace that mixes named user ids with `'-'`: a
+`'-'` forget there waits for every named-user write in flight, `memory.bulk_set` among them,
+and holds the next ones back, though its refusal binds none of them; no run measures that
+mix. A scope of the (namespace, user id) pair that writers also take a stripe of would
+remove the trade; it changes what writers take, so it falls under the rolling-upgrade rules.
+Under Postgres a forget takes its user's advisory lock exclusively
+(`refusals.lock_postgres`), and that cost stays open: a writer only tries its namespace's
+lock and answers `RefusalLocked` while another holds it exclusively, so a forget holding the
+namespace lock would refuse those writes instead of queueing them.
