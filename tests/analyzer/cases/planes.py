@@ -1189,6 +1189,17 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     await receipt_reads.revision_pairs(ch, *item, since=_DT, until=_DT, limit=513)
     groups = [[(1, "a" * 64), (2, "a" * 64)], [(3, "")], [(0, "")]]
     await receipt_reads.revision_counts(ch, *item, since=_DT, until=_DT, groups=groups)
+    # The pin section's count of the readers of every memory key of a namespace.
+    await receipt_reads.broad_readers(
+        ORG,
+        NS,
+        since=_DT,
+        recall_ops=["memory.search", "context.pack"],
+        min_readers=3,
+        min_days=3,
+        limit=2001,
+        ch=ch,
+    )
 
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1584,6 +1595,7 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.pinned_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
     await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
+    await store.served_days_of(ORG, NS, [pin], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
     await store.usage_labelled(ORG, NS, ch=ch)
     await store.used_since(ORG, NS, [pin], days=30, ch=ch)

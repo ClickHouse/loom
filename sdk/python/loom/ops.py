@@ -11243,6 +11243,7 @@ class CuratorFindings(TypedDict, total=False):
 
     items: NotRequired[list["CuratorFinding"]]
     unavailable: NotRequired[str]
+    partial: NotRequired[Optional["CuratorCode"]]
 
 
 class CuratorFinding(TypedDict, total=False):
@@ -11253,6 +11254,8 @@ class CuratorFinding(TypedDict, total=False):
     code: Required[str]
     title: Required[str]
     count: NotRequired[int]
+    readers: NotRequired[Optional[int]]
+    sessions: NotRequired[Optional[int]]
     ref: NotRequired[str]
     apply: NotRequired[Optional["TuneApply"]]
 
@@ -11266,6 +11269,13 @@ class TuneApply(TypedDict, total=False):
     args_complete: NotRequired[bool]
     required_role: Required[str]
     guard: Required[str]
+
+
+class CuratorCode(TypedDict, total=False):
+    "A code of a closed set and the words for it, the same on every surface."
+
+    code: Required[str]
+    title: Required[str]
 
 
 class CuratorPrimer(TypedDict, total=False):
@@ -11297,13 +11307,6 @@ class CuratorOpinion(TypedDict, total=False):
     reason: Required["CuratorCode"]
     guide_revision: Required[int]
     prompt_version: Required[int]
-
-
-class CuratorCode(TypedDict, total=False):
-    "A code of a closed set and the words for it, the same on every surface."
-
-    code: Required[str]
-    title: Required[str]
 
 
 class CuratorWithheldOpinion(TypedDict, total=False):

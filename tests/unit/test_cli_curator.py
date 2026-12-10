@@ -798,8 +798,13 @@ def _write(op: str, role: str, complete: bool) -> dict[str, Any]:
 
 
 SERVED_OFTEN = (
-    "Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it"
+    "Served on 3 or more of the last 7 days, or to 3 or more readers in them; "
+    "a pin stamps the fact with the person who pins it"
 )
+BREADTH_UNREAD = {
+    "code": "breadth_unread",
+    "title": "Facts read by many readers are not listed: the read record could not be counted",
+}
 PRIMER = {
     "guide_tokens": 240,
     "guide_budget_tokens": 200,
@@ -818,6 +823,8 @@ PINS: dict[str, Any] = {
                 "served_often",
                 SERVED_OFTEN,
                 count=5,
+                readers=4,
+                sessions=9,
                 apply=_write("memory.pin", "writer", False),
             )
         ],
@@ -853,7 +860,8 @@ def test_status_prints_the_primer_and_one_line_per_pin_and_unpin_finding(
     assert code == 0 and out.split("\n")[len(REPORT) - 1 :] == [
         "primer: guide 240 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget",
         "pin: 1",
-        f"  {SERVED_OFTEN} (5): deploy-checklist  fix with memory.pin",
+        f"  {SERVED_OFTEN} (served on 5 of 7 days to 4 readers in 9 sessions): "
+        "deploy-checklist  fix with memory.pin",
         "unpin: 2",
         "  Pinned, with no use labelled in 30 days: old-banner  fix with memory.unpin",
         "  Among the least used pins while the pinned facts are over budget (1): "
@@ -864,6 +872,71 @@ def test_status_prints_the_primer_and_one_line_per_pin_and_unpin_finding(
     for section in ("pin", "unpin"):
         for item in PINS[section]["items"]:
             assert item["value"] not in out and item["memory_id"] not in out
+
+
+def _pin_lines(
+    wire: _Wire, capsys: pytest.CaptureFixture[str], *items: dict[str, Any], **section: Any
+) -> list[str]:
+    """What the command prints for a `pin` section of `items`: its line, then theirs."""
+    wire.reply = {"pin": {"items": list(items), "unavailable": "", **section}}
+    code, out, _ = _status(capsys)
+    assert code == 0
+    # The last line says where the writes' arguments are; none follows an empty list.
+    return out.split("\n")[: 1 + len(items)]
+
+
+def _candidate(key: str, **counts: Any) -> dict[str, Any]:
+    return _item(
+        key, "served_often", SERVED_OFTEN, apply=_write("memory.pin", "writer", False), **counts
+    )
+
+
+def test_a_pin_candidate_prints_days_readers_and_sessions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a candidate's line prints a bare number, a reader count the answer
+    did not make, a session count of 0, or a plural for one reader or one session."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({}))
+    # A server one release behind sends no `readers` key at all.
+    older = _candidate("from-an-older-server", count=4)
+    assert "readers" not in older and "sessions" not in older
+    lines = _pin_lines(
+        wire,
+        capsys,
+        _candidate("both", count=5, readers=4, sessions=9),
+        _candidate("no-session", count=1, readers=4, sessions=0),
+        _candidate("not-counted", count=5, readers=None, sessions=None),
+        _candidate("one-of-each", count=0, readers=1, sessions=1),
+        older,
+    )
+    said = [line.split("(", 1)[1].split(")", 1)[0] for line in lines[1:]]
+    assert lines[0] == "pin: 5"
+    assert said == [
+        "served on 5 of 7 days to 4 readers in 9 sessions",
+        "served on 1 of 7 days to 4 readers",
+        "served on 5 of 7 days",
+        "served on 0 of 7 days to 1 reader in 1 session",
+        "served on 4 of 7 days",
+    ]
+    assert lines[1] == (
+        f"  {SERVED_OFTEN} (served on 5 of 7 days to 4 readers in 9 sessions): "
+        "both  fix with memory.pin"
+    )
+
+
+def test_the_pin_line_says_when_breadth_was_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a section that leaves out the facts read by many readers prints a
+    bare count, which reads as every candidate."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({}))
+    items = [_candidate(key, count=3, readers=None, sessions=None) for key in ("a", "b")]
+    assert _pin_lines(wire, capsys, *items, partial=BREADTH_UNREAD)[0] == (
+        "pin: 2 (Facts read by many readers are not listed: the read record could not be counted)"
+    )
+    # A whole section, and one from a server that sends no `partial`, print the count.
+    assert _pin_lines(wire, capsys, *items, partial=None)[0] == "pin: 2"
+    assert _pin_lines(wire, capsys, *items)[0] == "pin: 2"
 
 
 def test_a_primer_within_its_budgets_and_pin_sections_not_computed(

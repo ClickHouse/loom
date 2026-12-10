@@ -22495,10 +22495,21 @@ pub struct CuratorFinding {
     pub title: String,
     #[serde(default = "default_curator_finding_count")]
     pub count: Integer,
+    #[serde(default = "default_curator_finding_readers")]
+    pub readers: Option<Integer>,
+    #[serde(default = "default_curator_finding_sessions")]
+    pub sessions: Option<Integer>,
     #[serde(rename = "ref", default = "default_curator_finding_ref")]
     pub r#ref: String,
     #[serde(default = "default_curator_finding_apply")]
     pub apply: Option<TuneApply>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorCode {
+    pub code: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22508,6 +22519,8 @@ pub struct CuratorFindings {
     pub items: Vec<CuratorFinding>,
     #[serde(default = "default_curator_findings_unavailable")]
     pub unavailable: String,
+    #[serde(default = "default_curator_findings_partial")]
+    pub partial: Option<CuratorCode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22521,13 +22534,6 @@ pub struct CuratorPrimer {
     pub over: bool,
     #[serde(default = "default_curator_primer_unavailable")]
     pub unavailable: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct CuratorCode {
-    pub code: String,
-    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78890,6 +78896,12 @@ fn default_curator_status_output_proposals() -> Option<CuratorProposals> {
 fn default_curator_finding_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_curator_finding_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_finding_sessions() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_curator_finding_ref() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -78907,6 +78919,9 @@ fn default_curator_findings_items() -> Vec<CuratorFinding> {
 }
 fn default_curator_findings_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_findings_partial() -> Option<CuratorCode> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_curator_status_output_flagged() -> Option<CuratorFindings> {
     serde_json::from_str("null").expect("schema default")

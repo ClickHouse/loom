@@ -1580,7 +1580,11 @@ tab), **Needs a second look**
 linked code or source document changed), **Startup budget** (the guide and the pinned
 facts, each as a meter against its budget), **Worth pinning** and **Pins to remove**. A
 finding shows why the fact is listed, in the server's words, with the fact's key and the
-count behind the reason. The key opens that fact in the drawer, where it is edited, pinned
+count behind the reason. A row of **Worth pinning** also says the days of the last 7 the
+fact was served on, and the readers and sessions it was served to, as counts: "Served on
+5 of 7 days to 4 readers in 9 sessions". It says the days alone for a fact whose readers
+were not counted, and when the readers of the namespace could not be counted the card
+says above its list that facts read by many readers are not listed. The key opens that fact in the drawer, where it is edited, pinned
 or unpinned; the tab itself writes nothing. Where more than one agent, user or session
 holds a fact under the key, the drawer opens the one the finding lists. A list holds at
 most 20 findings and says so when it holds that many. The tab reads once each time it

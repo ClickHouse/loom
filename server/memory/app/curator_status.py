@@ -4,8 +4,9 @@ report or a failed graded run, and the served facts whose linked code or source 
 changed; each finding names `memory.update_by_id`, guarded by the fact's current content
 hash, for a person to run under their own name. The primer measures the guide and the
 pinned facts against the startup context's budgets, and two more lists name the facts
-served day after day (`memory.pin`) and the pins nobody labels as used
-(`memory.unpin`). The sections are read side by side, then one read cites the live
+served day after day or to several readers (`memory.pin`), each with its days, readers
+and sessions as counts, and the pins nobody labels as used (`memory.unpin`). The
+sections are read side by side, then one read cites the live
 revision of every fact they list. Every answer also says whether the curator's
 scheduled pass runs in the namespace, when its next pass is due, how its newest pass
 ended and how many repeated questions it gave each code, from the namespace's registry
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -45,6 +47,7 @@ from server.identity.app.namespace_guide import current_guide
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_curator import (
     CuratorBudget,
+    CuratorCode,
     CuratorFinding,
     CuratorFindings,
     CuratorLastPass,
@@ -62,6 +65,7 @@ from server.memory.app import curator_draft_status, curator_opinions, stewardshi
 from server.memory.app import curator_gates as gates
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.finding_evidence import revisions_for
+from server.memory.app.receipt_reads import broad_readers
 from server.memory.app.search import pg_validation
 from server.memory.domain import curator as codes
 from server.memory.domain.context_layout import (
@@ -97,14 +101,19 @@ class _Listed:
     code: str
     count: int = 0
     ref: str = ""
+    # A pin candidate's readers and their sessions; None when they were not counted.
+    readers: int | None = None
+    sessions: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class _Section:
-    """The facts a section lists, cut to its limit, or why it lists none."""
+    """The facts a section lists, cut to its limit, or why it lists none. `partial` is
+    the code of what a listed section leaves out."""
 
     listed: tuple[_Listed, ...] = ()
     unavailable: str = ""
+    partial: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,8 +125,8 @@ class _Pin:
 
 
 # The calls a process computes at once; a call past them waits its turn. A call that
-# names no section holds 23 ClickHouse connections at its widest: two such calls leave
-# the other operations 18 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
+# names no section holds 24 ClickHouse connections at its widest: two such calls leave
+# the other operations 16 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
 # three ask for more than that pool holds, so a statement past it waits and is refused
 # once it has waited `ch_pool_wait_ms`. The bound is on the calls that are computing: a
 # call that raises gives its turn back while the statements gathered beside the failed
@@ -442,27 +451,91 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
 
 
 async def _pin(org: str, ns: str, limit: int) -> _Section:
-    """The facts served on enough of the last days, most days first, that are served
-    facts now and not pinned: a proposal, a rejected or a deleted fact is no candidate."""
+    """The facts served on enough of the last days, and those served to enough readers
+    in them, that are served facts now and not pinned: a proposal, a rejected or a
+    deleted fact is no candidate. Most days first, then most readers, then by id. The
+    days come from the served-read log and the readers from the read record, which
+    names a key: a key one live row holds counts for that row, and a key several rows
+    hold counts for none. With the read record not counted, the section lists the facts
+    of the day rule alone and says so in `partial`."""
     cap = store.SCAN_CAP
-    served = await store.served_days(
-        org,
-        ns,
-        window_days=codes.PIN_WINDOW_DAYS,
-        min_days=codes.PIN_MIN_DAYS,
-        limit=cap + 1,
+    served, broad = await asyncio.gather(
+        store.served_days(
+            org,
+            ns,
+            window_days=codes.PIN_WINDOW_DAYS,
+            min_days=codes.PIN_MIN_DAYS,
+            limit=cap + 1,
+        ),
+        _broad_keys(org, ns, cap),
     )
     if len(served) > cap:
         return _Section(unavailable=codes.TOO_LARGE)
-    candidates = await store.unpinned_ids(
-        org, ns, [str(s["id"]) for s in served], statuses=SERVED_STATUSES
+    counted = None if broad is None else await _counted_rows(org, ns, broad, cap)
+    days = {str(s["id"]): int(s["days"]) for s in served}
+    wide = [i for i, (readers, _) in (counted or {}).items() if readers >= codes.PIN_MIN_READERS]
+    candidates = await store.unpinned_ids(org, ns, sorted({*days, *wide}), statuses=SERVED_STATUSES)
+    # A fact that qualifies by its readers alone was served on fewer days than the day
+    # rule reads, or on none the log holds.
+    days |= await store.served_days_of(
+        org, ns, sorted(candidates - set(days)), window_days=codes.PIN_WINDOW_DAYS
     )
     listed = [
-        _Listed(str(s["id"]), codes.SERVED_OFTEN, count=int(s["days"]))
-        for s in served
-        if str(s["id"]) in candidates
+        _Listed(
+            i,
+            codes.SERVED_OFTEN,
+            count=days.get(i, 0),
+            readers=counted[i][0] if counted and i in counted else None,
+            sessions=counted[i][1] if counted and i in counted else None,
+        )
+        for i in candidates
     ]
-    return _Section(tuple(listed[:limit]))
+    listed.sort(key=lambda f: (-f.count, -(f.readers or 0), f.memory_id))
+    return _Section(
+        tuple(listed[:limit]), partial="" if counted is not None else codes.BREADTH_UNREAD
+    )
+
+
+async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]] | None:
+    """The readers and sessions of each key the read record counts for the pin window,
+    by key; None when the record was not counted: receipts are off, the read failed or
+    was refused at its bound, or it holds more keys than `cap`. A deployment that
+    switched receipts off chose it, so that case sends no statement and notes nothing."""
+    if not settings.read_receipts_enabled:
+        return None
+    try:
+        rows = await broad_readers(
+            org,
+            ns,
+            window_days=codes.PIN_WINDOW_DAYS,
+            min_readers=codes.PIN_MIN_READERS,
+            min_days=codes.PIN_MIN_DAYS,
+            limit=cap + 1,
+        )
+    except Exception as e:  # noqa: BLE001 — an unread record is said, never shown as no broad fact
+        degradations.partial("curator.status", codes.BREADTH_UNREAD, e)
+        return None
+    if len(rows) > cap:
+        return None
+    return {str(r["item_key"]): (int(r["readers"]), int(r["sessions"])) for r in rows}
+
+
+async def _counted_rows(
+    org: str, ns: str, broad: Mapping[str, tuple[int, int]], cap: int
+) -> dict[str, tuple[int, int]] | None:
+    """The readers and sessions of each served row whose key `broad` counts, by memory
+    id. A receipt names a key, and every identity that holds the key holds a fact under
+    it: only a key one live row holds is that row's. None when more than `cap` rows sit
+    under the keys."""
+    rows = await store.rows_by_key(org, ns, list(broad), statuses=SERVED_STATUSES, limit=cap + 1)
+    if len(rows) > cap:
+        return None
+    holders = Counter(str(r["memory_key"]) for r in rows)
+    return {
+        str(r["id"]): broad[str(r["memory_key"])]
+        for r in rows
+        if holders[str(r["memory_key"])] == 1
+    }
 
 
 async def _pinned(
@@ -563,11 +636,19 @@ def _findings(
                 code=f.code,
                 title=codes.FINDING_TITLES[f.code],
                 count=f.count,
+                readers=f.readers,
+                sessions=f.sessions,
                 ref=f.ref,
                 apply=_apply(org, ns, f.code, revision),
             )
         )
-    return CuratorFindings(items=items, unavailable=section.unavailable)
+    # The one code a section carries as `partial` is the pin section's.
+    partial = (
+        CuratorCode(code=section.partial, title=codes.BREADTH_UNREAD_TITLE)
+        if section.partial
+        else None
+    )
+    return CuratorFindings(items=items, unavailable=section.unavailable, partial=partial)
 
 
 def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApply | None:

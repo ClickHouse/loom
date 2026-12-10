@@ -3058,6 +3058,7 @@ export interface CuratorProposals {
 export interface CuratorFindings {
   items?: CuratorFinding[];
   unavailable?: string;
+  partial?: CuratorCode | null;
 }
 
 export interface CuratorFinding {
@@ -3066,6 +3067,8 @@ export interface CuratorFinding {
   code: string;
   title: string;
   count?: number;
+  readers?: number | null;
+  sessions?: number | null;
   ref?: string;
   apply?: TuneApply | null;
 }
@@ -3077,6 +3080,11 @@ export interface TuneApply {
   args_complete?: boolean;
   required_role: string;
   guard: string;
+}
+
+export interface CuratorCode {
+  code: string;
+  title: string;
 }
 
 export interface CuratorPrimer {
@@ -3102,11 +3110,6 @@ export interface CuratorOpinion {
   reason: CuratorCode;
   guide_revision: number;
   prompt_version: number;
-}
-
-export interface CuratorCode {
-  code: string;
-  title: string;
 }
 
 export interface CuratorWithheldOpinion {

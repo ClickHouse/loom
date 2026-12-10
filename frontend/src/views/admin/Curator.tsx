@@ -57,6 +57,20 @@ const HEADERS = [{ label: "Fact" }, { label: "Why it is listed" }, { label: "Cou
 
 const days = (n: number) => (n === 0 ? "Under a day" : n === 1 ? "1 day" : `${fmtInt(n)} days`);
 
+/** The days a pin candidate's days and readers are counted over: the server's window. */
+const PIN_WINDOW_DAYS = 7;
+
+/** What a pin candidate was served on and to: its days of the window, then its readers and
+ *  their sessions. Days alone when the answer counts no readers for it, as one from a
+ *  server that sends none does; no sessions when no read named one. */
+function servedLine(f: CuratorFinding): string {
+  const said = `Served on ${fmtInt(f.count)} of ${PIN_WINDOW_DAYS} days`;
+  if (typeof f.readers !== "number") return said;
+  const readers = `${fmtInt(f.readers)} ${f.readers === 1 ? "reader" : "readers"}`;
+  if (!f.sessions) return `${said} to ${readers}`;
+  return `${said} to ${readers} in ${fmtInt(f.sessions)} ${f.sessions === 1 ? "session" : "sessions"}`;
+}
+
 /** One section of the report: a titled card, named by its heading. */
 function Card({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
   const id = useId();
@@ -429,7 +443,9 @@ function PrimerCard({ primer }: { primer: CuratorPrimer }) {
 }
 
 /** One list of findings: each fact's key, which opens it, why it is listed in the server's
- *  words, and what the reason counts. A key that did not open its fact says why under it.
+ *  words, and what the reason counts. A pin candidate says under its reason the days it was
+ *  served on and the readers and sessions it was served to, and a section that leaves
+ *  findings out says which above its table. A key that did not open its fact says why under it.
  *  A section the answer does not hold draws nothing. */
 function FindingsCard({
   title,
@@ -445,6 +461,12 @@ function FindingsCard({
   if (!section) return null;
   return (
     <Card title={title}>
+      {/* What a listed section leaves out, in the server's words. */}
+      {section.partial && !section.unavailable && (
+        <div className="mb-2">
+          <Line>{section.partial.title}</Line>
+        </div>
+      )}
       {section.unavailable ? (
         <Line>{reasonOf(section.unavailable)}</Line>
       ) : section.items.length === 0 ? (
@@ -485,6 +507,7 @@ function FindingsCard({
                 label: (
                   <div className="min-w-0">
                     <div>{f.title}</div>
+                    {f.code === "served_often" && <div className="text-xs text-text-muted">{servedLine(f)}</div>}
                     {f.ref && <div className="break-all font-mono text-xs text-text-muted">{f.ref}</div>}
                   </div>
                 ),
