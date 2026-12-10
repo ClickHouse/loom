@@ -96,7 +96,7 @@ import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waiting
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
-import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
+import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
 import { tierCards, type TierIcon } from "../lib/compilerTiers";
 import { branchState, branchOrder, buildCards, leavable, type CodeFacet } from "../lib/repositoryCard";
@@ -262,7 +262,7 @@ function useJoinActions(onChanged: () => void) {
   const leave = async (r: CodeRepoSummary) => {
     setBusy(r.namespace);
     try {
-      if (await leaveTarget(branchTarget(r))) onChanged();
+      if (await leaveTarget(branchTarget(r), branchState(r) === "held")) onChanged();
     } finally {
       setBusy(null);
     }
@@ -343,7 +343,11 @@ function useJoinActions(onChanged: () => void) {
     if (
       !(await confirmAction({
         title: `Leave all ${targets.length} branches of ${targets[0].repo}?`,
-        message: `${targets.map((b) => b.branch).join(", ")}. You stop seeing these indexes and new tokens no longer include them. You can join again any time.`,
+        message: `${targets.map((b) => b.branch).join(", ")}. ${
+          targets.every((b) => branchState(b) === "held")
+            ? LEAVE_HELD
+            : "You stop seeing the indexes you read and new tokens no longer include them. You can join again any time."
+        }`,
         confirmLabel: "Leave all",
         danger: true,
       }))
@@ -950,7 +954,9 @@ function JoinDialog({
 // Choose branches: one checklist for a whole repository. Each row is a branch with where
 // you stand; the checkbox means "I read this". Ticking a branch you do not read joins it
 // (or requests it, said inline); unticking one you read leaves it; unticking a request
-// withdraws it. The footer counts what Apply will do, so nothing happens by surprise.
+// withdraws it. A grant of your own that admits no read (a delegated token's own, which its
+// gate does not count there) starts ticked too, and unticking it leaves it. The footer counts what
+// Apply will do, so nothing happens by surprise.
 // ---------------------------------------------------------------------------
 
 function BranchesDialog({
@@ -968,16 +974,14 @@ function BranchesDialog({
     if (group)
       setWant(
         new Set(
-          group.branches
-            .filter((b) => branchState(b) === "member" || branchState(b) === "pending")
-            .map((b) => b.namespace),
+          group.branches.filter((b) => ["member", "pending", "held"].includes(branchState(b))).map((b) => b.namespace),
         ),
       );
   }, [group]);
   if (!group) return null;
   const rows = group.branches;
   // Read through a role held with no grant of one's own (an inheriting service account's
-  // creator's): ticked, and not one a leave could end.
+  // or a delegated token's creator's): ticked, and not one a leave could end.
   const inherited = rows.filter((b) => branchState(b) === "member" && !leavable(b));
   const plan = {
     join: rows.filter((b) => want.has(b.namespace) && (branchState(b) === "open" || branchState(b) === "approval")),
@@ -992,6 +996,7 @@ function BranchesDialog({
     const st = branchState(b);
     const on = want.has(b.namespace);
     if (st === "member") return on ? "reading" : "will leave";
+    if (st === "held") return on ? "joined, not readable" : "will leave";
     if (st === "pending") return on ? "requested" : "will withdraw";
     if (st === "open") return on ? "will join" : "not joined";
     if (st === "approval") return on ? "will request" : "not joined · needs approval";
@@ -1029,7 +1034,8 @@ function BranchesDialog({
             const st = branchState(b);
             const on = want.has(b.namespace);
             const changed =
-              (st === "member" && !on) || (st === "pending" && !on) || ((st === "open" || st === "approval") && on);
+              ((st === "member" || st === "pending" || st === "held") && !on) ||
+              ((st === "open" || st === "approval") && on);
             return (
               <div key={b.namespace} className="flex items-center gap-3 px-3 py-2 text-sm">
                 <div className="min-w-0 flex-1">
