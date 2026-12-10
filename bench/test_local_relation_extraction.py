@@ -7,6 +7,7 @@ import json
 import pathlib
 import sys
 import types
+from collections import Counter
 
 import httpx
 import pytest
@@ -543,6 +544,8 @@ class _FakeLoom:
             return {"status": "completed"}
         if op == "facts.list":
             return {"rows": list(rows)}
+        if op == "memory.list":
+            return {"entries": [], "truncated": False}
         if op == "facts.traverse":
             linked = {r["object"] for r in rows}
             reached = [e for e in self._entities.get(namespace, []) if e != body["seed_entity"]]
@@ -574,6 +577,9 @@ def _loom_args(**over: object) -> argparse.Namespace:
         "loom_org": "default",
         "keep_namespaces": False,
         "settle_s": 0.0,
+        "one_namespace": False,
+        "limit": 0,
+        "repeats": 1,
     }
     return argparse.Namespace(**{**args, **over})
 
@@ -741,6 +747,8 @@ def test_loom_arms_in_one_invocation_write_and_read_namespaces_of_their_own() ->
         rows = graph.setdefault(str(body["namespace"]), [])
         if op == "facts.list":
             return {"rows": list(rows)}
+        if op == "memory.list":
+            return {"entries": [{"memory_key": "k", "entities": ["cart-service"]}]}
         rows.append(_fact("cart-service", "depend_on", "ledger-db"))
         return {"llm_provider": "fake", "llm_model": "fake"}
 
@@ -755,13 +763,16 @@ def test_loom_arms_in_one_invocation_write_and_read_namespaces_of_their_own() ->
     for arm in arms:
         arm._post = server
         assert arm.extract(OWNED.text).relations == [depends]
+    assert arms[0].extra["loom_entities"] == {"n": {"cart-service": ""}}
     assert sorted(graph) == ["run-loom-extract-n", "run-loom-stated-n"]
     assert [len(rows) for rows in graph.values()] == [1, 1]
     # Each namespace is registered as a bench namespace before the arm's first write to it.
+    # loom-extract also reads the entities of the memories it wrote.
     assert sent == [
         ("namespace.register", "run-loom-extract-n"),
         ("memory.set_from_messages", "run-loom-extract-n"),
         ("facts.list", "run-loom-extract-n"),
+        ("memory.list", "run-loom-extract-n"),
         ("namespace.register", "run-loom-stated-n"),
         ("memory.set", "run-loom-stated-n"),
         ("facts.list", "run-loom-stated-n"),
@@ -948,3 +959,395 @@ def test_rescore_writes_the_file_it_is_given_and_names_what_it_copied(
         assert ("| passing |" in printed) == (source == "retire")
     stored = _committed("loom_stated").read_text()
     assert (tmp_path / "loom_stated.json").read_text() == stored, "the run's own layout"
+
+
+# --------------------------------------------------------------------------- typed corpus
+
+
+def test_the_committed_typed_fixture_is_what_the_templates_generate() -> None:
+    generated = [lre.note_to_json(n) for n in lre.generate_typed()]
+    committed = [json.loads(line) for line in lre.TYPED_FIXTURE.read_text().splitlines()]
+    assert committed == generated
+    assert [lre.note_to_json(n) for n in lre.load_notes(lre.TYPED_FIXTURE)] == committed
+
+
+def test_the_typed_corpus_is_the_corpus_with_a_distractor_in_every_other_note() -> None:
+    base, typed = lre.generate(), lre.load_notes(lre.TYPED_FIXTURE)
+    assert len(typed) == 240 + 80
+    clause_of = {value: template for template, values in lre._DISTRACTORS for value in values}
+    for i, (old, new) in enumerate(zip(base, typed, strict=False)):
+        kept = (new.id, new.entities, new.relations, new.denied)
+        assert kept == (old.id, old.entities, old.relations, old.denied)
+        assert new.text.startswith(old.text) and not new.cue_free
+        if i % 2 == 0:
+            assert new.text == old.text and not new.untyped
+            continue
+        (span,) = new.untyped
+        value = new.text[span.start : span.end]
+        assert new.text == f"{old.text} {clause_of[value].replace('{u}', value)}"
+    distracted = [n for n in typed if n.untyped]
+    assert len(distracted) == 120
+    clauses = {clause_of[n.text[u.start : u.end]] for n in distracted for u in n.untyped}
+    assert len(clauses) == len(lre._DISTRACTORS), "a region, a ticket, a date and a version"
+
+
+def test_the_typed_corpus_holds_20_cue_free_notes_of_each_kind_from_their_pools() -> None:
+    typed = lre.load_notes(lre.TYPED_FIXTURE)
+    cue_free = [n for n in typed if n.category == lre.CUE_FREE]
+    assert [n.id for n in typed[240:]] == [n.id for n in cue_free]
+    by_kind: dict[str, list[lre.Note]] = {}
+    for note in cue_free:
+        by_kind.setdefault(note.id.split("-")[1], []).append(note)
+    kinds = ("datastore", "person", "team", "polysemous")
+    assert {k: len(v) for k, v in by_kind.items()} == dict.fromkeys(kinds, 20)
+    pools = {
+        "datastore": (lre._ONE_WORD_DATASTORES, {"datastore"}),
+        "person": (lre._ONE_NAME_PEOPLE, {"person"}),
+        "team": (lre._WORDLESS_TEAMS, {"team"}),
+        "polysemous": (lre._POLYSEMOUS, {"service", "team", "datastore"}),
+    }
+    for kind, notes in by_kind.items():
+        names, types = pools[kind]
+        used = set()
+        for note in notes:
+            (span,) = note.cue_free
+            assert span in note.entities and not note.untyped
+            assert note.text[span.start : span.end].lower() in {n.lower() for n in names}
+            assert note.relations and all(lre.signature_allows(r) for r in note.relations)
+            used.add(span.type)
+        assert used == types, kind
+    spans = {n.text[e.start : e.end].lower() for n in cue_free for e in n.cue_free}
+    assert not spans & {"billing", "identity", "search"}
+    assert len({n.text for n in typed}) == len(typed)
+    assert {n.category for n in lre.spread(typed, 14)} == {*lre.CATEGORIES, lre.CUE_FREE}
+
+
+def test_the_suffix_rule_types_every_corpus_span_and_on_canonical_text_loses_the_persons() -> None:
+    canon = lre._graph_quality().canonical_entity_text
+    notes = lre.load_notes(lre.FIXTURE)
+    spans = [(n.text[e.start : e.end], e.type) for n in notes for e in n.entities]
+    assert len(spans) == 533
+    assert sum(lre.suffix_type(text) == kind for text, kind in spans) == 533
+    lost = [kind for text, kind in spans if lre.suffix_type(canon(text), True) != kind]
+    assert len(lost) == 40 and set(lost) == {"person"}
+    # No cue: a one-word datastore, a one-name person and a team without the word are
+    # services, and so are a region, a ticket and a date; a version is an identifier.
+    for text in ("ledger", "Ines", "Payments", "us-east-1", "OPS-4411", "2026-03-02"):
+        assert lre.suffix_type(text) == "service", text
+    assert lre.suffix_type("v2.3.1") == ""
+
+
+def test_the_typed_arm_s_verbs_are_the_declared_relations_as_the_triple_writer_stores_them() -> (
+    None
+):
+    from server.memory.domain.graph_quality import _lemma_relation
+
+    assert tuple(_lemma_relation(r) for r in lre.RELATION_TYPES) == lre.ONTOLOGY_VERBS
+    entries = [entry["args"] for entry in lre.ONTOLOGY]
+    assert [e["name"] for e in entries if e["kind"] == "entity_type"] == list(lre.ENTITY_TYPES)
+    assert all(e["status"] == "accepted" for e in entries)
+    assert all(e["description"].endswith(".") for e in entries if e["kind"] == "entity_type")
+
+
+TYPED_NOTE = lre.Note(
+    "t",
+    lre.CUE_FREE,
+    "Payments owns checkout-api. Its current release is v2.3.1.",
+    (E(0, 8, "team"), E(14, 26, "service")),
+    (lre.Relation(E(14, 26, "service"), "owned_by", E(0, 8, "team")),),
+    untyped=(E(51, 57, "untyped"),),
+    cue_free=(E(0, 8, "team"),),
+)
+
+
+def test_entities_are_scored_by_canonical_name_and_null_precision_over_the_unlabelled() -> None:
+    labels = lre.labels_of([TYPED_NOTE])
+    assert labels.types == {"payment": ("team", True), "checkout-api": ("service", False)}
+    assert labels.untyped == {"v2.3.1"} and labels.raw["payment"] == "Payments"
+    got = {"payment": "team", "checkout-api": "datastore", "v2.3.1": "", "release": "service"}
+    triples = [["payment", "own", "checkout-api"], ["checkout-api", "call", "release"]]
+    c = lre.typed_counts(labels, got, triples)
+    assert {k: v for k, v in c.items() if v} == {
+        "cue_free_tp": 1,
+        "cued_fn": 1,
+        "cued_fp": 1,  # checkout-api typed wrong; `release` counts only as not left untyped
+        "span_tp": 2,
+        "span_fp": 1,  # `release`; the distractor is neither right nor wrong as a span
+        "null_total": 2,
+        "null_left": 1,
+        "relation_tp": 1,
+        "relation_fp": 1,
+    }
+    m = lre.typed_metrics(c)
+    assert (m["cue_free_f1"], m["cued_precision"], m["cued_recall"]) == (1.0, 0.0, 0.0)
+    assert (m["all_precision"], m["all_recall"], m["all_f1"]) == (0.5, 0.5, 0.5)
+    assert (m["null_precision"], m["span_precision"], m["span_recall"]) == (0.5, 0.6667, 1.0)
+    assert (m["relation_precision"], m["relation_recall"]) == (0.5, 1.0)
+    # The shape baseline types identifiers only: none of the 4 types, every entity untyped.
+    shape = {e: lre.BASELINES["shape"][1](e, labels) for e in got}
+    assert shape["v2.3.1"] == "version"
+    m = lre.typed_metrics(lre.typed_counts(labels, shape, triples))
+    assert (m["all_f1"], m["null_precision"]) == (0.0, 1.0)
+    assert lre.BASELINES["suffix"][1]("payment", labels) == "service", "read on `Payments`"
+
+
+def test_one_namespace_scores_a_polysemous_name_against_the_type_most_spans_carry() -> None:
+    def note(text: str, span: lre.Entity, cue_free: bool) -> lre.Note:
+        return lre.Note("x", lre.CUE_FREE, text, (span,), (), cue_free=(span,) if cue_free else ())
+
+    notes = [
+        note("Cart-service calls atlas.", E(19, 24, "service"), True),
+        note("Atlas depends on ledger-db.", E(0, 5, "service"), False),
+        note("Atlas owns cart-service.", E(0, 5, "team"), True),
+    ]
+    assert lre.labels_of(notes).types == {"atlas": ("service", True)}
+
+
+def _pooled(cue_free_wrong: int = 0, null_left: int = 1) -> dict[str, dict[str, Counter]]:
+    """Per-note counts of 40 notes: loom-typed types every cue-free entity right but the
+    first `cue_free_wrong`, the suffix rule none, and the A/A partner is loom-typed again."""
+    wrong = Counter(cue_free_fn=1, cue_free_fp=1)
+    rest = Counter(cued_tp=1, span_tp=2, relation_tp=1, null_total=1, null_left=null_left)
+    typed = {
+        f"n{i}": (wrong if i < cue_free_wrong else Counter(cue_free_tp=1)) + rest for i in range(40)
+    }
+    return {
+        "loom-typed": typed,
+        "loom-typed-aa": dict(typed),
+        "suffix": {n: wrong + rest for n in typed},
+        "loom-extract": {n: Counter(span_tp=2, relation_tp=1) for n in typed},
+    }
+
+
+def test_the_decision_rule_ships_only_when_every_criterion_clears_its_bound() -> None:
+    decision = lre.decide(_pooled(), resamples=200)
+    assert [decision[k]["pass"] for k in "abcd"] == [True] * 4 and decision["ship"] is True
+    assert decision["a"]["cue_free_f1"] == {"mean": 1.0, "lb": 1.0, "ub": 1.0}
+    assert decision["a"]["aa_band"] == 0.0
+    # A typer right on half the cue-free entities has a lower bound under 0.6.
+    half = lre.decide(_pooled(cue_free_wrong=20), resamples=200)
+    assert half["a"]["pass"] is False and half["a"]["cue_free_f1"]["lb"] < lre.CUE_FREE_FLOOR
+    assert half["ship"] is False
+    typing_dates = lre.decide(_pooled(null_left=0), resamples=200)
+    assert (typing_dates["c"]["pass"], typing_dates["ship"]) == (False, False)
+    # Without the A/A pair the band is unknown: (a) and (d) are unresolved, not passed.
+    no_aa = {k: v for k, v in _pooled().items() if k != "loom-typed-aa"}
+    decision = lre.decide(no_aa, resamples=200)
+    assert (decision["a"]["pass"], decision["d"]["pass"], decision["ship"]) == (None, None, None)
+
+
+def test_a_ratio_bootstrap_resamples_whole_items_and_recomputes_each_ratio() -> None:
+    from bench.bootstrap import paired_ratio_bootstrap
+
+    b = [(2, 2), (0, 2), (2, 2), (2, 2)]
+    alone = paired_ratio_bootstrap(b, resamples=500)
+    assert (alone.mean, alone.n, alone.wins, alone.ties) == (0.75, 4, 3, 1)
+    assert 0 <= alone.lb <= 0.75 <= alone.ub <= 1
+    paired = paired_ratio_bootstrap(b, [(1, 2)] * 4, resamples=500)
+    assert (paired.mean, paired.wins, paired.losses) == (0.25, 3, 1)
+    with pytest.raises(ValueError):
+        paired_ratio_bootstrap(b, [(1, 2)])
+
+
+class _TypedLoom:
+    """A Loom server behind an arm's `_post`. Each write states one memory whose entities
+    are the note's labelled spans; a typed namespace types the first of them a service."""
+
+    def __init__(self, notes: list[lre.Note], typed: bool = True) -> None:
+        self.sent: list[tuple[str, dict[str, object]]] = []
+        # namespace -> memory key -> its entities
+        self.memories: dict[str, dict[str, list[str]]] = {}
+        self._notes, self._typed, self._last = {n.text: n for n in notes}, typed, ""
+
+    def __call__(self, op: str, body: dict[str, object]) -> dict[str, object]:
+        self.sent.append((op, body))
+        canon = lre._graph_quality().canonical_entity_text
+        held = self.memories.setdefault(str(body.get("namespace")), {})
+        if op == "memory.set_from_messages":
+            note = self._notes[body["messages"][0]["content"]]  # type: ignore[index]
+            self._last = f"k{sum(map(len, self.memories.values())) + 1}"
+            held[self._last] = [canon(note.text[e.start : e.end]) for e in note.entities]
+            return {
+                "llm_provider": "p",
+                "llm_model": "m",
+                "written": [{"memory_key": self._last, "version": 1}],
+                "tokens_in": 1200 if self._typed else 900,
+                "tokens_out": 40,
+                "segments": 1,
+                "degraded": [],
+            }
+        if op == "memory.list":
+            entries = [{"memory_key": k, "entities": v} for k, v in held.items()]
+            return {"entries": entries, "truncated": False}
+        if op == "facts.related":
+            first = {v[0] for v in held.values()}
+            return {"entity_type": "service" if self._typed and body["entity"] in first else ""}
+        if op == "facts.list":
+            row = _fact(held[self._last][0], "depend_on", "x")
+            return {"rows": [{**row, "source_keys": [self._last]}]}
+        return {}
+
+
+def test_the_typed_arm_registers_its_ontology_before_each_namespace_s_first_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lre._bench_namespaces(), "_MINTED", [])
+    server = _TypedLoom([GOLD])
+    arm = lre.LoomTypedArm([GOLD], "http://loom.test", "run")
+    arm._post = server  # type: ignore[method-assign]
+    arm.extract(GOLD.text)
+    assert [op for op, _ in server.sent] == [
+        "namespace.register",
+        *["namespace.register_ontology"] * 6,
+        "memory.set_from_messages",
+        "facts.list",
+        "memory.list",
+        "facts.related",
+        "facts.related",
+    ]
+    registered = [body for op, body in server.sent if op == "namespace.register_ontology"]
+    assert {b["namespace"] for b in registered} == {"run-loom-typed-n"}
+    assert [(b["kind"], b["name"], b["status"]) for b in registered] == [
+        (e["args"]["kind"], e["args"]["name"], "accepted") for e in lre.ONTOLOGY
+    ]
+    assert arm.extra["loom_entities"] == {"n": {"checkout-api": "service", "ledger-db": ""}}
+    assert arm.extra["loom_calls"]["n"] == {
+        "tokens_in": 1200,
+        "tokens_out": 40,
+        "segments": 1,
+        "written": 1,
+        "ontology_unread": False,
+    }
+
+
+def test_one_namespace_is_registered_once_and_read_after_the_last_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lre._bench_namespaces(), "_MINTED", [])
+    notes = lre.load_notes(lre.TYPED_FIXTURE)[:3]
+    server = _TypedLoom(notes)
+    arm = lre.LoomTypedArm(notes, "http://loom.test", "run", shared=True)
+    arm._post = server  # type: ignore[method-assign]
+    for note in notes:
+        arm.extract(note.text)
+    ops = [op for op, _ in server.sent]
+    assert ops.count("namespace.register") == 1 and ops.count("namespace.register_ontology") == 6
+    assert "memory.list" not in ops, "a shared namespace is read once, after the last note"
+    arm.finish()
+    assert list(server.memories) == ["run-loom-typed"]
+    held = server.memories["run-loom-typed"]
+    names = sorted({e for v in held.values() for e in v})
+    assert sorted(arm.extra["loom_namespace"]["entities"]) == names
+    # Each note keeps the triples its own memories state.
+    triples = [arm.extra["loom_triples"][n.id][0][0] for n in notes]
+    assert triples == [held[f"k{i}"][0] for i in (1, 2, 3)]
+
+
+def test_the_typed_summary_reports_baselines_treatment_and_a_void_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lre._bench_namespaces(), "_MINTED", [])
+    notes = lre.load_notes(lre.TYPED_FIXTURE)[238:244]
+    results = []
+    for name, cls in (("loom-extract", lre.LoomExtractArm), ("loom-typed", lre.LoomTypedArm)):
+        arm = cls(notes, "http://loom.test", "run")
+        arm._post = _TypedLoom(notes, cls.typed)  # type: ignore[method-assign]
+        for note in notes:
+            arm.extract(note.text)
+        stored = {"arm": name, "available": True, "notes": len(notes), "skipped": []}
+        results.append(stored | arm.extra)
+    summary = lre.typed_summary(notes, results, resamples=50)
+    assert summary is not None
+    assert list(summary["arms"]) == [
+        "loom-extract",
+        "shape",
+        "loom-typed",
+        "always-service",
+        "suffix",
+        "suffix-canonical",
+    ]
+    arms = summary["arms"]
+    assert arms["loom-extract"]["all_f1"] == 0.0
+    assert arms["loom-typed"]["prompt_tokens_per_memory"] == 1200.0
+    assert arms["suffix"]["span_recall"] == arms["loom-typed"]["span_recall"] == 1.0
+    (proof,) = summary["treatment"]
+    assert proof["typed_entities"] == len(notes) and not summary["void"]
+    assert summary["block_share"] == 1.0
+    assert summary["decision"]["a"]["pass"] is None, "no A/A pair"
+    assert "  (a) unresolved: cue-free typed F1" in lre.render_typed(summary)
+    # A typed run that read no type back proves nothing ran: the result is void.
+    stored = results[1]["loom_entities"]
+    results[1]["loom_entities"] = {k: dict.fromkeys(v, "") for k, v in stored.items()}
+    void = lre.typed_summary(notes, results, resamples=50)
+    assert void is not None and void["void"] and void["decision"]["ship"] is None
+    assert "Decision: void" in lre.render_typed(void)
+    # A rescore recomputes the summary from the entities the file stores.
+    rescored, copied = lre.rescore({"arms": results}, notes)
+    assert copied == [] and rescored["typed"]["arms"] == void["arms"]
+
+
+def _draft(name: str, kind: str, members: list[str]) -> dict[str, object]:
+    """A tune draft as `namespace.tune` words it."""
+    named = ", ".join(f"`{m}`" for m in members)
+    rationale = (
+        f"A model grouped {len(members)} of the namespace's 5 most connected untyped entities "
+        f"as `{name}`: {named}. Extraction is offered the accepted types."
+    )
+    return {"proposed": name, "rationale": rationale, "apply": lre._accept(kind, name)}
+
+
+DRAFTED = {
+    "notes": ["t"],
+    "untyped": {
+        "entities": dict.fromkeys(
+            ("checkout-api", "auth-gateway", "ledger", "vault", "payment"), ""
+        )
+    },
+    "tunes": [
+        {
+            "latency_s": 1.0,
+            "model_used": True,
+            "skipped": [],
+            "drafts": [
+                _draft("microservice", "entity_type", ["checkout-api", "auth-gateway", "ledger"]),
+                _draft("store", "entity_type", ["ledger", "vault", "payment"]),
+                _draft("org_unit", "entity_type", ["payment", "checkout-api", "vault"]),
+                _draft("own_by", "relation_verb", []),
+                _draft("call", "relation_verb", []),
+                _draft("notes.md", "relation_verb", []),
+            ],
+        },
+        {"latency_s": 3.0, "model_used": True, "skipped": ["x"], "drafts": []},
+    ],
+    "typed": {
+        "entities": {"checkout-api": "microservice", "ledger": "store", "payment": "org_unit"},
+        "triples": [],
+    },
+}
+
+
+def test_a_drafted_type_recovers_a_label_most_of_its_members_carry_and_covers() -> None:
+    names = {"checkout-api": "service", "auth-gateway": "service", "ledger": "datastore"}
+    names |= {"vault": "datastore", "payment": "team"}
+    text = " ".join(names)
+    starts = [text.index(n) for n in names]
+    entities = tuple(E(s, s + len(n), k) for s, (n, k) in zip(starts, names.items(), strict=True))
+    notes = [lre.Note("t", lre.CUE_FREE, text, entities, ())]
+    scores = lre.score_drafts(notes, DRAFTED)
+    first, second = scores["calls"]
+    # `microservice`: 2 of 3 members services, and both of the namespace's services. `store`:
+    # 2 of 3 datastores. `org_unit` holds the one team, but a third of its members only.
+    assert first["recovered"] == {"microservice": "service", "store": "datastore"}
+    assert first["types_recovered"] == 2 and second["types_recovered"] == 0
+    assert (first["verbs"], first["verbs_recovered"]) == (
+        ["own_by", "call", "notes.md"],
+        ["own_by"],
+    )
+    assert first["identifier_named"] == ["notes.md"]
+    rationale = DRAFTED["tunes"][0]["drafts"][0]["rationale"]  # type: ignore[index]
+    assert lre.draft_members(rationale) == ["checkout-api", "auth-gateway", "ledger"]
+    # The second namespace reads each drafted type as the label it recovered.
+    assert (scores["typed"]["all_precision"], scores["typed"]["all_recall"]) == (1.0, 0.4)
+    assert (scores["typed_entities"], scores["latency_p95_s"]) == (3, 3.0)
+    assert lre.rescore(DRAFTED, notes)[0]["scores"] == scores
+    assert "types recovered 2/4" in lre.render_drafts({**DRAFTED, "scores": scores})
