@@ -557,7 +557,8 @@ namespace you write, as a draft there.
   only a published skill is forked, your namespaces are still loading or could not be
   read, or you write no other namespace. A built-in skill's page shows it too, with the
   reason that a built-in skill is not forked and a link to adding a skill of your own
-  beside it. A built-in row of the list has no menu.
+  beside it. A built-in row of the list has no menu. A page read at a past time shows
+  **Edit** alone, unavailable.
 - The dialog offers the memory namespaces you write other than the skill's own, the
   header's first. On opening it reads the original's published revision and checks its
   files under the original's namespace. Each line that writes the original's namespace

@@ -1912,7 +1912,7 @@ describe("Skills", () => {
     });
     await userEvent.click(again);
     const dialog = await screen.findByRole("dialog", { name: "Fork deploy-notes to another namespace" });
-    expect(dialog).toHaveTextContent("The fork is saved to ns.");
+    expect(dialog).toHaveTextContent("saved as a draft in ns. It records where it came from.");
     expect(within(dialog).queryByRole("button", { name: "Namespace to fork into" })).toBeNull();
     const send = within(dialog).getByRole("button", { name: "Fork" });
     await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
@@ -1937,6 +1937,16 @@ describe("Skills", () => {
     // After the conflict the dialog names the revision it read, which the next press sends.
     await waitFor(() => expect(said).toHaveTextContent("replaces revision 4 by bob"));
     expect(said).not.toHaveTextContent("its page showed revision 3");
+    // Cancel after the conflict: the page reads the skill again, so it shows the revision
+    // the dialog named and the next fork starts from it.
+    const reads = vi.mocked(getLatestSkill).mock.calls.length;
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(vi.mocked(getLatestSkill).mock.calls.length).toBeGreaterThan(reads));
+    expect(vi.mocked(getLatestSkill).mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      { org: "dev", namespace: "ns" },
+      "deploy-notes",
+    ]);
 
     // A reader of the namespace: the button stays in view with the role it needs.
     grants([grant("ns", "viewer"), grant("platform", "viewer")]);

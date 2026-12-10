@@ -420,6 +420,8 @@ function SkillList() {
       },
       back: "Skills",
     });
+  // The namespaces a fork may go to, read once for the list: each row leaves its own out.
+  const writable = forkTargets(whoami, roleRead.rows, "", identity.namespace);
   const menu = (row: SkillRow): RowMenuItem[] => [
     {
       label: "Edit…",
@@ -430,7 +432,12 @@ function SkillList() {
     {
       label: "Fork to another namespace…",
       icon: "share-network",
-      reason: forkReason(row, roleRead, whoami, forkTargets(whoami, roleRead.rows, row.namespace, identity.namespace)),
+      reason: forkReason(
+        row,
+        roleRead,
+        whoami,
+        writable.filter((n) => n !== row.namespace),
+      ),
       onSelect: () => setForking({ namespace: row.namespace, name: row.name }),
     },
     {
@@ -1174,13 +1181,16 @@ function SkillPage({ address }: { address: string }) {
           original={forkAgain}
           // The revision named is the latest one this page shows, never one the dialog read.
           fixed={{ namespace, revision: latest }}
-          onClose={(forked) => {
+          onClose={(forked, movedOn) => {
             setForkingAgain(false);
-            if (!forked) return;
-            // Changes compares the new draft with the served revision.
-            setCompared(0);
-            showLatest();
-            selectTab("changes");
+            if (forked) {
+              // Changes compares the new draft with the served revision.
+              setCompared(0);
+              selectTab("changes");
+            }
+            // A dialog closed after it saw a revision this page has not read: the page reads
+            // again, so it and the next fork name that revision.
+            if (forked || movedOn) showLatest();
           }}
         />
       )}

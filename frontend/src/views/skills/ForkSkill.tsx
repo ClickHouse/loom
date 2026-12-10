@@ -25,7 +25,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
-import { isMemoryNamespace } from "../../lib/namespace";
+import { isSelectableNamespace } from "../../lib/namespace";
 import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRoleRead } from "../../lib/namespaceRole";
 import { useIdentity, useStore } from "../../lib/state";
 import { inline } from "../assistant/AnswerText";
@@ -35,12 +35,6 @@ import { lowerFirst, reviewLine, revisionLine } from "./revision";
 export interface ForkOriginal {
   namespace: string;
   name: string;
-}
-
-/** The draft a fork stored. */
-export interface ForkedDraft {
-  namespace: string;
-  revision: number;
 }
 
 /** The server's finding for a namespace's own name written out in a skill's text. */
@@ -59,7 +53,7 @@ export function forkTargets(
   header: string,
 ): string[] {
   const names = (rows ?? [])
-    .filter((m) => m.status !== "pending" && m.namespace !== own && isMemoryNamespace(m.namespace, rows))
+    .filter((m) => m.status !== "pending" && m.namespace !== own && isSelectableNamespace(m))
     .filter((m) => {
       const role = roleOnNamespace(whoami, rows, m.namespace);
       return role === "writer" || role === "admin";
@@ -105,8 +99,9 @@ type Outcome =
 /**
  * The dialog. `original` is the skill forked. With `fixed`, the fork goes to that
  * namespace alone and names `fixed.revision`, the latest revision its page shows, as the
- * revision it replaces. `onClose` gets the draft a fork stored, or null. Without
- * `fixed`, a stored fork opens the draft's page.
+ * revision it replaces. `onClose` gets whether a fork was stored, and whether the dialog,
+ * closed with none stored, saw the namespace at another revision than its page shows.
+ * Without `fixed`, a stored fork opens the draft's page.
  */
 export function ForkSkillDialog({
   original,
@@ -114,8 +109,9 @@ export function ForkSkillDialog({
   onClose,
 }: {
   original: ForkOriginal;
-  fixed?: ForkedDraft;
-  onClose: (forked: ForkedDraft | null) => void;
+  /** The namespace the fork goes to and the latest revision its page shows. */
+  fixed?: { namespace: string; revision: number };
+  onClose: (forked: boolean, movedOn: boolean) => void;
 }) {
   const identity = useIdentity();
   const { org } = identity;
@@ -225,9 +221,8 @@ export function ForkSkillDialog({
         setOutcome({ kind: "nothing" });
       } else {
         toast(`Forked ${name} into ${target} as a draft`, "ok");
-        const draft = { namespace: target, revision: answer.revision };
         if (!fixed) navigate("skills", { query: { skill: `${target}/${name}`, revision: String(answer.revision) } });
-        onClose(draft);
+        onClose(true, false);
       }
     } catch (e) {
       if (mounted.current) setOutcome({ kind: "error", error: e });
@@ -240,7 +235,7 @@ export function ForkSkillDialog({
     <Modal
       open
       onOpenChange={(o) => {
-        if (!o && !busy) onClose(null);
+        if (!o && !busy) onClose(false, moved || behind);
       }}
       title={`Fork ${name} to another namespace`}
       className="w-full max-w-[560px]"
@@ -251,7 +246,9 @@ export function ForkSkillDialog({
           <span className="font-mono">
             {from}/{name}
           </span>
-          , saved as a draft in the namespace you pick. It records where it came from.
+          , saved as a draft in{" "}
+          {fixed ? <span className="font-mono">{fixed.namespace}</span> : "the namespace you pick"}. It records where it
+          came from.
         </p>
         {source === null && <Loading label="Reading the original" layout="inline" />}
         {source && "missing" in source && <Alert role="status" state="info" text={NO_REVISION} />}
@@ -267,17 +264,12 @@ export function ForkSkillDialog({
             </Button>
           </div>
         )}
-        {fixed ? (
-          <p className="m-0 wrap-anywhere">
-            The fork is saved to <span className="font-mono">{fixed.namespace}</span>.
-          </p>
-        ) : (
+        {!fixed && (
           <Select
             value={target || undefined}
             onSelect={(value) => {
               setTarget(value);
               setOutcome(null);
-              setMoved(false);
             }}
             // An answer in flight is about the namespace it was sent to.
             disabled={busy}
@@ -363,7 +355,7 @@ export function ForkSkillDialog({
         )}
       </div>
       <ModalFooter>
-        <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onClose(null)}>
+        <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onClose(false, moved || behind)}>
           Cancel
         </Button>
         <Unavailable reason={reason}>
