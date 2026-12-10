@@ -498,8 +498,8 @@ the vector scans every other org waits on. Three bounds keep that cost per tenan
   or one after a failed count, serves. Deletes keep tombstone rows and do not bring a
   namespace back under the line; an org admin's `erasure.request` over a `namespace_list`
   with `purge: true` does, and a narrowed read serves either way. A search with
-  `namespace_scope: taken_up` does not read a taken-up namespace past the ceiling, on the
-  same count, and names it in `namespaces_skipped`. Ops that search inside,
+  `namespace_scope: taken_up` that reads its namespaces whole does not read a taken-up
+  namespace past the ceiling, on the same count, and names it in `namespaces_skipped`. Ops that search inside,
   such as `memory.ask` and `context.pack`, are not refused. The dashboard's header search
   and a Memories search with no agent filter read the whole namespace, so past the line
   the header search says to filter the Memories list by agent and the Memories list shows

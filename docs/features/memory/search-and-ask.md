@@ -201,9 +201,11 @@ says what taking a namespace up is).
   so ClickHouse stops it when the server closes its connection, and it does not scan
   on to the read deadline (`LOOM_CH_TIMEOUT_READ_S`).
 - **Past the scope ceiling.** A taken-up namespace that holds more vector rows than
-  the scope ceiling (`LOOM_SEARCH_SCOPE_CEILING_ROWS`) is not read: its read would be
-  cut at every search. `namespaces_skipped` names it, and `degraded` does not, since
-  no read failed. The count is the one the ceiling keeps for a search of that
+  the scope ceiling (`LOOM_SEARCH_SCOPE_CEILING_ROWS`) is not read by a search that
+  would read it whole: that read would be cut at every search. A search narrowed by an
+  agent under scope `private`, by `user_id`, `session_id` or `session_ids` reads it, as
+  it is served when it addresses the namespace by name. `namespaces_skipped` names a
+  namespace left unread, and `degraded` does not, since no read failed. The count is the one the ceiling keeps for a search of that
   namespace itself, counted beside a search and kept for
   `LOOM_NAMESPACE_SCAN_SIZE_TTL_S`, so a namespace with no count yet is read.
 - **Under a full pool.** The taken-up reads take slots of the server's ClickHouse pool

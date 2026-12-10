@@ -1818,7 +1818,7 @@ passes runs before the leg enters the lane, and the tracker binding gate its his
 op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
 are never refused as best-effort work.
 
-A read its caller cuts at a deadline of its own runs in a `stops_when_cut()` block. A
+`stops_when_cut()` is the block for a scan its caller cuts at a deadline of its own. A
 cancelled task closes its statement's connection, and ClickHouse stops a statement whose
 client is gone only when the statement is read-only: the driver sets
 `cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read

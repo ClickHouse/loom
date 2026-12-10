@@ -1036,13 +1036,9 @@ async def test_a_failed_row_read_answers_none_and_degrades(
 # ---------------------------------------------------------------------------
 
 
-async def test_a_taken_up_namespace_past_the_scope_ceiling_is_named_and_not_read(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a taken-up namespace whose kept count is past
-    `search_scope_ceiling_rows` is read, is left out without its name in
-    `namespaces_skipped`, or gives its place to the fourth namespace; and when one at
-    the ceiling is left out."""
+def _ceiling_world(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Four taken-up namespaces under a ceiling of 1000 vector rows: `t2` is kept past
+    it and `t3` at it."""
     from server.memory.app import scan_ceiling
     from server.settings import settings
 
@@ -1051,8 +1047,18 @@ async def test_a_taken_up_namespace_past_the_scope_ceiling_is_named_and_not_read
         world.namespace(ns, (f"{ns}-key", 0.9))
     scan_ceiling._counts[("o", "t2")] = (time.monotonic(), 1001)
     scan_ceiling._counts[("o", "t3")] = (time.monotonic(), 1000)
-    this = await _search("this")
-    out = await _search()
+
+
+async def test_a_taken_up_namespace_past_the_scope_ceiling_is_named_and_not_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search that reads its namespaces whole reads a taken-up namespace
+    whose kept count is past `search_scope_ceiling_rows`, leaves it out without its name
+    in `namespaces_skipped`, or gives its place to the fourth namespace; and when one at
+    the ceiling is left out."""
+    _ceiling_world(world, monkeypatch)
+    this = await _search("this", agent="*")
+    out = await _search(agent="*")
     assert _home(out) == _home(this)
     assert world.queries("t2") == [] and world.queries("t4") == []
     assert _keys(out) == [("t1", "t1-key"), ("t3", "t3-key")]
@@ -1061,6 +1067,27 @@ async def test_a_taken_up_namespace_past_the_scope_ceiling_is_named_and_not_read
     assert out.retrieval_work["taken_up_namespaces"] == 2
     # A bound, as the third-namespace cut: no read failed, so `degraded` names nothing.
     assert [n for n in degradations.current() if "taken_up" in n] == []
+
+
+@pytest.mark.parametrize(
+    "narrowed", [{"agent": "a"}, {"agent": "*", "user_id": "u"}, {"agent": "*", "session_id": "s"}]
+)
+async def test_a_narrowed_search_reads_a_taken_up_namespace_past_the_scope_ceiling(
+    world: _World, monkeypatch: pytest.MonkeyPatch, narrowed: dict[str, str]
+) -> None:
+    """Fails when a search narrowed by agent, user or session, which reads a slice of a
+    namespace by the sort key, leaves a taken-up namespace past
+    `search_scope_ceiling_rows` unread: the same search is served when it addresses that
+    namespace by name."""
+    _ceiling_world(world, monkeypatch)
+    out = await _search(**narrowed)
+    assert [q.namespace for ns in ("t1", "t2", "t3", "t4") for q in world.queries(ns)] == [
+        "t1",
+        "t2",
+        "t3",
+    ]
+    assert out.namespaces_searched == [HOME, "t1", "t2", "t3"]
+    assert out.namespaces_skipped == ["t4"]
 
 
 async def test_under_a_full_pool_no_taken_up_read_is_sent_and_each_is_named(

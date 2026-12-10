@@ -18,8 +18,9 @@ same count (`vector_rows`, finding `namespace_over_scan_ceiling`).
 The same count bounds a memory.search or memory.search_trace that reads the whole
 namespace: past `search_scope_ceiling_rows` it answers 422 SCOPE_TOO_LARGE (`refuse_search`).
 The search never waits for the count either, so a process's first such search, or one after
-a failed count, serves. A search with `namespace_scope: taken_up` leaves a taken-up namespace
-past the same ceiling unread, on the same kept count (`past_search_ceiling`)."""
+a failed count, serves. A search with `namespace_scope: taken_up` that reads its namespaces
+whole leaves a taken-up namespace past the same ceiling unread, on the same kept count
+(`past_search_ceiling`)."""
 
 from __future__ import annotations
 

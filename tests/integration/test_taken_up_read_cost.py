@@ -79,8 +79,9 @@ def test_a_taken_up_namespace_past_a_lowered_ceiling_is_named_and_not_read(
     shared: Shared, mint_test_token: Any
 ) -> None:
     """Fails when a taken-up namespace that holds more vector rows than
-    `search_scope_ceiling_rows` is read by the member's search, or is left out without
-    its name in `namespaces_skipped`."""
+    `search_scope_ceiling_rows` is read by the member's search of every agent, or is
+    left out without its name in `namespaces_skipped`; and when the member's search
+    narrowed to one agent, which reads a slice of the namespace, leaves it unread."""
     shared.write("decisions/deploy-day", DEPLOY)
     shared.write("decisions/freeze", "The release freeze starts on Thursday at noon.")
     shared.write("decisions/owner", "The release review is chaired by the platform lead.")
@@ -106,11 +107,11 @@ def test_a_taken_up_namespace_past_a_lowered_ceiling_is_named_and_not_read(
     try:
 
         def skipped() -> dict[str, Any] | None:
-            out = shared.search()
+            out = shared.search(agent="*")
             return out if out["namespaces_skipped"] == [shared.team] else None
 
         out = wait_until(skipped, max_wait=30.0, description="the team namespace to be skipped")
-        this = shared.search("this")
+        this = shared.search("this", agent="*")
         assert out["taken_up_results"] == []
         assert out["namespaces_searched"] == [shared.home]
         assert out["retrieval_work"]["taken_up_namespaces"] == 0
@@ -120,9 +121,14 @@ def test_a_taken_up_namespace_past_a_lowered_ceiling_is_named_and_not_read(
         assert [h["memory_key"] for h in out["results"]] == [
             h["memory_key"] for h in this["results"]
         ]
+        # Narrowed to an agent the search reads the namespace, as it is served when it
+        # addresses the namespace by name.
+        narrowed = shared.taken_up_hit("decisions/deploy-day")
+        assert narrowed["namespaces_searched"] == [shared.home, shared.team]
+        assert narrowed["namespaces_skipped"] == []
     finally:
         setting("search_scope_ceiling_rows", clear=True)
         setting("namespace_scan_size_ttl_s", clear=True)
         overrides_adopted_sync()  # every process serves the shipped ceiling again
-    # Under the shipped ceiling the namespace is read again.
-    shared.taken_up_hit("decisions/deploy-day")
+    # Under the shipped ceiling the search of every agent reads the namespace again.
+    shared.taken_up_hit("decisions/deploy-day", agent="*")

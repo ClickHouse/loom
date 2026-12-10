@@ -10,11 +10,12 @@ A failed or slow read answers fewer taken-up hits: never a wider read, and never
 failed search.
 
 What the reads cost beside the home search is bounded three ways. A namespace past the
-scope ceiling is not read (`scan_ceiling.past_search_ceiling`). A read starts only when
-the ClickHouse pool has a free slot for each statement it sends at once (`_need_room`):
-under a full pool it is not sent, and takes no place in the pool's queue ahead of a home
-statement. And a namespace's dense read is sent so that ClickHouse stops it when `finish`
-cuts it (`_dense`).
+scope ceiling is not read by a search that would read it whole
+(`scan_ceiling.past_search_ceiling`). A read starts only when the ClickHouse pool has a
+free slot for each statement it sends at once (`pool_has_room`): under a full pool it is
+not sent, and takes no place in the pool's queue ahead of a home statement. And a
+namespace's dense read is sent so that ClickHouse stops it when `finish` cuts it
+(`_dense`).
 
 A caller that has read the take-up itself hands it over with `resolved`, with the time
 the scope may add to its own answer and the time that answer is due.
@@ -43,6 +44,7 @@ from server.memory.app.search import pg_validation, vector_legs, verdict
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence
 from server.memory.app.search.scope import _retain_task_result
+from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
@@ -92,8 +94,9 @@ def resolved(namespaces: list[str], *, seconds: float, due: float | None = None)
     time the caller's own answer is due: the hold is then also at most half of the time
     left to it when the home answer is built, and the other half is the caller's, for
     what it does with the answer. The caller read the list for this request
-    (`taken_up_memory_namespaces`). The search keeps its own cut: the first three are
-    read and the rest are named in `namespaces_skipped`."""
+    (`taken_up_memory_namespaces`). The search keeps its own cut: of the first three,
+    those the scope ceiling does not leave unread are read, and the others are named in
+    `namespaces_skipped`."""
     token = _RESOLVED.set(_Resolved(list(namespaces), min(seconds, BOUND_S), due))
     try:
         yield
@@ -142,14 +145,15 @@ def _budget() -> tuple[float, float]:
 @dataclass(slots=True)
 class _Read:
     """The taken-up read of one search, filled while its task runs so that `finish` can
-    cut it: the namespaces it reads and the ones past the third, in fan-out order, the
-    kept hits of each namespace that answered, the counters of its dense reads, and the
-    notes it made, which `finish` lists in the request's own."""
+    cut it: the namespaces it reads and the ones it leaves unread, past the third or past
+    the scope ceiling, in fan-out order, the kept hits of each namespace that answered,
+    the counters of its dense reads, and the notes it made, which `finish` lists in the
+    request's own."""
 
     work: dict[str, Any]
     task: asyncio.Task[None] | None = None
     # None until the take-up read answered: the namespaces it reads, those of the first
-    # three that are not past the scope ceiling. `skipped` names the others.
+    # three that the scope ceiling does not leave unread. `skipped` names the others.
     read: list[str] | None = None
     skipped: list[str] = field(default_factory=list)
     # The kept hits of each namespace whose read ended; None for one that failed.
@@ -228,17 +232,23 @@ async def _read(
             degradations.partial("memory.search", "taken_up_unread", e)
             return
         first = namespaces[:TAKEN_UP_NAMESPACES]
-        # Past the scope ceiling a namespace's read would be cut at every search: it is
-        # not sent, on the count the home search's own ceiling check keeps.
-        over = [ns for ns in first if scan_ceiling.past_search_ceiling(nested.input.org, ns)]
+        # The ceiling bounds a read of the whole namespace, as for the addressed one: a
+        # read narrowed by agent, user or session reads its slice by the sort key. Past
+        # the ceiling a whole read would be cut at every search: it is not sent, on the
+        # count the home search's own ceiling check keeps.
+        whole = reads_whole_namespace(nested.input)
+        over = [
+            ns for ns in first if whole and scan_ceiling.past_search_ceiling(nested.input.org, ns)
+        ]
         asked = read.read = [ns for ns in first if ns not in over]
         read.skipped = [*over, *namespaces[TAKEN_UP_NAMESPACES:]]
         if not asked:
             return
-        try:
-            _need_room(NAMESPACE_READ_SLOTS * len(asked))
-        except _NoRoom as e:
-            log.warning("memory.search: taken-up namespaces %s dropped: %s", asked, e)
+        if not pool_has_room(NAMESPACE_READ_SLOTS * len(asked)):
+            log.warning(
+                "memory.search: taken-up namespaces %s dropped: no free ClickHouse pool slots",
+                asked,
+            )
             read.answers.update(dict.fromkeys(asked))
             return
         await asyncio.gather(*(_guarded(read, nested, ns) for ns in asked))

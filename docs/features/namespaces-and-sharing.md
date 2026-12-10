@@ -615,7 +615,8 @@ member's own namespace starts with the team's standing rules without asking for 
   `memories`, one line each: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
   The namespaces are the first three the caller took up, in the search's order, whether
   or not they have a guide or a pinned row, so they can differ from the three
-  `other_namespaces` serves; the ones after the third are named in
+  `other_namespaces` serves; the ones after the third, and those of the first three past
+  the scope ceiling (`LOOM_SEARCH_SCOPE_CEILING_ROWS`), are named in
   `section_meta.taken_up_memories.namespaces_skipped`. Never printed: a proposal nobody
   accepted, a duplicate or superseded row, a high-sensitivity row, a transcript row, a
   row whose current revision is not the one the search read, a copy of a row the pack's

@@ -893,7 +893,8 @@ class MemorySearchOutput(BaseModel):
     # Namespaces of the caller the fan-out did not read because it stops at
     # `memory_search_fanout_max_namespaces`, or under taken_up the taken-up
     # namespaces after the third and those of the first three past
-    # `search_scope_ceiling_rows`; address one by name to search it.
+    # `search_scope_ceiling_rows`; address one by name to search it, narrowed
+    # where it is past the ceiling.
     namespaces_skipped: list[str] = Field(default_factory=list)
     # Distinct memories in the fused pool before the top_k cut
     # ("showing 10 of 124"); the handle that serves the next slice when the
