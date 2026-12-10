@@ -26,7 +26,7 @@ from server.settings import settings
 MEMORY_INDEX: Final = IndexSpec(
     index_table="loom.memory_vectors",
     state_table="loom.memory_vector_state",
-    migration=173,  # tests/unit/test_memory_vector_selection.py ties it to the file
+    migration=174,  # tests/unit/test_memory_vector_selection.py ties it to the file
     worker="memory_vector_index",
     cap=lambda: settings.memory_vector_index_max_namespaces_per_org,
 )

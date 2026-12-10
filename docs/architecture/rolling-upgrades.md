@@ -3181,7 +3181,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      side, and the mixed-version gate does not check this rule.
 
 173. **The memory vector index** (`loom.memory_vectors` and `loom.memory_vector_state`,
-     migration `173_memory_vectors.sql`, the worker `memory_vector_index` and the live
+     migration `174_memory_vectors.sql`, the worker `memory_vector_index` and the live
      settings `memory_vector_index_max_namespaces_per_org` and
      `memory_vector_index_min_rows`): N-1 reads and writes neither table. A `method` row
      that says `hnsw` is the stored value N-1 cannot honour: it writes search documents

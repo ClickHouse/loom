@@ -220,7 +220,7 @@ def test_the_journal_files() -> None:
         "171_retention_stamps.sql",
         "172_usage_meter.sql",
         "173_memory_embeddings_dim_index.sql",
-        "173_memory_vectors.sql",
+        "174_memory_vectors.sql",
     ]
 
 
