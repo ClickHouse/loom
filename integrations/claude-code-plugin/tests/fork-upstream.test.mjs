@@ -690,8 +690,10 @@ test("a lookup keeps why an index is not read, and how far a readable one is bui
     delegated: false,
   });
   // A token with a `creator` claim acts by that account's grants, which the line then names.
-  const claims = Buffer.from(JSON.stringify({ sub: "sa:t", creator: "ann" })).toString("base64url");
-  assert.equal((await ask([refused], `h.${claims}.s`)).unreadable.delegated, true);
+  const jwt = (c) => `h.${Buffer.from(JSON.stringify(c)).toString("base64url")}.s`;
+  assert.equal((await ask([refused], jwt({ sub: "sa:t", creator: "ann" }))).unreadable.delegated, true);
+  // One minted for its creator's own subject: its standing is that account's, request included.
+  assert.equal((await ask([refused], jwt({ sub: "ann", creator: "ann" }))).unreadable.delegated, false);
   assert.equal("unreadable" in (await ask([])), false);
   // A repository configured by its bare name is found by the last segment of the entry's name.
   const bare = candidateLookupOutcome({ repos: [refused] }, [

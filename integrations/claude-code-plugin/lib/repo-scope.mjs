@@ -671,8 +671,10 @@ async function askIndexedRepo(
     const budget = timeoutMs ?? resolveTimeoutMs(env);
     const deadline = Date.now() + budget;
     const full = remotes.filter((r) => r.slug.includes("/")).map((r) => r.stated);
-    // Read from the token itself, unverified: it only picks the refusal's words.
-    const delegated = Boolean(decodeTokenClaims(bearer).creator);
+    // Read from the token itself, unverified: it only picks the refusal's words. A token
+    // minted for its creator's own subject has one set of rows, as `code.repos` reads it.
+    const { sub, creator } = decodeTokenClaims(bearer);
+    const delegated = Boolean(creator) && creator !== sub;
     let repos = await post("code.repos", { consumer, repos: full }, { token: bearer, serverUrl, timeoutMs: budget });
     let match = candidateLookupOutcome(repos, remotes, branch, delegated);
     if (!match.hit && !match.unresolved && full.length < slugs.length && full.length) {
