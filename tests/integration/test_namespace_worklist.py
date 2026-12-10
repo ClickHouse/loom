@@ -1697,9 +1697,8 @@ def test_reports_filed_and_resolved_during_the_read_never_fail_it(
     # The reads draw from the namespace's `default` bucket and the report writes from
     # its `knowledge.add` bucket: the operator's override raises both on this namespace,
     # which no other test holds. A report write also draws from the org's `knowledge.add`
-    # bucket, which a host that answers faster than it refills would empty before the
-    # fifty are filed: the override raises that one bucket on the org, which is this
-    # tenant's alone.
+    # bucket, whose default does not cover a hundred writes on a fast host: the override
+    # raises that one bucket on the org, which is this tenant's alone.
     platform = mint_test_token(org="*", roles=["platform_admin"], subject="worklist-operator")
     for scope, op_class in (
         ({"namespace": tenant.ns}, "default"),
