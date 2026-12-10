@@ -6,6 +6,7 @@ import type {
   CopyToResult,
   Identity,
   MemoryApplyBody,
+  MemoryApplyKeys,
   MemoryApplyResult,
   MemoryApplyWrite,
   MemoryById,
@@ -340,15 +341,6 @@ export async function deleteMemory(id: Identity, key: string): Promise<{ tombsto
   });
 }
 
-/** Tombstone only the selected writer's listed revision. */
-export async function deleteMemoryVersion(
-  id: Identity,
-  key: string,
-  version: string,
-): Promise<{ tombstoned: boolean }> {
-  return post("/v1/memory.delete_version", { ...id, memory_key: key, version });
-}
-
 export async function moveMemory(
   id: Identity,
   fromKey: string,
@@ -395,17 +387,19 @@ export async function copyMemoryTo(
   });
 }
 
-// Expire memories in bulk (memory.apply): a preview lists what a filter selects and writes
-// nothing, and the write names the previewed rows to change. The write changes its rows one
-// at a time, so it gets the long-call bound.
+// Change memories in bulk (memory.apply): a preview lists what a filter or a list of keys
+// selects and writes nothing, and the write names the previewed rows to change. The write
+// changes its rows one at a time, so it gets the long-call bound. With `idempotencyKey` a
+// write sent again with the same body answers what the first one did.
 export async function applyMemories(
   id: Pick<Identity, "org" | "namespace">,
-  body: MemoryApplyBody | MemoryApplyWrite,
-  opts: RequestOpts = {},
+  body: MemoryApplyBody | MemoryApplyKeys | MemoryApplyWrite,
+  opts: RequestOpts & { idempotencyKey?: string } = {},
 ): Promise<MemoryApplyResult> {
   return post<MemoryApplyResult>(
     "/v1/memory.apply",
     { org: id.org, namespace: id.namespace, ...body },
     opts.signal ?? (body.dry_run ? undefined : AbortSignal.timeout(LONG_CALL_MS)),
+    { idempotencyKey: opts.idempotencyKey },
   );
 }

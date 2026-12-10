@@ -5585,6 +5585,12 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub reviewed_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub read_scope: Option<MemorySearchInputReadScope>,
     #[serde(
         default,
@@ -5918,6 +5924,7 @@ impl MemorySearchInput {
             exclude_keys: None,
             kinds_first: None,
             quality_filter: None,
+            reviewed_only: None,
             read_scope: None,
             entity_filter: None,
             category: None,
@@ -6108,6 +6115,10 @@ impl MemorySearchInput {
     }
     pub fn quality_filter(mut self, quality_filter: bool) -> Self {
         self.quality_filter = Some(quality_filter);
+        self
+    }
+    pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
+        self.reviewed_only = Some(reviewed_only);
         self
     }
     pub fn read_scope(mut self, read_scope: MemorySearchInputReadScope) -> Self {
@@ -33977,6 +33988,8 @@ pub struct KnowledgeSourceSync {
     pub skipped: Integer,
     #[serde(default = "default_knowledge_source_sync_error")]
     pub error: String,
+    #[serde(default = "default_knowledge_source_sync_cut_reason")]
+    pub cut_reason: String,
     #[serde(default = "default_knowledge_source_sync_pending_extract")]
     pub pending_extract: Integer,
     #[serde(default = "default_knowledge_source_sync_last_extracted_at")]
@@ -53161,6 +53174,12 @@ pub struct MemorySearchTraceInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub reviewed_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub read_scope: Option<MemorySearchTraceInputReadScope>,
     #[serde(
         default,
@@ -53494,6 +53513,7 @@ impl MemorySearchTraceInput {
             exclude_keys: None,
             kinds_first: None,
             quality_filter: None,
+            reviewed_only: None,
             read_scope: None,
             entity_filter: None,
             category: None,
@@ -53687,6 +53707,10 @@ impl MemorySearchTraceInput {
     }
     pub fn quality_filter(mut self, quality_filter: bool) -> Self {
         self.quality_filter = Some(quality_filter);
+        self
+    }
+    pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
+        self.reviewed_only = Some(reviewed_only);
         self
     }
     pub fn read_scope(mut self, read_scope: MemorySearchTraceInputReadScope) -> Self {
@@ -81481,6 +81505,9 @@ fn default_knowledge_source_sync_skipped() -> Integer {
 fn default_knowledge_source_sync_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_cut_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_sync_pending_extract() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -81500,7 +81527,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -81614,7 +81641,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")

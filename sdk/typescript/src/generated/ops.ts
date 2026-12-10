@@ -6067,6 +6067,8 @@ export interface KnowledgeSourceSync {
   unconverted_reasons?: Record<string, number>;
   skipped?: number;
   error?: string;
+  /** Which bound cut the last turn short: documents (the pass's document limit), time (the pass's time limit), rate_limited (the source limited the requests) or read */
+  cut_reason?: string;
   pending_extract?: number;
   last_extracted_at?: string;
   extracted?: number;
@@ -10094,6 +10096,7 @@ export interface MemorySearchInput {
   exclude_keys?: string[];
   kinds_first?: string[];
   quality_filter?: boolean;
+  reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
   entity_filter?: string[];
@@ -10229,6 +10232,7 @@ export interface MemorySearchTraceInput {
   exclude_keys?: string[];
   kinds_first?: string[];
   quality_filter?: boolean;
+  reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
   entity_filter?: string[];

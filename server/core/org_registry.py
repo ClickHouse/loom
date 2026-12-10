@@ -41,10 +41,11 @@ SWEEP_EVERY_S = 600.0  # not a setting: the rows it deletes are a day old
 _MAX_SEQ = "SELECT coalesce(max(change_seq), 0) FROM loom.orgs"
 _REQUIRED = "SELECT EXISTS (SELECT 1 FROM loom.org_registry_state)"
 _LOAD = (
-    "SELECT org, state FROM loom.orgs WHERE state <> 'deleted' AND org > $1 ORDER BY org LIMIT $2"
+    "SELECT org, state, legacy_name FROM loom.orgs WHERE state <> 'deleted' AND org > $1 "
+    "ORDER BY org LIMIT $2"
 )
 _DELTA = (
-    "SELECT org, state, change_seq FROM loom.orgs "
+    "SELECT org, state, legacy_name, change_seq FROM loom.orgs "
     "WHERE change_seq > $1 ORDER BY change_seq LIMIT $2"
 )
 _ACK = (
@@ -74,6 +75,7 @@ class RegistryRead:
     """What one cell-state read found in the registry."""
 
     loaded: dict[str, str] | None  # the first read's map of live orgs; None after it
+    loaded_legacy: frozenset[str]  # the first read's live orgs marked legacy_name
     cursor: int  # the `change_seq` that `rows` start after
     rows: list[Any]  # the rows changed past the cursor, in seq order
     required: bool  # whether the registry is required
@@ -104,6 +106,7 @@ class RegistryAnswer:
 _holds = False  # set by boot in a server process and the workers child on a cell
 _loaded = False
 _orgs: dict[str, str] = {}  # each live org's state
+_legacy: set[str] = set()  # the live orgs marked legacy_name, which have no org host
 _cursor = 0
 _required = False
 _swept_at = -math.inf
@@ -118,9 +121,9 @@ _pass: contextvars.ContextVar[tuple[str, set[str]] | None] = contextvars.Context
 
 
 def _reset_for_tests() -> None:
-    global _holds, _loaded, _orgs, _cursor, _required, _swept_at, _acknowledged_at
+    global _holds, _loaded, _orgs, _legacy, _cursor, _required, _swept_at, _acknowledged_at
     _holds = _loaded = _required = False
-    _orgs, _cursor, _swept_at, _acknowledged_at = {}, 0, -math.inf, -math.inf
+    _orgs, _legacy, _cursor, _swept_at, _acknowledged_at = {}, set(), 0, -math.inf, -math.inf
 
 
 def hold() -> None:
@@ -133,27 +136,31 @@ def holds() -> bool:
     return _holds
 
 
-async def _load(conn: Any) -> tuple[dict[str, str], int]:
-    """Every live row, and the cursor: the largest `change_seq` read before the pages. A
-    write that lands between two pages has a larger seq, so the next delta delivers it,
-    while a cursor taken from the pages could pass a write to a row already read."""
+async def _load(conn: Any) -> tuple[dict[str, str], frozenset[str], int]:
+    """Every live row, those marked legacy, and the cursor: the largest `change_seq` read
+    before the pages. A write that lands between two pages has a larger seq, so the next
+    delta delivers it, while a cursor taken from the pages could pass a write to a row
+    already read."""
     cursor = int(await conn.fetchval(_MAX_SEQ))
     orgs: dict[str, str] = {}
+    legacy: set[str] = set()
     after = ""
     while True:
         rows = await conn.fetch(_LOAD, after, PAGE)
         for r in rows:
             orgs[r["org"]] = r["state"]
+            if r["legacy_name"]:
+                legacy.add(r["org"])
         if len(rows) < PAGE:
             break
         after = rows[-1]["org"]
-    return orgs, cursor
+    return orgs, frozenset(legacy), cursor
 
 
 async def read(conn: Any) -> RegistryRead:
     """The registry's part of a cell-state read, on its transaction: the load on the
     first read, then the rows past the cursor."""
-    loaded, cursor = (None, _cursor) if _loaded else await _load(conn)
+    loaded, legacy, cursor = (None, frozenset(), _cursor) if _loaded else await _load(conn)
     rows: list[Any] = []
     after = cursor
     while True:
@@ -162,21 +169,27 @@ async def read(conn: Any) -> RegistryRead:
         if len(page) < PAGE:
             break
         after = page[-1]["change_seq"]
-    return RegistryRead(loaded, cursor, rows, bool(await conn.fetchval(_REQUIRED)))
+    return RegistryRead(loaded, legacy, cursor, rows, bool(await conn.fetchval(_REQUIRED)))
 
 
 def apply(found: RegistryRead) -> None:
     """Install what a read found once its transaction committed; `cell.refresh` runs one
     read at a time. A deleted row leaves the map."""
-    global _orgs, _cursor, _required, _loaded
+    global _orgs, _legacy, _cursor, _required, _loaded
     if found.loaded is not None:
-        _orgs, _cursor, _loaded = found.loaded, found.cursor, True
+        _orgs, _legacy, _cursor = found.loaded, set(found.loaded_legacy), found.cursor
+        _loaded = True
         log.info("org registry: %d live orgs loaded at change_seq %d", len(_orgs), _cursor)
     for r in found.rows:
         if r["state"] == "deleted":
             _orgs.pop(r["org"], None)
+            _legacy.discard(r["org"])
         else:
             _orgs[r["org"]] = r["state"]
+            if r["legacy_name"]:
+                _legacy.add(r["org"])
+            else:
+                _legacy.discard(r["org"])
         _cursor = int(r["change_seq"])
     _required = found.required
 
@@ -235,6 +248,14 @@ async def lookup(org: str) -> RegistryAnswer:
     if _loaded:
         return RegistryAnswer(_orgs.get(org), _required)
     return await _read_row(org)
+
+
+def org_host_org(org: str) -> bool:
+    """Whether this cell serves `org`'s host, from the map alone: a live row (not deleted)
+    not marked legacy_name. False until the first read has loaded the map, and for an org
+    with no row, which a router does not route either. Its state is judged later, as for
+    any request of the org."""
+    return _loaded and org in _orgs and org not in _legacy
 
 
 async def work_refused() -> list[str] | None:

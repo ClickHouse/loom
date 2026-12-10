@@ -1498,3 +1498,18 @@ def test_two_incomplete_data_sources_mark_the_turn_once(world: _Store) -> None:
     world.incomplete = True
     _run(full=True)
     assert _detail(world)["error"] == "listing: incomplete result"
+
+
+def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _Store) -> None:
+    """Fails when a quiet turn of a shared page source (one page and one database of
+    two pages) sends more or fewer requests than tests/unit/source_quiet_turns.py and
+    the page state."""
+    from tests.unit.source_quiet_turns import by_name
+
+    first = _run()
+    assert (first.changed, _detail(world)["status"]) == (3, "ok")
+    world.requests.clear()
+    written = world.upserts
+    quiet = _run()
+    assert (quiet.changed, quiet.removed, world.upserts) == (0, 0, written)
+    assert len(world.requests) == by_name("notion").requests
