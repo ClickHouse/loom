@@ -141,8 +141,8 @@ async def discard_rebuild_copies(
     """Drop a failed rebuild's private copies, proven unpublished, and return their names.
 
     Publish's first effect renames a live table to its `_backup` copy and its
-    last installs a table commented with the job's marker, so neither existing
-    proves no live table was touched. Every copy must carry the job's id in its
+    last installs a table commented with the job's marker, so either one shows
+    publication already replaced a live table. Every copy must carry the job's id in its
     name and comment before the first DROP; `held` is checked before each.
     """
     database = physical(database)
@@ -164,7 +164,8 @@ async def discard_rebuild_copies(
         if not comment.startswith(marker):
             raise ValueError("Discard found a copy this rebuild does not own")
         copies.append(name)
-    await _assert_idle(copies, database, client)
+    if copies:
+        await _assert_idle(copies, database, client)
     for name in copies:
         if not held():
             raise ConfigurationLockUnavailable("provider_configuration_lock_lost")

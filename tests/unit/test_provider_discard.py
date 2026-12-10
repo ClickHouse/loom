@@ -230,6 +230,7 @@ async def test_no_copies_is_success_without_ddl():
     client = _client(LIVE, LIVE)
     assert await discard_rebuild_copies(JOB, held=lambda: True, ch=client) == []
     client.execute.assert_not_awaited()
+    client.query_one.assert_not_awaited()  # no idle check over an empty table list
 
 
 @pytest.mark.asyncio

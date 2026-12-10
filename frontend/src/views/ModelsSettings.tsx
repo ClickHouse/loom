@@ -86,6 +86,8 @@ export function ModelsSettings() {
         const next = await getModelStatus(controller.signal);
         if (!controller.signal.aborted) {
           setStatus(next);
+          // A confirmation answers one failure: a retry that fails again asks anew.
+          if (next.pending?.state !== "failed") setConfirmDiscard(false);
           setLoadError("");
         }
       } catch (e) {
