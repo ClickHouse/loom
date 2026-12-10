@@ -18,6 +18,7 @@ from typing import Any
 
 import jwt
 
+from server.auth import org_host
 from server.auth.authz import Role, grant_role
 from server.core.principals import RESERVED_SUBJECT, is_reserved_subject
 from server.settings import EndUserIssuer, settings
@@ -233,13 +234,23 @@ class AuthorizationClaims:
         (`first_party`: the dashboard, `loom login`). On any other token, a third-party
         client's session included, it counts as `writer`, the role a sign-in carries
         without it (`login.platform_roles`): an admin reach over every org would let such
-        a token grant lasting access anywhere."""
-        if Role.PLATFORM_ADMIN not in self.roles or (
+        a token grant lasting access anywhere. On an org host (`server.auth.org_host`) it
+        counts as `org_admin`, of the host's org alone: there it acts in no other org."""
+        if Role.PLATFORM_ADMIN not in self.roles:
+            return self.roles
+        if self.wields_platform_admin and not org_host.current():
+            return self.roles
+        lowered = Role.ORG_ADMIN if self.wields_platform_admin else Role.WRITER
+        return tuple(lowered if r is Role.PLATFORM_ADMIN else r for r in self.roles)
+
+    @property
+    def wields_platform_admin(self) -> bool:
+        """Whether a `platform_admin` this token holds counts off an org host: its
+        principal wields it itself (`wielded_roles`)."""
+        return Role.PLATFORM_ADMIN in self.roles and (
             not (self.ns_roles or self.impersonated_by or self.creator or self.parents)
             and (not self.session_id or self.first_party)
-        ):
-            return self.roles
-        return tuple(Role.WRITER if r is Role.PLATFORM_ADMIN else r for r in self.roles)
+        )
 
     def has_ns_roles(self) -> bool:
         """True when this token carries an authoritative per-namespace role map
@@ -609,6 +620,10 @@ async def authenticate_token(
     from server.auth import login, scim
 
     auth = verify_token(token, secret=secret)
+    host = org_host.current()
+    if host and auth.org not in (host, "*"):
+        # The host only narrows: a token of another org is not one this host accepts.
+        raise TokenError(f"this host serves org {host!r} only")
     org = fallback_org if auth.org in ("", "*") else None
     try:
         refused = (

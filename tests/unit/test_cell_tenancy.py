@@ -468,6 +468,31 @@ def test_an_allowed_rate_limit_is_written_after_the_cells_check(
     assert [step for step, _ in order].count("put") == 1
 
 
+def test_an_in_flight_cap_for_another_cells_org_is_refused_and_not_stored(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cell sets an org's in-flight cap only for an org it holds: for another cell's org
+    nothing is written and no process changes."""
+    from server.auth import authz
+    from server.core import runtime_overrides, tenant_slots
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    put = AsyncMock()
+    monkeypatch.setattr(runtime_overrides, "put", put)
+    monkeypatch.setattr(runtime_overrides, "load", AsyncMock(return_value={}))
+    monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    held = admin_routes.TenantInflightSetInput(org="held", per_process=3)
+    assert asyncio.run(admin_routes.admin_tenant_inflight_set(held, admin)).ok
+    elsewhere = admin_routes.TenantInflightSetInput(org="placed-elsewhere", per_process=3)
+    with pytest.raises(errors.WrongCellError):
+        asyncio.run(admin_routes.admin_tenant_inflight_set(elsewhere, admin))
+    assert put.await_count == 1
+    assert tenant_slots._inflight_overrides == {"held": 3}
+
+
 @pytest.mark.parametrize("first", [False, True])
 def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unheld_org(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, first: bool
@@ -532,6 +557,11 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         _INSIGHTS,
         "TenantQuotaSetInput",
         {"org": "beta", "unit": "memories", "limit": 10},
+    ),
+    "admin_tenant_inflight_set": (
+        _INSIGHTS,
+        "TenantInflightSetInput",
+        {"org": "beta", "per_process": 10},
     ),
 }
 
@@ -1299,6 +1329,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/settings.list POST": "the cell's settings",
     "/v1/admin/settings.set POST": "the cell's settings",
     "/v1/admin/tenant_quota.set POST": "named",
+    "/v1/admin/tenant_inflight.set POST": "named",
     "/v1/admin/sso.adopt POST": "named",
     "/v1/admin/sso.link POST": "named",
     "/v1/admin/sso.password_link POST": "named",

@@ -56,8 +56,17 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         persisted.append((kind, key, None))
         write_tags.append(current_query_tag())
 
+    async def load() -> dict[str, dict[tuple, object]]:
+        stored: dict[str, dict[tuple, object]] = {}
+        for kind, key, value in persisted:
+            stored.setdefault(kind, {})[key] = value
+        return {
+            kind: {k: v for k, v in rows.items() if v is not None} for kind, rows in stored.items()
+        }
+
     monkeypatch.setattr("server.core.runtime_overrides.put", put)
     monkeypatch.setattr("server.core.runtime_overrides.clear", clear)
+    monkeypatch.setattr("server.core.runtime_overrides.load", load)
     app = FastAPI()
     app.include_router(admin_router)
     app.include_router(org_admin_router)
@@ -639,6 +648,11 @@ def test_tenant_quota_set_writes_the_override_through_and_applies_it_here(
     r = client.post("/v1/admin/tenant_quota.set", json=clear)
     assert r.status_code == 200 and r.json()["previous"] == 50
     assert persisted[-1] == ("tenant.quota", ("acme", "memories"), None)
+    # Another process set it: its own view never saw the limit, the stored row did.
+    client.post("/v1/admin/tenant_quota.set", json=body)
+    org_quota.reset()
+    r = client.post("/v1/admin/tenant_quota.set", json=clear)
+    assert r.status_code == 200 and r.json()["previous"] == 50
     assert org_quota.own_limit("acme", "memories") is None
     for bad in (
         {"org": "acme", "unit": "memories", "limit": 0},
@@ -647,7 +661,7 @@ def test_tenant_quota_set_writes_the_override_through_and_applies_it_here(
         {"org": "acme", "unit": "memories", "limit": 5, "clear": True},
     ):
         assert client.post("/v1/admin/tenant_quota.set", json=bad).status_code == 422
-    assert len(persisted) == 2
+    assert len(persisted) == 4
     org_quota.reset()
 
 
@@ -674,6 +688,42 @@ def test_tenant_quota_set_stores_no_unenforced_limit_under_the_postgres_authorit
     org_quota.reset()
 
 
+def test_tenant_inflight_set_writes_the_override_through_and_applies_it_here(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org's own request cap reaches every process through loom.runtime_overrides;
+    this process applies it at once, and a clear restores the formula."""
+    from server.core import tenant_slots
+
+    monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
+    formula = tenant_slots.inflight_cap("acme")
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 4})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "org": "acme", "per_process": 4, "previous": None}
+    assert persisted == [("tenant.inflight", ("acme",), {"per_process": 4})]
+    assert write_tags == ["admin.tenant_inflight_set"]
+    assert tenant_slots.inflight_cap("acme") == 4
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "clear": True})
+    assert r.status_code == 200 and r.json()["previous"] == 4
+    assert persisted[-1] == ("tenant.inflight", ("acme",), None)
+    assert tenant_slots.inflight_cap("acme") == formula
+    # Another process set it: its own view never saw the cap, the stored row did.
+    client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 4})
+    tenant_slots._inflight_overrides.clear()
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 8})
+    assert r.status_code == 200 and r.json()["previous"] == 4
+    for bad in (
+        {"org": "acme", "per_process": 0},
+        {"org": "acme", "per_process": 100_001},
+        {"org": "acme", "per_process": 2.5},
+        {"org": "acme"},
+        {"org": "acme", "per_process": 5, "clear": True},
+        {"org": "", "per_process": 5},
+    ):
+        assert client.post("/v1/admin/tenant_inflight.set", json=bad).status_code == 422
+    assert len(persisted) == 4
+
+
 def test_an_invalid_value_is_refused_before_it_is_stored(client: TestClient) -> None:
     """A stored override binds every process and outlives restarts."""
     r = client.post("/v1/admin/budget.set", json={"op": "memory.set", "budget_ms": -5})
@@ -691,6 +741,7 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     and this process applies nothing."""
     from server import settings as settings_mod
     from server.core import runtime_overrides as ro
+    from server.core import tenant_slots
     from server.core.errors import register_exception_handler
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
@@ -698,6 +749,9 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     class _ReadOnly:
         async def query_one(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
             return {"v": 1}
+
+        async def query_all(self, *_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+            return []
 
         async def insert(self, *_a: Any, **_kw: Any) -> None:
             raise RuntimeError("Code: 164. DB::Exception: readonly mode")
@@ -714,6 +768,10 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     assert ("ns-ro", "memory") not in get_limiter()._ns_overrides
     r = client.post("/v1/admin/budget.set", json={"op": "memory.ro", "budget_ms": 5})
     assert r.status_code == 409 and get_overrides().get("memory.ro") is None
+    formula = tenant_slots.inflight_cap("acme-ro")
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme-ro", "per_process": 2})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "OVERRIDE_NOT_STORED"
+    assert tenant_slots.inflight_cap("acme-ro") == formula
 
 
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:

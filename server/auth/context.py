@@ -43,9 +43,10 @@ def current_caller() -> tuple[str, str | None]:
 
 
 def caller_org(auth: Any) -> str | None:
-    """The org a caller acts in by default: its token's (the self-signup org for
-    a `*` token), or the single-user org with no auth; None when no caller can
-    be identified."""
+    """The org a caller acts in by default: its token's (for a `*` token the org
+    of the request's host, else the self-signup org), or the single-user org with
+    no auth; None when no caller can be identified."""
+    from server.auth import org_host
     from server.settings import settings
 
     if auth is not None:
@@ -53,7 +54,7 @@ def caller_org(auth: Any) -> str | None:
             return None
         if auth.org and auth.org != "*":
             return str(auth.org)
-        return settings.self_signup_org
+        return org_host.current() or settings.self_signup_org
     if settings.effective_identity_provider() == "single-user":
         return settings.self_signup_org
     return None

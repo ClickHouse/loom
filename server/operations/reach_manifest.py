@@ -309,6 +309,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "curator.opinions_request": (
+        "sdk_method",
+        "dashboard",
+    ),
     "curator.status": (
         "sdk_method",
         "dashboard",
@@ -847,10 +851,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "memory.delete_version": (
-        "sdk_method",
-        "dashboard",
-    ),
+    "memory.delete_version": ("sdk_method",),
     "memory.demonstrate": ("sdk_method",),
     "memory.demote": (
         "sdk_method",

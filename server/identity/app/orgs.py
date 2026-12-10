@@ -51,7 +51,9 @@ def _admin(*, any_cell: bool = False) -> str:
         or not auth.has_role(Role.PLATFORM_ADMIN)
     ):
         refused = "the org ops need a token that wields platform_admin, on a server with auth on"
-        raise AuthInsufficientError(authz.unwielded_note(refused, authz.wielding_admits(auth)))
+        raise AuthInsufficientError(
+            authz.unwielded_note(refused, authz.wielding_admits(auth), auth)
+        )
     if org_admins.local():
         return writer_actor()
     if not settings.cell:

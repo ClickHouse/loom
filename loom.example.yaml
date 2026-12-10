@@ -829,10 +829,11 @@ settings:
   # the router. "" = the built-in list alone. [live]
   # org_reserved_names: ""
 
-  # The parent host of org hosts (`orgs.example.com`): the router sends
-  # `<org>.orgs.example.com` to the cell the org is placed on, once that cell's
-  # fingerprint carries the same suffix; read by the router. "" = no org hosts.
-  # [restart]
+  # The parent host of org hosts (`orgs.example.com`): a request to
+  # `<org>.orgs.example.com` acts in that org alone. The router sends it to the cell the
+  # org is placed on, once that cell's fingerprint carries the same suffix; a server
+  # with no router takes the org from the host. Needs auth on every transport and
+  # LOOM_PUBLIC_BASE_URL outside the suffix. "" = no org hosts. [restart]
   # org_host_suffix: ""
 
   # Placement calls one cell may make in a minute, and apart from them its placement
@@ -4920,8 +4921,9 @@ settings:
   # to top_k. [live]
   # memory_search_max_pool_top_k: 150
 
-  # Pool widening factor for a quality-filtered search (loom_search, context.pack),
-  # applied before junk is dropped. [live]
+  # Pool widening factor for a quality-filtered search (loom_search, context.pack) and
+  # for a `reviewed_only` search, applied before junk or unreviewed rows are dropped.
+  # [live]
   # memory_search_quality_pool_multiplier: 3
 
   # Boost for any preference-typed/tagged row on any query; 0.0 makes it intent-gated
@@ -5701,11 +5703,12 @@ settings:
   # Requests one org may have in flight at once, deployment-wide. Each process holds its
   # share (divided by replicas × web workers), never below
   # tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED. 0 = no cap.
-  # [restart]
+  # An org's own cap (/v1/admin/tenant_inflight.set) replaces it. [restart]
   # tenant_max_concurrent_requests: 256
 
   # The fewest requests one org may have in flight in each process, whatever the share
-  # of tenant_max_concurrent_requests comes to. [live]
+  # of tenant_max_concurrent_requests comes to. An org's own cap
+  # (/v1/admin/tenant_inflight.set) may be lower. [live]
   # tenant_min_in_flight_per_process: 16
 
   # Held calls (task.watch, knowledge.download, assistant answers and moved task.pull /

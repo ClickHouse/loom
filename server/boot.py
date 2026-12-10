@@ -338,8 +338,10 @@ async def require_keeper(ch: Any) -> None:
 
 
 def require_identity_settings() -> None:
-    """Refuse to start with SCIM that could not deactivate anyone, or as a cell without
-    what a cell needs. Settings only: run before anything touches a store."""
+    """Refuse to start with SCIM that could not deactivate anyone, as a cell without what
+    a cell needs, or with org hosts this configuration cannot serve. Settings only: run
+    before anything touches a store."""
+    from server.auth import org_host
     from server.auth.scim_routes import require_scim_settings
     from server.core import cell
 
@@ -347,6 +349,7 @@ def require_identity_settings() -> None:
         settings.scim_token, settings.oauth_login_provider, settings.auth_actually_required()
     )
     cell.require_settings()
+    org_host.require_settings()
 
 
 def warn_body_pools(memory: float | None = None) -> bool:
@@ -770,8 +773,8 @@ _OVERRIDES_ADOPTED = False
 
 async def adopt_runtime_overrides() -> None:
     """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget,
-    setting and org-limit overrides."""
-    from server.core import org_quota, runtime_overrides, settings_overrides
+    setting, org-limit and org in-flight overrides."""
+    from server.core import org_quota, runtime_overrides, settings_overrides, tenant_slots
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
 
@@ -780,6 +783,7 @@ async def adopt_runtime_overrides() -> None:
     get_overrides().adopt(snapshot)
     settings_overrides.adopt(snapshot)
     org_quota.adopt(snapshot)
+    tenant_slots.adopt(snapshot)
 
 
 def start_transfer_scratch_sweep() -> asyncio.Task[None]:

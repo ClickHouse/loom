@@ -1296,10 +1296,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/bisect.py", "_handle_bisect", cond),
         # (the default code namespace a test's churn reads: `identity: churn_unverified`)
         ("server/tracker/app/test_signal.py", "_code_namespace_authorized", cond),
-        # An id's holder or an in-use name: an unverified verdict marks.
+        # An id's holder, an in-use name or a soft-deleted namespace a delegated token
+        # registers again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
         ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
+        ("server/identity/app/registration.py", "namespace_claimable", cond),
         # The wording of a refusal another check decided.
         ("server/memory/app/decision_extract.py", "_readable_names", never),
         # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
