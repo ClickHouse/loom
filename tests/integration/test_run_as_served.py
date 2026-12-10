@@ -128,9 +128,9 @@ def _by_key(answer: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def _receipts_kept(ch: Any, org: str, namespace: str) -> None:
-    """A receipt the namespace holds from a minute ago. A run a test opens after it
-    began in a namespace that kept receipts, so its answer can be complete whichever
-    second the run's own receipts land in."""
+    """Stores a receipt stamped a minute ago. A run opened after this call began in a
+    namespace that kept receipts, so its answer can be complete whichever second its own
+    receipts land in."""
     earlier = [_now() - timedelta(minutes=1), org, namespace, "memory", "earlier", 1, "", ""]
     ch.insert("loom.read_receipts", [earlier], column_names=_COLUMNS)
 
@@ -656,10 +656,11 @@ async def test_a_cut_list_keeps_the_current_read_of_its_lowest_version(
     ch_client: Any,
 ) -> None:
     """An item holds as many versions as an answer lists, and the lowest was read as a
-    current read and by a read about a past time: one receipt more than the answer
-    keeps. The answer is cut and lists every version, the lowest as a current read.
-    Fails when the cut keeps the version's past-time receipt and drops its current one,
-    so a version the run read as it stood reads `past_time`."""
+    current read, which recorded no hash, and by a read about a past time, which
+    recorded one: one receipt more than the answer keeps. The answer is cut and lists
+    every version, the lowest as a current read. Fails when the cut keeps the version's
+    past-time receipt and drops its current one, so a version the run read as it stood
+    reads `past_time`."""
     from server.tasks.store.runs import RECEIPT_PAIRS
 
     begun = await client.post(
@@ -670,7 +671,7 @@ async def test_a_cut_list_keeps_the_current_read_of_its_lowest_version(
     lowest = 1_780_000_000_000_000_000
     row = [_now(), me["org"], me["namespace"], "memory", "read-often"]
     receipts = [[*row, lowest + n, "", run, 0] for n in range(RECEIPT_PAIRS)]
-    receipts.append([*row, lowest, "", run, lowest])
+    receipts.append([*row, lowest, "ab" * 32, run, lowest])
     ch_client.insert("loom.read_receipts", receipts, column_names=[*_COLUMNS, "as_of_ns"])
 
     async def answer() -> dict[str, Any]:
@@ -1195,13 +1196,13 @@ async def test_document_passages_as_served(
         assert item["now"]["found"] is False
 
 
-async def test_a_cut_passage_list_keeps_the_ingestion_read_last(
+async def test_a_cut_passage_list_keeps_the_newest_ingestion(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     """A run read more passages of a document's first ingestion than an answer keeps,
     then a passage of its second. The answer lists `cut` under documents and returns a
     passage of each ingestion. Fails when the cut keeps the first ingestion's passages
-    alone, so the revision the run read last answers `none` as one never stored."""
+    alone, so the newest revision the run read answers `none` as one never stored."""
     from server.tasks.store.runs import DOCUMENT_PASSAGES
 
     space = _Documents(control_plane_url)

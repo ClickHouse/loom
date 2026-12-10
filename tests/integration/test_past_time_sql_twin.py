@@ -205,11 +205,12 @@ async def test_sql_reduction_agrees_with_function(store_client, ch_client) -> No
 async def test_scope_too_large_refused_before_reading(
     store_client, ch_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A scope that holds more rows than one request may read is refused before a row
-    of it is read, with the way to ask for less; under the ceiling it is served. The
-    statement leaves out the users under an erasure by a read of the erasure ledger,
-    which is made while the statement is planned: the statement is refused while it is
-    planned and reads only that ledger."""
+    """A scope that holds more rows than one request may read is refused on ClickHouse's
+    count of the rows the statement would read, with the way to ask for less; under the
+    ceiling it is served. `loom.memory_versions` carries a projection, and ClickHouse
+    checks the ceiling of a read of such a table as the read starts, not while it plans
+    the statement: the refused statement reads the erasure ledger, which leaves out the
+    users under an erasure, and its first block of the scope, then stops."""
     from server.core.ch import caller_shaped, query_tag
     from server.core.errors import ValidationError
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -239,7 +240,7 @@ async def test_scope_too_large_refused_before_reading(
                 ch=store_client,
             )
 
-    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 4)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 2)
     with pytest.raises(ValidationError, match=r"narrow it \(a prefix, an agent"):
         await page()
     ch_client.command("SYSTEM FLUSH LOGS query_log")
@@ -248,10 +249,11 @@ async def test_scope_too_large_refused_before_reading(
         " AND type != 'QueryStart'",
         parameters={"tag": tag},
     ).result_rows
-    assert logged and all(str(kind) == "ExceptionBeforeStart" for kind, _ in logged), logged
-    # Refused while planned, so no read of the scope began. The rows logged are the
-    # ledger's, which a FINAL read may count more than once.
-    assert max(read for _, read in logged) < rows // 4, logged
+    assert logged and all(str(kind).startswith("Exception") for kind, _ in logged), logged
+    # Refused on the count and not on the rows read: the rows logged are the ledger's,
+    # which a FINAL read may count more than once, and one block of the scope, together
+    # under the ceiling.
+    assert max(read for _, read in logged) < rows // 2, logged
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows * 4)
     assert len(await page()) == 10
 

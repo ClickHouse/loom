@@ -565,7 +565,7 @@ gives the answer's states and limits.
 
 ```sql
 SELECT namespace, kind, item_key, max(ts) AS last_served,
-       arraySlice(arrayReverseSort(p -> (p.2, p.1, NOT p.3),
+       arraySlice(arrayReverseSort(p -> (p.2, NOT p.3, p.1),
                                    groupUniqArray((content_sha256, version, as_of_ns != 0))),
                   1, {pairs:UInt32}) AS seen
 FROM loom.read_receipts
@@ -608,10 +608,11 @@ LIMIT {lim:UInt32}
   report reads as not recorded only when the run has no receipt of the item.
 - **The pairs are sorted before they are cut.** An item keeps its 32 highest pairs by
   version. An aggregate that stops at the first pairs it meets can keep a different set
-  from one run of the statement to the next, and can drop the newest revision. A pair
-  read both as a current read and about a past time is two entries, and the current
-  read sorts first: a cut between them keeps it, so a version the run read as it stood
-  is never listed as `past_time`.
+  from one run of the statement to the next, and can drop the newest revision. A
+  version read both as a current read and about a past time is two entries or more,
+  and its current reads sort first whatever hash each entry recorded: a cut between
+  them keeps a current read, so a version the run read as it stood is never listed as
+  `past_time`.
 - **No time bound on the run's own id**, although a statement written by hand should
   carry one. A run's labels can be older than its row: a header names any id, and
   `run.begin` can take that id later. A lower bound from the run's start would answer
@@ -737,7 +738,11 @@ was served nothing.
   rows when the run's keys lie beside each other in key order, and checks in the query
   log that the read by key is then answered from the projection. The projection names
   identities and serves no version, so an identity it still lists for a key whose rows
-  a delete removed adds nothing to the answer.
+  a delete removed adds nothing to the answer. ClickHouse checks the row ceiling of a
+  read of a table that carries a projection as the read starts, not while it plans the
+  statement: a caller-shaped read of `loom.memory_versions` past its ceiling is refused
+  with the same error, on the same count of the rows it would read, after the
+  statement read its first block (`tests/integration/test_past_time_sql_twin.py`).
 - **`match` says how the history names a memory revision**, by the first that holds:
   `hash`, a version with the content hash the read held; `version`, the version the
   receipt names, or, when the memory history holds no version there, the namespace's
@@ -784,7 +789,7 @@ was served nothing.
   document deleted since still returns the passages the run read, marked
   `since: "deleted"`; a read of the whole document is marked `whole_document`, and
   `knowledge.get` with `revision` returns its text. The title and tags are today's.
-  An answer keeps 32 passages a document, those of the ingestions the run read last:
+  An answer keeps 32 passages a document, those of the newest ingestions the run read:
   a revision whose passages all fall past them answers `match: "none"`, and `cut` is
   listed under documents.
 - **A skill's body is the revision's**, when the revision is still readable: one a

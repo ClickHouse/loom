@@ -3288,11 +3288,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      the projection yet is read through the key's skip index, and the migration waits
      for the mutation as rule 124 says. The projection names the identities that hold
      a key and serves no version, so what a part holds of it changes the rows a read
-     of a run's text reads and never its answer. No gate holds the rollout; after a
-     rollback the column stays and reads as 0, and the projection and the settings
-     stay. `tests/integration/test_run_as_served.py` checks that a row inserted
-     without the column reads as a current read, and the mixed-version gate does not
-     check this rule.
+     of a run's text reads and never its answer. From the migration on, ClickHouse
+     checks the row ceiling of a caller-shaped read of `loom.memory_versions` as the
+     read starts, not while it plans the statement: both builds answer a scope past
+     the ceiling with the same 422, after the statement read its first block. No gate
+     holds the rollout; after a rollback the column stays and reads as 0, and the
+     projection and the settings stay. `tests/integration/test_run_as_served.py`
+     checks that a row inserted without the column reads as a current read, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

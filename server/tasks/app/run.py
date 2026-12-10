@@ -1407,9 +1407,10 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     # Each named namespace is checked as a read of its own before the run row is read,
     # so a refusal does not depend on whether the run exists.
     namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
-    # As `run.get`: the row of a request for the curator's opinions answers as missing.
+    # As `run.get`: the row of a request for the curator's opinions answers as missing,
+    # with the coverage a missing run's answer holds, so the two cannot be told apart.
     if is_request_run_id(input.run_id):
-        return RunRelianceOutput(found=False)
+        return _no_reliance(input.namespace)
     ch = get_client()
     reported: list[str] = []
     kept = True

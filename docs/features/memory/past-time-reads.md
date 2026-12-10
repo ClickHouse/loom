@@ -234,8 +234,9 @@ the cost of a page grows with the versions the scope holds after the cursor, not
 `limit`. A scope with more
 version rows than the server's limit on a caller-shaped read
 ([`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`](../../reference/configuration.md)) is refused
-with a 422 before it is read; the message says to narrow it with a prefix, an agent, a
-user or a session.
+with a 422 as its read starts, on ClickHouse's count of the rows the statement would
+read: the statement stops at its first block and the scope is not read. The message
+says to narrow it with a prefix, an agent, a user or a session.
 
 The statement that names the keys leaves out the keys of a user whose erasure is
 unfinished. It matches the user id as the erasure spells it: a key of that user under

@@ -721,9 +721,9 @@ async def receipted_items(
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The triples are sorted
     # before they are cut, or which of them survive would differ between two calls. Of
-    # one hash and version, the current read sorts before the read about a past time: a
-    # cut that kept the second alone would list a version the run read as it stood as
-    # `past_time`.
+    # one version, a current read sorts before a read about a past time whatever hash
+    # either recorded (a search leg records none): a cut that kept the second alone
+    # would list a version the run read as it stood as `past_time`.
     # No time bound on the run's own label in the run's own namespace: a read can carry
     # the run's id before its row is written and after it closes. A label is a client's
     # own value, so in a namespace that does not hold the run's row it takes only the
@@ -751,7 +751,7 @@ async def receipted_items(
         SELECT namespace, kind, item_key, max(ts) AS last_served,
                arraySlice(
                    arrayReverseSort(
-                       p -> (p.2, p.1, NOT p.3),
+                       p -> (p.2, NOT p.3, p.1),
                        groupUniqArray((content_sha256, version, as_of_ns != 0))
                    ),
                    1, {{pairs:UInt32}}
@@ -812,8 +812,8 @@ async def receipted_passages(
     """The passages the receipts under `label` name of each document of `uris`: its
     (revision, ingestion, chunk) triples, the newest ingestion first and each in chunk
     order, a chunk of -1 for a read of the whole document; and whether any document's
-    list is cut at DOCUMENT_PASSAGES. A cut keeps the passages of the ingestions the
-    run read last, as the cap on an item's revisions keeps the highest."""
+    list is cut at DOCUMENT_PASSAGES. A cut keeps the passages of the newest ingestions
+    the run read, as the cap on an item's revisions keeps the highest."""
     if not uris:
         return {}, False
     with caller_shaped(label.narrow):

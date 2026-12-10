@@ -1011,6 +1011,14 @@ async def test_a_namespace_erasure_during_a_request_empties_its_opinions(
     assert served["items"] == []
 
 
+def _untimed(answer: dict[str, Any]) -> dict[str, Any]:
+    """An answer without the time its call was read at, which no two calls share."""
+    coverage = answer.get("coverage")
+    if not coverage:
+        return answer
+    return {**answer, "coverage": {**coverage, "known_as_of": None}}
+
+
 async def test_run_list_and_run_get_leave_a_request_row_out(org: _Org, ch_client: Any) -> None:
     """Fails when a reader of the namespace's runs is served a request's row, which
     holds the ids of proposals its role may not read, or when an op tells the request's
@@ -1028,7 +1036,8 @@ async def test_run_list_and_run_get_leave_a_request_row_out(org: _Org, ch_client
     for op in ("run.get", "run.reliance"):
         answered = await org.call(op, namespace=team, run_id=request_id)
         assert answered["found"] is False, op
-        assert answered == await org.call(op, namespace=team, run_id=missing), op
+        unheld = await org.call(op, namespace=team, run_id=missing)
+        assert _untimed(answered) == _untimed(unheld), op
     assert (await org.call("run.get", namespace=team, run_id=a_pass))["found"] is True
     # The row is there, and `curator.status` is where its state is read.
     ((stored_id, status, _),) = await _requests(org, team)

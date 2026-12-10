@@ -136,6 +136,11 @@ def _live(head: Any, now: datetime) -> bool:
     return head is not None and head.tombstoned_at is None and not _expired(head.expires_at, now)
 
 
+def _held(ladder: dict[str, list[tuple[KeyId, int, str]]], key: str) -> list[Held]:
+    """The versions the memory history holds of `key`, as `resolve` takes them."""
+    return [Held(key_id[:3], version, sha) for key_id, version, sha in ladder.get(key, [])]
+
+
 def _ladder_matches(
     items: Sequence[Reliance],
     ladder: dict[str, list[tuple[KeyId, int, str]]],
@@ -156,7 +161,7 @@ def _ladder_matches(
     asked: list[tuple[KeyId, int]] = []
     guards: list[tuple[KeyId, int]] = []
     for item in items:
-        held = [Held(key_id[:3], version, sha) for key_id, version, sha in ladder.get(item.key, [])]
+        held = _held(ladder, item.key)
         copies = shared.get(item.key, ())
         floor = floors.get(item.key, 0)
         matches = [resolve(revision, held, copies, floor) for revision in item.revisions]
@@ -337,15 +342,17 @@ async def _memory(
     from server.memory.app import past_time
 
     ladder, cut = await past_time.version_ladder(org, namespace, [item.key for item in items])
-    resolved, _, _, _ = _ladder_matches(items, ladder, {}, cut)
     # The versions the memory history does not hold: a read of a shared copy leaves
     # the copy's version on its receipt.
-    unheld = [
-        (item.key, max(revision.versions))
-        for item in items
-        for revision, match in zip(item.revisions, resolved[item.key], strict=True)
-        if revision.versions and match.match in ("nearest_version", "none")
-    ]
+    unheld: list[tuple[str, int]] = []
+    for item in items:
+        held, floor = _held(ladder, item.key), cut.get(item.key, 0)
+        unheld += [
+            (item.key, max(revision.versions))
+            for revision in item.revisions
+            if revision.versions
+            and resolve(revision, held, (), floor).match in ("nearest_version", "none")
+        ]
     shared = await past_time.shared_versions_served(org, namespace, unheld, started_s)
     if cut or shared.cut:
         content.cut.add("memory")
