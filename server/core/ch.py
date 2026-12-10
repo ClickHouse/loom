@@ -33,6 +33,8 @@ from server.core import diagnostics, request_work
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     QUANTIZED_SETTING,
+    UNKNOWN_DATABASE_CODE,
+    UNKNOWN_TABLE_CODE,
     WIDTH_MISMATCH_CODE,
     error_code,
     error_line,
@@ -310,7 +312,7 @@ _reader_user_ok: bool | None = None
 _reader_user_error = ""
 
 # How ClickHouse answers a read of loom.memory before migrations created it.
-BEFORE_MIGRATIONS_CODES = frozenset({60, 81})  # UNKNOWN_TABLE, UNKNOWN_DATABASE
+BEFORE_MIGRATIONS_CODES = frozenset({UNKNOWN_TABLE_CODE, UNKNOWN_DATABASE_CODE})
 
 # Reads a loom table under the caller-shaped caps, so a missing grant or a cap
 # above the reader profile's fails the probe as it would fail the reads.

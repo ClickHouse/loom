@@ -231,8 +231,11 @@ Each op declares `required_role`.
 
 - Grants, a scoped token's `ns_roles` and `loom mint-token --roles` hold only `viewer`,
   `writer` or `admin`. An `ns_roles` entry naming anything else confers nothing.
-- A flat `roles` claim may name any role, so a gateway can sign `org_admin`. Loom itself
-  never assigns it.
+- A flat `roles` claim may name any role, so a gateway can sign `org_admin`. Loom assigns
+  it only to a subject whose org's owner claim it redeemed, at sign-in and while its
+  `loom.org_admins` row is live, on a cell and with no router alike
+  ([owner claims](cells.md#owner-claims)). Removing it ends that org's `org_admin` tokens of
+  the subject, never the same name's tokens in another org.
 - Self-signup and agent sign-up make the name the account's subject, so they refuse a
   trusted caller's subject, a platform-admin handle and any subject holding an unrevoked
   grant (a pending join request included), a namespace, an unrevoked token, a task inbox's
