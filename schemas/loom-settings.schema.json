@@ -4217,7 +4217,7 @@
           "description": "The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
         },
         "max_in_flight_body_bytes": {
-          "default": 268435456,
+          "default": 201326592,
           "minimum": 0,
           "type": "integer",
           "description": "Bytes of JSON request bodies in memory at once, counted at their parsed size; one body that needs more gets 413. 0 = no limit."

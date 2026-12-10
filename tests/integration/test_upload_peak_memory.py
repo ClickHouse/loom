@@ -1,6 +1,6 @@
 """An upload's peak memory stays within the factor the upload pool reserves for it
-(`server.core.admission`): UPLOAD_PEAK_FACTOR against a ClickHouse server,
-CHDB_UPLOAD_PEAK_FACTOR on chDB, whose engine shares the server's process. Measured on
+(`server.core.admission`), UPLOAD_PEAK_FACTOR, against a ClickHouse server and on chDB,
+whose engine shares the server's process. Measured on
 the resident high-water mark of a fresh process (`_upload_peak`); tracemalloc cannot see
 the engine's allocations, and over-counts a buffer the ClickHouse client reserves and
 never touches."""
@@ -56,4 +56,4 @@ def test_an_upload_on_chdb_peaks_within_its_factor(tmp_path: Path) -> None:
         "LOOM_CH_DATABASE": "loom",
     }
     growth = _growth(env, "it-upload-peak-lite")
-    assert growth <= admission.CHDB_UPLOAD_PEAK_FACTOR, growth
+    assert growth <= admission.UPLOAD_PEAK_FACTOR, growth

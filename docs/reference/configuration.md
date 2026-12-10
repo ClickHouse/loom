@@ -162,7 +162,7 @@ Authentication, tokens and identity providers.
 | `LOOM_MAX_REQUEST_BYTES` | `int` | `33554432` |  | Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain. |
 | `LOOM_MAX_IN_FLIGHT_REQUESTS` | `int` | `512` | live | Requests in flight in one process that are not held calls or uploads; past it a request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit. |
 | `LOOM_MAX_IN_FLIGHT_HELD` | `int` | `1024` | live | Held calls in flight: task.watch, assistant answers, knowledge.download and task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no limit. |
-| `LOOM_MAX_IN_FLIGHT_BODY_BYTES` | `int` | `268435456` | live | Bytes of JSON request bodies in memory at once, counted at their parsed size; one body that needs more gets 413. 0 = no limit. |
+| `LOOM_MAX_IN_FLIGHT_BODY_BYTES` | `int` | `201326592` | live | Bytes of JSON request bodies in memory at once, counted at their parsed size; one body that needs more gets 413. 0 = no limit. |
 | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` | `int` | `0` | live | Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their size. 0 = one knowledge_upload_max_bytes file's peak. |
 | `LOOM_MAX_IN_FLIGHT_UPLOADS` | `int` | `4` | live | knowledge.upload calls reading or storing their body at once; 0 = no limit. |
 | `LOOM_HSTS_MAX_AGE_SECONDS` | `int` | `31536000` |  | Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP. 0 sends no header. |

@@ -744,7 +744,7 @@ class AuthSettings(BaseModel):
     max_in_flight_held: Annotated[int, LIVE] = Field(default=1024, ge=0)
     # Bytes of JSON request bodies in memory at once, counted at their parsed size; one
     # body that needs more gets 413. 0 = no limit.
-    max_in_flight_body_bytes: Annotated[int, LIVE] = Field(default=256 * 1024 * 1024, ge=0)
+    max_in_flight_body_bytes: Annotated[int, LIVE] = Field(default=192 * 1024 * 1024, ge=0)
     # Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their
     # size. 0 = one knowledge_upload_max_bytes file's peak.
     max_in_flight_upload_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)

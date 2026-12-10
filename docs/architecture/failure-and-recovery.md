@@ -425,14 +425,15 @@ container needs more CPU or the provider more quota.
 
 Each server process caps what it takes at once (`server/core/admission.py`, applied to
 every request by `server/transport/body_limit.py`). A request over a cap gets 429
-`SERVER_BUSY` with a jittered `Retry-After` of 1 to 3 s and runs nothing, so every SDK
-resends it for any op, as it resends any 429. Health checks take nothing.
+`SERVER_BUSY` with a jittered `Retry-After` of 1 to 3 s and runs nothing. The Python,
+TypeScript, Go, Rust and Ruby SDKs resend it for any op, as any 429; the Java and .NET SDKs
+raise it with `retry_after`. Health checks take nothing.
 
 | Pool         | Setting (default)                                                                             | Counts                                                                                                                                                                                                                               |
 | ------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Requests     | `LOOM_MAX_IN_FLIGHT_REQUESTS` (512)                                                           | Every request that is not held, an upload or a `POST /mcp`, until its last byte is sent; on `/mcp`, each JSON-RPC entry of a batch for its own run                                                                                   |
 | Held calls   | `LOOM_MAX_IN_FLIGHT_HELD` (1024)                                                              | `task.watch`, assistant answers and `knowledge.download` for as long as they stream; `task.pull` and `task.updates` with `wait_seconds` above 0, once their input validates; an MCP call while it waits out its namespace rate limit |
-| Body bytes   | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` (256 MiB)                                                     | A JSON body's bytes as they arrive (a chunked one in 1 MiB steps until its last chunk, then its size), then its parsed size before it is parsed                                                                                      |
+| Body bytes   | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` (192 MiB)                                                     | A JSON body's bytes as they arrive (a chunked one in 1 MiB steps until its last chunk, then its size), then its parsed size before it is parsed                                                                                      |
 | Upload bytes | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` (0: one `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` file at its peak) | `knowledge.upload` bodies at 5x their size, their measured peak with headroom                                                                                                                                                        |
 | Uploads      | `LOOM_MAX_IN_FLIGHT_UPLOADS` (4; 1 on Loom Lite)                                              | `knowledge.upload` calls reading or storing a body                                                                                                                                                                                   |
 
@@ -447,13 +448,14 @@ resends it for any op, as it resends any 429. Health checks take nothing.
   parsing the transport tops the reservation up to 3x the wire plus 320 bytes per JSON
   value, counted from the body's `,`, `[`, `{` and `:` bytes. Both constants are measured
   by `tests/unit/test_admission.py`. A body whose reservation exceeds the whole pool gets
-  413 `PAYLOAD_TOO_LARGE`: at the defaults, a body with more than about 800,000 values.
+  413 `PAYLOAD_TOO_LARGE`: at the defaults, a body with more than about 600,000 values.
   The op transports, the assistant route, OAuth client registration and SCIM reserve it;
   the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
 - **Uploads have their own byte pool**, so concurrent uploads can refuse only other
-  uploads. The peak factors are measured on the process's resident high-water mark by
-  `tests/integration/test_upload_peak_memory.py`. A file larger than the pool allows gets
-  413; at the default the pool admits one full-size file per process, or several smaller.
+  uploads. The peak factor is measured on the process's resident high-water mark, against
+  a ClickHouse server and on chDB, by `tests/integration/test_upload_peak_memory.py`. A
+  file larger than the pool allows gets 413; at the default the pool admits one full-size
+  file per process, or several smaller.
 - **Bytes are reserved when the route first reads the body**, which an op route and an
   upload do after verifying the bearer; `POST /mcp` reads its body first, to know whether
   its methods need a token. A body that stalls keeps its reservation; the bundled proxy
@@ -463,8 +465,9 @@ resends it for any op, as it resends any 429. Health checks take nothing.
   answer admitted once is not refused at a later tool call. Its rate limits still apply.
 - **Memory.** At startup the server warns, and still starts, when the two byte pools exceed
   half of a process's share of memory: the cgroup limit (else MemTotal) over the web
-  workers, or on chDB half of it, the other half being the engine's. The pools bound
-  request bodies, not what a handler builds from them.
+  workers, or on chDB half of it, the other half being the engine's. The defaults, 192 MiB
+  and 5x 64 MiB, take half of the 1 GiB the image sizes each web process by, so a stock
+  image does not warn. The pools bound request bodies, not what a handler builds from them.
 - **Telemetry.** `loom.admission.in_use` (by pool) and `loom.admission.refused_total` (by
   reason: the pool, or `too_large` for a 413).
 

@@ -739,7 +739,7 @@
  "log_format": "text",
  "log_level": "info",
  "mail_from": "",
- "max_in_flight_body_bytes": 268435456,
+ "max_in_flight_body_bytes": 201326592,
  "max_in_flight_held": 1024,
  "max_in_flight_requests": 512,
  "max_in_flight_upload_bytes": 0,

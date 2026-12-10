@@ -143,7 +143,7 @@ def test_the_defaults() -> None:
     fields = type(settings).model_fields
     assert fields["max_in_flight_requests"].default == 512
     assert fields["max_in_flight_held"].default == 1024
-    assert fields["max_in_flight_body_bytes"].default == 256 * MIB
+    assert fields["max_in_flight_body_bytes"].default == 192 * MIB
     assert fields["max_in_flight_uploads"].default == 4
     assert fields["max_in_flight_upload_bytes"].default == 0  # 5 x 64 MiB
     assert LITE_DEFAULTS["max_in_flight_uploads"] == 1
@@ -345,7 +345,7 @@ async def test_lite_admits_one_full_size_upload_at_a_time(monkeypatch: pytest.Mo
     async with _client(_app(gate)) as c:
         first = asyncio.create_task(c.post(admission.UPLOAD_PATH, content=b"u" * 2 * MIB))
         await _until(lambda: gate.entered == 1)
-        assert _in_use("upload_bytes") == admission.CHDB_UPLOAD_PEAK_FACTOR * 2 * MIB
+        assert _in_use("upload_bytes") == admission.UPLOAD_PEAK_FACTOR * 2 * MIB
         r = await c.post(admission.UPLOAD_PATH, content=b"u" * 1024)
         assert r.status_code == 429
         gate.open.set()
@@ -601,13 +601,13 @@ def test_a_nested_request_takes_no_tenant_slot(monkeypatch: pytest.MonkeyPatch) 
 @pytest.mark.parametrize(
     "storage,workers,memory,warns",
     [
-        # 256 + 5 x 64 MiB of bodies against half of a 2 GiB share: no warning.
-        ("clickhouse", 1, 2048 * MIB, False),
-        ("clickhouse", 1, 1024 * MIB, True),
+        # 192 + 5 x 64 MiB of bodies against half of the image's 1 GiB share: no warning.
+        ("clickhouse", 1, 1024 * MIB, False),
+        ("clickhouse", 4, 4096 * MIB, False),
+        ("clickhouse", 1, 768 * MIB, True),
         ("clickhouse", 4, 2048 * MIB, True),
-        ("clickhouse", 4, 8192 * MIB, False),
         # chDB: the engine takes half the process.
-        ("chdb", 1, 4096 * MIB, False),
+        ("chdb", 1, 2048 * MIB, False),
         ("chdb", 1, 1024 * MIB, True),
     ],
 )
@@ -621,7 +621,7 @@ def test_the_boot_check_warns_when_the_pools_could_take_half_the_memory(
 ) -> None:
     from server import boot
 
-    monkeypatch.setattr(settings, "max_in_flight_body_bytes", 256 * MIB)
+    monkeypatch.setattr(settings, "max_in_flight_body_bytes", 192 * MIB)
     monkeypatch.setattr(settings, "knowledge_upload_max_bytes", 64 * MIB)
     monkeypatch.setattr(settings, "storage", storage)
     monkeypatch.setattr(settings, "web_workers", workers)

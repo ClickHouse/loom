@@ -175,7 +175,7 @@ class _BodyGuard:
         self.adm = adm
         self.limit = limit
         self.declared = declared
-        self.factor = admission.upload_factor() if adm.upload else 1
+        self.factor = admission.UPLOAD_PEAK_FACTOR if adm.upload else 1
         self.seen = 0
         self.refused: _Refused | None = None
         self.sent_start = False

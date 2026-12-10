@@ -27,11 +27,9 @@ JSON_VALUE_BYTES = 320  # not a setting: measured
 # process's resident high-water mark (tests/integration/test_upload_peak_memory.py): the
 # bytes read and the copy that holds them, then the ClickHouse client's block and its
 # compressed copy beside them, about 4.0x. 5 leaves a quarter of headroom for a different
-# client block size or allocator.
+# client block size or allocator. The same test holds chDB, whose engine shares the
+# process, to this factor.
 UPLOAD_PEAK_FACTOR = 5  # not a setting: measured
-# On chDB the engine runs in the server's own process, so its copy of the block and its
-# part writes are this process's memory too; the same test pins it on chDB.
-CHDB_UPLOAD_PEAK_FACTOR = 5  # not a setting: measured
 # A body with no Content-Length reserves as it arrives, a step at a time.
 STEP_BYTES = MIB
 
@@ -57,7 +55,8 @@ _REFUSED: dict[str, int] = dict.fromkeys(REASONS, 0)
 class ServerBusyError(LoomServerError):
     """429 — this server process is at one of its in-flight limits (requests, held
     calls, body bytes, upload bytes or uploads, named in `reason`). Nothing ran: resend
-    after `retry_after_s`, which every SDK does as for any 429."""
+    after `retry_after_s`. The Python, TypeScript, Go, Rust and Ruby SDKs resend it as any
+    429; the Java and .NET SDKs raise it with `retry_after`."""
 
     code = "SERVER_BUSY"
     status_code = 429
@@ -96,14 +95,9 @@ def limit(pool: str) -> int:
         return settings.max_in_flight_body_bytes
     if pool == UPLOADS:
         return settings.max_in_flight_uploads
-    return settings.max_in_flight_upload_bytes or upload_factor() * (
-        settings.knowledge_upload_max_bytes
+    return settings.max_in_flight_upload_bytes or (
+        UPLOAD_PEAK_FACTOR * settings.knowledge_upload_max_bytes
     )
-
-
-def upload_factor() -> int:
-    """An upload's peak memory over its size on this deployment's storage."""
-    return CHDB_UPLOAD_PEAK_FACTOR if settings.storage == "chdb" else UPLOAD_PEAK_FACTOR
 
 
 def _room(pool: str, n: int) -> bool:
