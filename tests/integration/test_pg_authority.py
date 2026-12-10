@@ -5780,6 +5780,430 @@ async def test_an_erasure_run_again_waits_out_what_an_earlier_run_removed(
         await pg.close_pool()
 
 
+# An erasure's Postgres step in pages of `pg_erasure_page_rows` heads and revisions, each
+# run as a saga runs it, so the last page's mark is read from the ledger.
+
+
+@contextlib.asynccontextmanager
+async def _erasure_saga(org: str, scope_type: str, scope_value: str) -> AsyncIterator[str]:
+    """The step's process state: a ledger row for the erasure, recorded after the test's
+    writes (an open row refuses every commit into its org), its saga and step scopes, and
+    the ClickHouse client a user's refusal capture reads."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.erasure.store import mutations, pg_ledger
+
+    erasure_id = str(uuid.uuid4())
+    ch = get_client()
+    await ch.connect()
+    try:
+        await pg_ledger.record(
+            {
+                "org": org,
+                "id": erasure_id,
+                "scope_type": scope_type,
+                "scope_value": scope_value,
+                "requested_at": datetime.now(UTC),
+            }
+        )
+        with mutations.saga_scope(erasure_id), mutations.step_scope("pg_memory.delete"):
+            yield erasure_id
+    finally:
+        try:
+            await ch.disconnect()
+        finally:
+            await pg.close_pool()
+
+
+class _PageCrash(Exception):
+    """Raised by a spy between two pages."""
+
+
+def _spy_pages(
+    monkeypatch: pytest.MonkeyPatch, after: Any = None
+) -> list[tuple[int, list[float], bool]]:
+    """Each page's result, recorded once its transaction committed; `after(n)` runs
+    then, before page n + 1 begins."""
+    from server.erasure.store import steps_pg
+
+    real = steps_pg._erase_page
+    pages: list[tuple[int, list[float], bool]] = []
+
+    async def spy(*args: Any) -> tuple[int, list[float], bool]:
+        result = await real(*args)
+        pages.append(result)
+        if after is not None:
+            await after(len(pages))
+        return result
+
+    monkeypatch.setattr(steps_pg, "_erase_page", spy)
+    return pages
+
+
+async def _memory_rows(pg_conn: Any, org: str, where: str = "true") -> dict[str, int]:
+    """The org's heads left, by namespace and key, each with its head and revisions
+    counted. A revision whose head is gone is not in it (`_revisions_left`)."""
+    found = await pg_conn.fetch(
+        "SELECT c.namespace || '/' || c.memory_key AS k, 1 + (SELECT count(*) FROM "
+        "loom.memory_revisions r WHERE r.org = c.org AND r.memory_id = c.memory_id) AS n "
+        f"FROM loom.memory_current c WHERE c.org = $1 AND {where}",
+        org,
+    )
+    return {r["k"]: r["n"] for r in found}
+
+
+async def _revisions_left(pg_conn: Any, org: str) -> int:
+    found = await pg_conn.fetchval("SELECT count(*) FROM loom.memory_revisions WHERE org = $1", org)
+    return int(found)
+
+
+async def _leased_deliveries(pg_conn: Any, org: str) -> None:
+    """A delivery with a 20 s lease on every revision of `org`."""
+    from server.memory.store import pg_memory
+
+    await pg_conn.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_token, "
+        "lease_until) SELECT org, namespace, seq, $2, 2, now() + interval '20 seconds' "
+        "FROM loom.memory_revisions WHERE org = $1" + _OVER_SETTLED,
+        org,
+        pg_memory.MEMORY_ROW,
+    )
+
+
+async def test_a_user_erasure_removes_its_scope_in_pages_and_marks_the_last(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At 3 rows a page, each of the user's 7 memories (a head and a revision) is a page
+    of its own, and only the last page marks the step."""
+    from server.erasure.store import pg_ledger, steps_pg
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    for i in range(7):
+        body = _set(ns, f"k{i}", f"fact number {i}", user_id=user)
+        assert (await call("memory.set", body)).status_code == 200
+    await _published(pg_conn, org)
+    ids = await pg_conn.fetch("SELECT memory_id FROM loom.memory_current WHERE org = $1", org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 3)
+    marked: list[bool] = []
+
+    async with _erasure_saga(org, "user_id", user) as erasure_id:
+
+        async def after(_: int) -> None:
+            marked.append("pg_memory.delete" in await pg_ledger.pg_steps(org, erasure_id))
+
+        pages = _spy_pages(monkeypatch, after)
+        removed, _ = await steps_pg._erase_once(org, None, user)
+        assert await pg_ledger.pg_steps(org, erasure_id) == {"pg_memory.delete"}
+    assert removed == 14
+    assert len(pages) == 7
+    assert marked == [False] * (len(pages) - 1) + [True]
+    assert [last for *_, last in pages] == marked
+    for table in ("memory_current", "memory_revisions", "memory_usage_counters"):
+        assert not await pg_conn.fetchval(
+            f"SELECT count(*) FROM loom.{table} WHERE org = $1", org
+        ), table
+    assert not await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org
+    )
+    erased = await pg_conn.fetch("SELECT memory_id FROM loom.erased_memories WHERE org = $1", org)
+    assert {r["memory_id"] for r in erased} == {r["memory_id"] for r in ids}
+
+
+@pytest.mark.parametrize("scope", ["user_id", "namespace"])
+async def test_an_erasure_holds_no_lock_between_its_pages(
+    call: Any, pg_conn: Any, org: str, scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once a page committed, its scope's refusal locks and its tables are free: a commit
+    of the org or a migration's ALTER waits at most one page."""
+    from server.erasure.store import steps_pg
+    from server.memory.store import refusals
+    from server.settings import settings
+
+    namespaces = [f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2)]
+    user = f"u-{uuid.uuid4().hex[:6]}"
+    for ns in namespaces:
+        for i in range(2):
+            body = _set(ns, f"k{i}", f"fact {i} of {ns}", user_id=user)
+            assert (await call("memory.set", body)).status_code == 200
+    await _published(pg_conn, org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 2)
+    names = [refusals._scope("org", org, "")]
+    if scope == "user_id":
+        names.append(refusals._scope("user_id", org, user))
+    else:
+        names += [refusals._scope("namespace", org, ns) for ns in namespaces]
+    free: list[bool] = []
+
+    async def after(page: int) -> None:
+        if page != 1:
+            return
+        tx = pg_conn.transaction()
+        await tx.start()
+        try:
+            for name in names:
+                free.append(
+                    await pg_conn.fetchval(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))", name
+                    )
+                )
+            await pg_conn.execute(
+                "LOCK TABLE loom.memory_revisions IN ACCESS EXCLUSIVE MODE NOWAIT"
+            )
+            free.append(True)
+        finally:
+            await tx.rollback()
+
+    pages = _spy_pages(monkeypatch, after)
+    async with _erasure_saga(org, scope, user if scope == "user_id" else namespaces[0]):
+        if scope == "user_id":
+            await steps_pg._erase_once(org, None, user)
+        else:
+            await steps_pg._erase_once(org, namespaces, None)
+    assert len(pages) == 4
+    assert free == [True] * (len(names) + 1)
+
+
+async def test_an_erasure_stopped_between_pages_is_resumed_from_what_is_left(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run stopped after its second page committed the first two and marked nothing.
+    The rerun removes the rest, marks the step, and still waits out the publishers the
+    first two pages removed, which it reads from their evidence."""
+    from server.erasure.store import pg_ledger, steps_pg
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    for i in range(7):
+        body = _set(ns, f"k{i}", f"fact number {i}", user_id=user)
+        assert (await call("memory.set", body)).status_code == 200
+    await _published(pg_conn, org)
+    # The pages take memories in no set order, so every revision has a held delivery.
+    await _leased_deliveries(pg_conn, org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 3)
+
+    async def after(page: int) -> None:
+        if page == 2:
+            raise _PageCrash
+
+    async with _erasure_saga(org, "user_id", user) as erasure_id:
+        pages = _spy_pages(monkeypatch, after)
+        with pytest.raises(_PageCrash):
+            await steps_pg._erase_once(org, None, user)
+        assert await pg_ledger.pg_steps(org, erasure_id) == set()
+        assert len(await _memory_rows(pg_conn, org)) == 5
+        left = await pg_conn.fetch(
+            "SELECT extract(epoch FROM quiet_at - now()) AS s FROM loom.erased_memories "
+            "WHERE org = $1",
+            org,
+        )
+        assert len(left) == 2 and all(15 < r["s"] for r in left)
+        # The rerun removes no held delivery of its own: a lease above 15 s is the
+        # evidence of the first run's pages.
+        await pg_conn.execute("DELETE FROM loom.memory_deliveries WHERE org = $1", org)
+        removed, leases = await steps_pg._erase_once(org, None, user)
+        assert removed == 10
+        assert 15 < max(leases) <= 20
+        assert await pg_ledger.pg_steps(org, erasure_id) == {"pg_memory.delete"}
+    assert len(pages) == 7
+    assert not await _memory_rows(pg_conn, org)
+    assert not await _revisions_left(pg_conn, org)
+
+
+async def _consolidated(call: Any, ns: str, key: str, *sources: str) -> None:
+    """A consolidated row of another identity, built from `sources` in `ns`."""
+    tags = ["consolidated", *(f"src:{k}" for k in sources)]
+    body = _set(ns, key, f"a summary of {', '.join(sources)}", tags=tags)
+    assert (await call("memory.set", body)).status_code == 200
+
+
+async def test_a_user_page_removes_the_consolidated_rows_it_fed_before_the_user_rows(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At one row a page, the first page is the consolidated row the user's only memory
+    fed, whole, and none of the user's rows: a page that removed the user's row first
+    would leave the summary unfound by every later page."""
+    from server.erasure.store import pg_ledger, steps_pg
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns, "k", "a fact", user_id=user))).status_code == 200
+    await _consolidated(call, ns, "summary", "k")
+    await _published(pg_conn, org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+    left: list[dict[str, int]] = []
+
+    async def after(page: int) -> None:
+        left.append(await _memory_rows(pg_conn, org))
+        if page == 1:
+            raise _PageCrash
+
+    async with _erasure_saga(org, "user_id", user) as erasure_id:
+        _spy_pages(monkeypatch, after)
+        with pytest.raises(_PageCrash):
+            await steps_pg._erase_once(org, None, user)
+        assert left == [{f"{ns}/k": 2}]
+        assert not await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND user_id = '-'", org
+        )
+        await steps_pg._erase_once(org, None, user)
+        assert await pg_ledger.pg_steps(org, erasure_id) == {"pg_memory.delete"}
+    assert not await _memory_rows(pg_conn, org)
+    assert not await _revisions_left(pg_conn, org)
+
+
+@pytest.mark.parametrize(("limit", "pages"), [(2, 3), (10, 1)])
+async def test_a_consolidated_row_fed_from_two_pages_goes_with_the_first(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch, limit: int, pages: int
+) -> None:
+    """A summary of two of the user's memories leaves in the first page; at 2 rows a page
+    the memories follow one a page with no dependent left, and at 10 all go in one."""
+    from server.erasure.store import steps_pg
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    for key in ("a", "b"):
+        body = _set(ns, key, f"the fact {key}", user_id=user)
+        assert (await call("memory.set", body)).status_code == 200
+    await _consolidated(call, ns, "summary", "a", "b")
+    await _published(pg_conn, org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", limit)
+    left: list[dict[str, int]] = []
+
+    async def after(_: int) -> None:
+        left.append(await _memory_rows(pg_conn, org))
+
+    seen = _spy_pages(monkeypatch, after)
+    async with _erasure_saga(org, "user_id", user):
+        removed, _ = await steps_pg._erase_once(org, None, user)
+    assert removed == 6
+    assert len(seen) == pages
+    assert f"{ns}/summary" not in left[0]
+    assert left[-1] == {}
+    assert not await _revisions_left(pg_conn, org)
+    if pages > 1:
+        assert left[0] == {f"{ns}/a": 2, f"{ns}/b": 2}
+        assert len(left[1]) == 1
+
+
+async def test_a_user_page_takes_a_consolidated_row_only_where_the_user_wrote_its_key(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user holds key a in one namespace and key b in another. A summary built from a
+    in the first is the user's dependent; one built from a in the second, where the user
+    wrote only b, is not, and stays."""
+    from server.erasure.store import steps_pg
+    from server.settings import settings
+
+    ns1, ns2 = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    user = f"u-{uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns1, "a", "fact a", user_id=user))).status_code == 200
+    assert (await call("memory.set", _set(ns2, "b", "fact b", user_id=user))).status_code == 200
+    await _consolidated(call, ns1, "summary", "a")
+    await _consolidated(call, ns2, "summary", "a")
+    await _published(pg_conn, org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 10)
+    pages = _spy_pages(monkeypatch)
+    async with _erasure_saga(org, "user_id", user):
+        removed, _ = await steps_pg._erase_once(org, None, user)
+    assert removed == 6
+    assert len(pages) == 1
+    assert await _memory_rows(pg_conn, org) == {f"{ns2}/summary": 2}
+
+
+async def test_a_memory_with_more_revisions_than_a_page_is_removed_whole(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At 2 rows a page, a memory with 4 revisions is one page of 5 rows: every revision,
+    its delivery and the id's evidence go together."""
+    from server.erasure.store import steps_pg
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    for value in ("tea at nine", "coffee at ten", "juice at noon", "water at one"):
+        assert (await call("memory.set", _set(ns, "long", value))).status_code == 200
+    assert (await call("memory.set", _set(ns, "short", "a fact"))).status_code == 200
+    await _published_or_delivered(pg_conn, org)
+    assert await _memory_rows(pg_conn, org) == {f"{ns}/long": 5, f"{ns}/short": 2}
+    await _leased_deliveries(pg_conn, org)
+    ids = {
+        r["memory_key"]: r["memory_id"]
+        for r in await pg_conn.fetch(
+            "SELECT memory_key, memory_id FROM loom.memory_current WHERE org = $1", org
+        )
+    }
+    # Only the long memory's deliveries are held, so its page's leases are its own
+    # whichever page comes first: the short page leaves no evidence to wait on.
+    await pg_conn.execute(
+        "DELETE FROM loom.memory_deliveries WHERE org = $1 AND seq IN (SELECT seq FROM "
+        "loom.memory_revisions WHERE org = $1 AND memory_id = $2)",
+        org,
+        ids["short"],
+    )
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 2)
+    pages = _spy_pages(monkeypatch)
+    async with _erasure_saga(org, "namespace", ns):
+        removed, leases = await steps_pg._erase_once(org, [ns], None)
+    assert removed == 7
+    assert sorted(n for n, *_ in pages) == [2, 5]
+    whole = next(page for page in pages if page[0] == 5)
+    assert len(whole[1]) == 4 and all(s > 15 for s in whole[1])  # its four deliveries
+    assert not await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org
+    )
+    assert await pg_conn.fetchval(
+        "SELECT quiet_at > now() + interval '15 seconds' FROM loom.erased_memories "
+        "WHERE org = $1 AND memory_id = $2",
+        org,
+        ids["long"],
+    )
+
+
+@pytest.mark.parametrize("scope", ["user_id", "namespace"])
+async def test_an_erasure_pages_through_revisions_whose_head_is_gone(
+    call: Any, pg_conn: Any, org: str, scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Memories of three revisions each whose heads are gone go one a page at 4 rows a
+    page, and only the last page marks. A user's scope also takes the user's revisions
+    under a pair whose head is another identity's, which stays."""
+    from server.erasure.store import pg_ledger, steps_pg
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    keys = ["k0", "k1", "k2"] + (["shared"] if scope == "user_id" else [])
+    for key in keys:
+        for i in range(3):
+            body = _set(ns, key, f"{key} take {i}", user_id=user)
+            assert (await call("memory.set", body)).status_code == 200
+    await _published_or_delivered(pg_conn, org)
+    assert await _revisions_left(pg_conn, org) == 3 * len(keys)
+    await pg_conn.execute(
+        "DELETE FROM loom.memory_current WHERE org = $1 AND memory_key <> 'shared'", org
+    )
+    await pg_conn.execute(
+        "UPDATE loom.memory_current SET user_id = 'someone-else' WHERE org = $1", org
+    )
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 4)
+    marked: list[bool] = []
+
+    async with _erasure_saga(org, scope, user if scope == "user_id" else ns) as erasure_id:
+
+        async def after(_: int) -> None:
+            marked.append("pg_memory.delete" in await pg_ledger.pg_steps(org, erasure_id))
+
+        pages = _spy_pages(monkeypatch, after)
+        if scope == "user_id":
+            removed, _ = await steps_pg._erase_once(org, None, user)
+        else:
+            removed, _ = await steps_pg._erase_once(org, [ns], None)
+    assert removed == 3 * len(keys)
+    assert [n for n, *_ in pages] == [3] * len(keys)
+    assert marked == [False] * (len(keys) - 1) + [True]
+    assert not await _revisions_left(pg_conn, org)
+    if scope == "user_id":
+        assert await _memory_rows(pg_conn, org) == {f"{ns}/shared": 1}
+
+
 @pytest.mark.parametrize("then", ["parked", "settled"])
 async def test_a_fenced_holder_is_waited_out_after_its_delivery_moves_on(
     call: Any, pg_conn: Any, org: str, then: str
