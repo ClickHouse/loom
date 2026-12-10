@@ -361,7 +361,8 @@ says today (`now`). An item edited, deleted or ingested again since the run stil
 the text the run read.
 
 - **`served`** holds a memory's value or a skill's body in `value`, a document's
-  passages in `passages`, the stored version, when it was recorded, and `since`:
+  passages in `passages`, each whole as stored, also where a `memory.ask` gave the model
+  a cut of it, the stored version, when it was recorded, and `since`:
   `current` when the item is unchanged, `changed`, or `deleted`.
 - **`match`** is `hash`, `version` or `nearest_version` when the history holds the
   revision, and `none` when it does not: the revision was not retained, was removed, or

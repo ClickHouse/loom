@@ -310,11 +310,12 @@ async def test_the_run_lists_the_document_a_pack_served(
         await _landed(ch_client, ns, ORG, run_id=run)
         answer = await a.run.reliance(run)
     assert answer["found"] is True
-    listed = [
-        (i["kind"], i["key"], i["state"], [r["versions"] for r in i["revisions"]])
-        for i in answer["items"]
+    [item] = answer["items"]
+    assert (item["kind"], item["key"], item["state"]) == ("document", uri, "returned")
+    # A pack reads today's state: its passage is listed as a current read.
+    assert [(r["versions"], r["past_time"]) for r in item["revisions"]] == [
+        ([str(hit["revision"])], False)
     ]
-    assert listed == [("document", uri, "returned", [[str(hit["revision"])]])]
 
 
 async def test_a_private_mirrors_passage_gets_none(
@@ -732,9 +733,10 @@ async def test_the_run_lists_the_document_an_ask_was_given(
         await _landed(ch_client, ns, ORG, run_id=run)
         answer = await a.run.reliance(run)
     listed = {
-        (i["kind"], i["key"]): [r["versions"] for r in i["revisions"]] for i in answer["items"]
+        (i["kind"], i["key"]): [(r["versions"], r["past_time"]) for r in i["revisions"]]
+        for i in answer["items"]
     }
-    assert listed[("document", uri)] == [[str(hit["revision"])]]
+    assert listed[("document", uri)] == [([str(hit["revision"])], False)]
     assert set(listed) == {("document", uri), ("memory", "leave_policy")}
 
 

@@ -820,6 +820,9 @@ was served nothing.
 - **A document's passages are those of the ingestion the run read.** A passage is
   returned while its ingestion is stored: a chunk an erasure stamped, a document an
   unfinished erasure may cover and a copy withheld from reads are not returned. A
+  passage is returned whole, as its ingestion stores it, also when the answer showed a
+  cut of it: a `memory.ask` gives the model at most
+  `memory_ask_knowledge_passage_max_chars` characters of a passage. A
   document deleted since still returns the passages the run read, marked
   `since: "deleted"`; a read of the whole document is marked `whole_document`, and
   `knowledge.get` with `revision` returns its text. The title and tags are today's.
@@ -1254,7 +1257,8 @@ An older build writes no receipt for a document passage that a `context.pack`, a
 `memory.stack`, a `memory.ask` or a `memory.brief` shows (rule 181). It writes the
 answer's memory rows, so a run it served lists no document from those four reads, and
 nothing is written for them later. Both builds read and erase the rows this build
-writes, which have columns both know. No gate holds the rollout, and a rollback has
+writes: a passage row has the columns of any receipt, and the older build names none it
+does not know (rule 180). No gate holds the rollout, and a rollback has
 nothing to undo.
 
 An older build's `run.reliance` reads the run's own id alone (rule 89). While both

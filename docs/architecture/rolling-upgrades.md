@@ -3388,8 +3388,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      four answers and no passage receipt, so a run it served lists no document from
      them, and nothing is written for those reads later. While both serve, such a
      passage has a receipt or none by the replica that answered, and a missing receipt
-     means "not recorded". Both builds read and erase the rows, which have columns both
-     know. No gate holds the rollout and a rollback has nothing to undo.
+     means "not recorded". Both builds read and erase the rows: a passage row has the
+     columns of any receipt N writes, and N-1 names none it does not know (rule 180). No
+     gate holds the rollout and a rollback has nothing to undo.
      `tests/unit/test_read_receipts.py` and
      `tests/integration/test_read_receipts_passages.py` check N's side, and the
      mixed-version gate checks both (`passage_receipts_across`).
