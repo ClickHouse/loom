@@ -868,6 +868,20 @@ async def test_deleted_since_is_served_marked(
     assert "alice's note" not in json.dumps(answer)
 
 
+def _in_by_key(ch: Any, org: str, key: str) -> int:
+    """How many version rows of `key` the parts of the history's `by_key` projection
+    hold for the org: what a read by key finds, whatever the table's own order holds."""
+    from server.core.ch_names import database
+
+    return int(
+        ch.query(
+            f"SELECT count() FROM mergeTreeProjection({database()}, memory_versions, by_key)"
+            " WHERE org = {org:String} AND memory_key = {key:String}",
+            parameters={"org": org, "key": key},
+        ).result_rows[0][0]
+    )
+
+
 @pytest.mark.parametrize("purge", [False, True], ids=["tombstone", "purge"])
 @pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
 async def test_served_text_erased_since_is_unavailable(
@@ -880,7 +894,9 @@ async def test_served_text_erased_since_is_unavailable(
 ) -> None:
     """A key a run read is erased since, by an erasure of its user or of the namespace,
     in either mode. Fails when the answer holds its text, or any field or count that
-    tells the erased revision from one the history never held."""
+    tells the erased revision from one the history never held. Fails too when the
+    erasure leaves a row of the key in the `by_key` projection of the version history,
+    which holds the key and its identity for every version."""
     text = f"must not return {uuid.uuid4().hex[:8]}"
     user = f"alice-{uuid.uuid4().hex[:6]}"
     version = _put(ch_client, me, "erased", text, _now() - timedelta(hours=3), user_id=user)
@@ -888,6 +904,7 @@ async def test_served_text_erased_since_is_unavailable(
     run = await _run_with(client, me, ch_client, receipts)
     before = _by_key(await _content_of(client, me, run))
     assert before["erased"]["revisions"][0]["served"]["value"] == text
+    assert _in_by_key(ch_client, me["org"], "erased") == 1
 
     erased = await admin.post(
         "/v1/erasure.request",
@@ -901,6 +918,7 @@ async def test_served_text_erased_since_is_unavailable(
     )
     assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text
 
+    assert _in_by_key(ch_client, me["org"], "erased") == 0
     answer = await _content_of(client, me, run)
     assert text not in json.dumps(answer)
     if scope_type == "namespace":
