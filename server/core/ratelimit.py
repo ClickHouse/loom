@@ -1062,13 +1062,13 @@ def admit_route(
         raise RateLimitedError("rate limit exceeded; retry later", retry_after_s=wait)
 
 
-def admit_org(
+def admit_route_org(
     op_name: str, auth: Any, org: str, *, label: str = "", traffic_class: str = ""
 ) -> None:
     """The org bucket of `op_name` for a route call that names no namespace, when the
-    request's early charge did not draw it (a wildcard-org token): RATE_LIMITED when it
-    is empty. Nothing with auth off; a limiter that fails admits the call and its log
-    names `label` (the route) or the op."""
+    request's early charge did not draw it (a wildcard-org token, or an early charge
+    that failed open): RATE_LIMITED when it is empty. Nothing with auth off; a limiter
+    that fails admits the call and its log names `label` (the route) or the op."""
     if auth is None or not org or org_charged():
         return
     from server.core import fail_open

@@ -190,7 +190,9 @@ async def _resolve_key(
         return task_wakeups.inbox_key(org, inbox), inbox, None
     if not posted_by_me:
         raise _err(422, "VALIDATION_FAILED", "name inbox= or posted_by_me=1")
-    ratelimit.admit_org("task.updates", auth, org, label="task.watch", traffic_class=traffic_class)
+    ratelimit.admit_route_org(
+        "task.updates", auth, org, label="task.watch", traffic_class=traffic_class
+    )
     subject = _poster_cursor_subject(from_subject)
     return task_wakeups.poster_key(org, subject), None, subject
 
