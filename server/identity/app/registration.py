@@ -34,10 +34,15 @@ async def classifications(
 
 
 async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The namespace's own `retention_days`, which sets its ledger's TTL over the table's
-    global one (0 when it sets none or is not registered)."""
+    """The retention the namespace's rows follow over the table's global one: its own
+    `retention_days`, else its org's default; 0 when neither is set."""
+    from server.identity.store import retention as retention_repo
+
     row = await namespace_row(org, namespace, ch=ch)
-    return int(row.get("retention_days") or 0) if row else 0
+    own = int(row.get("retention_days") or 0) if row else 0
+    if own:
+        return own
+    return (await retention_repo.org_days([org], ch=ch)).get(org, 0)
 
 
 async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:

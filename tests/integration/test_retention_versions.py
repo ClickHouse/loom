@@ -703,7 +703,11 @@ async def test_first_modify_ttl_is_timed(me, ch, ch_client, apply_windows) -> No
             await ch.execute(retention_overrides.alter_statement(planned))
             elapsed = time.monotonic() - started
             assert await retention_overrides.current_ttl_matches(ch, TABLE, planned) is True
-            assert await retention_overrides.unfinished_mutations(ch, TABLE) == 0
+            [[pending]] = ch_client.query(
+                "SELECT count() FROM system.mutations WHERE database = 'loom'"
+                " AND table = 'memory_versions' AND NOT is_done"
+            ).result_rows
+            assert pending == 0
             assert _parts(ch_client) == before
         finally:
             ch_client.command(f"SYSTEM START MERGES {TABLE}")

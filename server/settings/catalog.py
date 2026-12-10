@@ -6106,12 +6106,16 @@ class StorageSettings(BaseModel):
     # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
     retention_documents_days: int = 0
     # The supervisor re-applies table TTLs from settings + namespace rows on
-    # this timer as metadata changes (materialize_ttl_after_modify = 0): rows
-    # already past a new TTL leave at their part's next merge or a manual
-    # MATERIALIZE TTL.
+    # this timer as metadata changes (materialize_ttl_after_modify = 0). A manual
+    # MATERIALIZE TTL recalculates each part's recorded expiry
+    # (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge.
+    # Also runs the retention_recalc worker.
     retention_reconcile_enabled: bool = True
-    # Seconds between TTL re-apply passes.
+    # Seconds between TTL re-apply passes, and between retention_recalc passes.
     retention_reconcile_interval_seconds: int = 300
+    # Seconds a writer keeps a namespace's and its org's retention for the stamps it
+    # writes on each row; a change reaches new rows within this time.
+    namespace_retention_cache_ttl_s: Annotated[int, LIVE] = Field(default=60, ge=1, le=300)
 
     # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a tiering_*_warm_days setting moves a table's

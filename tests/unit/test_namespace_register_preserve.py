@@ -10,9 +10,11 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import namespace as h
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+from server.storage import retention_overrides
 
 STORED: dict[str, Any] = {
     "description": "the team's facts",
@@ -135,6 +137,7 @@ async def test_the_handler_writes_the_whole_stored_row_forward(
     ch = _CH(stored)
     monkeypatch.setattr(h, "get_client", lambda: ch)
     monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: "o@x")
+    monkeypatch.setattr(retention_overrides, "warm_volume_tables", _warm_on_memory)
     out = await h.handle_namespace_register(
         NamespaceRegisterInput(
             org="o", namespace="n", owner_email="o@x", tags=[AUTO_REGISTER_TAG], warm_days=3
@@ -146,6 +149,38 @@ async def test_the_handler_writes_the_whole_stored_row_forward(
     carried = {k: v for k, v in stored.items() if k != "warm_days"}
     assert {k: row[k] for k in carried} == carried
     assert out.visibility == "public", "the answer names the stored visibility"
+
+
+async def _warm_on_memory(ch: Any, settings_obj: Any) -> frozenset[str]:
+    return frozenset({"loom.memory"})
+
+
+@pytest.mark.parametrize(
+    ("policies", "refused"),
+    [(frozenset(), ValidationError), (ConnectionError("down"), BackendUnavailableError)],
+)
+async def test_warm_days_without_a_warm_volume_is_refused_and_not_written(
+    monkeypatch: pytest.MonkeyPatch, policies: Any, refused: type[Exception]
+) -> None:
+    """A `warm_days` answers 422 when no managed table's storage policy has the warm
+    volume and 503 when the policies cannot be read, and nothing is written."""
+
+    async def warm_tables(ch: Any, settings_obj: Any) -> frozenset[str]:
+        if isinstance(policies, Exception):
+            raise policies
+        return policies
+
+    ch = _CH(_existing(owner_email="o@x", tags=[AUTO_REGISTER_TAG]))
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: "o@x")
+    monkeypatch.setattr(retention_overrides, "warm_volume_tables", warm_tables)
+    with pytest.raises(refused):
+        await h.handle_namespace_register(
+            NamespaceRegisterInput(
+                org="o", namespace="n", owner_email="o@x", tags=[AUTO_REGISTER_TAG], warm_days=3
+            )
+        )
+    assert ch.inserts == []
 
 
 async def test_a_new_namespace_may_not_take_an_sso_account_name(monkeypatch) -> None:
