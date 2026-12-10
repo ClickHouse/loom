@@ -366,6 +366,32 @@ for full clones of every indexed repository plus the module cache. The pod that 
 [instance transfer](./consolidation.md) holds its bundle twice under
 `/app/var/transfer-work` (`LOOM_INSTANCE_TRANSFER_WORK_DIR`) while it runs.
 
+`cache.volume: existingClaim` with `cache.existingClaim: <name>` mounts a PersistentVolumeClaim
+you created, so a web pod's mirrors and checkouts survive a pod roll and a restart fetches
+only what is new instead of cloning again. Size it as for `ephemeral`; the chart does not
+create or delete the claim. A ReadWriteOnce claim is held by one pod at a time, so with it
+the Deployment's strategy is `Recreate` (the old pod stops, then the new one starts; the
+service has a gap while a pod rolls). The chart refuses a web Deployment that mounts a claim
+with more than one replica (the web Deployment's `replicaCount` is 3 by default, so set it to
+1 first) or with `autoscaling` on, and it refuses the web and workers pods mounting the same
+claim.
+
+Those refusals read the values of one render, so moving a claim from one role to the
+other is not one step. An upgrade that mounts the workers' claim on the web Deployment and
+turns the workers off in the same `helm upgrade` patches the Deployment and deletes the
+StatefulSet in that order, and the old workers pod takes time to exit: the new web pod can
+start while it still holds the claim, and a ReadWriteOnce volume fails to attach to both.
+In the other direction the Deployment's new pod and the StatefulSet's pod race the same way.
+Stop the role that holds the claim first and wait for its pod to terminate
+(`kubectl scale statefulset/loom-workers --replicas=0`, or `workers.enabled: false` in an
+upgrade of its own), then mount the claim on the other role.
+
+A workers pod keeps a claim of its own by default (`workers.claim`, below).
+`workers.claim.existingClaim: <name>` mounts one you created instead: the claim template
+leaves the StatefulSet, the chart refuses more than one `workers.replicaCount`, and the
+StatefulSet replaces its pod one ordinal at a time, so the claim is never on two pods. It is
+fixed at install with the rest of the template.
+
 With the workers pods on (`workers.enabled`), `cache.cloneMirrors: false` leaves the
 cloning to them: the web pods run with `LOOM_CODE_MIRROR_WARMUP` and
 `LOOM_CODE_HISTORY_CLONE_ON_READ` off and clone no mirror, at boot or on a read, while the
