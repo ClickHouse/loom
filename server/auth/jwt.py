@@ -733,37 +733,39 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
     sid = decoded.get("sid")
     if sid and is_revoked(str(sid)):
         raise TokenError("the sign-in session of this token has ended", reason="revoked")
-    issued_at = _iat_of(decoded)
-    sub_for_revoke = decoded.get("sub")
-    if sub_for_revoke and is_revoked(str(sub_for_revoke), issued_at=issued_at):
-        raise TokenError(f"token sub {sub_for_revoke!r} is revoked", reason="revoked")
+    (sub, issued_at), (creator, oldest), *chain = _holders(decoded)
+    if sub and is_revoked(sub, issued_at=issued_at):
+        raise TokenError(f"token sub {sub!r} is revoked", reason="revoked")
     if any(is_revoked(parent) for parent in _str_list(decoded, "parents")):
         raise TokenError("a parent of this token is revoked", reason="revoked")
-    parent_iats = _parent_iats(decoded)
-    creator = _creator_claim(decoded)
-    oldest = min([*parent_iats, issued_at]) if issued_at is not None else None
     if creator and is_revoked(creator, issued_at=oldest):
         raise TokenError(f"token creator {creator!r} is revoked", reason="revoked")
-    chain = zip(_str_list(decoded, "parent_subjects"), parent_iats, strict=True)
-    if any(is_revoked(sub, issued_at=iat) for sub, iat in chain):
+    if any(is_revoked(parent, issued_at=iat) for parent, iat in chain):
         raise TokenError("a parent of this token is revoked", reason="revoked")
 
 
-def _check_org_admin_kept(decoded: dict[str, Any], org: str) -> None:
-    """Refuse a token carrying org_admin in `org` that was issued to its subject, its
-    creator or a parent before org.update removed that subject's org admin role in `org`
-    (`revocation.org_admin_key`), each judged by its iat as `_check_not_revoked` judges
-    it. The same subject name in another org is another account, untouched."""
-    from server.auth.revocation import is_revoked, org_admin_key
-
+def _holders(decoded: dict[str, Any]) -> list[tuple[str, int | None]]:
+    """The subjects a token is held by, each with the iat a cutoff judges it by: its `sub`
+    at its own iat, its creator at the root's (the oldest in the chain), then each of
+    `parent_subjects` at its `parent_iats` entry. A missing creator is ''."""
     issued_at = _iat_of(decoded)
     parent_iats = _parent_iats(decoded)
     oldest = min([*parent_iats, issued_at]) if issued_at is not None else None
-    held = [
-        (str(decoded["sub"]), issued_at),
+    return [
+        (str(decoded.get("sub") or ""), issued_at),
         (_creator_claim(decoded), oldest),
         *zip(_str_list(decoded, "parent_subjects"), parent_iats, strict=True),
     ]
+
+
+def _check_org_admin_kept(decoded: dict[str, Any], org: str) -> None:
+    """Refuse a token carrying org_admin in `org` that was issued to any of its holders
+    (`_holders`) before org.update removed that subject's org admin role in `org`
+    (`revocation.org_admin_key`). The same subject name in another org is another account,
+    untouched."""
+    from server.auth.revocation import is_revoked, org_admin_key
+
+    held = _holders(decoded)
     if any(s and is_revoked(org_admin_key(org, s), issued_at=iat) for s, iat in held):
         raise TokenError("this token's org_admin role in its org was removed", reason="revoked")
 

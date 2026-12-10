@@ -438,9 +438,10 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
     """Write back the calling cell's copy of `org`'s row, which a directory restore rewound:
     only for an org placed on the cell, and only when the copy's version is above the
     directory's; it lands one version above the copy's. A redeem the directory recorded
-    stays (claimed_at), and a copy with no claim columns (a cell of the build before owner
-    claims) keeps the directory's claim version and drops its live claim: the restore may
-    have rewound a redeem, and a platform admin reissues."""
+    stays (claimed_at) unless the copy holds a later claim version, a reissue. A copy with
+    no claim columns (a cell of the build before owner claims) keeps the directory's claim
+    version and drops its live claim: the restore may have rewound a redeem, and a platform
+    admin reissues."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [org])
         await _caller(conn, cell_name, presented)
@@ -473,7 +474,8 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
             "owner_claim_sha256 = excluded.owner_claim_sha256, "
             "owner_claim_expires_at = excluded.owner_claim_expires_at, "
             "owner_claim_version = coalesce($9::integer, d.owner_claim_version), "
-            "claimed_at = coalesce(excluded.claimed_at, d.claimed_at)",
+            "claimed_at = CASE WHEN $9::integer > d.owner_claim_version "
+            "THEN excluded.claimed_at ELSE coalesce(excluded.claimed_at, d.claimed_at) END",
             org,
             ACTIVE,
             *(row[k] for k in ("display_name", "legacy_name", "origin")),

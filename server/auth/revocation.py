@@ -600,17 +600,24 @@ async def list_active(
     worker reads every `jwt_revocation_cache_ttl_seconds`, so this read is
     already paid for at that cadence. It grows with the revoked tokens not yet
     expired and with every subject an operator or SCIM cut off, whose row never
-    expires. An operator cutoff's row says `kind: cutoff`, SCIM's `kind: scim`,
-    and each names its subject. With `subject`, only the rows of that subject
-    (its own, an operator cutoff's and SCIM's), read by key; with `since`, only
-    those written since; at most `limit`."""
+    expires. An operator cutoff's row says `kind: cutoff`, SCIM's `kind: scim`, an org
+    admin removal's `kind: org_admin` with its `org`, and each names its subject. With
+    `subject`, only the rows of that subject (its own, an operator cutoff's, SCIM's and
+    its org admin removals in every org); with `since`, only those written since; at most
+    `limit`."""
     from server.core.ch import get_client
 
     where = "expires_at > now()"
     params: dict[str, Any] = {}
     if subject is not None:
-        where += " AND jti IN {keys:Array(String)}"
+        # An org admin key is the org, a `/` and the subject, and an org name holds no `/`.
+        where += (
+            " AND (jti IN {keys:Array(String)} OR (startsWith(jti, {org_admin:String})"
+            " AND substring(jti, position(jti, '/') + 1) = {subject:String}))"
+        )
         params["keys"] = _keys_of([subject])
+        params["org_admin"] = CUTOFF_PREFIX + ORG_ADMIN_PREFIX
+        params["subject"] = subject
     if since is not None:
         # clickhouse-connect binds naive datetimes as client-local; pin UTC.
         where += " AND revoked_at >= {since:DateTime64(3)}"
@@ -631,6 +638,10 @@ async def list_active(
     out = []
     for r in rows:
         key = str(r["jti"])
+        if key.startswith(CUTOFF_PREFIX + ORG_ADMIN_PREFIX):
+            org, _, subject = key.removeprefix(CUTOFF_PREFIX + ORG_ADMIN_PREFIX).partition("/")
+            out.append({**r, "jti": subject, "kind": "org_admin", "org": org})
+            continue
         kind = "revocation"
         if key.startswith(CUTOFF_PREFIX):
             kind = "cutoff"

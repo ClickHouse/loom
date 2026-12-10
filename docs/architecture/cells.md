@@ -1566,17 +1566,19 @@ created before owner claims: a platform admin issues one with
   carries `org_admin` in that org and was issued to the subject, or minted from a token of
   it, before the cutoff is refused; the subject signs in again as a writer. Only that org's
   tokens end: a subject name is unique only within an org, and an account of the same name
-  in another org is another person's. A reissue on a claimed org leaves it unclaimed with a new admin claim, whose redeem
-  adds one more org admin. `org.list(unclaimed_before=<time>)` lists the created orgs whose
-  claim expired unredeemed before it; deleting one is `org.delete`'s, a release later.
+  in another org is another person's. A reissue on a claimed org leaves it unclaimed with a
+  new admin claim, whose redeem adds one more org admin. `org.list(unclaimed_before=<time>)`
+  lists the created orgs whose claim expired unredeemed before it; deleting one is
+  `org.delete`'s, a release later.
 
 ### Self-service sign-up
 
-With `LOOM_SELF_SIGNUP_NEW_ORG` on (off by default; under the Postgres authority boot refuses
-it with no router), the first cell, or with no router every process, serves an org sign-up of its own (`server/identity/app/org_signup.py`). It mints no
-token and makes no account, so it skips self-signup's gate and is served under both sign-in
-methods, whatever `LOOM_SELF_SIGNUP` is; the owner's account is made only at the claim's
-redeem. Its routes answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email.
+With `LOOM_SELF_SIGNUP_NEW_ORG` on (off by default; under the Postgres authority boot
+refuses it with no router), the first cell, or with no router every process, serves an org
+sign-up of its own (`server/identity/app/org_signup.py`). It mints no token and makes no
+account, so it skips self-signup's gate and is served under both sign-in methods, whatever
+`LOOM_SELF_SIGNUP` is; the owner's account is made only at the claim's redeem. Its routes
+answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email.
 
 - `POST /v1/auth/org-signup` names an org, a display name and an email. The cell checks the
   name rule and the reserved names, answers `ORG_EXISTS` for a name already placed, and mails
@@ -1614,9 +1616,12 @@ no row still serves as the claim its tokens carry.
   columns and no cell (`server/auth/local_orgs.py`). Each write reads the org's row and
   writes its next version under the org's lease, so the create, the reissue and the spend
   are each one compare-and-set across replicas, and two redeems of one claim never both
-  pass. The org ops serve on every process. `org.create` of an org already in use (a
-  namespace holds it, or the configuration names it) registers it, which is how such an org
-  gets its owner claim; a sign-up answers `ORG_EXISTS` for it. `org.list` lists the rows.
+  pass. The org ops serve on every process. `org.create` of an org already in use (any
+  tenant table holds a row of it, registered or not, or the configuration names it)
+  registers it, which is how such an org gets its owner claim; a sign-up answers
+  `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing holds no
+  row, so a sign-up can take its name: a platform admin's `org.create` registers it first.
+  `org.list` lists the rows.
 - **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem writes the
   row, sign-in reads it by key, and `remove_org_admin` revokes it and writes the same cutoff
   as on a cell. A refused account write revokes the row again, as on a cell.

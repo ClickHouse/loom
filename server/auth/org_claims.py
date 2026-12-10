@@ -17,7 +17,7 @@ from __future__ import annotations
 import html
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -56,11 +56,139 @@ async def ask_directory(org: str, what: str, method: str, path: str, **kw: Any) 
     )
 
 
+class OrgDirectory(Protocol):
+    """The org directory owner claims read and write: the router's on a cell (`_Router`),
+    or with no router under the ClickHouse authority `local_orgs`."""
+
+    async def get(self, org: str) -> dict[str, Any]: ...
+
+    async def create(
+        self,
+        name: str,
+        display_name: str,
+        origin: org_names.OrgOrigin,
+        actor: str,
+        *,
+        nonce: str,
+        claim_hash: bytes,
+        claim_ttl_s: int,
+    ) -> dict[str, Any]: ...
+
+    async def update(
+        self,
+        name: str,
+        version: int,
+        actor: str,
+        *,
+        display_name: str | None = None,
+        claim: tuple[bytes, int, int] | None = None,
+    ) -> dict[str, Any]: ...
+
+    async def claimed(self, name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]: ...
+
+    async def list_rows(
+        self,
+        after: str,
+        limit: int,
+        *,
+        state: str | None = None,
+        cell: str | None = None,
+        origin: str | None = None,
+        unclaimed_before: datetime | None = None,
+    ) -> list[dict[str, Any]]: ...
+
+    async def claimable(self, org: str) -> org_admins.Claimable | None: ...
+
+
+class _Router:
+    """The router's org directory for this cell, which answers its rows; a claim is
+    checked against the cell's synced copy (`org_admins.claimable`)."""
+
+    async def get(self, org: str) -> dict[str, Any]:
+        return await ask_directory(org, "org read", "GET", "/get", params={"name": org})
+
+    async def create(
+        self,
+        name: str,
+        display_name: str,
+        origin: org_names.OrgOrigin,
+        actor: str,
+        *,
+        nonce: str,
+        claim_hash: bytes,
+        claim_ttl_s: int,
+    ) -> dict[str, Any]:
+        body = {
+            "name": name,
+            "display_name": display_name,
+            "origin": origin,
+            "actor": actor,
+            "nonce": nonce,
+            "owner_claim_sha256": claim_hash.hex(),
+            "owner_claim_ttl_s": claim_ttl_s,
+        }
+        return await ask_directory(name, "org create", "POST", "/create", json=body)
+
+    async def update(
+        self,
+        name: str,
+        version: int,
+        actor: str,
+        *,
+        display_name: str | None = None,
+        claim: tuple[bytes, int, int] | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"name": name, "version": version, "actor": actor}
+        if display_name is not None:
+            body["display_name"] = display_name
+        if claim is not None:
+            body["owner_claim_sha256"] = claim[0].hex()
+            body["owner_claim_version"] = claim[1]
+            body["owner_claim_ttl_s"] = claim[2]
+        return await ask_directory(name, "org update", "POST", "/update", json=body)
+
+    async def claimed(self, name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]:
+        body = {
+            "org": name,
+            "owner_claim_version": claim_version,
+            "owner_claim_sha256": claim_hash.hex(),
+        }
+        return await ask_directory(name, "org claim", "POST", "/claimed", json=body)
+
+    async def list_rows(
+        self,
+        after: str,
+        limit: int,
+        *,
+        state: str | None = None,
+        cell: str | None = None,
+        origin: str | None = None,
+        unclaimed_before: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        params = {"after": after, "limit": str(limit)}
+        for key, value in (("state", state), ("cell", cell), ("origin", origin)):
+            if value is not None:
+                params[key] = value
+        if unclaimed_before is not None:
+            params["unclaimed_before"] = unclaimed_before.isoformat()
+        answer = await ask_directory("*", "org list", "GET", "", params=params)
+        return list(answer.get("orgs", []))
+
+    async def claimable(self, org: str) -> org_admins.Claimable | None:
+        return await org_admins.claimable(org)
+
+
+_ROUTER = _Router()
+
+
+def org_directory() -> OrgDirectory:
+    """This deployment's org directory."""
+    return local_orgs if org_admins.local() else _ROUTER
+
+
 async def directory_row(org: str) -> dict[str, Any]:
     """`org`'s row in the org directory; NotFoundError when it has none."""
-    if org_admins.local():
-        return await local_orgs.get(org)
-    return await ask_directory(org, "org read", "GET", "/get", params={"name": org})
+    return await org_directory().get(org)
 
 
 async def update_row(
@@ -73,41 +201,10 @@ async def update_row(
 ) -> dict[str, Any]:
     """Change org `name`'s row at `version`: its display name, or with `claim` (hash, claim
     version) a reissued owner claim. The row at the next version."""
-    if org_admins.local():
-        reissued = (*claim, _ttl_s()) if claim else None
-        return await local_orgs.update(
-            name, version, actor, display_name=display_name, claim=reissued
-        )
-    body: dict[str, Any] = {"name": name, "version": version, "actor": actor}
-    if display_name is not None:
-        body["display_name"] = display_name
-    if claim is not None:
-        body["owner_claim_sha256"] = claim[0].hex()
-        body["owner_claim_version"] = claim[1]
-        body["owner_claim_ttl_s"] = _ttl_s()
-    return await ask_directory(name, "org update", "POST", "/update", json=body)
-
-
-async def list_rows(params: dict[str, str]) -> list[dict[str, Any]]:
-    """A page of the org directory's rows, by the router's list parameters."""
-    if org_admins.local():
-        if params.get("state") not in (None, "active") or params.get("cell") not in (None, ""):
-            return []  # every row here is active, and on no cell
-        before = params.get("unclaimed_before")
-        return await local_orgs.list_rows(
-            params["after"],
-            int(params["limit"]),
-            params.get("origin"),
-            datetime.fromisoformat(before) if before else None,
-        )
-    answer = await ask_directory("*", "org list", "GET", "", params=params)
-    return list(answer.get("orgs", []))
-
-
-async def _claimable(org: str) -> org_admins.Claimable | None:
-    if org_admins.local():
-        return await local_orgs.claimable(org)
-    return await org_admins.claimable(org)
+    reissued = (*claim, _ttl_s()) if claim else None
+    return await org_directory().update(
+        name, version, actor, display_name=display_name, claim=reissued
+    )
 
 
 def _live(row: dict[str, Any]) -> bool:
@@ -135,27 +232,9 @@ async def create(
     digest = org_names.request_hash(name, display_name, origin, nonce)
     claim = org_admins.secret(name, digest, 1)
     claim_hash = org_admins.stored_hash(claim, name, email)
-    if org_admins.local():
-        row = await local_orgs.create(
-            name,
-            display_name,
-            origin,
-            actor,
-            nonce=nonce,
-            claim_hash=claim_hash,
-            claim_ttl_s=_ttl_s(),
-        )
-    else:
-        body = {
-            "name": name,
-            "display_name": display_name,
-            "origin": origin,
-            "actor": actor,
-            "nonce": nonce,
-            "owner_claim_sha256": claim_hash.hex(),
-            "owner_claim_ttl_s": _ttl_s(),
-        }
-        row = await ask_directory(name, "org create", "POST", "/create", json=body)
+    row = await org_directory().create(
+        name, display_name, origin, actor, nonce=nonce, claim_hash=claim_hash, claim_ttl_s=_ttl_s()
+    )
     claim_version = row["owner_claim_version"]
     # A claim a platform admin reissued is theirs to hand out, never a sign-up link's.
     if not _live(row) or (claim_version > 1 and origin != "admin"):
@@ -255,7 +334,7 @@ async def _checked(form: dict[str, str], address: str) -> org_admins.Claimable |
     if await _failed_by_address.blocked(address):
         return _page("<h2>Too many tries from here</h2><p>Try again in 15 minutes.</p>", 429)
     org, claim, email = (form.get(k, "").strip() for k in ("org", "claim", "email"))
-    found = await _claimable(org) if org else None
+    found = await org_directory().claimable(org) if org else None
     claim_email = email if found is not None and found.binds_email else ""
     if found is None or not found.admits(claim, claim_email):
         await _failed_by_address.record(address)
@@ -447,7 +526,7 @@ async def _redeem(
     if refused is not None:
         return refused
     try:
-        await _spend(org, found.claim_version, claim_hash)
+        await org_directory().claimed(org, found.claim_version, claim_hash)
     except LoomServerError as e:
         if e.code == "OWNER_CLAIM_SPENT":
             return _page(f"<h2>This claim is spent</h2><p>{html.escape(e.message)}.</p>", 409)
@@ -489,18 +568,6 @@ async def _redeem(
     return _page(f"<h2>Org {html.escape(org)} is yours</h2>{done}")
 
 
-async def _spend(org: str, claim_version: int, claim_hash: bytes) -> None:
-    if org_admins.local():
-        await local_orgs.claimed(org, claim_version, claim_hash)
-        return
-    body = {
-        "org": org,
-        "owner_claim_version": claim_version,
-        "owner_claim_sha256": claim_hash.hex(),
-    }
-    await ask_directory(org, "org claim", "POST", "/claimed", json=body)
-
-
 async def _ungrant(org: str, subject: str) -> None:
     """Revoke the admin row a failed redeem granted, so no later account of that name
     inherits org_admin. A reissued claim's redeem under the name grants it again."""
@@ -521,7 +588,7 @@ async def finish_oidc(pending: dict[str, Any], email: str, upstream: str) -> Res
 
     await oidc.revoke(upstream)
     org, claim, claim_email = pending["org"], pending["claim"], pending.get("claim_email", "")
-    found = await _claimable(org)
+    found = await org_directory().claimable(org)
     if not email or found is None or not found.admits(claim, claim_email):
         return _not_live()
     ident = email.strip().lower()

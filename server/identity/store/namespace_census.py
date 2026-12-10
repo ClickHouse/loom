@@ -133,6 +133,21 @@ async def in_use(
     return row is not None
 
 
+async def org_in_use(org: str, tables: list[str], *, ch: _CHClient | None = None) -> bool:
+    """Whether `org` holds any row, live or not, in `loom.memory`, `loom.namespaces`,
+    `STATE_TABLES` or `tables`, registered or not: an org with no router exists only as the
+    claim its tokens carry, so its rows are what say it is taken. One statement, each
+    branch stopping at one row."""
+    ch = ch or _default_client()
+    names = dict.fromkeys(["loom.memory", "loom.namespaces", *STATE_TABLES, *tables])
+    branches = [f"(SELECT 1 FROM {t} WHERE org = {{org:String}} LIMIT 1)" for t in names]
+    row = await ch.query_one(
+        f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",
+        params={"org": org},
+    )
+    return row is not None
+
+
 async def bench_gc_candidates(
     *,
     idle_hours: int,

@@ -921,7 +921,8 @@ after the revocations landed (marking the tokens did not finish) is finished by
 the retry.
 
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
-its own, an operator cutoff's and SCIM's (`kind`). Without `subject` it lists
+its own, an operator cutoff's, SCIM's and the removals of its org admin role,
+each with the `org` it was removed in (`kind`). Without `subject` it lists
 every unexpired one, as `loom revoke-token --list` does, newest first; `since`
 (RFC 3339) keeps those written since, and `limit` (1 to 10000, default 1000)
 bounds the answer. The Python SDK passes them as

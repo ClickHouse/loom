@@ -5,10 +5,10 @@ its rows as the router does, with no cell: the orgs org.create or a verified sig
 each with its owner claim. Nothing here gates a request: an org with no row serves as the
 claim its tokens carry, as before.
 
-A platform admin's org.create of an org already in use (it has a namespace, or the
-configuration names it) registers it, so the org gets an owner claim; a sign-up refuses
-such a name. Each write reads the org's row and writes its next version under the org's
-lease, one writer at a time across replicas, so two redeems never both spend one claim.
+A platform admin's org.create of an org already in use (it holds a tenant row, or the
+configuration names it) registers it, so the org gets an owner claim; a sign-up refuses such
+a name. Each write reads the org's row and writes its next version under the org's lease,
+one writer at a time across replicas, so two redeems never both spend one claim.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.auth.directory import directory
 from server.core import cell, leases, org_admins, org_names
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
@@ -53,7 +54,6 @@ COLUMNS = (
 )
 _SELECTED = ", ".join(COLUMNS)
 _ROW = f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}}"
-_IN_USE = "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} LIMIT 1"
 _LIST = (
     f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org > {{after:String}} "
     "AND ({origin:String} = '' OR origin = {origin:String}) "
@@ -127,14 +127,14 @@ async def claimable(org: str) -> org_admins.Claimable | None:
 
 
 async def in_use(org: str) -> bool:
-    """Whether `org` has a row, a namespace, or is named by this deployment's configuration:
-    a sign-up may not take it."""
+    """Whether `org` has a row here, any tenant row (`directory.org_in_use`), or is named by
+    this deployment's configuration: a sign-up may not take it. An org whose tokens were
+    minted but have written nothing is not seen."""
     if org in cell.configured_orgs_here() | {settings.self_signup_org}:
         return True
     if await _read(org) is not None:
         return True
-    row = await get_client().query_one(_IN_USE, params={"org": org})
-    return row is not None
+    return await directory().org_in_use(org)
 
 
 @asynccontextmanager
@@ -264,9 +264,18 @@ async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str,
 
 
 async def list_rows(
-    after: str, limit: int, origin: str | None, unclaimed_before: datetime | None
+    after: str,
+    limit: int,
+    *,
+    state: str | None = None,
+    cell: str | None = None,
+    origin: str | None = None,
+    unclaimed_before: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Rows after org `after`, in name order, matching every filter given."""
+    """Rows after org `after`, in name order, matching every filter given. Every row here
+    is active and on no cell."""
+    if state not in (None, "active") or cell not in (None, ""):
+        return []
     params = {
         "after": after,
         "origin": origin or "",

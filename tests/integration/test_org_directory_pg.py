@@ -724,3 +724,12 @@ async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_r
     await orgs.carry(FIRST, credential, row.pop("org"), row)
     held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
     assert held["version"] == 8 and held["claimed_at"] is not None
+    # A copy at a later claim version holds a reissue, unclaimed: its claim stays live.
+    row = org_routes._carried(
+        {**body, **claim, "version": 9, "owner_claim_version": 3, "claimed_at": None}
+    )
+    assert row is not None
+    await orgs.carry(FIRST, credential, row.pop("org"), row)
+    held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
+    assert (held["version"], held["owner_claim_version"]) == (10, 3)
+    assert held["claimed_at"] is None

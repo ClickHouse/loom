@@ -112,3 +112,9 @@ class IdentityDirectory:
         tables = [t for t in ledger_reads.namespace_tables() if t not in skip]
         with sequential_reads():
             return await namespace_census.in_use(org, namespace, tables, ch=ch)
+
+    async def org_in_use(self, org: str) -> bool:
+        """Whether `org` holds any row of the census tables or `namespace_census`'s state
+        tables, read sequentially (`namespace_census.org_in_use`)."""
+        with sequential_reads():
+            return await namespace_census.org_in_use(org, ledger_reads.namespace_tables())

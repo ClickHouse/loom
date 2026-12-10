@@ -8,6 +8,7 @@ no directory: every org op answers 503 `ORG_REGISTRY_UNAVAILABLE`."""
 
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime
 from typing import Any
 
@@ -154,17 +155,19 @@ async def _remove_admin(name: str, version: int, subject: str, actor: str) -> di
 
 async def handle_list(inp: OrgListInput) -> OrgListOutput:
     _admin()
-    params = {"after": inp.cursor, "limit": str(inp.limit)}
-    for key, value in (("state", inp.state), ("cell", inp.cell), ("origin", inp.origin)):
-        if value is not None:
-            params[key] = value
+    at = None
     if inp.unclaimed_before:
-        try:
+        with contextlib.suppress(ValueError):
             at = datetime.fromisoformat(inp.unclaimed_before)
-        except ValueError:
-            at = None
         if at is None or at.tzinfo is None:
             raise ValidationError("unclaimed_before is an ISO 8601 time with a time zone")
-        params["unclaimed_before"] = at.isoformat()
-    rows = [_org(r) for r in await org_claims.list_rows(params)]
+    found = await org_claims.org_directory().list_rows(
+        inp.cursor,
+        inp.limit,
+        state=inp.state,
+        cell=inp.cell,
+        origin=inp.origin,
+        unclaimed_before=at,
+    )
+    rows = [_org(r) for r in found]
     return OrgListOutput(orgs=rows, next_cursor=rows[-1].name if len(rows) == inp.limit else "")

@@ -2,8 +2,9 @@
 authority, ClickHouse migration 173): org.create writes the org's `loom.org_directory` row,
 a redeem spends its claim once under the org's lease and makes the owner's account and
 `loom.org_admins` row, sign-in reads that row, a reissue makes the claimed org claimable
-again, a sign-up refuses a name already in use, and removing an org admin ends only that
-org's org_admin tokens of the subject. Needs LOOM_CH_HOST."""
+again, a sign-up refuses a name already in use (a namespace or memory holds it), and
+removing an org admin ends only that org's org_admin tokens of the subject. Needs
+LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -134,6 +135,9 @@ async def test_removing_an_org_admin_ends_only_that_orgs_org_admin_tokens() -> N
         verify_token(signed_in)
     _, _, _, roles = await login._with_restricted_grants(("john", org, ["john"], ["writer"]))
     assert roles == ["writer"]
+    # The removal is listed under the subject, with its org.
+    listed = await revocation.list_active("john")
+    assert ("org_admin", org) in [(r["kind"], r.get("org")) for r in listed]
 
 
 async def test_a_name_in_use_is_refused_to_a_sign_up_and_registered_by_a_create() -> None:
@@ -148,6 +152,34 @@ async def test_a_name_in_use_is_refused_to_a_sign_up_and_registered_by_a_create(
         )
     made = await _created(org)
     assert made.owner_claim and made.origin == "admin"
+
+
+async def test_an_org_holding_memory_with_no_registry_row_is_refused_to_a_sign_up(
+    ch: Any,
+) -> None:
+    """With no router an org exists only as the claim its tokens carry, so memory written
+    with no `loom.namespaces` row (autoregister off or failed, or older than it) still makes
+    its name taken."""
+    org = unique_org("unregistered")
+    assert not await local_orgs.in_use(org)
+    row = {
+        "org": org,
+        "namespace": "ann",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "fact/1",
+        "memory_type": "semantic",
+        "value": "A fact.",
+        "version": 1,
+        "content_sha256": "0" * 64,
+    }
+    await ch.insert("loom.memory", [row])
+    assert await local_orgs.in_use(org)
+    with pytest.raises(OrgExistsError):
+        await org_claims.create(
+            org, org, "self_service", "self-service sign-up", email="a@example.test", nonce="n1"
+        )
 
 
 async def test_a_live_org_admin_row_with_no_account_refuses_its_name_to_a_sign_up(
