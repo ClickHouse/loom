@@ -40,7 +40,7 @@ from server.memory.domain.copy_rules import (
 )
 from server.settings import settings
 from tests.unit.principals import ORG, acting_as, principal
-from tests.unit.test_copy_rule_preview import NOW, SOURCE, TEAM, _memory, _rule, mid, run
+from tests.unit.test_copy_rule_preview import H1, NOW, SOURCE, TEAM, _memory, _rule, mid, run
 from tests.unit.test_copy_rule_preview import preview as preview
 from tests.unit.test_copy_rule_preview import stubbed as stubbed
 
@@ -340,6 +340,80 @@ async def test_an_evaluation_that_fails_is_recorded_failed_and_due_in_an_hour(
     # Due again an hour after the failed run's start, whatever the interval.
     soon = await unattended(world, now=NOW + timedelta(minutes=59))
     assert (soon.state, soon.next_due) == ("not_due", NOW + timedelta(hours=1))
+
+
+SERVED = '{"served_to":{"readers":2,"within_days":30},"tags_all":["runbook"]}'
+
+
+def _readers(world: Any, monkeypatch: pytest.MonkeyPatch, answer: Any) -> None:
+    """The receipts read of a `served_to` rule answers `answer`, or raises it."""
+
+    async def readers_by_key(org: str, namespace: str, keys: Any, **named: Any) -> Any:
+        world.calls.append(("readers_by_key", org, namespace, list(keys), named["since"]))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(copy_rules.receipt_reads, "readers_by_key", readers_by_key)
+
+
+async def test_receipts_off_records_refused_usage_unavailable(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With receipts off a `served_to` rule is recorded refused and reads nothing: a run
+    recorded `ran` with zeros would look like a rule nothing matches. It is due again
+    one interval later, and runs once receipts are on."""
+    world.rules["runbooks"] = _scheduled(conditions=SERVED)
+    world.read = [_memory("a", actor="human:alice"), _memory("b", actor="human:alice")]
+    _readers(world, monkeypatch, {("a", H1): frozenset({"alice", "bob", "carol"})})
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    off = await unattended(world)
+    assert (off.state, off.outcome, off.reason) == ("recorded", "refused", "usage_unavailable")
+    assert _recorded(world.runs[-1]) == ("refused", "usage_unavailable", 0, 0, 0)
+    assert (world.calls, world.written) == ([], [])
+    early = await unattended(world, now=NOW + timedelta(hours=23))
+    assert (early.state, early.next_due) == ("not_due", NOW + timedelta(hours=24))
+
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    later = NOW + timedelta(days=1)
+    on = await unattended(world, now=later)
+    assert (on.outcome, on.reason, on.output.matched) == ("ran", "", 1)
+    # `b` was served to nobody: it is not matched, listed or counted under a reason.
+    assert world.written == ["a"] and on.output.reasons == {}
+    assert [row.memory_key for row in on.output.rows] == ["a"]
+    assert world.calls[1] == (
+        "readers_by_key",
+        ORG,
+        SOURCE,
+        ["a", "b"],
+        later - timedelta(days=30),
+    )
+
+
+async def test_a_failed_evaluation_of_a_served_to_rule_records_failed_usage_unavailable_and_another_rules_records_error(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A receipts read that fails proposes nothing and is recorded under its own code,
+    due again in an hour. The same failure of a rule without the condition stays
+    `error`: the code says recorded reads were involved only when they were."""
+    world.read = [_memory("a")]
+    _readers(world, monkeypatch, BackendUnavailableError("the receipts did not answer"))
+    world.rules["runbooks"] = _scheduled(conditions=SERVED)
+    failed = await unattended(world)
+    assert (failed.outcome, failed.reason) == ("failed", "usage_unavailable")
+    assert _recorded(world.runs[-1]) == ("failed", "usage_unavailable", 0, 0, 0)
+    assert world.written == []
+    soon = await unattended(world, now=NOW + timedelta(minutes=59))
+    assert (soon.state, soon.next_due) == ("not_due", NOW + timedelta(hours=1))
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise BackendUnavailableError("the read did not answer")
+
+    world.rules["runbooks"] = _scheduled()
+    monkeypatch.setattr(copy_rules.repo, "candidates", down)
+    other = await unattended(world, now=NOW + timedelta(hours=2))
+    assert (other.outcome, other.reason) == ("failed", "error")
+    assert world.written == []
 
 
 async def test_a_rule_passed_stale_is_read_again_under_the_claim(world: Any) -> None:

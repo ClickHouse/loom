@@ -1627,10 +1627,12 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
     cap reads and the list; the schedule worker's read of the rules that are due; then an
     evaluation's three reads, the source memories a rule selects (one condition, then all
-    eight, then under a narrowed scope), the destination's rows at their keys and the
-    copies the rule's runs proposed."""
+    eight, then under a narrowed scope, then with `served_to`), the readers of the
+    candidates' keys that a `served_to` rule reads from the receipts, the destination's
+    rows at their keys and the copies the rule's runs proposed."""
     from server.memory.domain.copy_rules import CopyRuleConditions
     from server.memory.store import copy_rules as store
+    from server.memory.store import receipt_reads
     from server.memory.store.reads import rows_at_keys
 
     await store.find(ORG, NS, "runbooks", ch=ch)
@@ -1652,6 +1654,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
         ({"pinned": True}, WHOLE_NAMESPACE),
         (every, WHOLE_NAMESPACE),
         (every, own_user),
+        ({"pinned": True, "served_to": {"readers": 3, "within_days": 30}}, WHOLE_NAMESPACE),
     ):
         await store.candidates(
             ORG,
@@ -1662,6 +1665,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
             limit=1001,
             ch=ch,
         )
+    await receipt_reads.readers_by_key(ORG, NS, ["k1", "k2"], since=_DT, ch=ch)
     await rows_at_keys(ORG, "n2", ["k1", "k2"], ch=ch)
     source_id = "00000000-0000-4000-8000-000000000001"
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)

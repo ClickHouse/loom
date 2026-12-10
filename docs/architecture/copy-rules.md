@@ -16,18 +16,28 @@ Neither end is a collection, a personal collection, or the namespace of a docume
 
 Every condition a rule states must hold for a memory to be selected.
 
-| Condition             | Selects                                                                                               |
-| --------------------- | ----------------------------------------------------------------------------------------------------- |
-| `memory_type`         | Memories of that type. `profile` and `definition` are refused.                                        |
-| `key_prefix`          | Memories whose key starts with the prefix, at most 256 characters.                                    |
-| `tags_all`            | Memories carrying every tag listed, at most 50.                                                       |
-| `tags_any`            | Memories carrying at least one tag listed, at most 50.                                                |
-| `pinned`              | Pinned memories. Only `true` is accepted.                                                             |
-| `verified`            | Verified memories. Only `true` is accepted.                                                           |
-| `updated_within_days` | Memories updated within that many days, 1 to 3650. It narrows a rule and does not make one by itself. |
-| `agent`               | Memories one agent label of the source wrote. It narrows a rule and does not make one by itself.      |
+| Condition             | Selects                                                                                                                                                                     |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory_type`         | Memories of that type. `profile` and `definition` are refused.                                                                                                              |
+| `key_prefix`          | Memories whose key starts with the prefix, at most 256 characters.                                                                                                          |
+| `tags_all`            | Memories carrying every tag listed, at most 50.                                                                                                                             |
+| `tags_any`            | Memories carrying at least one tag listed, at most 50.                                                                                                                      |
+| `pinned`              | Pinned memories. Only `true` is accepted.                                                                                                                                   |
+| `verified`            | Verified memories. Only `true` is accepted.                                                                                                                                 |
+| `updated_within_days` | Memories updated within that many days, 1 to 3650. It narrows a rule and does not make one by itself.                                                                       |
+| `agent`               | Memories one agent label of the source wrote. It narrows a rule and does not make one by itself.                                                                            |
+| `served_to`           | Memories whose current content was served to at least `readers` readers other than the writer within `within_days` days. It narrows a rule and does not make one by itself. |
 
-A rule states at least one of the first six, so it never selects a whole namespace or everything one agent wrote. `memory_type`, `key_prefix`, `tags_all` and `tags_any` have the meaning of the same fields of a `memory.apply` filter.
+A rule states at least one of the first six, so it never selects a whole namespace, everything one agent wrote or everything that was read.
+
+`served_to` is an object with two required numbers, `readers` (1 to 20) and `within_days` (1 to 90), and no other key. It reads the source namespace's [read receipts](read-receipts.md) of kind `memory`:
+
+- A reader is the user a read ran as, else the token's subject, in lower case. One reader who read ten times is one reader, and every receipt counts, whichever client made the read.
+- The memory's writer is left out. The writer is the subject of the memory's `actor`, compared in lower case and without its kind (`human:alice` wrote, `alice` read). A memory a pipeline wrote has no writer to leave out.
+- Only receipts of the memory's current content count: a receipt carries the content hash that was served, so a read of an earlier content of the key does not count, and neither does a receipt that recorded no hash.
+- The window ends at the evaluation and is measured to the second. Receipts are kept longer than the longest window.
+
+Being served is a signal of use. It accepts nothing and verifies nothing: a run still only proposes. A user erasure that removes a reader's receipts lowers the count, so a memory may stop matching; a copy already accepted is then listed among the copies whose source stopped matching. `memory_type`, `key_prefix`, `tags_all` and `tags_any` have the meaning of the same fields of a `memory.apply` filter.
 
 An unknown condition is refused. The conditions are stored as JSON with only the stated fields, the tags sorted and without repeats, and the keys in order, so two bodies that select the same memories store the same text.
 
@@ -146,6 +156,7 @@ The call checks, in this order:
 1. The rule exists and is not deleted. Otherwise 404 `RESOURCE_NOT_FOUND`.
 2. This build can parse the stored conditions. Otherwise 422 `VALIDATION_FAILED`, and no memory is read.
 3. The caller can read the source namespace. This is checked on every call: the grant that let the owner save the rule may be gone, and the caller need not be the owner. Otherwise 403 `AUTH_INSUFFICIENT`, with no count. A call admitted to a restricted source leaves the restricted-access audit row.
+4. Read receipts are on (`read_receipts_enabled`), for a rule that holds `served_to`. Otherwise 422 `VALIDATION_FAILED` with `reason: usage_unavailable`, and no memory is read: with no receipt recorded the rule would read as one nothing matches.
 
 Then it reads memory three times: the candidates, the destination's rows at their keys, and the copies the rule's runs wrote. Under the Postgres memory authority the reads start once ClickHouse holds every write committed in the two namespaces, or the call answers 503. A read that fails fails the call: no answer is built from a part of them.
 
@@ -167,6 +178,15 @@ Each condition has one definition, evaluated in ClickHouse for the read and in P
 | `verified`            | Its attestation binds its current content hash, the attesting actor is a person (`human:`), and that actor is not the actor who wrote the memory. |
 | `updated_within_days` | Its `updated_at` is at most that many days before the call.                                                                                       |
 | `agent`               | Its agent label equals the value.                                                                                                                 |
+
+`served_to` is not in that table: it is judged from receipts, never from the memory's own columns, in two reads of `loom.read_receipts` that only a rule holding the condition makes.
+
+1. The candidates statement gains one predicate: the memory's key and current content hash are among the pairs that at least `readers` readers were served in the window. The count there includes the writer and is kept to 20 names a pair, so it selects a superset. The bound of 1,000 candidates applies after it. The read covers the source namespace's memory receipts in the monthly parts of the window.
+2. One keyed read then names the readers of each candidate's key and content hash, at most 21 a pair, which decides 20 readers other than the writer. A candidate whose readers without its writer are too few is dropped before any exclusion or outcome is computed: it is not counted in `matched`, not listed and not counted under a reason.
+
+Both statements run under the caller-shaped read ceilings, and a statement past a ceiling answers how to ask for less: a shorter window or a narrower rule. No reader's name and no reader count is in an answer.
+
+The Python form of the conditions ignores `served_to`. A head the authority returns is judged by its own columns and then by the receipts of its own content hash, and a row whose content changed between the evaluation and its write is refused as `changed`, as for any rule: the content hash is what binds a memory to its receipts.
 
 A match selects a memory for a proposal. It approves nothing and grants nothing.
 
@@ -285,6 +305,15 @@ One row's refusal never fails the run. The row's `status` and `reason` say what 
 | Anything else, such as a 503 on a head that moved | `failed`  | The error code, lower case. |
 
 A `failed` row wrote nothing, and the next run tries it again. The server log names the key, the code and the request id.
+
+A rule that holds `served_to` cannot be evaluated without its receipts, and nothing then reads as "no match":
+
+| What happened                           | A preview or the owner's run                                                    | A scheduled or requested run                                                 |
+| --------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Read receipts are off                   | 422 `VALIDATION_FAILED` with `reason: usage_unavailable`.                       | Recorded `refused`, `usage_unavailable`. It is due again one interval later. |
+| The evaluation's read of receipts fails | The backend's error as it is; a statement past a ceiling names what narrows it. | Recorded `failed`, `usage_unavailable`. It is due again in an hour.          |
+
+Neither reads a memory past the failure or proposes anything, and neither falls back to the rule's other conditions. `memory.copy_rule.set` refuses to store such a rule while receipts are off, with the same 422. The receipts predicate is part of the candidates statement, so any failed evaluation of a rule that holds `served_to` is recorded `usage_unavailable`; for a rule without it the code is `error`.
 
 ### Who decides
 
@@ -512,6 +541,8 @@ The migration that adds the three schedule columns is additive. A replica of a b
 The migration that creates `loom.memory_copy_rule_runs` is additive. A replica of a build without it never reads or writes the table, serves a listed rule without `last_run` and `next_due`, and has no erasure step for the table. So a writer of the table first checks that every live replica, in every deployment on the store, runs that migration, and writes no row otherwise: no run row exists while an older build can run an erasure. The list is not gated: it writes nothing.
 
 A service account's run is that writer: it answers 503 `OVERLOADED` with `retry_after_s: 30` until every live replica has the table. The worker is the other: its pass reads no rule until then. A replica of a build without the worker runs no schedule, and nothing it reads changes. A replica of a build without runs with nobody present refuses a service account's run with 403 and writes nothing. In the answer of `memory.copy_rule.run`, `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` can be `null`, and `source_counts`, `outcome` and `reason` are added. A preview and the owner's run still answer every count, so a client of the previous build reads them as before; only a service account that does not read the source, or whose reach of it cannot be checked, gets a `null`.
+
+`served_to` is one more key of the stored conditions, with no schema change. The conditions model refuses unknown keys, so a replica of a build that does not know the condition refuses a save that names it (422) and reads a stored rule that holds it as unreadable: `list` serves it with `readable: false`, its preview and its owner's run answer 422, and that build's worker records `refused`, `conditions_unreadable` and proposes nothing. The next run by a build that knows the condition replaces that record. Nothing is gated: no build evaluates such a rule as the conditions that remain. A rule stored without the condition keeps its text, its hash and its revision.
 
 A rollback leaves the stored rules and the proposals in place, and the schedule columns and the run rows unread. A run row holds counts and codes only, and stays until its namespace is erased on the newer build. A proposal is an ordinary `proposed` row, which the previous build's `memory.proposal_decide` decides. See the copy rules rule, the copy rule schedule rule and the copy rule run record rule in [rolling upgrades](rolling-upgrades.md#the-rules).
 

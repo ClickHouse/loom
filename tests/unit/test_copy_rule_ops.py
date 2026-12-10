@@ -20,6 +20,8 @@ import pydantic
 import pytest
 
 from server.core import instances, leases
+from server.core.ch import caller_shaped_var
+from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -29,13 +31,14 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
     MemoryCopyRuleListInput,
     MemoryCopyRuleSetInput,
 )
 from server.memory.app import copy_rules
-from server.memory.domain.copy_rules import MAX_RULES
+from server.memory.domain.copy_rules import MAX_RULES, CopyRuleConditions
 from server.memory.store.copy_rule_runs import run_row
 from server.operations.base import Role
 from server.settings import settings
@@ -748,3 +751,92 @@ async def test_a_save_that_stores_no_new_consent_makes_no_check(rules: Any) -> N
     await refused(rules, AuthInsufficientError, ALICE, "runbooks", **CONSENT)
     await refused(rules, AuthInsufficientError, ALICE, "runbooks", **{**CONSENT, "enabled": False})
     assert len(rules.standing_asked) == 3
+
+
+_SERVED = {"tags_all": ["runbook"], "served_to": {"readers": 3, "within_days": 30}}
+
+
+async def test_a_save_with_served_to_is_refused_while_receipts_are_off(
+    rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With receipts off the condition would read as one nothing matches: the save is a
+    422 that stores nothing, and the same body is stored once receipts are on. A rule
+    without the condition is saved either way."""
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    error = await refused(rules, ValidationError, ALICE, conditions=_SERVED)
+    assert (error.status_code, error.extra) == (422, {"reason": "usage_unavailable"})
+    assert (
+        str(error)
+        == copy_rules.USAGE_UNAVAILABLE
+        == "a served_to condition needs read receipts, which are turned off on this deployment"
+    )
+    assert (await save(ALICE, "plain")).revised
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    out = await save(ALICE, "other", conditions=_SERVED)
+    assert out.rule.conditions == _SERVED and out.rule.readable
+
+
+class _Statements:
+    """A client that answers no row and keeps each statement with whether it ran under
+    the caller-shaped ceilings."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, bool]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        self.seen.append((sql, caller_shaped_var.get()))
+        return []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> None:
+        self.seen.append((sql, caller_shaped_var.get()))
+
+
+async def _evaluated(conditions: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> _Statements:
+    """The statements one preview of a rule with `conditions` sends, over a source that
+    holds nothing."""
+
+    @asynccontextmanager
+    async def published_reads(org: str, namespaces: list[str]) -> Any:
+        yield
+
+    monkeypatch.setattr(copy_rules.pg_validation, "published_reads", published_reads)
+    ch = _Statements()
+    await copy_rules._evaluate(
+        ORG,
+        TEAM,
+        "runbooks",
+        SOURCE,
+        CopyRuleConditions.model_validate(conditions),
+        dry_run=True,
+        scope=WHOLE_NAMESPACE,
+        now=naive_utc_now(),
+        ch=ch,
+    )
+    return ch
+
+
+async def test_an_evaluation_without_served_to_makes_no_receipts_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rule without the condition reads what it read before the condition existed: no
+    statement names the receipts and none runs under the caller-shaped ceilings, with
+    receipts on or off. The same evaluation of a rule that holds it reads the receipts
+    under the ceilings, so the record is not blind."""
+    for enabled in (True, False):
+        monkeypatch.setattr(settings, "read_receipts_enabled", enabled)
+        plain = await _evaluated({"tags_all": ["runbook"]}, monkeypatch)
+        assert len(plain.seen) == 2
+        assert not any("read_receipts" in sql or shaped for sql, shaped in plain.seen)
+
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    served = await _evaluated(_SERVED, monkeypatch)
+    [candidates, copies] = served.seen
+    assert "FROM loom.read_receipts" in candidates[0] and candidates[1] is True
+    assert "uniqUpTo(20)" in candidates[0] and "{served_readers:UInt8}" in candidates[0]
+    assert "read_receipts" not in copies[0] and copies[1] is False
+
+    # Receipts off: the refusal comes before any statement.
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    with pytest.raises(ValidationError) as refusal:
+        await _evaluated(_SERVED, monkeypatch)
+    assert refusal.value.extra == {"reason": "usage_unavailable"}

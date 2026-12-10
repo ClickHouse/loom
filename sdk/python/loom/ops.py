@@ -18203,6 +18203,14 @@ class CopyRuleConditions(TypedDict, total=False):
     verified: NotRequired[Optional[Literal[True]]]
     updated_within_days: NotRequired[Optional[int]]
     agent: NotRequired[Optional[str]]
+    served_to: NotRequired[Optional["ServedTo"]]
+
+
+class ServedTo(TypedDict, total=False):
+    "Memories whose current content was served to at least `readers` readers other"
+
+    readers: Required[int]
+    within_days: Required[int]
 
 
 class MemoryCopyRuleSetBody(TypedDict, total=False):

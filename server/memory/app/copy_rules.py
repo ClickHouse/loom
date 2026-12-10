@@ -92,6 +92,8 @@ from server.memory.domain.copy_rules import (
     next_due,
     schedule_live,
     scoped_run_subject,
+    served_since,
+    served_to_enough,
     stored_conditions,
 )
 from server.memory.domain.delete_marks import copy_rule_trace
@@ -99,6 +101,7 @@ from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.trust import hash_is_set
 from server.memory.store import copy_rule_runs as run_repo
 from server.memory.store import copy_rules as repo
+from server.memory.store import receipt_reads
 from server.operations.base import Role
 from server.settings import settings
 
@@ -123,6 +126,21 @@ _BUSY = "another change to this namespace's copy rules is being saved; retry sho
 # statement within 18 s.
 # not a setting: it follows from the bound of proposals one run writes
 RUN_CLAIM_TTL_S = 120
+
+
+# The refusal of a rule that holds `served_to` while read receipts are off: its save,
+# its preview and its run. The dashboard places it on the field by these words.
+USAGE_UNAVAILABLE = (
+    "a served_to condition needs read receipts, which are turned off on this deployment"
+)
+
+
+def _refuse_without_receipts(conditions: CopyRuleConditions) -> None:
+    """Refuse `conditions` that hold `served_to` while read receipts are off, before
+    anything is read or stored: with no receipt recorded the condition would read as
+    one nothing matches."""
+    if conditions.served_to is not None and not settings.read_receipts_enabled:
+        raise ValidationError(USAGE_UNAVAILABLE, reason="usage_unavailable")
 
 
 def _run_claim(org: str, namespace: str, rule_id: str) -> str:
@@ -162,6 +180,7 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
             input.org,
             input.from_namespace,
         )
+    _refuse_without_receipts(input.conditions)
     conditions = canonical(input.conditions)
     # A save is three reads and one insert, four reads for a new rule, which also counts
     # the namespace's live rules; a consent adds the reads of the owner's standing. The
@@ -673,7 +692,10 @@ async def _evaluate(
 ) -> _Evaluation:
     """The one evaluation a preview and a run share, reading the source in `scope`. A
     run that would cover only a part of what the rule selects is refused before the
-    destination is read."""
+    destination is read. A rule that holds `served_to` is refused before any statement
+    while read receipts are off, and otherwise keeps the candidates whose current
+    content enough readers besides the writer were served (`_served`)."""
+    _refuse_without_receipts(conditions)
 
     def still(_: Any, head: Any) -> bool:
         return head.tombstoned_at is None and matches(conditions, head, now)
@@ -699,6 +721,7 @@ async def _evaluate(
                 "narrow its conditions",
                 reason="rule_too_wide",
             )
+        rows = await _served(org, source, conditions, rows, now=now, ch=ch)
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
         held = await memory_repo.rows_at_keys(org, namespace, keys, ch=ch)
@@ -715,6 +738,33 @@ async def _evaluate(
     stopped = (0, []) if truncated else (mine["stopped"], mine["stopped_rows"])
     outcomes = _bounded(_outcomes(rows, excluded, held), MAX_PENDING - mine["pending"])
     return _Evaluation(rows, outcomes, truncated, mine["pending"], *stopped)
+
+
+async def _served(
+    org: str,
+    source: str,
+    conditions: CopyRuleConditions,
+    rows: list[Any],
+    *,
+    now: datetime,
+    ch: Any,
+) -> list[Any]:
+    """The candidates `rows` that meet the rule's `served_to`, in their order: one keyed
+    read of the source's receipts names the readers of each candidate's key and current
+    content hash, and a candidate whose readers besides its writer are too few is
+    dropped. A rule without the condition reads nothing and keeps every row."""
+    since = served_since(conditions, now)
+    if since is None:
+        return rows
+    keys = sorted({row.memory_key for row in rows})
+    readers = await receipt_reads.readers_by_key(org, source, keys, since=since, ch=ch)
+    return [
+        row
+        for row in rows
+        if served_to_enough(
+            conditions, row, readers.get((row.memory_key, row.content_sha256), frozenset())
+        )
+    ]
 
 
 def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:
