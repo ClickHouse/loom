@@ -500,7 +500,18 @@ tabs beside **Files**:
   back, archive and delete, with who did it, when, and the note. **Compare** on a revision
   opens **Changes** between it and the latest one.
 
-Under the tabs, **Decision** holds the review of a draft:
+Under the tabs, a revision that [names what it was built from](skills.md#name-what-a-draft-was-built-from)
+has an **Evidence** section, for every reader the revision is shown to. It lists each
+entry in a namespace you can read: its position in the revision's list, **Memory** or
+**Run**, the namespace, the id, and **Available** or **Gone**. An available entry of the
+namespace the header shows has **Open memory**, which opens the memory in the drawer or
+says that it can no longer be opened, or **Open run**, which opens the run on the Runs
+page. An entry of another namespace, and a gone entry, has no link. Entries in namespaces
+you cannot read are not listed: the section says how many there are and names the
+revision's contributors, who could read them when they saved it. A revision that names no
+evidence has no section.
+
+Under it, **Decision** holds the review of a draft:
 
 - **Publish** serves the revision to every reader of the namespace. It sends the content
   hash of the answer the page drew, so a draft that changed after the page was read is not
@@ -540,6 +551,13 @@ Under the tabs, **Decision** holds the review of a draft:
   **Publish** stays available, because a skill may name an operation of another server
   version or a tool of its host, and **Checks** lists every operation the revision names.
   The confirmation of a publish says how many such names the published revision holds.
+- A draft that names evidence which no longer exists says above **Publish** that it
+  cannot be published and to save it again without that evidence. The warning shows when
+  an entry listed under **Evidence** is **Gone**, and on the draft that waits when the
+  skill is labelled **Draft evidence gone**, which also covers entries you cannot read.
+  **Publish** stays available: the server decides, and its refusal names the positions of
+  the gone entries and the contributors to ask. While that refusal shows, the warning does
+  not.
 
 **Archive…**, in a row's menu and on a skill's page, stops a published skill being served;
 its revisions stay. The confirmation lists who can read the namespace and says what
@@ -623,6 +641,15 @@ you publish the draft yourself.
   for review** works only on a check of the text now in the editor that refuses nothing.
 - The skill's other files are saved with the text, unchanged. They change through
   **Import a folder**.
+- When the revision names evidence, **Evidence this draft cites** has one checkbox for
+  each entry in a namespace you can read. An available entry is checked, and unchecking it
+  leaves it out of the save. A gone entry is unchecked and cannot be checked: a draft
+  cannot cite a row that does not exist. The save sends the checked entries, so sending
+  the same text with fewer entries stores a new revision, which is how a draft that
+  evidence blocks is saved again without it. The editor adds no entry. Under the
+  group it says how many entries are in namespaces you cannot read and how many no longer
+  exist: a save from the editor carries neither. A server one release behind stores the
+  draft without its evidence, and the confirmation says so.
 - When the skill's latest revision is not the one your text started from, nothing is
   stored: someone saved or deleted a revision in between, or a new skill's name is already
   held. The editor shows the latest revision beside your text to merge, and the next save
@@ -631,13 +658,16 @@ you publish the draft yourself.
   while the text names another skill.
 - A save the server refuses, such as a namespace at its limit of skills, shows the
   server's reason and keeps the text.
-- Closing the editor with unsent text asks first, and so does leaving the page. The
-  browser keeps no draft: work kept between sittings lives in a folder.
+- Closing the editor with unsent text, or with an entry unchecked, asks first, and so
+  does leaving the page. The browser keeps no draft: work kept between sittings lives in a
+  folder.
 
 **Import a folder** reads a folder as **Check a folder** does, checks it, and names what a
 save would do: start a new skill, or save a draft on top of the latest revision, with who
 saved that revision and when, and who publishes the draft. **Send for review** works once
-that is read, and sends the files as they were read. **New skill** and **Import a folder** save to the namespace in
+that is read, and sends the files as they were read. An import sends no evidence: when
+the revision it replaces cites entries, the dialog says how many and that an imported
+folder cites none. **New skill** and **Import a folder** save to the namespace in
 the header.
 
 **Delete…**, in a row's menu and on a skill's page, deletes the skill and every revision it
