@@ -26,7 +26,7 @@ import { useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
 import { ReachPanel } from "./ReachPanel";
-import { noPublisherLine, signInOff, singleUser, sourceLine, STAYS_DRAFT } from "./revision";
+import { lineageLine, noPublisherLine, signInOff, singleUser, sourceLine, STAYS_DRAFT } from "./revision";
 
 // The members dialog pulls in the grants forms; its chunk loads on the first open.
 const MembersDialog = lazy(() => import("../../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
@@ -214,6 +214,9 @@ export function ReviewBar({
   const drafted = sourceLine(detail.origin?.source);
   // Of the revision drawn: the report the page read with it.
   const unknown = unserved(detail.operations);
+  // A draft forked from another namespace's skill and edited since is no longer that text.
+  const lineage = draft ? lineageLine(detail) : null;
+  const edited = lineage?.changed ? lineage.original : null;
   return (
     <section aria-labelledby={DECISION_HEADING_ID} className="space-y-3 rounded border border-border p-3">
       <SectionHeading id={DECISION_HEADING_ID} level={2} label="Decision" focusable />
@@ -272,6 +275,12 @@ export function ReviewBar({
                   ? "This draft declares a source and the published revision declares none: publishing it replaces text that was edited in Loom."
                   : `The published revision declares a source (${published}) and this draft declares none: publishing it makes the skill Loom-managed, and the declared repository no longer matches it.`
               }
+            />
+          )}
+          {edited && (
+            <Alert
+              state="warning"
+              text={`Changed since it was forked from ${edited.namespace}/${edited.name}, revision ${edited.revision}. Review it as this namespace's own text.`}
             />
           )}
           {unknown.length > 0 && (
