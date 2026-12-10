@@ -92,10 +92,23 @@ The pods open at most what the chart counts, and with `postgres.connectionBudget
 refuses values that would not fit through a rollout
 ([connection budget](postgres.md#connection-budget)). The overlay sets `webWorkers` to 2,
 what the image picks for the chart's 2-CPU limit: three web pods of 2 processes at 8
-connections each and one workers pod at 13 open 61, 146 with a rollout, a hook Job and
-the operator reserve. Set `postgres.connectionBudget` to what the service's
-`max_connections` leaves for Loom. Raising `webWorkers` needs `resources.limits.cpu` and
-memory (1 GiB per process) to match.
+connections each and two workers pods at 13 open 74. A rollout adds the old web pods' 48
+and no workers pod, since the workers StatefulSet stops each pod before it starts the
+replacement; with a hook Job and the operator reserve that is 146. The upgrade that
+replaces a workers Deployment with the StatefulSet also counts the Deployment's 13 and
+needs 159 (in a render without the cluster, set `postgres.previousConnections: 61` for
+it). Set `postgres.connectionBudget` to what the service's `max_connections` leaves for
+Loom. Raising `webWorkers` needs `resources.limits.cpu` and memory (1 GiB per process) to
+match.
+
+### Workers pods
+
+The overlay runs two workers pods, a leader and a warm standby, of 13 CPUs and 64Gi with
+requests equal to limits, so they are Guaranteed and every compiler tier can run at once
+([compiler tiers](kubernetes.md#compiler-tiers)). Each keeps its mirrors and checkouts on
+a 1Ti gp3 claim ([the workers' claims](kubernetes.md#the-workers-claims)). The nodes need
+13 allocatable CPUs and 64 GiB free for each workers pod, and every node pool Loom runs
+on needs a kubelet with `singleProcessOOMKill: true` (Kubernetes 1.32 and later).
 
 ## After the install
 
@@ -128,7 +141,8 @@ The password, in this order, back to back:
 
 1. Update the password in the secret store and confirm `loom-postgres` has synced.
 2. Run `ALTER ROLE loom PASSWORD '…'` on the service.
-3. Run `kubectl rollout restart` on the web and workers Deployments together.
+3. Run `kubectl rollout restart` on the web Deployment and the workers StatefulSet
+   together.
 
 Connections already open keep working. Between steps 2 and 3, a call whose pod must open a
 new connection (the pool closes connections idle for 300 s) answers 500, and the server

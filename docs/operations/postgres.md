@@ -144,9 +144,10 @@ The chart sets every size and counts what the release can open:
 A web pod runs `webWorkers` processes (the chart counts 8, the image's most, while it is
 unset, and a set budget requires it). With `workers.enabled` false the web pod that
 leads the workers also runs their child process at the workers sizes. With
-`postgres.host` set, each Deployment records what its pods can open in the
-`loom.clickhouse.com/pg-connections` annotation, and each pod its own processes' figure
-(the workers child, which one pod at a time runs, counts once, in the Deployment's):
+`postgres.host` set, the web Deployment and the workers StatefulSet record what their
+pods can open in the `loom.clickhouse.com/pg-connections` annotation, and each pod its
+own processes' figure (the workers child, which one pod at a time runs, counts once, in
+the Deployment's):
 
 ```text
 web     = pods x webWorkers x web process  (+ one workers process with workers.enabled false)
@@ -159,21 +160,28 @@ jobs    = (1 + 1 with analyticsExport.enabled) x web process
 each term:
 
 ```text
-2 x (web + workers) + jobs + operator reserve <= budget
-running pods + (web + workers) + jobs + operator reserve <= budget
+2 x web + workers + jobs + operator reserve <= budget
+running pods + (web + workers peak) + jobs + operator reserve <= budget
 ```
 
-The first covers the next rollout from these values: Kubernetes keeps the old pods
-until they terminate, beside the new ones. The second covers this rollout. The running
-pods are the figures the live Deployments recorded, plus each pod outside a
-Deployment's current ReplicaSet or terminating (an earlier rollout's, a scale-down's),
-at its own figure. A pod that has ended (evicted, completed) holds no connection and is
-not counted. The chart reads them with `lookup`, which needs the right to list
-the namespace's Deployments, ReplicaSets and Pods.
+The first covers the next rollout from these values: the web Deployment keeps its old
+pods until they terminate, beside the new ones, while the workers StatefulSet runs at
+most one pod an ordinal and deletes the old pod before it creates the new one. The
+second covers this rollout. The running pods are the figures the live Deployments
+recorded, plus each pod outside a Deployment's current ReplicaSet or terminating (an
+earlier rollout's, a scale-down's), at its own figure, plus the StatefulSet's pods at or
+past both its size and the new one (an earlier, larger size's, still terminating). The
+workers peak is per ordinal while the StatefulSet is live: the larger of its size and
+the new one, times the larger of the pod figure its template or any of its live pods
+records and the new one. Before it is live (an install, the upgrade that replaces a
+workers Deployment, a render without the cluster) it is the new `workers` figure. A pod
+that has ended (evicted, completed) holds no connection and is not counted. The chart
+reads them with `lookup`, which needs the right to list the namespace's Deployments,
+ReplicaSets, StatefulSets and Pods.
 
 With `webWorkers: 8` and the other defaults (3 pods, the workers child, one hook Job and
 the reserve) the release opens 3 x 8 x 8 + 13 = 205, and needs 2 x 205 + 8 + 16 = 434. A
-budget of 900 holds 6 such pods.
+budget of 900 holds 6 such pods. With nothing changed, the two totals are equal.
 
 With a set budget the chart also refuses `LOOM_WEB_WORKERS`, `LOOM_BACKGROUND_WORKERS`
 and `LOOM_WORKERS_PROCESS` in `env`, `extraEnv`, `secrets.extra` and `settingsFile`,
@@ -194,7 +202,10 @@ Limits of the check:
 - `helm template`, `--dry-run=client` and Argo CD render without the cluster, and
   `lookup` reads nothing. Set `postgres.previousConnections` to the sum of the running
   Deployments' `loom.clickhouse.com/pg-connections` before an upgrade that lowers a
-  size, or the check counts the old pods at the new values.
+  size, or the check counts the old pods at the new values: the web Deployment's, plus a
+  workers Deployment's in the upgrade that replaces it with the StatefulSet. Before an
+  upgrade that lowers `workers.replicaCount` or a workers size, add the running
+  StatefulSet's figure too, an upper bound on its per-ordinal peak.
 - `helm rollback` and `kubectl rollout restart` apply manifests without rendering them,
   and a render without the cluster cannot see an earlier rollout's pods. For those, run
   one rollout at a time: the next upgrade, rollback or publish only after

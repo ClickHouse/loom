@@ -379,11 +379,15 @@ jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $web }}
 
 {{/* What the running release's pods can open: the figures its Deployments recorded
 (`old`), plus the pods outside their current ReplicaSet or terminating, which a rollout
-or a scale-down leaves running for a while (`extra`, from each pod's own figure). A pod
-that has ended (evicted, completed) holds no connection and stays listed until the
-cluster collects it, so it is skipped. `bare` names a live object a build before the
-budget made, which records no figure; `seen` is false when `lookup` reads nothing (an
-install, helm template, Argo CD). */}}
+or a scale-down leaves running for a while (`extra`, from each pod's own figure). The
+workers StatefulSet runs at most one pod an ordinal and surges none, so its pods are
+never extra: `stsSeen` says it is live, `stsReplicas` is its size, `stsPod` the largest
+figure one of its pods can open (its template's, or a live pod's still on an older
+revision), and `leftover` sums its pods at or past both its size and the new one, an
+earlier, larger size's, still terminating. A pod that has ended (evicted, completed)
+holds no connection and stays listed until the cluster collects it, so it is skipped.
+`bare` names a live object a build before the budget made, which records no figure;
+`seen` is false when `lookup` reads nothing (an install, helm template, Argo CD). */}}
 {{- define "loom.pgLive" -}}
 {{- $ns := .Release.Namespace -}}
 {{- $full := include "loom.fullname" . -}}
@@ -408,27 +412,51 @@ install, helm template, Argo CD). */}}
 {{- end }}
 {{- end }}
 {{- end }}
+{{- $sts := include "loom.suffixed" (dict "root" . "suffix" "workers" "max" 52) -}}
+{{- $set := lookup "apps/v1" "StatefulSet" $ns $sts | default dict -}}
+{{- $stsReplicas := int (dig "spec" "replicas" 0 $set) -}}
+{{- $stsPod := 0 -}}
+{{- $leftover := 0 -}}
+{{- if $set }}
+{{- $seen = true }}
+{{- $figure := dig "spec" "template" "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" $set }}
+{{- if $figure }}{{ $stsPod = int $figure }}{{ else }}{{ $bare = printf "StatefulSet %s" $sts }}{{ end }}
+{{- end -}}
+{{- $keep := max $stsReplicas (ternary (int .Values.workers.replicaCount) 0 .Values.workers.enabled) -}}
 {{- range dig "items" (list) (lookup "v1" "Pod" $ns "" | default dict) }}
 {{- $labels := dig "metadata" "labels" dict . }}
 {{- $component := dig "app.kubernetes.io/component" "" $labels }}
 {{- $ended := has (dig "status" "phase" "" .) (list "Succeeded" "Failed") }}
 {{- if and (not $ended) (eq (dig "app.kubernetes.io/instance" "" $labels) $.Release.Name) (has $component (list "web" "workers")) }}
-{{- if or (dig "metadata" "deletionTimestamp" "" .) (ne (dig "pod-template-hash" "" $labels) (get $current $component | default "-")) }}
 {{- $figure := dig "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" . }}
+{{- $hash := dig "pod-template-hash" "" $labels }}
+{{- $ordinal := trimPrefix (printf "%s-" $sts) .metadata.name }}
+{{- if and (eq $component "workers") (not $hash) (regexMatch "^[0-9]+$" $ordinal) }}
+{{- if $figure }}{{ $stsPod = max $stsPod (int $figure) }}{{ else }}{{ $bare = printf "Pod %s" .metadata.name }}{{ end }}
+{{- if ge (atoi $ordinal) (int $keep) }}{{ $leftover = add $leftover (int $figure) }}{{ end }}
+{{- else if and $hash (or (dig "metadata" "deletionTimestamp" "" .) (ne $hash (get $current $component | default "-"))) }}
 {{- if $figure }}{{ $extra = add $extra (int $figure) }}{{ else }}{{ $bare = printf "Pod %s" .metadata.name }}{{ end }}
 {{- end }}
 {{- end }}
 {{- end }}
 old: {{ $old }}
 extra: {{ $extra }}
+leftover: {{ $leftover }}
+stsSeen: {{ not (empty $set) }}
+stsReplicas: {{ $stsReplicas }}
+stsPod: {{ $stsPod }}
 bare: {{ $bare | quote }}
 seen: {{ $seen }}
 {{- end }}
 
-{{/* With postgres.connectionBudget set, refuse values the cell's Postgres cannot hold:
-the steady state and the next rollout from it (twice the new figure: Kubernetes keeps
-the old pods until they terminate, beside the surge), and this rollout, the old pods
-beside the new. Each total adds the Job pods and the operator reserve. */}}
+{{/* With postgres.connectionBudget set, refuse values the cell's Postgres cannot hold.
+The steady state, and the next rollout from it: the web Deployment keeps its old pods
+until they terminate, beside the surge, and the workers StatefulSet stops each pod
+before it starts the replacement, so the web figure counts twice and the workers once.
+This rollout: the running pods beside the new web pods and the workers' peak, which is
+per ordinal (the larger of the old and new sizes, at the larger pod figure) while a
+StatefulSet is live, and the new workers figure otherwise. Each total adds the Job pods
+and the operator reserve. */}}
 {{- define "loom.pgBudget" -}}
 {{- $pg := .Values.postgres | default dict -}}
 {{- with $pg.connectionBudget -}}
@@ -436,18 +464,23 @@ beside the new. Each total adds the Job pods and the operator reserve. */}}
 {{- if not $pg.host }}{{ fail "postgres.connectionBudget needs postgres.host: without it the chart renders none of the sizes it counts" }}{{ end -}}
 {{- if not $.Values.webWorkers }}{{ fail "postgres.connectionBudget needs webWorkers set: the image otherwise sizes each pod's processes itself" }}{{ end -}}
 {{- $f := include "loom.pgFigures" $ | fromYaml -}}
-{{- $new := add (int $f.web) (int $f.workers) -}}
+{{- $web := int $f.web -}}
+{{- $workers := int $f.workers -}}
 {{- $reserve := int (include "loom.pgSizes" $ | fromYaml).operatorReserve -}}
 {{- $fixed := add (int $f.jobs) $reserve -}}
-{{- $pods := printf "(web %d + workers %d)" (int $f.web) (int $f.workers) -}}
 {{- $rest := printf "jobs %d + operator %d" (int $f.jobs) $reserve -}}
-{{- $steady := add (mul 2 $new) $fixed -}}
-{{- if gt $steady $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: 2 x %s + %s: docs/operations/postgres.md#connection-budget" $budget $steady $pods $rest) }}{{ end -}}
+{{- $steady := add (mul 2 $web) $workers $fixed -}}
+{{- if gt $steady $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: 2 x web %d + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $steady $web $workers $rest) }}{{ end -}}
 {{- $live := include "loom.pgLive" $ | fromYaml -}}
 {{- if $live.bare }}{{ fail (printf "%s records no Postgres connection figure: upgrade once with postgres.connectionBudget unset, then set it (docs/operations/postgres.md#connection-budget)" $live.bare) }}{{ end -}}
-{{- $old := ternary (add (int $live.old) (int $live.extra)) (int ($pg.previousConnections | default $new)) $live.seen -}}
-{{- $mixed := add $old $new $fixed -}}
-{{- if gt $mixed $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + %s + %s: docs/operations/postgres.md#connection-budget" $budget $mixed $old $pods $rest) }}{{ end -}}
+{{- $running := ternary (add (int $live.old) (int $live.extra) (int $live.leftover)) (int ($pg.previousConnections | default $web)) $live.seen -}}
+{{- $peak := $workers -}}
+{{- if $live.stsSeen }}
+{{- $replicas := max (int $live.stsReplicas) (ternary (int $.Values.workers.replicaCount) 0 $.Values.workers.enabled) }}
+{{- $peak = mul $replicas (max (int $live.stsPod) (int $f.workersPod)) }}
+{{- end -}}
+{{- $mixed := add $running $web $peak $fixed -}}
+{{- if gt $mixed $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + (web %d + workers %d) + %s: docs/operations/postgres.md#connection-budget" $budget $mixed $running $web (int $peak) $rest) }}{{ end -}}
 {{- end -}}
 {{- end }}
 
@@ -631,20 +664,15 @@ loom.yaml: |
 {{- .Values.settingsFile | toJson | sha256sum -}}
 {{- end }}
 
-{{/* The cache settings of one role: `cache`, with `workers.cache` over it
-for the workers pods. */}}
-{{- define "loom.cacheFor" -}}
-{{- if .workers -}}
-{{- mergeOverwrite (deepCopy .root.Values.cache) (deepCopy (.root.Values.workers.cache | default dict)) | toYaml -}}
-{{- else -}}
-{{- .root.Values.cache | toYaml -}}
-{{- end -}}
-{{- end }}
-
-{{/* The pod's volumes; `workers` picks that role's cache. */}}
+{{/* The pod's volumes. A web pod takes its cache from `cache`; a workers pod gets none
+here, as its StatefulSet's claim template supplies `cache`. */}}
 {{- define "loom.volumes" -}}
-{{- $cache := fromYaml (include "loom.cacheFor" .) -}}
+{{- $workers := .workers -}}
 {{- with .root -}}
+{{- if (.Values.workers.cache | default dict) }}
+{{- fail "workers.cache is replaced by workers.claim (storageClassName, size): the workers keep their cache on a claim per pod" }}
+{{- end -}}
+{{- $cache := .Values.cache -}}
 - name: tmp
   emptyDir:
     sizeLimit: {{ .Values.tmpSizeLimit }}
@@ -652,7 +680,8 @@ for the workers pods. */}}
   emptyDir:
     medium: Memory
     sizeLimit: 64Mi
-{{- if eq $cache.volume "ephemeral" }}
+{{- if $workers }}{{/* the claim template's */}}
+{{- else if eq $cache.volume "ephemeral" }}
 - name: cache
   ephemeral:
     volumeClaimTemplate:
@@ -718,17 +747,17 @@ readinessProbe:
 {{- end }}
 
 {{/* The container's resources, with an ephemeral-storage request for the
-pod's emptyDirs (/tmp, and the cache when it is one) unless one is set, so
-the scheduler places the pod where they fit. Sizes in Gi only. */}}
+pod's emptyDirs (/tmp, and a web pod's cache when it is one) unless one is set,
+so the scheduler places the pod where they fit. Sizes in Gi only. */}}
 {{- define "loom.resources" -}}
 {{- $v := .root.Values -}}
-{{- $cache := fromYaml (include "loom.cacheFor" (dict "root" .root "workers" .workers)) -}}
+{{- $cache := $v.cache -}}
 {{- $r := deepCopy (.resources | default dict) -}}
 {{- $req := $r.requests | default dict -}}
 {{- $lim := $r.limits | default dict -}}
 {{- if not (or (hasKey $req "ephemeral-storage") (hasKey $lim "ephemeral-storage")) -}}
 {{- $sizes := list (toString $v.tmpSizeLimit) -}}
-{{- if eq $cache.volume "emptyDir" }}{{ $sizes = append $sizes (toString $cache.sizeLimit) }}{{ end -}}
+{{- if and (not .workers) (eq $cache.volume "emptyDir") }}{{ $sizes = append $sizes (toString $cache.sizeLimit) }}{{ end -}}
 {{- $gi := 0 -}}
 {{- range $sizes }}
 {{- if not (regexMatch "^[0-9]+Gi$" .) }}{{ fail (printf "tmpSizeLimit and cache.sizeLimit are whole Gi (e.g. 20Gi), not %q: or set %s.requests.ephemeral-storage" . $.path) }}{{ end }}
@@ -740,7 +769,8 @@ the scheduler places the pod where they fit. Sizes in Gi only. */}}
 {{- toYaml $r -}}
 {{- end }}
 
-{{/* The container both Deployments run; `serves` false for the workers. */}}
+{{/* The container the web Deployment and the workers StatefulSet run; `serves` false
+for the workers. */}}
 {{- define "loom.container" -}}
 {{- $serves := .serves -}}
 {{- $ := .root -}}

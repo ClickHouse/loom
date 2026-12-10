@@ -24,13 +24,33 @@ postgres:
     key: ca.crt
   # The service runs two HA standbys, so commits wait for one.
   durability: synchronous
-  # At the chart's sizes the pods open at most 3 pods × 2 web processes × 8 + 13 for
-  # the workers pod = 61 connections, 2 × 61 during a rollout, plus 8 for a hook Job and
-  # 16 for operator commands: 146. Set connectionBudget to what the service's
-  # max_connections leaves for Loom, and the chart refuses values that do not fit
-  # (docs/operations/postgres.md#connection-budget).
+  # At the chart's sizes the pods open at most 3 pods × 2 web processes × 8 + 2 workers
+  # pods × 13 = 74 connections. A rollout adds the old web pods' 48 and no workers pod,
+  # since each workers pod is stopped before its replacement starts: 122. Add 8 for a
+  # hook Job and 16 for operator commands: 146. The upgrade that replaces a workers
+  # Deployment with the StatefulSet also counts that Deployment's 13: 159. Set
+  # connectionBudget to what the service's max_connections leaves for Loom, and the
+  # chart refuses values that do not fit (docs/operations/postgres.md#connection-budget).
   connectionBudget: ""
 
 # What the image picks for the chart's 2-CPU limit, set so the count above is stated;
 # raise it together with resources.limits.cpu and memory (1 GiB per process).
 webWorkers: "2"
+
+# Two workers pods, the leader and a warm standby, sized for every compiler tier at once
+# (Python 16 GiB, TypeScript 8, Go and C++ jobs, the workers process): requests equal to
+# limits make them Guaranteed, so the server runs at OOM score -997 and a repository job
+# at 1000 is killed first. Each node needs 13 allocatable CPUs and 64 GiB free per pod.
+workers:
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: "13"
+      memory: 64Gi
+    limits:
+      cpu: "13"
+      memory: 64Gi
+  claim:
+    # The mirrors of about 1,000 entries (0.5 TB) plus a checkout and build tree per
+    # compiler tier.
+    size: 1Ti

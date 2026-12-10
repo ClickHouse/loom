@@ -294,8 +294,10 @@ existing schema ends by enabling every trigger as an origin trigger, which leave
 
 On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 
-1. Stop it: `kubectl scale deploy/loom --replicas=0`, and `deploy/loom-workers` too with
-   `workers.enabled`; suspend the analytics export, if it is on:
+1. Stop it: `kubectl scale deploy/loom --replicas=0`, and with `workers.enabled`
+   `kubectl scale statefulset/loom-workers --replicas=0`, which deletes the workers'
+   claims (they clone their mirrors again after the restore); suspend the analytics
+   export, if it is on:
    `kubectl patch cronjob loom-analytics-export -p '{"spec":{"suspend":true}}'`.
 2. A managed service restores into a new service: point the release at it with
    `helm upgrade ... --set replicaCount=0 --set workers.replicaCount=0 --set autoscaling.enabled=false`

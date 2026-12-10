@@ -85,11 +85,14 @@ cache:
 
 workers:
   enabled: true
-  cache:
-    ephemeral:
-      # Mirrors, a checkout and build tree per compiler tier, the Go module
-      # cache: about 30 GiB per ClickHouse-sized C++ entry on top of its mirror.
-      size: 200Gi
+  claim:
+    # Mirrors, a checkout and build tree per compiler tier, the Go module
+    # cache: about 30 GiB per ClickHouse-sized C++ entry on top of its mirror.
+    # The gp3 class binds WaitForFirstConsumer, so each claim is made in its pod's
+    # zone, and needs reclaimPolicy: Delete (a deleted claim's disk goes with it)
+    # and allowVolumeExpansion: true (a claim grows through its PVC).
+    storageClassName: gp3
+    size: 200Gi
 
 networkPolicy:
   enabled: true
