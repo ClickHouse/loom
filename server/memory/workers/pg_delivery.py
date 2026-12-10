@@ -4,7 +4,7 @@ Each pass takes the deliveries whose writer's lease ran out before it published
 them (`server.memory.app.pg_delivery`), then publishes the audit rows waiting in the
 outbox (rows an erasure moved there, or those a claim deferred because the holder it
 replaced may still insert them). What has served its time is the retention worker's
-(`server.memory.workers.pg_retention_sweep`). Idle under the ClickHouse authority.
+(`server.memory.workers.pg_retention_sweep`). Runs only under the Postgres authority.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from server.core import org_registry, pg
+from server.core import org_registry
 from server.core.error_summary import error_summary
 from server.settings import settings
 from server.workers import pass_context
@@ -37,9 +37,6 @@ async def run_pass() -> DeliveryResult:
     from server.memory.store import pg_memory
 
     result = DeliveryResult()
-    if not pg.enabled():
-        pass_context.mark_idle()
-        return result
     with record_pass("pg_delivery") as rec:
         await _read_backlog()
         refused = await org_registry.work_refused()

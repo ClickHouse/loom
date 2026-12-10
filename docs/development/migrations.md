@@ -149,11 +149,14 @@ table on its `block_number_columns` line.
 **Long mutations.** A statement that mutates a loom table (`ALTER TABLE … UPDATE`,
 `DELETE`, `MATERIALIZE …`, a `DELETE FROM`) goes out without waiting; the runner finds
 the mutation it started in `system.mutations` by its command and polls it until it is
-done, before the next statement. A run that times out leaves the mutation running and
-the file unrecorded, and the next run waits on that mutation instead of issuing the
+done, before the next statement. On a table that is not replicated the read right after
+the statement is final. On a replicated or shared table the runner looks for up to
+1.75 s, then reads once more before the file is recorded, at least 2 s after the file's
+last statement that showed no mutation. A run that times out leaves the mutation running
+and the file unrecorded, and the next run waits on that mutation instead of issuing the
 statement again; a statement whose earlier mutation is done, or that was edited since,
-is issued again. Put a mutating command in a statement of its own: a statement that
-also holds a metadata command (`ADD INDEX …, MATERIALIZE INDEX …`) is issued again on a
+is issued again. Put a mutating command in a statement of its own: a statement that also
+holds a metadata command (`ADD INDEX …, MATERIALIZE INDEX …`) is issued again on a
 rerun, since `system.mutations` leaves the metadata command out. A failed mutation stops
 every run until its cause is fixed and it is removed with `KILL MUTATION`; the next run
 then issues the statement again.
@@ -284,8 +287,10 @@ every file is recorded, a build carrying an online file validates its index and
 acknowledges a fresh WAL fence: a primary-visible ledger row after a cancelled
 synchronous COMMIT is insufficient. An interrupted build, drop or ledger write
 is retried from catalogs and the existing ledger, without a separate job table.
-Cancellation terminates the migration session before asyncpg can wait
-indefinitely on rollback.
+A killed migrator's session (a cell's boot or `loom router migrate`) ends through
+its dead-client startup parameters, so the next run takes the online key within
+about a minute. Cancellation terminates the migration session before asyncpg
+can wait indefinitely on rollback.
 
 The router's dedicated migration connection has no statement timeout; its
 serving pool retains its statement limit. The runner preserves a borrowed

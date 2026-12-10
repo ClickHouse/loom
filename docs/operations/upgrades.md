@@ -23,6 +23,14 @@ The journal, numbering, runner directives and the rules for writing a migration 
   is: `Finish the provider rebuild before applying schema migrations`. The files then
   apply under the migration lock alone. A reconfiguration started meanwhile waits until
   the booting process acknowledges it, so a rebuild never runs beside a migration.
+- **A failed model change** counts as unfinished until it is retried to the end or
+  discarded, so settle it before upgrading. On a build without Discard change, read the
+  step it stopped at in Admin › Models. One that stopped at publish or later is retried
+  to the end on that build first: after the files, a retry would publish against its
+  frozen recipe, which predates them, and Discard refuses it once publication replaced
+  a table, which that build cannot show. One that stopped earlier can stay pending:
+  apply the files with `loom migrate`, start the new build and discard the change,
+  never retry it.
 - **A container killed while it migrates or reconfigures** blocks the others only for a
   while. The migration lock is taken over once its holder stops renewing it (`ttl_s`).
   The provider lock (TTL 60 s, renewed every 20 s) is taken over once it expired and its
@@ -193,6 +201,27 @@ slower store or many more parts make that likely. The build is the
 `MATERIALIZE INDEX embedding_dim_minmax` row in `system.mutations`: `parts_to_do` shows how
 far it has got, and `is_done` is 1 once it has run.
 
+## The refresh grant at boot
+
+Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
+the Loom database ([deployment](./deployment.md)): a user erasure waits on the spend
+rollup's refresh with it. Before the upgrade, check the grant as that user:
+`CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
+`LOOM_CH_DATABASE` sets), or run `loom doctor` from the new image with the deployment's
+settings, whose `clickhouse_preflight` line fails with the `GRANT` to run. A
+`GRANT CURRENT GRANTS ON loom.*` from an admin covers it.
+
+Without it, the new pods stop at their preflight:
+
+- A rolling update of the web Deployment stalls while the old pods keep serving, until its
+  `progressDeadlineSeconds` marks the rollout failed.
+- With `cache.volume: existingClaim` the web Deployment uses the `Recreate` strategy: the
+  old pod stops first, and no op is served until an admin grants it.
+- With `workers.enabled` the workers StatefulSet has no progress deadline. Its pods are
+  replaced one at a time and the first new one stops, and with `workers.replicaCount: 1`
+  no background loop runs (erasure recovery, retention, embeddings, code indexing) until
+  an admin grants it.
+
 ## Upgrade procedure
 
 1. Read the release's [GitHub Release](https://github.com/ClickHouse/loom/releases) notes
@@ -273,8 +302,10 @@ far it has got, and `is_done` is 1 once it has run.
    did not swap and the new colour's containers restart and retry until stopped. The
    four `waited too long for a lock` lines before that error are retries: a boot whose
    wait clears on a later try is a normal boot. A concurrent build waits without a limit
-   and logs nothing until the startup probe stops the pod; the next boot drops the
-   invalid index it left and builds it again. The old pods keep serving meanwhile.
+   and logs nothing until the startup probe stops the pod; the next boot waits until
+   Postgres has ended the stopped boot's session (its dead-client checks,
+   [Postgres](./postgres.md#connection-budget)), then drops the invalid index it left
+   and builds it again. The old pods keep serving meanwhile.
 
    Deploy the new image. The first container to boot applies the migrations; the others
    wait for it and then find nothing pending.
@@ -295,7 +326,9 @@ far it has got, and `is_done` is 1 once it has run.
    ([provisioning](../architecture/assistant.md#provisioning)).
 6. Update client plugins when the release mentions a plugin change: hooks run on the
    client machine and change only through the client's plugin manager
-   (`claude plugin update loom@loom` for Claude Code), never through a server deploy.
+   (`claude plugin update clickhouse-loom@loom` for Claude Code; an install listed as `loom@loom`
+   gets no updates and is replaced as [the Claude Code page](../features/integrations/claude-code.md)
+   says), never through a server deploy.
 7. Once the last old replica has stopped, re-verify the erasures completed during the
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
@@ -591,6 +624,14 @@ far it has got, and `is_done` is 1 once it has run.
     creates on the first cell. The next release treats every create as `any_cell` and
     ignores the key, and requires every first cell on this build first; the release after it
     drops the key ([where new orgs go](../architecture/cells.md#where-new-orgs-go)).
+22. A deployment of the Postgres authority that moves to a build writing the `unmarked`
+    hint rows of `loom.memory_refusals` (`031_memory_refusals_unmarked.sql`) upgrades
+    from v1.4.2 or later, and never rolls back to v1.4.1 or older afterwards. Those
+    builds store a deleted text longer than eight tokens without its `anchored` mark,
+    and the migration that gives each such row its hint runs once, before the newer
+    build serves: a row an older build stores after it has no hint
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 185). From v1.4.1 or
+    older, upgrade to v1.4.2 first.
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -795,8 +836,9 @@ index takes the same step before a rollback to a build without it: set
 cannot read a local embedder saved in Admin › Models, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
-reset, and a failed one is retried (Retry rebuild in Admin › Models, or
-`POST /v1/admin/models/retry`) until it commits. The reset compares the saved model with
+reset. A failed one is retried (Retry rebuild in Admin › Models, or
+`POST /v1/admin/models/retry`) until it commits, or discarded when it never switched
+stored vectors (Discard change, or `POST /v1/admin/models/discard`). The reset compares the saved model with
 the environment each process started with, not an edited `.env` file. Where that
 environment already names the saved local model and its width (the standalone stack's
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild

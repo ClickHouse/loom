@@ -44,6 +44,7 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
+| 1.5.0 | `LOOM_OBSERVE_SKIP_TOOLS` | `'mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree'` | `'mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree'` | Claude Code names this plugin's tools mcp__plugin_clickhouse-loom_loom__*, which mcp__plugin_loom* does not match. mcp__plugin_loom* stays, so mcp__plugin_loom_loom__* from the Codex plugin and from a Claude Code install recorded as loom@loom is still stored content-less. A deployment that sets LOOM_OBSERVE_SKIP_TOOLS keeps its own list and should add mcp__plugin_clickhouse-loom*. |
 | 1.5.0 | `LOOM_PG_POOL_MIN_SIZE` | `2` | `0` | A process opens its pooled Postgres connections when it first needs them, so a cell's connection budget counts the most each process can open, not the ones it keeps idle. The first statement after an idle spell pays the connect. |
 | 1.5.0 | `LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` | `'namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.'` | `'namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship.'` | A refused `stewardship.assign` on a name nobody registered no longer registers the namespace: assigning a steward is an act on a namespace, as a grant is. A deployment that sets the variable keeps its own list and should add `stewardship.`. |
 | 1.4.0 | `LOOM_CODE_SEARCH_LOW_RISK_FROM` | `0.55` | `0.7` | On the new `retrieval_confidence` scale low risk starts close to the cosine of a confident hit. A prompt about other code usually scores lower; about one in five sent to another repository's index still read low. A deployment that set the variable for the old scale should unset it, and one that set the plugins' `LOOM_PROMPT_PACK_MIN_CONF` should pick a value on the new scale. |
@@ -941,7 +942,7 @@ The coverage sweep gives the turns an extraction's first pass cited nowhere a se
 | `LOOM_OBSERVE_EXTRACT_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between observe-extraction worker passes. |
 | `LOOM_OBSERVE_EXTRACT_MAX_PASS_SECONDS` | `float` | `900.0` |  | Seconds an observe-extract pass may run before the supervisor abandons it. |
 | `LOOM_OBSERVE_EXTRACT_MAX_EVENTS_PER_SESSION` | `int` | `12` | live | Most transition events written per distilled session. |
-| `LOOM_OBSERVE_SKIP_TOOLS` | `str` | `'mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowle…` | live | Tool names (case-insensitive globs, comma-separated) whose observations are stored content-less and already distilled: loom's own MCP tools (observing one copies a memory outside the key the user can delete) and the harness's meta tools, which say nothing about the task. "" disables the skip. |
+| `LOOM_OBSERVE_SKIP_TOOLS` | `str` | `'mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_lo…` | live | Tool names (case-insensitive globs, comma-separated) whose observations are stored content-less and already distilled: loom's own MCP tools (observing one copies a memory outside the key the user can delete) and the harness's meta tools, which say nothing about the task. "" disables the skip. |
 
 ### Extraction queue
 
@@ -1413,6 +1414,9 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_COPY_RULE_RUNS_ENABLED` | `bool` | `True` | live | Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off: the schedule's worker runs no rule from its next pass on, and a service account's `memory.copy_rule.run` is refused; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand. |
+| `LOOM_COPY_RULE_RUNS_MAX_RUNS_PER_PASS` | `int` | `50` | live | Most scheduled runs one pass of the copy rule schedule worker makes (1 to 1000); the rules left are due at its next pass, the longest due first. |
+| `LOOM_COPY_RULE_RUNS_PASS_SECONDS` | `int` | `60` | live | Seconds after which a pass of the copy rule schedule worker starts no further run (1 to 600). A run in flight ends inside its claim, so the pass ends inside its deadline. |
+| `LOOM_COPY_RULE_RUNS_BEHIND_INTERVAL_SECONDS` | `int` | `60` |  | Seconds the copy rule schedule worker waits, instead of its 900, after a pass that stopped at a bound with due rules left and moved them (1 to 900). |
 
 ### Code-linked memories
 

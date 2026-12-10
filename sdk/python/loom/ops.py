@@ -20524,6 +20524,7 @@ class MemoryProposal(TypedDict, total=False):
     graded_passes: NotRequired[int]
     graded_fails: NotRequired[int]
     last_graded_at: NotRequired[str]
+    graded_set_aside: NotRequired[int]
     used_count: NotRequired[int]
     harm_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]

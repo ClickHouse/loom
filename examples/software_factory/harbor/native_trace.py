@@ -183,7 +183,9 @@ def summarize(trial):
     )
     for identifier, call in calls.items():
         name = call["tool"]
-        loom = name.startswith(("mcp__loom__", "mcp__plugin_loom_loom__"))
+        loom = name.startswith(
+            ("mcp__loom__", "mcp__plugin_clickhouse-loom_loom__", "mcp__plugin_loom_loom__")
+        )
         result_event, reply = replies.get(identifier, (None, None))
         content = reply.get("content") if reply else None
         chars = (

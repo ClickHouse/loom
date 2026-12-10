@@ -2162,6 +2162,28 @@ async def heads_by_ids(
     return {str(r["memory_id"]): _counted(r) for r in rows}
 
 
+async def live_versions_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str], *, scope: Any
+) -> dict[str, int]:
+    """The version of the head `head_by_id` picks for each id inside `scope`, keyed by
+    the id, in one statement. An id with no head, or whose head is a `high` row past its
+    retention, is absent: a read by id serves neither, and an older copy of the id under
+    another key does not stand in for the lapsed head."""
+    ids = [UUID(mid) for mid in memory_ids]
+    if not ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return {}
+    args: list[Any] = [ids, org, namespace]
+    where = "memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3"
+    where += _scope_sql(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
+    rows = await pg.fetch(
+        "SELECT DISTINCT ON (memory_id) memory_id, version, "
+        f"row->>'sensitivity' IS NOT DISTINCT FROM 'high' AND {_EXPIRED} AS lapsed "
+        f"FROM loom.memory_current WHERE {where} ORDER BY memory_id, version DESC",
+        *args,
+    )
+    return {str(r["memory_id"]): int(r["version"]) for r in rows if not r["lapsed"]}
+
+
 # The head fields a graph fence tests (`graph_holders`).
 _FENCE_FIELDS = ("status", "tombstoned_at", "expires_at", "valid_to", "sensitivity", "entities")
 # Stripping the nulls leaves a sparse field out, so `decode_row` sets its default.
@@ -2739,20 +2761,25 @@ async def consolidated_heads(org: str, namespace: str, source_key: str) -> list[
 
 
 async def live_key_heads(
-    org: str, namespace: str, keys: Sequence[str], *, scope: Any
+    org: str, namespace: str, keys: Sequence[str], *, scope: Any, status: str = ""
 ) -> list[dict[str, Any]]:
     """The live heads of `keys` in `namespace`, of every identity `scope` may read: what a
     write's same-key read decides on, current at the commit, where ClickHouse may not
-    hold a write that answered at it yet."""
+    hold a write that answered at it yet. `status` keeps the heads in that status alone,
+    so a caller that wants one status fetches no whole row of another."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     if not wanted or pg.unstorable((org, namespace)):
         return []  # no head holds what Postgres cannot store
     args: list[Any] = [org, namespace, wanted]
+    in_status = ""
+    if status:
+        args.append(status)
+        in_status = f" AND coalesce(row->>'status', 'active') = ${len(args)}"
     rows = await pg.fetch(
         f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
         "WHERE org = $1 AND namespace = $2 "
         "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL"
-        f"{_scope_sql(scope, args)}",
+        f"{in_status}{_scope_sql(scope, args)}",
         *args,
     )
     return [_counted(r) for r in rows]

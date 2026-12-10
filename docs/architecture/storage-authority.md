@@ -1049,8 +1049,8 @@ of each that no head holds) and taken-over settled deliveries past the insert bo
 `knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
 deliveries and ingestion jobs no run has saved for 30 days. They run whatever
 `LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off around a ClickHouse incident
-does not stop retention, on the delivery passes' busy and idle intervals, and are idle
-under the ClickHouse authority. Two workers, one per plane, because each plane's sweeps
+does not stop retention, on the delivery passes' busy and idle intervals, and run only
+under the Postgres authority. Two workers, one per plane, because each plane's sweeps
 live in its own store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN

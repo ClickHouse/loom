@@ -17,9 +17,11 @@ import {
   saveSkill,
   type SkillCheckResponse,
   type SkillDetail,
+  type SkillEvidenceEntry,
   type SkillSaveResponse,
 } from "../../api";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
+import { ToastViewport } from "../../components/Toast";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { SkillEditor } from "./SkillEditor";
@@ -657,5 +659,298 @@ describe("The skill editor", () => {
     expect(screen.queryByLabelText("SKILL.md")).toBeNull();
     expect(screen.queryByRole("button", { name: "Send for review" })).toBeNull();
     expect(vi.mocked(checkSkill)).not.toHaveBeenCalled();
+  });
+  const RUN: SkillEvidenceEntry = { position: 1, kind: "run", namespace: "team", id: "run-2f4d8f0c", available: true };
+  const MEMORY: SkillEvidenceEntry = {
+    position: 2,
+    kind: "memory",
+    namespace: "journal",
+    id: "0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11",
+    available: true,
+  };
+  const GONE: SkillEvidenceEntry = {
+    position: 3,
+    kind: "memory",
+    namespace: "team",
+    id: "5d2f1c77-9a41-4e0b-8c1d-7e6a4b3f2d10",
+    available: false,
+  };
+  /** The draft with the entries a read answered of it. */
+  const citing = (entries: SkillEvidenceEntry[], count = entries.length): SkillDetail => ({
+    ...DRAFT,
+    evidence: entries,
+    evidence_count: count,
+    evidence_withheld: count > entries.length,
+  });
+  /** An entry as a save names it. */
+  const named = ({ kind, namespace, id }: SkillEvidenceEntry) => ({ kind, namespace, id });
+  const FILES = [
+    { path: "SKILL.md", text: TEXT },
+    { path: "references/steps.md", text: "one\n" },
+  ];
+  const group = (dialog: HTMLElement) => within(dialog).getByRole("group", { name: "Evidence this draft cites" });
+  const box = (id: string) => screen.getByRole("checkbox", { name: new RegExp(id) });
+
+  // Fails if the editor does not read the revision's evidence, if a save drops an entry the
+  // person left checked or keeps one they unchecked, if an entry put back is left out, if
+  // an entry is sent with more than its kind, namespace and id, or if a save with every
+  // entry unchecked sends no list: the server would then be told nothing of the choice.
+  it("sends the kept evidence with the save", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN, MEMORY]));
+    const closed = vi.fn();
+    const user = userEvent.setup();
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    expect(vi.mocked(getLatestSkill).mock.calls[0][2]).toMatchObject({ includeFiles: true, includeEvidence: true });
+    expect(
+      within(group(dialog))
+        .getAllByRole("checkbox")
+        .map((c) => [c.getAttribute("aria-checked"), c.hasAttribute("disabled")]),
+    ).toEqual([
+      ["true", false],
+      ["true", false],
+    ]);
+    expect(group(dialog)).toHaveTextContent(`Run team ${RUN.id}`);
+    expect(group(dialog)).toHaveTextContent(`Memory journal ${MEMORY.id}`);
+    expect(await axeViolations(dialog)).toEqual([]);
+
+    // Taken out, put back, and the other taken out: the save names the one left checked.
+    await user.click(box(RUN.id));
+    await user.click(box(RUN.id));
+    await user.click(box(MEMORY.id));
+    expect(box(MEMORY.id)).toHaveAttribute("aria-checked", "false");
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    // The same text with fewer entries is a save of its own.
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([TEAM, FILES, 2, { evidence: [named(RUN)] }]);
+    cleanup();
+
+    vi.mocked(saveSkill).mockClear();
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    await user.click(box(RUN.id));
+    await user.click(box(MEMORY.id));
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(vi.mocked(saveSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([TEAM, FILES, 2, { evidence: [] }]);
+  });
+
+  // Fails if a gone entry can be kept (the server refuses a save that cites a row that does
+  // not exist), if it is hidden instead of drawn disabled with its reason, or if a save
+  // from an untouched selection sends it.
+  it("leaves a gone entry out and says so", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN, GONE]));
+    const closed = vi.fn();
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    const gone = box(GONE.id);
+    expect(gone).toHaveAttribute("aria-checked", "false");
+    expect(gone).toBeDisabled();
+    expect(gone).toHaveAccessibleName(`Memory team ${GONE.id} gone: a draft cannot cite it`);
+    expect(box(RUN.id)).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(dialog).getByText("1 entry no longer exists. A save from here will not carry it."),
+    ).toBeInTheDocument();
+    // The way out of a blocked draft: the same text, sent again, names the entry that exists.
+    await live();
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([TEAM, FILES, 2, { evidence: [named(RUN)] }]);
+  });
+
+  // Fails if the dialog does not say, before the save, how many entries the reader was not
+  // answered and how many are gone, counts them otherwise than from the server's count and
+  // answer, or says either line of a revision whose entries are all answered and exist.
+  it("says which entries a save from here will not carry", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN, GONE, { ...GONE, position: 4, id: "gone-2" }], 6));
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+    const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    expect(
+      within(dialog).getByText(
+        "3 entries of revision 2 are in namespaces you cannot read. A save from here will not carry them.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("2 entries no longer exist. A save from here will not carry them."),
+    ).toBeInTheDocument();
+    cleanup();
+
+    // Every entry is withheld: the line, and no group to pick from.
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([], 1));
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+    const none = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    expect(
+      within(none).getByText(
+        "1 entry of revision 2 is in namespaces you cannot read. A save from here will not carry it.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(none).queryByRole("group", { name: "Evidence this draft cites" })).toBeNull();
+    cleanup();
+
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN, MEMORY]));
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+    const all = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    expect(within(all).queryByText(/A save from here will not carry/)).toBeNull();
+  });
+
+  // Fails if a save that a server one release behind stored without its evidence reads as
+  // an ordinary save, or if a save whose evidence was recorded is said to have lost it.
+  it("says when the server ignored it", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN]));
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, ignored_args: ["evidence"] });
+    const closed = vi.fn();
+    render(
+      <>
+        <SkillEditor namespace="team" name="deploy-notes" onClose={closed} />
+        <ToastViewport />
+      </>,
+    );
+    await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    await live();
+    await userEvent.click(saveButton());
+    expect(
+      await screen.findByText(
+        "Saved revision 3 of deploy-notes as a draft. This server did not record its evidence: it is one release behind.",
+      ),
+    ).toBeInTheDocument();
+    expect(closed).toHaveBeenCalledWith(true);
+    cleanup();
+
+    render(
+      <>
+        <SkillEditor namespace="team" name="deploy-notes" onClose={closed} />
+        <ToastViewport />
+      </>,
+    );
+    await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    await live();
+    await userEvent.click(saveButton());
+    expect(await screen.findByText("Saved revision 3 of deploy-notes as a draft")).toBeInTheDocument();
+    expect(screen.queryByText(/did not record its evidence/)).toBeNull();
+  });
+
+  // Fails if a save of a revision that named no evidence sends the field (also as an empty
+  // list), or if such a revision, an answer without the fields, or a new skill draws the
+  // group.
+  it("sends no evidence for a revision that named none", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([]));
+    const closed = vi.fn();
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    expect(within(dialog).queryByRole("group", { name: "Evidence this draft cites" })).toBeNull();
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    type(`${TEXT}More.\n`);
+    await live();
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([
+      TEAM,
+      [{ path: "SKILL.md", text: `${TEXT}More.\n` }, FILES[1]],
+      2,
+    ]);
+    cleanup();
+
+    // A server one release behind answers none of the fields.
+    vi.mocked(getLatestSkill).mockResolvedValue(DRAFT);
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    const older = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    expect(within(older).queryByRole("group", { name: "Evidence this draft cites" })).toBeNull();
+    cleanup();
+
+    render(<SkillEditor namespace="team" name={null} onClose={closed} />);
+    const fresh = await screen.findByRole("dialog", { name: "New skill" });
+    expect(within(fresh).queryByRole("group", { name: "Evidence this draft cites" })).toBeNull();
+  });
+
+  // Fails if closing an editor whose only change is an entry taken out drops it without
+  // asking, if the question speaks of typed text, if leaving the page then raises no
+  // warning, or if a selection put back as it was still asks.
+  it("asks before discarding a changed selection", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN, MEMORY]));
+    const closed = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <>
+        <SkillEditor namespace="team" name="deploy-notes" onClose={closed} />
+        <ConfirmViewport />
+      </>,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    const leaving = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(leaving()).toBe(false);
+
+    await user.click(box(MEMORY.id));
+    expect(leaving()).toBe(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const ask = await screen.findByRole("dialog", { name: "Discard changes?" });
+    expect(within(ask).getByText("Your changes are not saved.")).toBeVisible();
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+    expect(closed).not.toHaveBeenCalled();
+    expect(box(MEMORY.id)).toHaveAttribute("aria-checked", "false");
+
+    // Put back: nothing is unsent, and closing asks nothing.
+    await user.click(box(MEMORY.id));
+    expect(leaving()).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(closed).toHaveBeenCalledWith(false);
+    expect(screen.queryByRole("dialog", { name: "Discard changes?" })).toBeNull();
+  });
+
+  // Fails if the read after a conflict leaves the newer revision's evidence out, if the
+  // entries shown stay the replaced revision's, or if an entry unchecked before the
+  // conflict stays unchecked on a revision that never showed it as a choice.
+  it("starts the selection again from the newer revision after a conflict", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN, MEMORY]));
+    vi.mocked(saveSkill).mockResolvedValueOnce({
+      ...SAVED,
+      written: false,
+      conflict: true,
+      revision: 3,
+      current: { revision: 3, content_sha256: "c".repeat(64) },
+    });
+    const theirs: SkillEvidenceEntry = { ...MEMORY, position: 1 };
+    vi.mocked(getSkill).mockResolvedValueOnce({
+      ...citing([theirs, { ...GONE, position: 2 }]),
+      revision: 3,
+      history: [...HISTORY, act("save", 3)],
+    });
+    const closed = vi.fn();
+    const user = userEvent.setup();
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    // Position 1 is taken out of revision 2's list.
+    await user.click(box(RUN.id));
+    await live();
+    await user.click(saveButton());
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/The latest revision of deploy-notes is/);
+    expect(vi.mocked(getSkill).mock.lastCall?.[2]).toMatchObject({ revision: 3, includeEvidence: true });
+    // Revision 3's entries, its position 1 checked.
+    expect(within(group(dialog)).getAllByRole("checkbox")).toHaveLength(2);
+    expect(within(dialog).queryByRole("checkbox", { name: new RegExp(RUN.id) })).toBeNull();
+    expect(box(MEMORY.id)).toHaveAttribute("aria-checked", "true");
+
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[1]).toEqual([TEAM, FILES, 3, { evidence: [named(MEMORY)] }]);
   });
 });

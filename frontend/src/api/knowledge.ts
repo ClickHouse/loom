@@ -481,28 +481,84 @@ export interface KnowledgeSearchResult {
   coverage?: Coverage | null;
 }
 
+type SearchOpts = RequestOpts & { namespaces?: string[]; knownAsOf?: string };
+
+/** What a search posts: the namespace shown alone, or with exactly `namespaces`. */
+function searchBody(id: Pick<Identity, "org" | "namespace">, query: string, topK: number, opts: SearchOpts) {
+  return {
+    org: id.org,
+    namespace: id.namespace,
+    query,
+    top_k: topK,
+    namespace_scope: "this",
+    // Exactly these besides `namespace`, in place of the scope.
+    ...(opts.namespaces?.length ? { namespaces: opts.namespaces } : {}),
+    ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+  };
+}
+
 /** The namespace's best `topK` passages that answer `query` (`knowledge.search`), as they
  *  are now or, with `knownAsOf`, among the passages recorded by that time. */
 export async function searchKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   query: string,
   topK: number,
-  opts: RequestOpts & { namespaces?: string[]; knownAsOf?: string } = {},
+  opts: SearchOpts = {},
 ): Promise<KnowledgeSearchResult> {
-  return post<KnowledgeSearchResult>(
+  return post<KnowledgeSearchResult>("/v1/knowledge.search", searchBody(id, query, topK, opts), opts.signal);
+}
+
+/** A connected source a search names: the namespace that holds it and its name there. */
+export interface LiveSourceRef {
+  namespace: string;
+  name: string;
+}
+
+/** What happened to one named source, in the server's words: `status` is `searched`,
+ *  `skipped`, `unavailable`, `cut_off` or `not_found`, and `reason` says why it was
+ *  skipped or cut off. A later server may send another word. */
+export interface LiveSourceOutcome extends LiveSourceRef {
+  status: string;
+  /** How many of the section's `results` came from this source. */
+  hits: number;
+  reason: string;
+}
+
+/** One result a named source returned for this search; nothing of it is stored. */
+export interface KnowledgeLiveHit {
+  id: string;
+  title: string;
+  /** The link to it at its source; shown only through `displayLink`. */
+  url: string;
+  provider: string;
+  /** An excerpt; "" when the source gave none. */
+  content: string;
+  source: LiveSourceRef;
+}
+
+/** The answer to a search's `live_sources`: the hits, one outcome per source in the
+ *  order named, and why no source was searched (`not_declared`, `not_served`, else ""). */
+export interface KnowledgeLive {
+  results: KnowledgeLiveHit[];
+  sources: LiveSourceOutcome[];
+  reason: string;
+}
+
+/** `searchKnowledge`, and in the same call a search of the connected sources
+ *  `liveSources` names, in that order. `live` is null when the answer holds no live
+ *  section: a server that does not know the selection ignores it. */
+export async function searchKnowledgeLive(
+  id: Pick<Identity, "org" | "namespace">,
+  query: string,
+  topK: number,
+  opts: RequestOpts & { namespaces?: string[]; liveSources: LiveSourceRef[] },
+): Promise<KnowledgeSearchResult & { live: KnowledgeLive | null }> {
+  const found = await post<KnowledgeSearchResult & { live?: KnowledgeLive | null }>(
     "/v1/knowledge.search",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      query,
-      top_k: topK,
-      namespace_scope: "this",
-      // Exactly these besides `namespace`, in place of the scope.
-      ...(opts.namespaces?.length ? { namespaces: opts.namespaces } : {}),
-      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
-    },
+    { ...searchBody(id, query, topK, opts), live_sources: opts.liveSources },
     opts.signal,
   );
+  return { ...found, live: found.live ?? null };
 }
 
 /** A namespace's document vector search method. */
