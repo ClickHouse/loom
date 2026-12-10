@@ -52,7 +52,7 @@ A rule whose stored conditions this build cannot parse, such as one that a later
 | `memory.copy_rule.delete` | writer | Deletes a rule. No memory is deleted.                                                                                                                                                                                                                                                       |
 | `memory.copy_rule.run`    | writer | Previews what a rule would propose, memory by memory (see [evaluation](#evaluation)), and writes no memory. With `dry_run: false`, [runs](#run) the rule for its owner, or for a service account when its schedule is live and due ([runs with nobody present](#runs-with-nobody-present)). |
 
-All four are experimental. Over MCP, `memory.copy_rule.list` and `memory.copy_rule.run` are called by name through `loom_op`; `set` and `delete` answer `OP_NOT_ON_MCP`, because a person saves and deletes a rule. The dashboard's Copy rules tab calls all four: a writer previews a rule there and its owner runs the previewed revision ([Copy rules](../features/dashboard.md#copy-rules)). A token whose read scope is narrowed below the namespace is refused all four.
+All four are experimental. Over MCP, `memory.copy_rule.list` and `memory.copy_rule.run` are called by name through `loom_op`; `set` and `delete` answer `OP_NOT_ON_MCP`, because a person saves and deletes a rule. The dashboard's Copy rules tab calls all four: a writer previews a rule there and its owner runs the previewed revision ([Copy rules](../features/dashboard.md#copy-rules)). A token whose read scope is narrowed below the namespace is refused all four. [Every action on every surface](../features/namespaces-and-sharing.md#every-action-on-every-surface) lists what MCP, the SDKs, the CLI and the dashboard offer for each action.
 
 ### Who may save
 
@@ -334,6 +334,8 @@ The marker says that a rule's run wrote the row's text. A request cannot write i
 | A deleted or rejected copy, source edited | Proposes the new text, unless that text was deleted from the destination |
 | The accepted copy, source edited          | `noop`, `diverged`: the copy is kept                                     |
 
+One statement counts the copies people removed ([counting copies a person removed](#counting-copies-a-person-removed)).
+
 Removing a copy does not undo what was read while it was served. An erasure of the source namespace deletes the rule and does not reach the copies in the destination: a copy is the destination's row, and the destination's own erasure covers it.
 
 ## Runs with nobody present
@@ -511,6 +513,80 @@ Every other caller reads `reason: null`. There is no stand-in code, so a code a 
 ### A run older than its rule
 
 A rule deleted and saved again under the same id gets a new `created_at`. A run that started before it belongs to the deleted rule: the list answers `last_run: null`, and a schedule on the new rule is due at its consent time. Deleting a rule deletes no run row; the row leaves with the erasure of either namespace the rule names. The list reads the rows of the live rules' ids only, so the rows of deleted rules never crowd out a live rule's row.
+
+## Counting copies a person removed
+
+A run [does not propose again](#what-a-run-does-not-propose-again) a text a person deleted from the destination. How often that rule applies on a deployment depends on how often people remove copies. No operation, command or dashboard figure answers that: a list hides deleted rows, and a deleted copy no longer says which rule proposed it. An operator reads it from the database with one statement, for one organization:
+
+```sql
+SELECT namespace,
+       countIf(NOT tombstoned) AS live_copies,
+       countIf(deleted) AS removed_copies,
+       countIf(deleted AND startsWith(last_live_trace, 'copy_rule:')) AS removed_rule_copies
+FROM
+(
+    SELECT toString(namespace) AS namespace,
+           argMax(tombstoned_at IS NOT NULL, version) AS tombstoned,
+           argMax(updated_at, version) AS head_updated_at,
+           argMaxIf(updated_at, version, tombstoned_at IS NULL) AS last_live_updated_at,
+           argMaxIf(source_trace, version, tombstoned_at IS NULL) AS last_live_trace,
+           tombstoned AND head_updated_at > last_live_updated_at AS deleted
+    FROM loom.memory_versions
+    WHERE org = {org:String} AND cross_promoted_from_memory_id IS NOT NULL
+    GROUP BY namespace, agent, user_id, session_id, memory_key
+)
+GROUP BY namespace WITH TOTALS
+ORDER BY namespace
+SETTINGS max_execution_time = 60
+```
+
+Save it in a file and run it with the ClickHouse client as a read-only user, binding `org` every time:
+
+```console
+$ clickhouse-client --param_org=<org> --queries-file removed-copies.sql
+```
+
+The statement is outside Loom's API, so no token scopes it: the `org` parameter is its tenant bound. It reads keys, versions, times, the lineage column and `source_trace`, and nothing of a memory's value. It writes nothing. It carries its own `SETTINGS` clause, which a session at `readonly = 2` allows and a session at `readonly = 1` refuses. It reads one organization's range of the history, since `org` leads the table's sort key, and ends after 60 seconds at most.
+
+| Column                | Counts                                                                                         |
+| --------------------- | ---------------------------------------------------------------------------------------------- |
+| `namespace`           | The namespace that holds the copies. The totals row (`WITH TOTALS`) is the organization's.     |
+| `live_copies`         | Copies whose newest version is not a tombstone.                                                |
+| `removed_copies`      | Copies a person removed.                                                                       |
+| `removed_rule_copies` | Removed copies whose last live version carries a rule's origin, `copy_rule:<rule>@<revision>`. |
+
+An organization with no copy answers no namespace row and a totals row of zeros.
+
+How the statement reads:
+
+- **A copy** is a key whose history holds a version with copy lineage, `cross_promoted_from_memory_id`: what `memory.copy_to`, `memory.cross_promote` and a rule's run write. A key's state is its newest version that carries the lineage.
+- **It reads the version history**, `loom.memory_versions`, not the current rows. A delete blanks the tombstone's `source_trace`, so which rule proposed a deleted copy is only on its last live version. An erasure deletes the history of what it erases, so an erased namespace or memory is in no column.
+- **No `FINAL`**: `version` is in the table's sort key and each aggregate takes the newest version of a key, so a version stored twice counts once.
+- **`tombstoned_at IS NOT NULL` is what is aggregated**, never the nullable column: an aggregate skips a `NULL` argument, so `argMax(tombstoned_at, version)` would answer the time of an earlier delete for a key that is live again.
+- **Removed by a person** (`deleted`): the key's newest version is a tombstone whose `updated_at` is later than that of its last live version. A version a caller meant to write stamps `updated_at`, and maintenance carries it forward (`written_now`, `server/memory/store/rows.py`).
+
+| A copy that                                                                                                    | Counts as                                                                                   |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| is served, waits as a proposal, or was rejected as one                                                         | `live_copies`                                                                               |
+| was deleted with `memory.delete`, from the dashboard, or by `memory.apply` with the `delete` action            | `removed_copies`, and `removed_rule_copies` when its last live version's trace names a rule |
+| was removed by `memory.delete_version` of its current version, or by `memory.move` with `keep_redirect: false` | `removed_copies`, likewise                                                                  |
+| was removed by a namespace rollback                                                                            | `removed_copies`, likewise                                                                  |
+| was deleted and is live again: a run proposed its edited source, or `memory.restore` brought it back           | `live_copies`                                                                               |
+| expired and was swept                                                                                          | None                                                                                        |
+| was merged into another row by `memory.consolidate`                                                            | None                                                                                        |
+| was removed by `memory.clear`, or as the losing row of a duplicate's resolution                                | None                                                                                        |
+| was erased, with its namespace or alone                                                                        | None: its history is gone                                                                   |
+
+Any other removal is classified by the same test: a tombstone that stamps `updated_at` counts, and one that carries it does not.
+
+What the figure says and leaves out:
+
+- `removed_copies / (live_copies + removed_copies)` is the share of copies a person removed. `removed_rule_copies` is the number of texts the rules' runs refuse with `removed` until their source changes.
+- It counts keys, not deletes: a copy deleted, proposed again and deleted again counts once.
+- A `memory.clear` is a person's act and is not counted: its tombstone carries `updated_at`.
+- A copy deleted within the second of its last write is not counted: `updated_at` holds whole seconds.
+- A copy whose history was erased is not counted.
+- Under the Postgres memory authority the history in ClickHouse trails the authority by the writes not yet delivered ([storage authority](storage-authority.md)), and so does the figure.
 
 ## Storage
 
