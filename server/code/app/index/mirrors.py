@@ -619,29 +619,24 @@ def _remove_lock(path: str, mirrors: set[str]) -> bool:
 # ---- loom doctor --------------------------------------------------------------
 
 
-def _clones_mirrors() -> bool:
-    """Whether this host clones a mirror it lacks: at boot, on a read, or in the ingest
-    pass of the workers it runs. A web pod beside workers pods may do none of these."""
-    return bool(
-        settings.code_mirror_warmup
-        or settings.code_history_clone_on_read
-        or settings.workers_mode() != "off"
-    )
-
-
 def doctor_checks() -> list[tuple[str, str, str]]:
     """`loom doctor` lines for the operator's entries' mirrors on this host: a git_dir
     that is missing (the worker would clone the remote there, gigabytes for a large
     repository: a mistyped path is caught here) and ledger merges a mirror could not
     pin. A host that keeps no mirrors (`LOOM_GIT_HISTORY=none`) has none to miss: one
-    line says so. A host that clones none (`_clones_mirrors`) is not warned about a
-    missing one. (name, PASS | WARN, detail)."""
+    line says so. A host that clones none is not warned about a missing one.
+    (name, PASS | WARN, detail)."""
     if not settings.code_intel_enabled:
         return []
     if not history_enabled():
         return [("code_mirrors", "PASS", NO_GIT_HISTORY)]
     missing, gone, ready = [], 0, 0
-    clones = _clones_mirrors()
+    # At boot, on a read, or in the ingest pass of the workers this host runs.
+    clones = (
+        settings.code_mirror_warmup
+        or settings.code_history_clone_on_read
+        or settings.workers_mode() != "off"
+    )
     for git_dir, cfgs in _groups(repos.configured_repos()).items():
         if os.path.isdir(git_dir):
             ready += 1

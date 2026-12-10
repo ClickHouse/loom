@@ -137,8 +137,9 @@ that holds many orgs with no router
 ([with no router](../architecture/cells.md#with-no-router)) takes the overlay over the EKS
 one alone; the router's limit and the Postgres parameter below do not apply to it.
 
-ClickHouse advises keeping a table under about 1,000 partitions, and most tenant tables
-partition by org. `chunk_vectors` partitions by namespace too, so
+ClickHouse advises keeping a table under about 1,000 partitions, and the tables that
+partition by org (`namespaces`, `user_state`, `namespace_grants` and the rest) hold one
+partition an org. `chunk_vectors` partitions by namespace too, so
 `knowledge_vector_index_max_namespaces_per_org: 1` keeps it at one partition an org;
 `memory_vectors` holds no partition while `memory_vector_index_max_namespaces_per_org`
 keeps its default, 0 ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)).
@@ -152,8 +153,8 @@ S3 rights on `document_s3_prefix`, and the bucket versioning with a
 `NoncurrentVersionExpiration` rule ([backup and
 recovery](backup-and-recovery.md#the-portable-dump)). Sign-up stays off, both for
 namespaces and for new orgs: an org a sign-up makes is one no operator chose, and the org
-count is what keeps the org-partitioned tables within the advice, on a cell through the
-placement limit below ([storage layout](../architecture/storage-layout.md#cells)).
+count is what keeps the tables that partition by org within the advice, on a cell through
+the placement limit below ([storage layout](../architecture/storage-layout.md#cells)).
 `cache.cloneMirrors: false` leaves the git mirrors to the workers pods' claims, so a rollout
 of the web pods loses no clone
 ([cache and git mirrors](kubernetes.md#cache-and-git-mirrors)).

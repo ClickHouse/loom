@@ -37,13 +37,13 @@ CLOUD = (*EKS, "-f", str(CHART / "values-clickhouse-cloud.yaml"))
 CELL_FILE = ("-f", str(CHART / "values-cell.yaml"))
 CELL = (*CLOUD, *CELL_FILE)
 CLICKHOUSE_ONLY_CELL = (*EKS, *CELL_FILE)
-BUCKET = "settingsFile.document_s3_bucket=ci"
+BUCKET = "ci"
 WEB = "Deployment/loom"
 MIRRORS = ("LOOM_CODE_MIRROR_WARMUP", "LOOM_CODE_HISTORY_CLONE_ON_READ")
 CELL_SETTINGS = {
     "knowledge_vector_index_max_namespaces_per_org": 1,
     "document_object_store": "s3",
-    "document_s3_bucket": "ci",
+    "document_s3_bucket": BUCKET,
     "self_signup": "off",
     "self_signup_new_org": False,
 }
@@ -59,10 +59,14 @@ def mirror_env(pod: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def cell_settings_file(overlays: tuple[str, ...] = CELL, bucket: str = "ci") -> str:
+def bucket_set(bucket: str = BUCKET) -> str:
+    return f"settingsFile.document_s3_bucket={bucket}"
+
+
+def cell_settings_file(overlays: tuple[str, ...] = CELL, bucket: str = BUCKET) -> str:
     """The settings file the pods mount (templates/settings-file.yaml), with the bucket
     the install names ("" for none)."""
-    named = sets(f"settingsFile.document_s3_bucket={bucket}") if bucket else ()
+    named = sets(bucket_set(bucket)) if bucket else ()
     (text,) = [
         d["data"]["loom.yaml"]
         for d in render(*overlays, *named)
@@ -103,7 +107,7 @@ def check_bucket_left_to_the_install() -> None:
 
 
 def refused(want: str, *args: str) -> None:
-    cmd = ["helm", "template", "loom", str(CHART), *CELL, *sets(*REQUIRED, BUCKET)]
+    cmd = ["helm", "template", "loom", str(CHART), *CELL, *sets(*REQUIRED, bucket_set())]
     done = subprocess.run([*cmd, *args], capture_output=True, text=True)
     assert done.returncode != 0, f"the chart accepted {args}"
     assert want in done.stderr, f"unexpected refusal for {args}: {done.stderr}"
@@ -111,11 +115,11 @@ def refused(want: str, *args: str) -> None:
 
 def main() -> None:
     for what, overlays in (("cell", CELL), ("clickhouse-only cell", CLICKHOUSE_ONLY_CELL)):
-        docs = render(*overlays, *sets(BUCKET, *EVERYTHING))
+        docs = render(*overlays, *sets(bucket_set(), *EVERYTHING))
         check_only_web_pods_clone_no_mirror(docs, what)
         check_cell_settings(overlays)
     check_bucket_left_to_the_install()
-    on = sets("workers.enabled=true", "cache.cloneMirrors=false", *EVERYTHING)
+    on = sets("cache.cloneMirrors=false", *EVERYTHING)
     check_only_web_pods_clone_no_mirror(render(*on), "the value alone")
     check_no_pod_has_mirror_switches(render(*sets(*EVERYTHING)), "defaults")
     check_no_pod_has_mirror_switches(render(*EKS, *sets(*EVERYTHING)), "eks")
