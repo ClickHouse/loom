@@ -4767,9 +4767,8 @@ settings:
   # memory_search_fanout_max_namespaces: 32
 
   # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
-  # builtin:cohere or builtin:openai) may take, from the identity check and the connect
-  # to the reply; past it the search keeps its input order and says so in `degraded`.
-  # [live]
+  # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
+  # search keeps its input order and says so in `degraded`. [live]
   # memory_search_rerank_timeout_s: 8.0
 
   # Places a search hit moves down within the served results when its linked code

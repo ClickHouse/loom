@@ -591,7 +591,8 @@ async def test_a_stalled_reranker_keeps_the_input_order_within_its_timeout(
 
 @pytest.mark.asyncio
 async def test_a_stalled_llm_reranker_keeps_the_input_order_within_its_timeout(stalled) -> None:
-    """The LLM client keeps its own health: the cut call sets no reranker health entry."""
+    """The cut call reads in `degraded` and sets no health entry, since nothing records a
+    success under rerank:openai."""
     from server.observability import degradations
 
     ctx = _ctx([_hit("user_name", 0.40), _hit("user_editor", 0.37)])
@@ -603,7 +604,7 @@ async def test_a_stalled_llm_reranker_keeps_the_input_order_within_its_timeout(s
 
 
 @pytest.mark.asyncio
-async def test_a_refused_identity_still_fails_the_search(
+async def test_a_switched_off_org_still_fails_the_search(
     stalled, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.llm import customer
@@ -616,3 +617,33 @@ async def test_a_refused_identity_still_fails_the_search(
     ctx.endpoint = "ops"
     with pytest.raises(customer.ModelCallsDisabled):
         await ranking._run_external_rerank(ctx)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_identity_check_is_not_cut_as_the_rerankers_failure(
+    stalled, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The timeout bounds the provider call only: a slow identity check is waited for and
+    the reranker's answer is used, with no degradation and no failing health entry."""
+    import httpx
+
+    from server.llm import customer
+    from server.memory.app import rerank as rerank_mod
+    from server.observability import degradations
+
+    async def _slow_require() -> Any:
+        await asyncio.sleep(0.15)
+        return None
+
+    async def _answers(url: str, body: Any, headers: Any) -> httpx.Response:
+        ranked = [{"memory_key": "user_editor", "namespace": "n", "rank_score": 0.9}]
+        return httpx.Response(200, json={"ranked": ranked}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(customer, "require", _slow_require)
+    monkeypatch.setattr(customer, "headers", lambda who: {})
+    monkeypatch.setattr(rerank_mod, "_post", _answers)
+    ctx = _ctx([_hit("user_name", 0.40), _hit("user_editor", 0.37)])
+    ctx.endpoint = "ops"
+    await ranking._run_external_rerank(ctx)
+    assert [h.memory_key for h in ctx.all_hits] == ["user_editor", "user_name"]
+    assert degradations.current() == [] and _failing() == {"rerank": False}

@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__package__)
 
 
-async def _bounded_query_embed(
+async def _bounded_embed(
     embedder: Any, text: str, actual_work: dict[str, Any] | None = None
 ) -> list[float]:
     """The vector of `text` within `memory_search_embed_bound_s` per attempt, for every
@@ -49,10 +49,9 @@ async def _bounded_query_embed(
         except TimeoutError:
             if actual_work is not None:
                 actual_work["embed_timeouts"] = int(actual_work.get("embed_timeouts", 0) or 0) + 1
-            log.warning("query embed exceeded %.1fs (attempt %d/%d)", bound, attempt, attempts)
+            log.warning("search embed exceeded %.1fs (attempt %d/%d)", bound, attempt, attempts)
     raise EmbedTimeoutError(
-        f"the embedding provider did not answer within {bound:.1f}s on "
-        f"{attempts} attempt(s); the search wrote nothing"
+        f"the embedding provider did not answer within {bound:.1f}s on {attempts} attempt(s)"
     )
 
 
@@ -140,7 +139,7 @@ async def _embed_search_query(
 
     async def embed(text: str) -> list[float]:
         actual_work["embedding_calls"] = int(actual_work["embedding_calls"]) + 1
-        return await _bounded_query_embed(embedder, text, actual_work)
+        return await _bounded_embed(embedder, text, actual_work)
 
     with traced("embed.compute.query", model=embedder.model_name):
         _clock.mark("plan")

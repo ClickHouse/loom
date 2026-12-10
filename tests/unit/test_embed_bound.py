@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import EmbedTimeoutError
-from server.memory.app.search.embed import _bounded_query_embed
+from server.memory.app.search.embed import _bounded_embed
 from server.observability import degradations
 
 _SEARCH_PKG = Path(__file__).resolve().parents[2] / "server" / "memory" / "app" / "search"
@@ -42,22 +42,22 @@ def bound(monkeypatch: pytest.MonkeyPatch):
 
 def test_a_fast_embed_passes_through(bound) -> None:
     e = _Embedder([0.0])
-    assert asyncio.run(_bounded_query_embed(e, "q")) == [0.1, 0.2] and e.calls == 1
+    assert asyncio.run(_bounded_embed(e, "q")) == [0.1, 0.2] and e.calls == 1
 
 
 def test_one_slow_attempt_is_cancelled_and_retried(bound) -> None:
     e = _Embedder([1.0, 0.0])
     work: dict = {}
-    assert asyncio.run(_bounded_query_embed(e, "q", work)) == [0.1, 0.2]
+    assert asyncio.run(_bounded_embed(e, "q", work)) == [0.1, 0.2]
     assert e.calls == 2 and work["embed_timeouts"] == 1
 
 
 def test_two_slow_attempts_answer_503_embed_timeout(bound) -> None:
     e = _Embedder([1.0, 1.0])
     with pytest.raises(EmbedTimeoutError) as ei:
-        asyncio.run(_bounded_query_embed(e, "q"))
+        asyncio.run(_bounded_embed(e, "q"))
     assert ei.value.status_code == 503 and ei.value.code == "EMBED_TIMEOUT"
-    assert "the search wrote nothing" in ei.value.message
+    assert ei.value.message.endswith("on 2 attempt(s)")
     assert e.calls == 2
 
 
@@ -66,7 +66,7 @@ def test_a_zero_bound_keeps_the_unbounded_call(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(settings, "memory_search_embed_bound_s", 0)
     e = _Embedder([0.02])
-    assert asyncio.run(_bounded_query_embed(e, "q")) == [0.1, 0.2]
+    assert asyncio.run(_bounded_embed(e, "q")) == [0.1, 0.2]
 
 
 class _Stalled:
@@ -117,41 +117,75 @@ async def test_a_stalled_set_expansion_phrase_keeps_the_main_hits(bound) -> None
     assert degradations.current()[0].startswith("embedder: sub_query_dropped (EMBED_TIMEOUT")
 
 
+class _StalledOn:
+    """An embedder that never answers for `stalled` and answers at once for the rest."""
+
+    model_name = "m"
+
+    def __init__(self, stalled: str) -> None:
+        self.stalled = stalled
+
+    async def embed(self, text: str) -> list[float]:
+        if text == self.stalled:
+            await asyncio.Event().wait()
+        return [0.1, 0.2]
+
+
+def _entity_store(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """An entity_vectors store that answers every read with one close edge; returns the
+    vectors it was queried with."""
+    from server.memory.app.search import ann_entity_boosts
+
+    queried: list[Any] = []
+
+    async def _query_all(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        queried.append(params["q"])
+        return [{"namespace": "n", "memory_key": "k", "distance": 0.1}]
+
+    monkeypatch.setattr(
+        ann_entity_boosts, "get_client", lambda: SimpleNamespace(query_all=_query_all)
+    )
+    return queried
+
+
 @pytest.mark.asyncio
-async def test_a_stalled_entity_embed_fails_the_boost_within_the_bound(
+async def test_a_stalled_entity_embed_drops_only_that_entity(
     bound, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.memory.app.search import ann_entity_boosts
 
-    monkeypatch.setattr(ann_entity_boosts, "get_client", object)
+    queried = _entity_store(monkeypatch)
     work: dict[str, Any] = {}
-    with pytest.raises(EmbedTimeoutError):
-        async with asyncio.timeout(1):
-            await ann_entity_boosts._ann_entity_boosts(
-                org="o",
-                namespaces=["n"],
-                agent="a",
-                user_id=None,
-                query_entities=["lab"],
-                embedder=_Stalled(),
-                actual_work=work,
-            )
+    degradations.begin()
+    async with asyncio.timeout(1):
+        boosts = await ann_entity_boosts._ann_entity_boosts(
+            org="o",
+            namespaces=["n"],
+            agent="a",
+            user_id=None,
+            query_entities=["lab", "pool"],
+            embedder=_StalledOn("lab"),
+            actual_work=work,
+        )
+    assert queried == [[0.1, 0.2]] and set(boosts) == {("n", "k")}
     assert work["embed_timeouts"] == 2
+    assert degradations.current()[0].startswith(
+        "memory.search: entity_boost_dropped (EMBED_TIMEOUT"
+    )
 
 
 @pytest.mark.asyncio
 async def test_the_launched_entity_boost_counts_into_the_search(
     bound, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.memory.app.search import ann_entity_boosts, side_legs
+    from server.memory.app.search import side_legs
 
-    monkeypatch.setattr(ann_entity_boosts, "get_client", object)
+    _entity_store(monkeypatch)
     ctx = _leg_ctx(effective_entity_filter=["lab"])
     task = side_legs._launch_entity_boost(ctx)
     assert task is not None
-    with pytest.raises(EmbedTimeoutError):
-        async with asyncio.timeout(1):
-            await task
+    async with asyncio.timeout(1):
+        assert await task == {}
     assert ctx.actual_work["embed_timeouts"] == 2
 
 
@@ -174,7 +208,7 @@ async def test_a_stalled_date_difference_operand_drops_the_leg(bound) -> None:
 
 def test_every_search_embed_goes_through_the_bound() -> None:
     """Each embed a search makes waits at most the bound: the only `.embed(` call under
-    server/memory/app/search is the one inside `_bounded_query_embed`."""
+    server/memory/app/search is the one inside `_bounded_embed`."""
     callers: set[tuple[str, str]] = set()
     for path in sorted(_SEARCH_PKG.glob("*.py")):
         tree = ast.parse(path.read_text())
@@ -188,4 +222,4 @@ def test_every_search_embed_goes_through_the_bound() -> None:
                     and node.func.attr == "embed"
                 ):
                     callers.add((path.name, fn.name))
-    assert callers == {("embed.py", "_bounded_query_embed")}
+    assert callers == {("embed.py", "_bounded_embed")}

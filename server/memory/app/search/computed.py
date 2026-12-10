@@ -14,7 +14,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
-from server.memory.app.search.embed import _bounded_query_embed
+from server.memory.app.search.embed import _bounded_embed
 from server.memory.app.search.evidence import (
     _apply_min_similarity_floor,
     _derived_evidence_hit,
@@ -169,7 +169,7 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
             operands = list(ctx.temporal_diff_spec["operands"])
             to_observation = bool(ctx.temporal_diff_spec["to_observation"])
             operand_vecs = await asyncio.gather(
-                *[_bounded_query_embed(ctx.embedder, o, ctx.actual_work) for o in operands]
+                *[_bounded_embed(ctx.embedder, o, ctx.actual_work) for o in operands]
             )
             ctx.actual_work["embedding_calls"] = int(ctx.actual_work["embedding_calls"]) + len(
                 operands
