@@ -1228,6 +1228,28 @@ async def test_a_header_that_no_longer_fits_fails_the_batch_at_apply(
     assert health.fix.startswith("A shipped index was refused or did not apply")
 
 
+async def test_a_half_applied_batch_whose_build_no_longer_fits_is_failed_and_stays_named(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delta's first round is applied, and then the deployment that serves the index
+    changes build. The next pass holds the header to the new build and fails the batch.
+    The rows of its first round stay under the head before it, and the entry's state
+    goes on naming it, so the answers say the index is stale with the shipment's
+    reason, and no delta applies until a complete snapshot of the new build does."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    files = [_file(f"src/g{i}.py", f"g{i}", commit=B) for i in range(2)]
+    begun = _ship(env, 2, files, commit_sha=B, base_sha=A)
+    env.clock.allow(1)
+    assert await _apply(env, begun) == "partial"
+    env.clock.allow(float("inf"))
+    monkeypatch.setattr(fmt, "__version__", "9.9.9")
+    assert await _apply(env, begun) == "failed"
+    assert "the indexer's build is" in env.store.batch(begun)["error"]
+    assert _mark(env) == (begun, B) and env.store.state_of(ORG, NS)["git_head"][0] == A
+    assert index_state.shipment_unfinished(await env.store.all_state(ORG, NS), external=True)
+
+
 async def test_a_batch_built_from_another_repository_fails_at_apply(env: Any) -> None:
     """The entry's repository can change between an upload and its apply. The header is
     held to the entry again at apply: a batch of another repository writes nothing."""
