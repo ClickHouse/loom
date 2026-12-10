@@ -60,9 +60,6 @@ class RegistrationConnection(_CountingConnection):
     async def fetchrow(self, sql, *args):
         if "WHERE is_first" in sql:
             return await super().fetchrow(sql, *args)
-        if sql.startswith("SELECT org, cell FROM loom_router.placements "):
-            self.statements += 1
-            return None
         assert sql.startswith((directory._CELL, directory._CELL_REGISTERED)), sql
         self.statements += 1
         if self.row is None:
@@ -85,6 +82,9 @@ class RegistrationConnection(_CountingConnection):
     async def fetch(self, sql, *args):
         from server.router.limits import MAX_BODY_BYTES, MAX_CELLS, MAX_RESERVATION_BYTES
 
+        if sql.startswith("SELECT n.org AS name, p.org, p.cell"):  # the spellings read
+            self.statements += 1
+            return []
         assert sql == directory._REGISTRATION_RESERVATIONS
         assert args == (
             MAX_CELLS,
