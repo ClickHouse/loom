@@ -552,7 +552,8 @@ reads `knowledge.suites.get`, `knowledge.suites.list` and
 - The org and subject buckets are drawn as soon as the token is verified and the body
   parsed, before authorization reads anything; the namespace and actor buckets after
   authorization. A call refused before its handler starts gets its org token back, never
-  its subject token ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+  its subject token; a trusted caller, which has no subject bucket, keeps the org token
+  spent ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
 - Traffic class `bench` draws from its own bucket sized by
   `LOOM_RATELIMIT_CLASS_FRACTIONS` (default `{"bench": 0.5}`), so a benchmark
   never spends production's budget.

@@ -665,17 +665,21 @@ def rate_limit(
     op: Operation, auth: AuthInfo | None, target: Target, traffic: str
 ) -> CheckResult | None:
     """The namespace tier's answer for this call (and the org tier's, when the early
-    charge did not draw it), or None when it does not apply (the request names no
-    namespace) or the limiter itself failed (FAILS OPEN)."""
-    if target.named_namespace is None:
-        return None
+    charge did not draw it), or None when it does not apply or the limiter itself failed
+    (FAILS OPEN). A call that names no namespace draws only the org tier here, and only
+    for a wildcard-org token, whose early charge cannot draw it."""
     from server.core.ratelimit import get_limiter, org_charged
 
+    org = _rate_limit_org(auth, target)
     try:
+        if target.named_namespace is None:
+            if auth is None or not org or _token_org(auth):
+                return None
+            return get_limiter().check_caller(org, None, op.name, traffic_class=traffic)
         return get_limiter().check(
             target.named_namespace,
             op.name,
-            org=_rate_limit_org(auth, target),
+            org=org,
             actor=(auth.subject if auth is not None and auth.subject else None),
             traffic_class=traffic,
             org_tier=not org_charged(),
@@ -798,3 +802,10 @@ IN_PROGRESS_MESSAGE = "a request with this idempotency key is still running; ret
 
 def retry_after_s(rl: CheckResult) -> int:
     return max(1, int(rl.retry_after_s + 0.99))
+
+
+def rate_limited_message(op: Operation, target: Target) -> str:
+    """What a refusal by `rate_limit` says: the namespace it names, else the org."""
+    if target.named_namespace is None:
+        return f"org {target.org!r} exceeded {op.name} rate limit"
+    return f"namespace {target.named_namespace!r} exceeded {op.name} rate limit"

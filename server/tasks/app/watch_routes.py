@@ -34,6 +34,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from starlette.responses import StreamingResponse
 
+from server.core import ratelimit, tenant_slots
 from server.operations.base import Role
 from server.settings import settings
 from server.tasks.app import wakeups as task_wakeups
@@ -147,9 +148,9 @@ async def _resolve_key(
     """(wake-up key, inbox filter, from_subject filter) for the side asked for,
     after the handlers' authorization rule; an inbox watch then draws the owner
     namespace's task.updates bucket, and once admitted leaves the restricted-access row
-    for it."""
+    for it. A poster watch names no namespace: a wildcard-org token draws the org's
+    bucket here, which its early charge could not."""
     from server.auth import tenancy
-    from server.core import ratelimit, tenant_slots
     from server.identity.app.restricted_access import note_restricted_access
     from server.tasks.app.common import _in_scope, _poster_cursor_subject
     from server.tasks.store import repo as repo
@@ -163,6 +164,7 @@ async def _resolve_key(
     token_org = ratelimit.caller_org(auth)
     if not token_org:
         tenant_slots.hold_until_answered(org)  # a wildcard-org token's, once authorized
+    traffic_class = str(getattr(auth, "traffic_class", "") or "")
     if inbox:
         row = await repo.fetch_inbox_row(org, inbox)
         # Someone who cannot even read the owner namespace gets the unknown-
@@ -179,7 +181,7 @@ async def _resolve_key(
             org=token_org or org,
             actor=getattr(auth, "subject", None),
             label="task.watch",
-            traffic_class=str(getattr(auth, "traffic_class", "") or ""),
+            traffic_class=traffic_class,
             org_tier=not ratelimit.org_charged(),
         )
         await note_restricted_access(
@@ -188,6 +190,7 @@ async def _resolve_key(
         return task_wakeups.inbox_key(org, inbox), inbox, None
     if not posted_by_me:
         raise _err(422, "VALIDATION_FAILED", "name inbox= or posted_by_me=1")
+    ratelimit.admit_org("task.updates", auth, org, label="task.watch", traffic_class=traffic_class)
     subject = _poster_cursor_subject(from_subject)
     return task_wakeups.poster_key(org, subject), None, subject
 
@@ -210,7 +213,6 @@ async def task_watch(
     the caller cannot read, a 404) with a JSON detail; the
     generator assumes authorization is done."""
     from server.auth.context import set_current_auth
-    from server.core import ratelimit, tenant_slots
     from server.core.ch import set_query_tag
     from server.tasks.store import repo as repo
 

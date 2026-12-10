@@ -439,7 +439,6 @@ async def _call_tool(
     if isinstance(validated, dict):
         return validated  # misspelled-argument refusal, or VALIDATION_FAILED
     input_obj = validated
-    tenant_slots.hold_long_poll(op, input_obj)
 
     target = await _authorize_call(req_id, op, input_obj, arguments, auth, request_id)
     if isinstance(target, dict):
@@ -504,7 +503,7 @@ async def _call_tool(
         start = time.perf_counter()
         try:
             with (
-                _handler_slot(auth, target),
+                _handler_slot(auth, target, op, input_obj),
                 llm_free.serving(op),
                 hint_naming(toolset, schema_profile) as namer,
             ):
@@ -537,11 +536,12 @@ async def _call_tool(
 
 
 @contextmanager
-def _handler_slot(auth: Any, target: Any) -> Iterator[None]:
+def _handler_slot(auth: Any, target: Any, op: Operation, input_obj: Any) -> Iterator[None]:
     """The handler runs, so the early charge is spent. The org's slot was taken with that
     charge (`mcp._charged_call`); a wildcard-org token's is its target org's, known once
-    authorized."""
+    authorized. A long-poll moves to the held pools once the org's slot is held."""
     with nullcontext() if ratelimit.caller_org(auth) else gates.tenant_slot(auth, target):
+        tenant_slots.hold_long_poll(op, input_obj)
         ratelimit.keep_charge()
         yield
 
@@ -1264,9 +1264,7 @@ async def _namespace_tier_refusal(call: _AdmittedCall, traffic_class: str) -> di
     if rl is not None and not rl.allowed:
         _emit_refused(op.name, arguments, error_code="RATE_LIMITED", request_id=request_id)
         wait = gates.retry_after_s(rl)
-        msg = (
-            f"namespace {target.named_namespace!r} exceeded {op.name} rate limit (retry in {wait}s)"
-        )
+        msg = f"{gates.rate_limited_message(op, target)} (retry in {wait}s)"
         return _ok(
             req_id,
             {

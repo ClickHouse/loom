@@ -520,26 +520,22 @@ def _busy_answer(req: Any, e: ServerBusyError) -> dict[str, Any] | None:
     return classify_tool_errors(_err(req["id"], SERVER_ERROR, e.message, body))
 
 
-def _rate_refused(
-    req: dict[str, Any], op: Operation | None, auth: Any, wait: int
-) -> dict[str, Any] | None:
-    """A `tools/call` over its org's or its credential's rate at the early charge: a tool
-    result at once, with no server-side wait (the entry holds a process slot, and sleeping
-    refusals would fill the pool), ledgered with the token's identity and no body."""
-    name = op.name if op is not None else str(req.get("params", {}).get("name") or "")
-    emit_token_refusal(name, auth, error_code="RATE_LIMITED")
-    if "id" not in req:
-        return None
-    error = RateLimitedError(f"{name or 'tools/call'} rate limit exceeded", retry_after_s=wait)
-    return classify_tool_errors(_ok(req["id"], refusal_result(error)))
+def _tool_name(req: dict[str, Any], op: Operation | None) -> str:
+    """The name a `tools/call` refusal is ledgered under: its op's, else the tool's."""
+    if op is not None:
+        return op.name
+    params = req.get("params")
+    return str(params.get("name") or "") if isinstance(params, dict) else ""
 
 
-def _slot_refused(
+def _early_refused(
     req: dict[str, Any], op: Operation | None, auth: Any, error: RateLimitedError
 ) -> dict[str, Any] | None:
-    """A `tools/call` whose org has all its in-flight slots in use in this process."""
-    name = op.name if op is not None else str(req.get("params", {}).get("name") or "")
-    emit_token_refusal(name, auth, error_code=error.code)
+    """A `tools/call` refused at its early rate charge or for its org's in-flight slots:
+    a tool result at once, with no server-side wait (the entry holds a process slot, and
+    sleeping refusals would fill the pool), ledgered with the token's identity and no
+    body."""
+    emit_token_refusal(_tool_name(req, op), auth, error_code=error.code)
     if "id" not in req:
         return None
     return classify_tool_errors(_ok(req["id"], refusal_result(error)))
@@ -566,14 +562,16 @@ async def _charged_call(
     op, args = op_of(req)
     charge = gates.charge_call(op.name if op is not None else "", auth, args)
     if charge.refused:
-        return _rate_refused(req, op, auth, charge.retry_after_s)
+        name = _tool_name(req, op) or "tools/call"
+        error = RateLimitedError(f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s)
+        return _early_refused(req, op, auth, error)
     with ExitStack() as slots:
         slots.enter_context(ratelimit.charged(charge))
         if ratelimit.caller_org(auth):
             try:
                 slots.enter_context(gates.tenant_slot(auth, None))
             except RateLimitedError as e:
-                return _slot_refused(req, op, auth, e)
+                return _early_refused(req, op, auth, e)
         return await routed()
 
 

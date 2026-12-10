@@ -234,8 +234,7 @@ def actor_fraction() -> float:
 
 def subject_fraction() -> float:
     """LOOM_RATELIMIT_SUBJECT_FRACTION: a credential's share of its org's bucket."""
-    frac = float(settings.ratelimit_subject_fraction)
-    return frac if 0 < frac <= 1 else 1.0
+    return float(settings.ratelimit_subject_fraction)
 
 
 def caller_org(auth: Any) -> str | None:
@@ -245,10 +244,9 @@ def caller_org(auth: Any) -> str | None:
 
 
 def caller_credential(auth: Any) -> str | None:
-    """The credential a call's subject bucket is keyed on: the bearer's own subject, which
-    is the end-user issuer for an end user's token and the trusted caller behind an
-    `X-Loom-On-Behalf-Of`. None with no token and for a trusted caller, which acts for
-    its users and is bounded by its org's bucket."""
+    """The credential a call's subject bucket is keyed on: the end-user issuer
+    (`impersonated_by`) when there is one, else the bearer's subject. None with no token,
+    and for a trusted caller (`LOOM_TRUSTED_CALLERS`)."""
     if auth is None:
         return None
     credential = str(getattr(auth, "impersonated_by", "") or getattr(auth, "subject", "") or "")
@@ -507,6 +505,8 @@ class Limiter:
         # The divisor this process's buckets were sized with; a change in the
         # live replica count resizes them (`_follow_divisor`).
         self._divisor = 0
+        # The subject fraction the subject buckets were sized at (`_follow_subject_fraction`).
+        self._subject_fraction = 0.0
 
     # -- backend selection ---------------------------------
 
@@ -806,6 +806,7 @@ class Limiter:
                 )
             return self._acquire_shared(store, entries) if entries else None
         self._follow_divisor()
+        self._follow_subject_fraction()
         buckets: list[TokenBucket] = []
         if org:
             buckets.append(self._org_bucket(org, op_class, cls))
@@ -872,6 +873,13 @@ class Limiter:
             self._subject_buckets,
         ):
             _resize(buckets)
+
+    def _follow_subject_fraction(self) -> None:
+        """Resize the live subject buckets when LOOM_RATELIMIT_SUBJECT_FRACTION changed."""
+        frac = subject_fraction()
+        if frac != self._subject_fraction:
+            self._subject_fraction = frac
+            _resize(self._subject_buckets)
 
     def _check_shared(
         self,
@@ -1054,23 +1062,42 @@ def admit_route(
         raise RateLimitedError("rate limit exceeded; retry later", retry_after_s=wait)
 
 
+def admit_org(
+    op_name: str, auth: Any, org: str, *, label: str = "", traffic_class: str = ""
+) -> None:
+    """The org bucket of `op_name` for a route call that names no namespace, when the
+    request's early charge did not draw it (a wildcard-org token): RATE_LIMITED when it
+    is empty. Nothing with auth off; a limiter that fails admits the call and its log
+    names `label` (the route) or the op."""
+    if auth is None or not org or org_charged():
+        return
+    from server.core import fail_open
+    from server.core.errors import RateLimitedError
+
+    try:
+        rl = get_limiter().check_caller(org, None, op_name, traffic_class=traffic_class)
+    except Exception as e:  # noqa: BLE001 — the limiter fails open: the request is admitted
+        fail_open.note("rate_limit", label or op_name, e)
+        return
+    if rl is not None and not rl.allowed:
+        wait = max(1, int(rl.retry_after_s + 0.99))
+        raise RateLimitedError("rate limit exceeded; retry later", retry_after_s=wait)
+
+
+@dataclass(slots=True)
 class CallerCharge:
-    """One request's early charge (`Limiter.check_caller`). Its org token is given back
-    (`settle`) when the call is refused before its handler starts; once the handler
-    starts, or a stored answer is replayed, it is kept. The subject token is never given
-    back: it pays for the gate work the refused call caused."""
+    """One request's early charge (`Limiter.check_caller`). When the call is refused before
+    its handler starts, `settle` gives back the org token, but only when the charge also
+    drew a subject token: the subject token, never given back, pays for the gate work the
+    refused call caused. A charge with no credential (a trusted caller) keeps its org
+    token. Once the handler starts, or a stored answer is replayed, it is kept."""
 
-    __slots__ = ("kept", "op_name", "org", "result", "settled", "traffic_class")
-
-    def __init__(
-        self, org: str | None, op_name: str, traffic_class: str, result: CheckResult | None
-    ) -> None:
-        self.org = org
-        self.op_name = op_name
-        self.traffic_class = traffic_class
-        self.result = result  # None: no tier applied, or the limiter failed (admitted)
-        self.kept = False
-        self.settled = False
+    org: str | None
+    credential: str | None
+    op_name: str
+    traffic_class: str
+    result: CheckResult | None  # None: no tier applied, or the limiter failed (admitted)
+    kept: bool = False
 
     @property
     def refused(self) -> bool:
@@ -1086,11 +1113,12 @@ class CallerCharge:
         return bool(self.org) and self.result is not None and self.result.allowed
 
     def settle(self) -> None:
-        if self.kept or self.settled or not self.drew_org or self.org is None:
+        """Give back the org token of a call refused before its handler started."""
+        org = self.org if self.drew_org else None
+        if org is None or self.kept or not self.credential:
             return
-        self.settled = True
         try:
-            get_limiter().refund(self.org, self.op_name, traffic_class=self.traffic_class)
+            get_limiter().refund(org, self.op_name, traffic_class=self.traffic_class)
         except Exception as e:  # noqa: BLE001 — a lost refund costs the org one token, never the call
             from server.core import fail_open
 
@@ -1114,7 +1142,7 @@ def charge_caller(
     except Exception as e:  # noqa: BLE001 — the limiter fails open: the request is admitted
         fail_open.note("rate_limit", op_name, e)
         result = None
-    return CallerCharge(org, op_name, traffic_class, result)
+    return CallerCharge(org, credential, op_name, traffic_class, result)
 
 
 @contextmanager

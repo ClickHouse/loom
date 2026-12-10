@@ -338,19 +338,20 @@ A call draws its buckets in two charges:
   server-side wait.
 - **Late, after authorization.** The namespace and actor buckets, drawn before the
   `namespace.restricted_access` audit row and the first-write registration, so a call the
-  namespace tier refuses leaves neither. An op that names no namespace is bounded by the
-  early charge alone.
+  namespace tier refuses leaves neither. An op that names no namespace draws nothing late,
+  except the org bucket of a wildcard-org token (below).
 
 A call refused before its handler starts gets its org token back; the subject token stays
 spent, paying for the gate work the call caused. A token that earns only refusals
 therefore empties its own subject bucket and leaves its org's full, and a client retrying
 into one empty namespace spends no org budget the org's other namespaces draw.
 
-The credential is the bearer's own subject: an end-user issuer for its users' tokens, so
-an issuer rotating user ids shares one bucket. A trusted caller (`LOOM_TRUSTED_CALLERS`)
-acting for its users draws no subject bucket; its org bucket bounds it. A wildcard-org
-service account draws only its subject bucket early, and its org bucket in the late charge
-against the target org. With auth off there is no subject tier.
+The credential is the bearer's own subject: an end-user issuer for its users' tokens, so an
+issuer rotating user ids shares one bucket. A trusted caller (`LOOM_TRUSTED_CALLERS`) acting
+for its users draws no subject bucket, and its refused calls keep their org token, so its
+org bucket bounds every call it relays, admitted or not. A wildcard-org service account
+draws only its subject bucket early, and its org bucket in the late charge against the
+target org, whether or not the op names a namespace. With auth off there is no subject tier.
 
 `knowledge.upload`, `knowledge.download` (as `knowledge.get`), `task.watch` (as
 `task.updates`, once per stream) and the assistant's chat route take the same two charges.

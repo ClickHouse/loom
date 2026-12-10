@@ -198,20 +198,27 @@ def test_the_shared_table_refunds_the_org_token(settings_override: Any, tmp_path
 
 
 def test_the_in_process_maps_evict_the_least_recently_used(
-    limiter: Limiter, monkeypatch: pytest.MonkeyPatch
+    limiter: Limiter, monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
+    settings_override(ratelimit_actor_fraction=0.5)  # below 1.0 the actor tier has buckets
     monkeypatch.setattr(ratelimit, "MAX_BUCKETS", 3)
     limiter.check("hot", "task.list", org="o1", actor="a")
     limiter.check_caller("o1", "sa:hot", "task.list")
+    hot = [
+        (limiter._ns_buckets, ("o1", "hot", "default")),
+        (limiter._org_buckets, ("o1", "default")),
+        (limiter._actor_buckets, ("o1", "hot", "a", "default")),
+        (limiter._subject_buckets, ("o1", "sa:hot", "default")),
+    ]
+    before = [buckets[key] for buckets, key in hot]
     for i in range(10):
         limiter.check(f"churn-{i}", "task.list", org=f"o-{i}", actor="a")
         limiter.check_caller(f"o-{i}", f"sa:{i}", "task.list")
-        # The hot keys are used on every call and survive the churn.
         limiter.check("hot", "task.list", org="o1", actor="a")
         limiter.check_caller("o1", "sa:hot", "task.list")
-    assert ("o1", "hot", "default") in limiter._ns_buckets
-    assert ("o1", "default") in limiter._org_buckets
-    assert ("o1", "sa:hot", "default") in limiter._subject_buckets
+    # Used on every call, each hot bucket is the one it was, never evicted and made again
+    # full, as first-in-first-out eviction would.
+    assert [buckets.get(key) for buckets, key in hot] == before
     assert len(limiter._ns_buckets) == 3
     assert ("o-0", "churn-0", "default") not in limiter._ns_buckets  # least recently used
 
@@ -221,6 +228,32 @@ def test_a_large_shared_table_keeps_a_bounded_memo(tmp_path: Path) -> None:
     for i in range(MAX_MEMO + 5):
         store._remember(f"k{i}", i + 1, i)
     assert len(store._memo) <= MAX_MEMO
+
+
+def test_a_live_subject_fraction_change_resizes_the_live_subject_buckets(
+    limiter: Limiter, settings_override: Any
+) -> None:
+    limiter.check_caller("acme", "sa:a", "task.list")
+    bucket = limiter._subject_buckets[("acme", "sa:a", "default")]
+    assert bucket.capacity == 4
+    settings_override(ratelimit_subject_fraction=0.5)
+    limiter.check_caller("acme", "sa:a", "task.list")
+    assert limiter._subject_buckets[("acme", "sa:a", "default")] is bucket
+    assert bucket.capacity == 2
+
+
+def test_a_trusted_callers_refused_call_keeps_its_org_token(
+    limiter: Limiter, settings_override: Any
+) -> None:
+    settings_override(trusted_callers="sa:gateway")
+    auth = _auth(subject="alice", impersonated_by="sa:gateway")
+    for _ in range(4):
+        charge = ratelimit.charge_caller(
+            "task.list", org="acme", credential=ratelimit.caller_credential(auth)
+        )
+        with ratelimit.charged(charge):
+            pass  # refused by a gate: the handler never starts
+    assert _org_tokens(limiter) == 0
 
 
 def test_an_org_override_resizes_the_subject_buckets(limiter: Limiter) -> None:

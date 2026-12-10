@@ -301,7 +301,7 @@ def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
     monkeypatch.setattr(gates, "rate_limit", lambda *a, **k: None)
     monkeypatch.setattr(
         "server.transport.gates.charge_call",
-        lambda op_name, *a: ratelimit.CallerCharge(None, op_name, "", None),
+        lambda op_name, *a: ratelimit.CallerCharge(None, None, op_name, "", None),
     )
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "code_org", ORG)

@@ -187,3 +187,26 @@ def test_a_sleeping_refusal_moves_both_slots_and_back() -> None:
         assert tenant_slots._HELD == {"acme": 1} and tenant_slots._IN_FLIGHT == {}
         tenant_slots.to_request()
         assert tenant_slots._IN_FLIGHT == {"acme": 1} and tenant_slots._HELD == {}
+
+
+def test_with_no_request_cap_a_long_poll_still_counts_against_the_held_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "tenant_max_concurrent_requests", 0)
+    _processes(monkeypatch, 1, 4)  # held cap 64
+    monkeypatch.setitem(tenant_slots._HELD, "acme", 64)
+    payload = _PULL.input_model.model_validate(
+        {"org": "acme", "namespace": "n", "inbox": "i", "wait_seconds": 30}
+    )
+    for org, moves in (("acme", False), ("other", True)):
+        adm = admission.Admission()
+        with admission.admitted(adm):
+            adm.take(admission.REQUESTS)
+            with gates.tenant_slot(_auth(org), None):
+                tenant_slots.hold_long_poll(_PULL, payload)
+                assert adm.slot == (admission.HELD if moves else admission.REQUESTS)
+                if moves:
+                    assert tenant_slots._HELD["other"] == 1
+                    tenant_slots.to_request()  # back to no request count at all
+                    assert tenant_slots._IN_FLIGHT == {} and "other" not in tenant_slots._HELD
+    assert tenant_slots._HELD == {"acme": 64} and tenant_slots._IN_FLIGHT == {}

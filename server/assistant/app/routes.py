@@ -6,8 +6,9 @@ when absent), with the earlier turns in `messages`; Loom stores no conversation.
 answer streams as chat-completion chunks (`stream: true`) or comes back whole, and
 leaves one ledger row (`operation = assistant.ask`) carrying its model spend and the
 answer's id as `run_id`, the id its tool calls are ledgered under. The route is admitted
-as an op is: once the caller is authorized, `assistant.ask`'s rate-limit buckets and one
-of the org's in-flight slots, held until the response ends.
+as an op is: `assistant.ask`'s org and credential buckets once the token is verified and
+the body parsed, its namespace bucket once the caller is authorized, then one of the
+org's held slots, held until the response ends.
 """
 
 from __future__ import annotations
@@ -264,7 +265,9 @@ def _charge(
 ) -> ratelimit.CallerCharge:
     """The org's and the credential's buckets, before anything is read for the answer (its
     default namespace, its authorization), given back when `slots` closes before the
-    answer opens (a refusal)."""
+    answer opens (a refusal). Not `ratelimit.charged`: `slots` may close in another
+    context than this one, and the answer's tool calls must not read this charge as
+    theirs (`ratelimit.org_charged`)."""
     early_class, _source = classify_cached(auth, auth.org, namespace or None, payload)
     charge = ratelimit.charge_route(runtime.ASSISTANT_OP, auth, traffic_class=early_class)
     slots.callback(charge.settle)
@@ -309,11 +312,11 @@ async def chat_completions(request: Request) -> Any:
             org=org,
             actor=auth.subject,
             traffic_class=current_traffic_class(),
-            org_tier=False,
+            org_tier=not charge.drew_org,
         )
         slots.enter_context(tenant_slots.hold(org))
         ticket = await runtime.open_answer(auth, org, namespace)
-        charge.kept = True
+        charge.kept = True  # the answer opened: the early charge is spent
     except (LoomServerError, HTTPException, PermissionError) as e:
         slots.close()
         refused = _refusal(e)

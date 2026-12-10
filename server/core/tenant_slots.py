@@ -114,17 +114,21 @@ def _take(slots: dict[str, int], org: str) -> None:
 
 
 class _Slot:
-    """The running request's tenant slot: its org and the counts it is in."""
+    """The running request's tenant slot: its org, the counts it is in (None when its cap
+    is 0) and the counts it goes back to as a request (`to_request`)."""
 
-    __slots__ = ("counts", "org")
+    __slots__ = ("counts", "org", "request_counts")
 
-    def __init__(self, org: str, counts: dict[str, int]) -> None:
+    def __init__(self, org: str, counts: dict[str, int] | None) -> None:
         self.org = org
         self.counts = counts
+        self.request_counts = counts
 
-    def move(self, counts: dict[str, int]) -> None:
-        _take(counts, self.org)
-        _give_back(self.counts, self.org)
+    def move(self, counts: dict[str, int] | None) -> None:
+        if counts is not None:
+            _take(counts, self.org)
+        if self.counts is not None:
+            _give_back(self.counts, self.org)
         self.counts = counts
 
 
@@ -155,19 +159,25 @@ def hold(org: str | None) -> Iterator[None]:
         counts, cap = (_HELD, held_cap()) if held else (_IN_FLIGHT, inflight_cap())
         # A request made inside an admitted one (`admission.Admission.nested`) runs in the
         # outer request's slot and takes none of its own.
-        if not org or cap <= 0 or (inside is not None and inside.nested):
+        if not org or (inside is not None and inside.nested):
             yield
             return
-        _refuse_when_full(counts, org, cap, "held calls running" if held else "requests running")
-        slot = _Slot(org, counts)
-        _take(counts, org)
+        # With no cap the org is counted nowhere, but the slot is still set, so a long-poll
+        # that `to_held` moves counts against the held cap.
+        counted = counts if cap > 0 else None
+        if counted is not None:
+            _refuse_when_full(
+                counted, org, cap, "held calls running" if held else "requests running"
+            )
+            _take(counted, org)
+        slot = _Slot(org, counted)
         outer_slot = _SLOT.get()
         _SLOT.set(slot)
         try:
             yield
         finally:
             _SLOT.set(outer_slot)
-            _give_back(slot.counts, org)
+            slot.move(None)
     finally:
         # A task the request started and did not join keeps this object, as does the
         # starting context when the block ended in another: their scans then count on the
@@ -199,13 +209,12 @@ def to_held() -> bool:
     if running is None or running.slot != admission.REQUESTS:
         return False
     slot = _SLOT.get()
-    if slot is not None and slot.counts is _IN_FLIGHT:
-        cap = held_cap()
-        if cap and _HELD.get(slot.org, 0) >= cap:
-            return False
+    cap = held_cap()
+    if slot is not None and cap and _HELD.get(slot.org, 0) >= cap:
+        return False
     if not running.hold():
         return False
-    if slot is not None and slot.counts is _IN_FLIGHT:
+    if slot is not None:
         slot.move(_HELD)
     return True
 
@@ -219,12 +228,13 @@ def to_request() -> None:
     running.unhold()
     slot = _SLOT.get()
     if running.slot == admission.REQUESTS and slot is not None and slot.counts is _HELD:
-        slot.move(_IN_FLIGHT)
+        slot.move(slot.request_counts)
 
 
 def hold_long_poll(op: Any, payload: Any) -> None:
     """Move a validated long-poll (an op whose input waits `wait_seconds` above 0) to the
-    held pools (`to_held`); when they are full it waits as a request."""
+    held pools (`to_held`); when they are full it waits as a request. Called once the
+    request holds its org's slot, so the move counts it against the held cap."""
     if "wait_seconds" in op.input_model.model_fields and getattr(payload, "wait_seconds", 0) > 0:
         to_held()
 

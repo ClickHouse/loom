@@ -243,6 +243,9 @@ class _HttpCall:
     auth: AuthInfo | None = None
     identity: dict[str, str] = field(default_factory=dict)
     target: gates.Target | None = None
+    # The early charge's answer (`_charge`), whose budget headers the namespace tier's
+    # replace when tighter.
+    early: ratelimit.CheckResult | None = None
 
 
 def _begin_request(op: Operation, request: Request, response: Response) -> str:
@@ -477,11 +480,27 @@ def _refuse(
     return HTTPException(status_code=status, detail=detail, **extra)
 
 
-def _charge(op: Operation, call: _HttpCall, body: Any) -> ratelimit.CallerCharge:
+def _budget_headers(rl: ratelimit.CheckResult) -> dict[str, str]:
+    """The X-RateLimit-* headers of a limiter answer; they help SDKs pace."""
+    return {
+        "X-RateLimit-Limit": str(int(rl.limit)),
+        "X-RateLimit-Remaining": str(int(rl.remaining)),
+        "X-RateLimit-Reset": str(max(1, int(rl.reset_s + 0.99))),
+    }
+
+
+def _charge(
+    op: Operation, response: Response, call: _HttpCall, body: Any
+) -> ratelimit.CallerCharge:
     """The early rate charge (`gates.charge_call`), from the token and the parsed body
     alone: a 429 when the org's or the credential's bucket is empty, ledgered with an
     empty body before session protection or any other gate reads a store."""
     charge = gates.charge_call(op.name, call.auth, body)
+    call.early = rl = charge.result
+    if rl is None:
+        return charge
+    headers = _budget_headers(rl)
+    response.headers.update(headers)
     if charge.refused:
         wait = charge.retry_after_s
         raise _refuse(
@@ -490,7 +509,7 @@ def _charge(op: Operation, call: _HttpCall, body: Any) -> ratelimit.CallerCharge
             429,
             error_code="RATE_LIMITED",
             detail={"message": f"{op.name} rate limit exceeded", "retry_after_s": wait},
-            headers={"Retry-After": str(wait)},
+            headers={"Retry-After": str(wait), **headers},
         )
     return charge
 
@@ -569,13 +588,12 @@ def _rate_limit(op: Operation, response: Response, call: _HttpCall, target: gate
     rl = gates.rate_limit(op, call.auth, target, current_traffic_class())
     if rl is None:
         return
-    # Always populate the budget headers — they help SDKs pace.
-    headers = {
-        "X-RateLimit-Limit": str(int(rl.limit)),
-        "X-RateLimit-Remaining": str(int(rl.remaining)),
-        "X-RateLimit-Reset": str(max(1, int(rl.reset_s + 0.99))),
-        "X-Loom-Traffic-Class": header_value(),
-    }
+    # The headers show the bucket with the least room left: this tier's, or the early one's.
+    early = call.early
+    shown = rl
+    if rl.allowed and early is not None and _fill(early) < _fill(rl):
+        shown = early
+    headers = {**_budget_headers(shown), "X-Loom-Traffic-Class": header_value()}
     response.headers.update(headers)
     if not rl.allowed:
         wait = gates.retry_after_s(rl)
@@ -585,11 +603,15 @@ def _rate_limit(op: Operation, response: Response, call: _HttpCall, target: gate
             429,
             error_code="RATE_LIMITED",
             detail={
-                "message": f"namespace {target.named_namespace!r} exceeded {op.name} rate limit",
+                "message": gates.rate_limited_message(op, target),
                 "retry_after_s": wait,
             },
             headers={"Retry-After": str(wait), **headers},
         )
+
+
+def _fill(rl: ratelimit.CheckResult) -> float:
+    return rl.remaining / max(rl.limit, 1)
 
 
 async def _bind_context_and_policy(
@@ -892,7 +914,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # sweep draws the bench bucket. Nothing before the charge reads a store.
         body = await _parse_body(op, request, request_id)
         with ExitStack() as slots:
-            slots.enter_context(ratelimit.charged(_charge(op, call, body)))
+            slots.enter_context(ratelimit.charged(_charge(op, response, call, body)))
             token_org = ratelimit.caller_org(auth)
             if token_org:
                 _hold_tenant_slot(op, call, None, slots)
@@ -904,7 +926,6 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             payload = _validate_payload(
                 op, request_id, gates.with_resolved_org(op, raw_body, auth), auth
             )
-            tenant_slots.hold_long_poll(op, payload)
             payload, raw_body = _resolve_personal(op, call, payload, raw_body, auth)
             call.raw_body = raw_body
 
@@ -918,6 +939,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             if not token_org:
                 # A wildcard-org token's slot is its target org's, known once authorized.
                 _hold_tenant_slot(op, call, target, slots)
+            tenant_slots.hold_long_poll(op, payload)  # once the org's slot is held
             payload = gates.with_target(op, payload, target)
             _rate_limit(op, response, call, target)
             await gates.admitted(op, auth, target, transport="http")

@@ -134,7 +134,9 @@ async def test_an_admitted_download_draws_its_buckets_once(
     assert org.tokens == pytest.approx(org.capacity - 1, abs=0.01)
 
 
-async def _watch(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+async def _watch(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, params: dict[str, Any] | None = None
+) -> Any:
     from server.tasks.app import common as task_common
     from server.tasks.app import watch_routes
     from server.tasks.store import repo
@@ -159,7 +161,9 @@ async def _watch(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
     world["seen"]["inbox_reads"] = reads
     async with _client(watch_routes) as c:
         return await c.get(
-            "/v1/task/watch", params={"org": ORG, "inbox": "bot", "max_seconds": 1}, headers=BEARER
+            "/v1/task/watch",
+            params=params or {"org": ORG, "inbox": "bot", "max_seconds": 1},
+            headers=BEARER,
         )
 
 
@@ -181,6 +185,30 @@ async def test_a_watch_over_its_namespaces_rate_leaves_no_audit_row(
     r = await _watch(world, monkeypatch)
     assert r.status_code == 429
     assert world["seen"]["inbox_reads"] == ["bot"] and world["seen"]["audit"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_wildcard_tokens_poster_watch_draws_the_orgs_bucket(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A poster watch names no namespace, and a wildcard-org token's early charge draws no
+    org bucket: the route draws the watched org's once the token may act in it."""
+    wild = AuthInfo(
+        subject="sa:ops", org="*", namespaces=(NS,), roles=(Role.WRITER,), is_service_account=True
+    )
+    monkeypatch.setattr(
+        "server.auth.bearer.authenticate_token", AsyncMock(side_effect=lambda token: wild)
+    )
+
+    async def _may_act(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr("server.auth.tenancy.acted_for_and_held", _may_act)
+    world["limiter"].set_org_limit(ORG, op_class_for("task.updates"), Limit(capacity=1, rate=1e-9))
+    poster = {"org": ORG, "posted_by_me": 1, "max_seconds": 1}
+    assert (await _watch(world, monkeypatch, poster)).status_code == 200
+    r = await _watch(world, monkeypatch, poster)
+    assert r.status_code == 429
 
 
 async def _upload(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:

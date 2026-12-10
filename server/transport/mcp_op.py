@@ -430,13 +430,14 @@ def invalid_private_request_id(req: dict[str, Any]) -> bool:
     return True
 
 
-def _listed() -> dict[str, Operation]:
-    """The ops `loom_op` names, by name; a hidden op is not here."""
-    return {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}
-
-
-def _named(by_name: dict[str, Operation], name: str) -> Operation | None:
-    return by_name.get(name) or by_name.get(name.replace("_", ".", 1))
+def _named(name: str) -> Operation | None:
+    """The op `loom_op` names `name` (`memory_get` for `memory.get` too); never a hidden
+    op."""
+    for candidate in (name, name.replace("_", ".", 1)):
+        op = OPERATIONS_BY_NAME.get(candidate)
+        if op is not None and not is_hidden(op.name):
+            return op
+    return None
 
 
 def op_of(req: Any) -> tuple[Operation | None, Any]:
@@ -448,7 +449,7 @@ def op_of(req: Any) -> tuple[Operation | None, Any]:
         return None, None
     name, args = params.get("name"), params.get("arguments")
     if name == LOOM_OP_TOOL_NAME and isinstance(args, dict):
-        return _named(_listed(), str(args.get("op") or "").strip()), args.get("arguments")
+        return _named(str(args.get("op") or "").strip()), args.get("arguments")
     return TOOLS_BY_NAME.get(str(name or "")), args
 
 
@@ -482,8 +483,7 @@ def route(
         invocation.name_call("loom_op.help")
         return req, _result(req.get("id"), catalog(str(args.get("query") or ""), toolset=toolset))
     # a hidden op is not here, so its name gets hidden_refusal
-    by_name = _listed()
-    op = _named(by_name, name)
+    op = _named(name)
     writes = routes_writes(toolset)
     if op is None and (hidden := hidden_refusal(name, toolset, schema_profile)) is not None:
         emit_token_refusal(name, auth, error_code="OP_NOT_ON_MCP")
@@ -491,7 +491,7 @@ def route(
     if op is None or not _routed(op, writes):
         if op is not None:  # a write on a read-only connection
             emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP)
-        routed = [n for n, o in by_name.items() if _routed(o, writes)]
+        routed = [o.name for o in ALL_OPERATIONS if _routed(o, writes)]
         near = difflib.get_close_matches(name, routed, n=5, cutoff=0.6)
         body = {
             "error": f"no op {name!r} reachable here"
@@ -500,7 +500,7 @@ def route(
             "did_you_mean": near,
             # The near ops' args ride the refusal, so the retry needs no help
             # call.
-            "ops": [_row(by_name[n]) for n in near[:3]],
+            "ops": [_row(OPERATIONS_BY_NAME[n]) for n in near[:3]],
             "hint": 'loom_op {"op": "help", "query": "<words>"} lists ops',
         }
         return req, _result(req.get("id"), body, error=True)

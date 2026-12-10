@@ -21,7 +21,7 @@ import server.auth.bearer as bearer_mod
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
-from server.core import admission, ratelimit
+from server.core import admission, ratelimit, tenant_slots
 from server.core.ratelimit import Limit, Limiter
 from server.operations.base import Operation, Role
 from server.settings import settings
@@ -34,31 +34,44 @@ TOOL = "loom_test_early_probe"
 class _In(BaseModel):
     org: str = ""
     namespace: str = ""
+    wait_seconds: int = 0  # above 0, a long-poll
 
 
 class _Out(BaseModel):
     ok: bool = True
 
 
-def _principal(subject: str) -> AuthInfo:
+def _principal(subject: str, org: str = ORG) -> AuthInfo:
     return AuthInfo(
-        subject=subject, org=ORG, namespaces=(NS,), roles=(Role.WRITER,), is_service_account=True
+        subject=subject, org=org, namespaces=(NS,), roles=(Role.WRITER,), is_service_account=True
     )
+
+
+def _no_slots_left() -> None:
+    assert admission.reading()["in_use"]["requests"] == 0
+    assert tenant_slots._IN_FLIGHT == {} and tenant_slots._HELD == {}
 
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, Any]:
     """One probe op on both transports (HTTP and POST /mcp); the role gate refuses
-    "intruder"; a real limiter whose org bucket holds two tokens; spies on every gate a
-    refused call must not reach."""
+    "intruder" and "gateway" (a trusted caller); "wild" is a wildcard-org token; a real
+    limiter whose org bucket holds two tokens; spies on every gate a refused call must
+    not reach."""
     import server.code.app.member_writes as member_writes
     from server.transport import gates
     from server.transport import http as http_mod
     from server.transport import mcp as mcp_mod
 
     settings_override(
-        ratelimit_shared="off", ratelimit_subject_fraction=1.0, replica_count=1, web_workers=1
+        ratelimit_shared="off",
+        ratelimit_subject_fraction=1.0,
+        replica_count=1,
+        web_workers=1,
+        trusted_callers="gateway",
     )
+    monkeypatch.setattr(tenant_slots, "_IN_FLIGHT", {})
+    monkeypatch.setattr(tenant_slots, "_HELD", {})
     seen: dict[str, list[Any]] = {
         k: [] for k in ("gate", "ledger", "audit", "registered", "ran", "slept")
     }
@@ -78,7 +91,7 @@ def world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, 
 
     async def _authorize_op(auth: Any, op_: Any, **_k: Any) -> None:
         seen["gate"].append("authorize")
-        if auth.subject == "intruder":
+        if auth.subject in ("intruder", "gateway"):
             raise PermissionError("not a member")
 
     async def _session(*_a: Any) -> None:
@@ -115,7 +128,8 @@ def world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, 
     limiter = Limiter()
     limiter.set_org_limit(ORG, "default", Limit(capacity=2, rate=1e-9))
     monkeypatch.setattr(ratelimit, "_limiter", limiter)
-    tokens = {name: _principal(name) for name in ("alice", "bob", "intruder")}
+    tokens = {name: _principal(name) for name in ("alice", "bob", "intruder", "gateway")}
+    tokens["wild"] = _principal("wild", org="*")
 
     def _verify(token: str) -> AuthInfo:
         if token not in tokens:
@@ -160,7 +174,7 @@ def world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, 
     app = FastAPI()
     app.include_router(http_mod.build_router())
     mcp_mod.attach(app)
-    return {"seen": seen, "limiter": limiter, "client": TestClient(app)}
+    return {"seen": seen, "limiter": limiter, "client": TestClient(app), "app": app}
 
 
 def _http(world: dict[str, Any], who: str, body: dict[str, Any]) -> Any:
@@ -169,7 +183,7 @@ def _http(world: dict[str, Any], who: str, body: dict[str, Any]) -> Any:
     )
 
 
-def _mcp(world: dict[str, Any], who: str, params: dict[str, Any]) -> dict[str, Any]:
+def _mcp(world: dict[str, Any], who: str, params: dict[str, Any] | None) -> dict[str, Any]:
     r = world["client"].post(
         "/mcp",
         json={"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params},
@@ -202,6 +216,7 @@ def test_http_over_its_orgs_rate_is_refused_before_any_gate(world: dict[str, Any
     r = _http(world, "bob", {"org": ORG, "namespace": "repo@main", "bogus": 1})
     assert r.status_code == 429 and r.json()["detail"]["code"] == "RATE_LIMITED"
     assert int(r.headers["Retry-After"]) >= 1
+    assert r.headers["X-RateLimit-Limit"] == "2" and r.headers["X-RateLimit-Remaining"] == "0"
     # No session protection, body check, branch lookup, validation or authorization.
     assert world["seen"]["gate"] == []
     assert world["seen"]["ledger"] == [("http", "RATE_LIMITED", {})]
@@ -229,7 +244,14 @@ def test_mcp_over_its_orgs_rate_is_refused_before_routing_and_the_screen(
     assert world["seen"]["gate"] == []  # neither `loom_op` routing nor the screen ran
     assert world["seen"]["ledger"] == [("mcp", "RATE_LIMITED", {})]
     assert world["seen"]["slept"] == []  # answered at once
-    assert admission.reading()["in_use"]["requests"] == 0
+    _no_slots_left()
+
+
+def test_mcp_over_its_rate_with_null_params_gets_a_refusal(world: dict[str, Any]) -> None:
+    _spend_the_org(world)
+    out = _mcp(world, "bob", None)
+    assert out["result"]["structuredContent"]["code"] == "RATE_LIMITED"
+    _no_slots_left()
 
 
 def test_a_namespace_tier_refusal_leaves_no_audit_row_or_registration(
@@ -263,14 +285,54 @@ def test_a_token_earning_only_403s_leaves_its_org_bucket_full(world: dict[str, A
     assert _mcp(world, "bob", _tool({"org": ORG, "namespace": NS}))["result"]["isError"] is False
 
 
+def test_a_trusted_callers_refused_calls_spend_its_org_bucket(world: dict[str, Any]) -> None:
+    """A trusted caller has no subject bucket, so its refused calls keep their org token:
+    a gateway relaying users who get 403 is bounded by its org's bucket."""
+    for _ in range(2):
+        assert _http(world, "gateway", {"org": ORG, "namespace": NS}).status_code == 403
+    assert _org_tokens(world) == 0
+    world["seen"]["gate"].clear()
+    assert _http(world, "gateway", {"org": ORG, "namespace": NS}).status_code == 429
+    assert world["seen"]["gate"] == []
+
+
 def test_an_op_that_names_no_namespace_is_limited_by_the_early_charge(
     world: dict[str, Any],
 ) -> None:
     """As namespace.list: no namespace tier, so the org's bucket bounds it."""
-    for _ in range(2):
-        assert _http(world, "alice", {"org": ORG}).status_code == 200
+    first = _http(world, "alice", {"org": ORG})
+    assert first.status_code == 200 and first.headers["X-RateLimit-Remaining"] == "1"
+    assert _http(world, "alice", {"org": ORG}).status_code == 200
     assert _http(world, "alice", {"org": ORG}).status_code == 429
     assert _mcp(world, "bob", _tool({"org": ORG}))["result"]["isError"] is True
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_wildcard_token_with_no_namespace_draws_its_target_orgs_bucket(
+    world: dict[str, Any], transport: str
+) -> None:
+    """Its early charge cannot draw the org bucket, so the late charge does."""
+    for _ in range(2):
+        if transport == "http":
+            assert _http(world, "wild", {"org": ORG}).status_code == 200
+        else:
+            assert _mcp(world, "wild", _tool({"org": ORG}))["result"]["isError"] is False
+    assert _org_tokens(world) == 0
+    assert _http(world, "alice", {"org": ORG}).status_code == 429
+
+
+def test_a_wildcard_tokens_long_poll_past_the_held_share_waits_as_a_request(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its org slot is taken once the target is authorized, and only then may the long-poll
+    move to the held pools: past the org's held share it runs as a request, never a 429."""
+    from server.transport.body_limit import BodyLimitMiddleware
+
+    world["app"].add_middleware(BodyLimitMiddleware, max_bytes=1 << 20)
+    monkeypatch.setitem(tenant_slots._HELD, ORG, tenant_slots.held_cap())
+    r = _http(world, "wild", {"org": ORG, "namespace": NS, "wait_seconds": 5})
+    assert r.status_code == 200, r.text
+    assert world["seen"]["ran"] == [NS]
 
 
 def test_an_mcp_batch_charges_each_tools_call_and_leaves_no_slot(world: dict[str, Any]) -> None:
@@ -281,4 +343,4 @@ def test_an_mcp_batch_charges_each_tools_call_and_leaves_no_slot(world: dict[str
     r = world["client"].post("/mcp", json=batch, headers={"Authorization": "Bearer alice"})
     answers = {a["id"]: a["result"]["isError"] for a in r.json()}
     assert answers == {0: False, 1: False, 2: True}
-    assert admission.reading()["in_use"]["requests"] == 0
+    _no_slots_left()

@@ -221,8 +221,10 @@ Each held call (a `task.pull` or `task.updates` long-poll, a `task.watch` stream
 ClickHouse every 2 s while it waits. Size the two held figures against the reads per second
 the cell's ClickHouse service absorbs:
 
-- one org's held re-reads are at most `LOOM_TENANT_MAX_CONCURRENT_HELD` / 2 per second;
-  set it to the reads per second one org may cause, times 2;
+- one org's held re-reads are at most the larger of `LOOM_TENANT_MAX_CONCURRENT_HELD` and
+  the process count, over 2, per second, since each process lets an org hold at least one
+  call; set it to the reads per second one org may cause, times 2 (a value below the process
+  count still allows processes / 2);
 - every org's are at most `LOOM_MAX_IN_FLIGHT_HELD` × processes / 2 per second; at 320
   processes the default 1024 allows about 164,000, so lower it, or the process count, to
   what the service absorbs.
