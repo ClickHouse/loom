@@ -508,9 +508,17 @@ async def test_coverage_groups_by_language_and_tier_with_timestamps(
     async def with_a_leftover_mark(self: Any, org: str, ns: str) -> dict[str, Any]:
         return {**_STATE, "index_shipment_unfinished": {"value": "batch-2"}}
 
-    # an entry this deployment indexes leaves such a row inert
+    marks_read: list[str] = []
+
+    async def state_rows(self: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        marks_read.append(ns)
+        return {}
+
+    # an entry this deployment indexes leaves such a row inert, and reads no marks again
     monkeypatch.setattr(_FakeRepo, "all_state", with_a_leftover_mark)
+    monkeypatch.setattr(_FakeRepo, "state_rows", state_rows, raising=False)
     assert (await index_status.handle_code_coverage(CodeCoverageInput())).as_of_commit == "a" * 40
+    assert marks_read == []
     by = {row.lang: row for row in out.languages}
     assert [row.lang for row in out.languages] == ["cpp", "python", ""]  # most files first
     cpp = by["cpp"]

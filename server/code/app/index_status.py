@@ -1140,6 +1140,19 @@ async def _unkept_coverage(
         return cov, None
 
 
+async def _settled_across(repo: Any, org: str, ns: str, state: IndexState) -> bool:
+    """Whether the shipment marks read again now, sequentially consistent, are those of
+    `state`, read before the counts: no shipment began, ended or was applied whole in
+    between (`ShipmentWatch.moved`). False when they cannot be read."""
+    from server.code.app.common import _marks_of, shipment_marks
+
+    try:
+        return not _marks_of(state).moved(await shipment_marks(repo, org, ns))
+    except Exception as e:  # noqa: BLE001 — unread marks: the report names no commit
+        degradations.partial("code_index", "as_of_unread", e)
+        return False
+
+
 async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
     """Report how much of a repository the index covers at its head: per language, per tier, and the
     gaps."""
@@ -1159,6 +1172,8 @@ async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
     unfinished = shipment_unfinished(state, external=external)
     head = "" if unfinished else state_value(state, "git_head")
     cov, gap_counts = await _coverage_cached(repo, org, ns, state, shipped=external)
+    if head and external and not await _settled_across(repo, org, ns, state):
+        head = ""  # a shipment began, or one was applied, while the counts were read
     gaps: CodeCoverageGaps | None = None
     if gap_counts is not None:
         gaps = gaps_from_counts(CodeCoverageGaps, gap_counts)

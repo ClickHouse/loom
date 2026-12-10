@@ -684,8 +684,9 @@ async def test_the_coverage_report_names_no_commit_while_a_shipment_is_half_appl
 ) -> None:
     """`code.coverage` counts the rows the index holds. While a shipment to B is half
     applied over A those rows are of two commits, so the report is as of no commit;
-    once the shipment has reached its end it is as of B. The state is read sequentially
-    consistent."""
+    once the shipment has reached its end it is as of B. The marks are read again after
+    the counts: a shipment that begins while they are read leaves the report as of no
+    commit too. Every read is sequentially consistent."""
     from server.code.api.models_status import CodeCoverageInput
     from server.code.app import index_status
     from server.core.ch import sequential_reads_active
@@ -697,12 +698,20 @@ async def test_the_coverage_report_names_no_commit_while_a_shipment_is_half_appl
     }
     reads: list[bool] = []
 
+    begins: list[str] = []
+
     class Repo:
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
             reads.append(sequential_reads_active())
             return dict(state)
 
-    async def counted(repo: Any, org: str, ns: str, state: Any, **kw: Any) -> Any:
+        async def state_rows(self, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+            reads.append(sequential_reads_active())
+            return {key: state[key] for key in keys if key in state}
+
+    async def counted(repo: Any, org: str, ns: str, state_read: Any, **kw: Any) -> Any:
+        if begins:  # a shipment begins while the counts are read
+            state["index_shipment_unfinished"] = {"value": begins.pop(), "detail": "c" * 40}
         empty = {"files": [], "chunks": [], "symbols": [], "edges": [], "misc": {}}
         return empty, None
 
@@ -713,7 +722,11 @@ async def test_the_coverage_report_names_no_commit_while_a_shipment_is_half_appl
     state.pop("index_shipment_unfinished")
     state["git_head"] = {"value": b}  # the shipment has reached its end
     assert (await index_status.handle_code_coverage(asked)).as_of_commit == b
-    assert reads == [True, True]
+    # the state before the counts, then the marks after them, each sequentially consistent
+    assert reads == [True, True, True]
+    begins.append("batch-3")
+    assert (await index_status.handle_code_coverage(asked)).as_of_commit == ""
+    assert reads[3:] == [True, True]
 
 
 async def test_the_fast_tier_lag_is_unknown_while_a_shipment_is_half_applied(
