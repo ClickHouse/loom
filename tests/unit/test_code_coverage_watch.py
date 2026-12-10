@@ -387,6 +387,82 @@ async def test_refusals(
     assert not fake.watches and not fake.events
 
 
+def _reads_recorded(monkeypatch: pytest.MonkeyPatch, fake: Fake) -> list[bool]:
+    """Whether each state read of the watch and of the pass is sequentially consistent."""
+    from server.code.store import index as code_repo
+    from server.core.ch import sequential_reads_active
+
+    seen: list[bool] = []
+
+    class _State:
+        async def all_state(self, org: str, ns: str) -> Any:
+            seen.append(sequential_reads_active())
+            return fake.state
+
+        async def all_state_many(self, pairs: Any) -> Any:
+            seen.append(sequential_reads_active())
+            return {p: fake.state for p in pairs}
+
+    monkeypatch.setattr(code_repo, "CodeRepo", _State)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_an_externally_indexed_entry_covers_no_commit_while_a_shipment_is_half_applied(
+    fake: Fake, history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One round of a shipment to B has been applied over the index at A, whose state
+    still names A as its head. A request for A is not ready and names the shipment, and
+    a watch of A set then posts nothing, at once or in a pass. Once the shipment has
+    reached its end B is the head: a watch of B posts at once, and the watch of A still
+    posts nothing, since A is no longer the head and no mirror here says that B holds
+    it. Every state read is sequentially consistent."""
+    from server.code.domain.index import repos
+
+    _, (a, b, _c) = history
+    cfg = SimpleNamespace(
+        org=ORG, namespace=NS, git_dir="", scip_producer="", indexer="external", label="acme/x"
+    )
+    monkeypatch.setattr(
+        repos, "repo_for_namespace", lambda o, n: cfg if (o, n) == (ORG, NS) else None
+    )
+    seen = _reads_recorded(monkeypatch, fake)
+    fake.state = {
+        "git_head": {"value": a},
+        "index_shipment_unfinished": {"value": "batch-2", "detail": b},
+    }
+    out = await h.handle_code_coverage_watch(_watch(a))
+    assert not out.ready and not out.emitted and out.commit_coverage is not None
+    assert out.commit_coverage.waiting_on == [cc.SHIPMENT_UNFINISHED]
+    assert out.commit_coverage.paths_changed_count == -1  # no zero drift is claimed
+    got = await code_coverage_notify.run_pass()
+    assert (got.pending, got.delivered, got.emitted) == (1, 0, 0) and not fake.events
+
+    fake.state = {"git_head": {"value": b}}  # the shipment has reached its end
+    got = await code_coverage_notify.run_pass()
+    assert (got.delivered, got.emitted) == (0, 0) and not fake.events
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.ready and out.emitted and len(fake.events) == 1
+    assert seen and all(seen)
+
+
+@pytest.mark.asyncio
+async def test_an_entry_indexed_here_reads_no_shipment_mark(
+    fake: Fake, history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row left by a shipment on an entry this deployment indexes is inert: a covered
+    commit is ready and posts, and no state read is made sequentially consistent."""
+    _, (a, _b, c) = history
+    seen = _reads_recorded(monkeypatch, fake)
+    fake.set_heads(fast=c, clang=c)
+    fake.state["index_shipment_unfinished"] = {"value": "batch-2", "detail": c}
+    out = await h.handle_code_coverage_watch(_watch(a))
+    assert out.ready and out.emitted
+    assert out.commit_coverage is not None and out.commit_coverage.commits_since == 2
+    assert (await code_coverage_notify.run_pass()).pending == 0
+    assert seen and not any(seen)
+
+
 def test_the_event_id_is_fixed_per_commit_and_inbox() -> None:
     one = wrepo.event_id(ORG, NS, "a" * 40, INBOX)
     assert one == wrepo.event_id(ORG, NS, "a" * 40, INBOX)

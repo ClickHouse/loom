@@ -7,6 +7,7 @@ namespace, the rule `/v1/task/watch` applies to an inbox stream.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from typing import Any
 
@@ -94,7 +95,9 @@ def _caller_subject() -> str:
 
 async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCoverageWatchOutput:
     """Ask for a task-inbox message when the index covers a commit, instead of polling for it."""
+    from server.code.domain.index.repos import externally_indexed
     from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -105,7 +108,9 @@ async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCover
     if watch is None:
         watch = svc.new_watch(org, ns, sha, input.inbox, _caller_subject())
         await repo.insert_watch_version(watch)
-    coverage = await svc.coverage_for(cfg, sha, await CodeRepo().all_state(org, ns))
+    with sequential_reads() if externally_indexed(cfg) else contextlib.nullcontext():
+        state = await CodeRepo().all_state(org, ns)
+    coverage = await svc.coverage_for(cfg, sha, state)
     emitted = False
     if coverage.get("ready") and watch.delivered_at is None:
         emitted, watch = await svc.deliver(watch, coverage)

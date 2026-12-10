@@ -16,6 +16,7 @@ pass writes the delivered version and emits nothing.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import logging
@@ -38,15 +39,20 @@ ACTOR = "process:code_coverage_notify"
 
 async def coverage_for(cfg: Any, commit: str, state: IndexState) -> dict[str, Any]:
     """`code.index_status`'s `commit_coverage` block for `commit`, judged
-    against the heads in `state` (the namespace's `code_index_state` rows)."""
+    against the heads in `state` (the namespace's `code_index_state` rows). For an
+    entry another Loom instance indexes, `state` is read sequentially consistent, and
+    no commit is ready while it names an unfinished shipment."""
     from server.code.app.index.commit_coverage import commit_coverage
     from server.code.app.index.mirrors import history_dir
     from server.code.domain.index.compiler_tiers import compiler_tiers, state_value
+    from server.code.domain.index.repos import externally_indexed
+    from server.code.domain.index.state import shipment_unfinished
 
     tiers = compiler_tiers(cfg.scip_producer, state, {})
     git_dir, gap = await history_dir(cfg)
     head = state_value(state, "git_head")
-    return await commit_coverage(git_dir, commit, head, tiers, gap=gap)
+    unfinished = shipment_unfinished(state, external=externally_indexed(cfg))
+    return await commit_coverage(git_dir, commit, head, tiers, gap=gap, unfinished=unfinished)
 
 
 def tier_summary(coverage: dict[str, Any]) -> list[dict[str, Any]]:
@@ -161,8 +167,13 @@ async def deliver(watch: CoverageWatch, coverage: dict[str, Any]) -> tuple[bool,
 async def notify_once(*, limit: int = 5000) -> NotifyResult:
     """One pass: every pending watch, grouped by namespace with one state
     read per namespace; the covered ones are delivered."""
-    from server.code.domain.index.repos import derived_once, repo_for_namespace
+    from server.code.domain.index.repos import (
+        derived_once,
+        externally_indexed,
+        repo_for_namespace,
+    )
     from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
 
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
@@ -175,25 +186,29 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
     groups: dict[tuple[str, str], list[CoverageWatch]] = {}
     for w in watches:
         groups.setdefault((w.org, w.namespace), []).append(w)
-    states = await CodeRepo().all_state_many(list(groups))
     with derived_once():  # each namespace is asked for its entry
-        for (org, ns), rows in groups.items():
-            cfg = repo_for_namespace(org, ns)
-            if cfg is None:
-                unknown += len(rows)
-                continue
-            state = states.get((org, ns)) or {}
-            for w in rows:
-                try:
-                    coverage = await coverage_for(cfg, w.commit_sha, state)
-                    if not coverage.get("ready"):
-                        continue
-                    posted, _ = await deliver(w, coverage)
-                except Exception as e:  # noqa: BLE001 — one watch must not stop the pass
-                    log.warning("code_coverage_notify: %s/%s@%s: %s", org, ns, w.commit_sha, e)
+        cfgs = {key: repo_for_namespace(*key) for key in groups}
+    # the state of an entry another Loom instance indexes is read sequentially consistent
+    shipped = any(externally_indexed(cfg) for cfg in cfgs.values())
+    with sequential_reads() if shipped else contextlib.nullcontext():
+        states = await CodeRepo().all_state_many(list(groups))
+    for (org, ns), rows in groups.items():
+        cfg = cfgs[(org, ns)]
+        if cfg is None:
+            unknown += len(rows)
+            continue
+        state = states.get((org, ns)) or {}
+        for w in rows:
+            try:
+                coverage = await coverage_for(cfg, w.commit_sha, state)
+                if not coverage.get("ready"):
                     continue
-                delivered += 1
-                emitted += int(posted)
+                posted, _ = await deliver(w, coverage)
+            except Exception as e:  # noqa: BLE001 — one watch must not stop the pass
+                log.warning("code_coverage_notify: %s/%s@%s: %s", org, ns, w.commit_sha, e)
+                continue
+            delivered += 1
+            emitted += int(posted)
     return NotifyResult(
         pending=len(watches), delivered=delivered, emitted=emitted, unknown_namespace=unknown
     )

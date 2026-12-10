@@ -16,6 +16,10 @@ A commit the fast tier has not reached answers as one the mirror does not hold: 
 namespace says nothing about a commit outside its indexed head, here as in every
 other read (`history_bound.contains`, which asks `covered`). `ready` turns true when
 the index reaches the commit, which is all a poller waits for.
+
+An entry another Loom instance indexes holds rows of two commits while a shipment is
+half applied, and its state still names the commit before as its head: no commit is
+covered or ready until the shipment has reached its end (`SHIPMENT_UNFINISHED`).
 """
 
 from __future__ import annotations
@@ -39,6 +43,8 @@ _COUNT_MEMO: dict[tuple[str, str, str], int] = {}
 _PATHS_MEMO: dict[tuple[str, str, str], list[str]] = {}
 _PATHS_MEMO_MAX = 512
 PATHS_CAP = 300
+# What `waiting_on` names while the entry's state names an unfinished shipment.
+SHIPMENT_UNFINISHED = "a shipment is being applied"
 
 
 async def _commits_since(git_dir: str, commit: str, watermark: str) -> int:
@@ -120,6 +126,7 @@ async def commit_coverage(
     tiers: list[dict[str, Any]],
     paths: list[str] | None = None,
     gap: str = "",
+    unfinished: bool = False,
 ) -> dict[str, Any]:
     """The coverage block `code.index_status` returns for `commit`.
 
@@ -127,7 +134,10 @@ async def commit_coverage(
     commit). Every tier whose watermark is set is required: `ready` is true
     only when the fast tier and all of them reach the commit. `waiting_on`
     names the tiers that do not yet, in the status's order. An empty `git_dir`
-    is a host without the mirror; `gap` says why (`mirrors.history_dir`)."""
+    is a host without the mirror; `gap` says why (`mirrors.history_dir`). `unfinished`:
+    the entry's state names a shipment that has not reached its end
+    (`state.shipment_unfinished`); the index is then not the one `git_head` describes,
+    and no tier is judged."""
     commit = (commit or "").strip()
     paths_asked = [p for p in (paths or []) if isinstance(p, str) and p][:2000]
     out: dict[str, Any] = {
@@ -145,6 +155,9 @@ async def commit_coverage(
     }
     if not valid_commit(commit):
         out["waiting_on"] = ["invalid commit"]
+        return out
+    if unfinished:
+        out["waiting_on"] = [SHIPMENT_UNFINISHED]
         return out
     fast = await covered(git_dir, commit, git_head)
     # Not known to be inside the indexed head (outside it, or the mirror did not answer):

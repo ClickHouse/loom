@@ -5,6 +5,7 @@ snapshot that keep those reads cheap."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -39,6 +40,7 @@ from server.code.domain.index.repos import externally_indexed
 from server.code.domain.index.state import SHIPMENT_KEY, IndexState, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
+from server.core.ch import sequential_reads
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -699,7 +701,8 @@ async def _read_worker_passes(client: Any, days: int) -> dict[str, dict[str, Any
 
 
 async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStatusOutput:
-    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+    from server.code.domain.index.state import shipment_unfinished
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -713,7 +716,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     # graph-stats pass published (a few kB of state), not from two FINAL
     # counts over the large tables; a namespace without a row counts once
     # and publishes for everyone.
-    state = await _state_for_status(org, ns)
+    state = await _state_for_status(org, ns, external=externally_indexed(entry))
     st.symbol_stats_rows, st.symbol_stats_at = await symbol_stats_summary_cached(
         org, ns, published=state.get("symbol_stats_summary")
     )
@@ -740,6 +743,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
             [t.model_dump() for t in st.compiler_tiers],
             paths=list(input.paths or []),
             gap=gap,
+            unfinished=shipment_unfinished(state, external=externally_indexed(entry)),
         )
         st.commit_coverage = CodeCommitCoverage(**cov)
     brief = input.brief if input.brief is not None else bool(input.commit)
@@ -780,12 +784,15 @@ def _fresh_heads(st: CodeIndexStatusOutput, state: IndexState) -> None:
             tier.updated_at = str((state.get(tier.watermark_key) or {}).get("updated_at") or "")
 
 
-async def _state_for_status(org: str, ns: str) -> dict[str, Any]:
+async def _state_for_status(org: str, ns: str, *, external: bool) -> dict[str, Any]:
     """The namespace's `code_index_state` rows for `code.index_status`; {}
     when the read fails, noted: a commit is then judged against the cached status's
-    heads, and the summaries count."""
+    heads, and the summaries count. Read sequentially consistent for an entry another
+    Loom instance indexes: the head and the shipment marks come from one statement on a
+    replica that is not behind the apply."""
     try:
-        return await CodeRepo().all_state(org, ns)
+        with sequential_reads() if external else contextlib.nullcontext():
+            return await CodeRepo().all_state(org, ns)
     except Exception as e:  # noqa: BLE001 — status never fails on its state read
         degradations.partial("code_index", "state_unread", e)
         logger.debug("code.index_status: state read failed for %s: %s", ns, e)

@@ -562,6 +562,67 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
         index_status.reset_repo_status_cache()
 
 
+async def test_a_commit_is_not_ready_while_a_shipment_is_half_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One round of a shipment to B has been applied over the index at A, whose state
+    still names A as its head. `code.index_status` for A answers not ready and names the
+    shipment, where it said ready with no path changed. Once the shipment has reached
+    its end, B is ready. The state is read sequentially consistent, in the statement
+    that reads the head."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app import index_status
+    from server.code.app.index import commit_coverage as cc
+    from server.core.ch import sequential_reads_active
+
+    a, b = "a" * 40, "b" * 40
+    state: dict[str, Any] = {
+        "git_head": {"value": a, "detail": "", "updated_at": None},
+        "index_shipment_unfinished": {"value": "batch-2", "detail": b},
+    }
+    reads: list[bool] = []
+
+    class Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            reads.append(sequential_reads_active())
+            return dict(state)
+
+        async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
+            return {}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return set()
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def nothing(*args: Any, **kw: Any) -> Any:
+        return {}
+
+    async def calibrated(org: str, ns: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(index_status, "CodeRepo", Repo)
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
+    monkeypatch.setattr(index_status, "_calibration_warnings", calibrated)
+    index_status.reset_repo_status_cache()
+    try:
+        asked = CodeIndexStatusInput(org=ORG, namespace=NS, commit=a)
+        cov = (await index_status.handle_code_index_status(asked)).commit_coverage
+        assert cov is not None and not cov.ready
+        assert (cov.waiting_on, cov.paths_changed_count) == ([cc.SHIPMENT_UNFINISHED], -1)
+
+        state["git_head"] = {"value": b, "detail": "", "updated_at": None}
+        del state["index_shipment_unfinished"]  # the shipment has reached its end
+        asked = CodeIndexStatusInput(org=ORG, namespace=NS, commit=b)
+        cov = (await index_status.handle_code_index_status(asked)).commit_coverage
+        assert cov is not None and cov.ready and cov.paths_changed_count == 0
+        # the read a commit is judged on, once per call; the cached status reads its own
+        assert reads.count(True) == 2
+    finally:
+        index_status.reset_repo_status_cache()
+
+
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
