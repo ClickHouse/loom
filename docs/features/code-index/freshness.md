@@ -54,9 +54,10 @@ tip, and `clone_fetched_at` is when the shipment was applied. It is never stale 
 too, with `stale_reason: shipment_unfinished`, from a shipment's first write to the
 index until that shipment is applied to its end, or for as long as one that failed part
 way is not replaced by a complete snapshot: rows of that shipment's commit are then live
-under `commit`. The block reads that state and the entry's head on every call, cached or
-not: once a shipment is applied to its end, the next answer of every replica is at that
-shipment's commit.
+under `commit`. The block reads that state, the entry's head and its last shipment on
+every call, cached or not: once a shipment is applied to its end, the next answer of
+every replica is at that shipment's commit and carries its lag, also when the shipment
+was a complete snapshot of the commit the index was at.
 
 An answer reads its rows before it makes the block, so the same reason also covers a
 shipment that was applied while the answer was read. The answer reads the entry's

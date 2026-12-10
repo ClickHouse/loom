@@ -763,10 +763,12 @@ delta is refused, and the batch it names goes on. A complete snapshot takes the 
 over at its first write, and at its end empties it whatever batch it names. While the
 row names a batch, the `as_of` block of the entry's answers says `stale`, with
 `stale_reason: shipment_unfinished`: `index_as_of` reads the row on every call, beside
-the block it caches. The same statement reads `git_head`. The worker that applies a
-shipment is another process than the replicas that answer, and it drops only its own
-cached block, so a replica builds its block again when the head it reads is not the
-block's commit: its next answer after a shipment's end is at that shipment's commit.
+the block it caches. The same statement reads `git_head` and `index_shipment`. The
+worker that applies a shipment is another process than the replicas that answer, and it
+drops only its own cached block, so a replica builds its block again when the head it
+reads is not the block's commit, or `index_shipment` is not the one the block was built
+under: its next answer after a shipment's end is at that shipment's commit, with the
+lag that shipment carried, also when it was a complete snapshot of the same commit.
 That is the index at the moment the block is made, and an answer reads its rows before
 that. So an answer takes the marks before its first read of index rows (`shipment_watch`
 in `server/code/app/common.py`: the row, `git_head` and `index_shipment`, one statement)

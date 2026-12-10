@@ -1594,6 +1594,46 @@ async def test_a_reader_whose_block_stays_cached_follows_a_shipment_applied_else
     common.invalidate_index_as_of(ORG, NS)
 
 
+async def test_a_reader_whose_block_stays_cached_follows_a_snapshot_of_the_same_commit(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A complete snapshot of the head's own commit ends with the head where it was, and
+    it can carry another remote tip: the lag of an entry another Loom instance indexes
+    is how far that tip was ahead when its last shipment was built. A replica holds the
+    block of A at lag 0, fresh. A snapshot of A whose tip is past the stale threshold is
+    applied elsewhere. The head the replica reads is still its block's commit, but the
+    shipment applied last is not the one the block was built under: it builds the block
+    again, once, and says what a cold read says, stale at that lag."""
+    from server.code.app import common
+
+    monkeypatch.setattr(apply, "invalidate_index_as_of", lambda org, ns: None)  # elsewhere
+    common.invalidate_index_as_of(ORG, NS)
+    files = [_file("src/a.py", "f", commit=A)]
+    at_a = _ship(env, 1, files, commit_sha=A, remote_head=A, ahead=0)
+    assert await _apply(env, at_a) == "applied"
+    built, all_state = [], env.store.all_state
+
+    async def read_whole(org: str, ns: str) -> Any:
+        built.append(ns)
+        return await all_state(org, ns)
+
+    async def said() -> tuple[str, int, str]:
+        block = await common.index_as_of(env.store, ORG, NS)
+        return block["commit"], block["lag_commits"], block["status"]
+
+    assert await said() == (A, 0, "fresh")  # cached from here on
+    ahead = settings.code_stale_after_commits + 1
+    again = _ship(env, 2, files, commit_sha=A, remote_head=B, ahead=ahead)
+    assert await _apply(env, again) == "applied"
+    monkeypatch.setattr(env.store, "all_state", read_whole)
+    assert await said() == (A, ahead, "stale") and built == [NS]  # built again
+    warm = await common.index_as_of(env.store, ORG, NS)
+    assert built == [NS]  # and cached under the snapshot
+    common.invalidate_index_as_of(ORG, NS)
+    assert await common.index_as_of(env.store, ORG, NS) == warm  # what a cold read says
+    common.invalidate_index_as_of(ORG, NS)
+
+
 async def test_a_block_and_its_unfinished_shipment_are_of_one_read(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
