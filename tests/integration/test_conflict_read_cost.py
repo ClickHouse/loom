@@ -265,6 +265,8 @@ async def test_a_foreign_pinned_row_blocks_a_narrowed_write_single_and_bulk(
         assert single.verdict == bulk[i].verdict == "rejected"
         assert single.pinned_blocker_id == bulk[i].pinned_blocker_id
         assert all(p.user_id == "U" for p in single.peers + bulk[i].peers), "V's row is unnamed"
-    # Each fact read its peers codes-first, as memory.set does: no batched join.
+    # Each fact read its peers codes-first, as memory.set does: one stage A per fact, no
+    # batched join.
     logged = [q["query"] for q in await _logged(ch, tag)]
-    assert logged and not [q for q in logged if "qidx" in q or "length(e.embedding)" in q]
+    assert len([q for q in logged if "embedding.size0" in q]) == len(keys)
+    assert not [q for q in logged if "qidx" in q or "length(e.embedding)" in q]

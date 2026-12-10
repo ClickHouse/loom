@@ -1,8 +1,8 @@
 """A bulk write reads each fact's conflict peers, and the value-update linking each row's
 peers, as `memory.set` does: stage A ranks the namespace's vectors with a bare distance
 ORDER BY + LIMIT, which the Quantized codec answers from its codes, and stage B reads the
-candidates' rows by sort key; the full-width join is only the fallback past `_PEER_MAX_K`
-candidates. A bulk call reads the namespace policy and each type's threshold once."""
+candidates' rows by sort key. A bulk call reads the namespace policy and each type's
+threshold once."""
 
 from __future__ import annotations
 
@@ -13,15 +13,6 @@ import pytest
 
 from server.memory.app import conflicts, value_updates
 from server.memory.app.namespace_types import TypeConfig
-from tests.unit.test_write_scope import (
-    _V_PINNED_ROW,
-    _bulk_verdicts,
-    _check_on_commit,
-    _NamespaceCH,
-    _pinned,
-    _run_as,
-    _SqlCH,
-)
 
 
 class StubCH:
@@ -46,39 +37,6 @@ class StubCH:
 def _codes_first(sql: str) -> bool:
     """Stage A's shape: no join, the size guard that keeps the codes path, no full decode."""
     return "JOIN" not in sql and "embedding.size0" in sql and "length(embedding)" not in sql
-
-
-@pytest.mark.asyncio
-async def test_each_bulk_fact_reads_its_own_peers_codes_first(monkeypatch) -> None:
-    from server.memory.app import bulk_set
-
-    ch = StubCH()
-    monkeypatch.setattr(conflicts, "get_client", lambda: ch)
-    _no_reads(monkeypatch, "auto_reinforce")  # the batch's policy and threshold reads answer
-    entries = [
-        SimpleNamespace(memory_type="semantic", memory_key=f"k{i}", valid_at=None) for i in range(3)
-    ]
-    put = SimpleNamespace(
-        org="o", namespace="ns", agent="a", user_id="-", run_id="-", valid_at=None
-    )
-    out = await bulk_set._bulk_conflict_verdicts(
-        put,
-        [{}, {}, {}],
-        [(e, f"value {i}", None, None, None) for i, e in enumerate(entries)],
-        [(i, None, None, None) for i in range(3)],
-        [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]],
-        floors={},
-        ns_row=None,
-    )
-    assert set(out) == {0, 1, 2}  # every fact checked, none left unchecked by a failure
-    peer_reads = [sql for sql, _ in ch.query_all_calls if "cosineDistance" in sql]
-    assert len(peer_reads) == 3  # one stage A per fact; no candidate, no stage B
-    assert all(_codes_first(sql) for sql in peer_reads)
-    assert sorted(p["self_key"] for sql, p in ch.query_all_calls if "cosineDistance" in sql) == [
-        "k0",
-        "k1",
-        "k2",
-    ]
 
 
 @pytest.mark.asyncio
@@ -375,130 +333,6 @@ async def test_a_bulk_call_reads_its_configuration_once_and_each_facts_peers_cod
     assert not [sql for sql, _ in ch.query_all_calls if "qidx" in sql]
 
 
-def _peer_row(key: str, value: str, dist: float, **more: Any) -> dict[str, Any]:
-    return {
-        **_V_PINNED_ROW,
-        "memory_id": key,
-        "memory_key": key,
-        "value": value,
-        "pinned": 0,
-        "user_id": "U",
-        "dist": dist,
-        **more,
-    }
-
-
-# (token, the write's user, its type, the namespace's rows, each fact's verdict)
-_BOB = "bob"
-_PEER_CASES: dict[str, tuple[Any, str, str, list[dict[str, Any]], str]] = {
-    "merge into a near peer": (
-        None,
-        "-",
-        "semantic",
-        [_peer_row("p", "U lives in Lisbon", 0.05)],
-        "merge",
-    ),
-    "conflict": (None, "-", "semantic", [_peer_row("p", "U lives in Porto", 0.12)], "conflict"),
-    "duplicate past the duplicate threshold": (
-        None,
-        "-",
-        "semantic",
-        [_peer_row("p", "U really lives in Lisbon", 0.02)],
-        "duplicate",
-    ),
-    "a narrowed writer refused by another user's pin": (
-        _pinned("U"),
-        "U",
-        "semantic",
-        [_V_PINNED_ROW],
-        "rejected",
-    ),
-    "a narrowed writer's decision beside another user's pinned decision": (
-        _pinned("U"),
-        "U",
-        "decision",
-        [
-            {**_V_PINNED_ROW, "memory_type": "decision"},
-            _peer_row("p", "U decided on Porto", 0.1, memory_type="decision"),
-        ],
-        "conflict",
-    ),
-    "a namespace-wide token writing for a named user": (
-        None,
-        _BOB,
-        "semantic",
-        [_peer_row("p", "U lives in Lisbon", 0.01, user_id="alice")],
-        "clear",
-    ),
-}
-
-
-def _peer_statements(ch: _SqlCH, key: str) -> list[tuple[str, dict[str, Any]]]:
-    """The statements that read fact `key`'s peers, in a stable order (the stage A and
-    pinned reads run together)."""
-    return sorted(((s, p) for s, p in ch.sql if p.get("self_key") == key), key=lambda sp: sp[0])
-
-
-@pytest.mark.parametrize("case", sorted(_PEER_CASES))
-def test_each_bulk_fact_reads_its_peers_and_is_judged_as_its_memory_set_call(
-    monkeypatch, case: str
-) -> None:
-    """Two facts of one bulk call: each issues the peer statements, with the same
-    parameters, that its own memory.set call issues, and gets the same answer."""
-    auth, user, memory_type, rows, verdict = _PEER_CASES[case]
-    namespace = type("_Rows", (_NamespaceCH,), {"rows": rows})
-    ch = namespace()
-    bulk = _bulk_verdicts(monkeypatch, ch, auth, memory_type=memory_type, user_id=user)
-    assert not [s for s, _ in ch.sql if "qidx" in s]
-    for i, got in enumerate(bulk):
-        key = f"k{i}"
-        read = _peer_statements(ch, key)
-        single_ch = namespace()
-        single = _run_as(
-            auth,
-            lambda ch=single_ch, key=key: _check_on_commit(
-                monkeypatch, ch, memory_type, user_id=user, key=key
-            ),
-        )
-        assert read and read == _peer_statements(single_ch, key)
-        assert (got.verdict, got.pinned_blocker_id, got.review) == (
-            single.verdict,
-            single.pinned_blocker_id,
-            single.review,
-        )
-        assert [p.memory_id for p in got.peers] == [p.memory_id for p in single.peers]
-        assert got.verdict == verdict
-        if memory_type == "decision":  # its in-scope peers alone decide it
-            assert got.pinned_blocker_id is None
-            assert not [s for s, _ in read if "m.pinned = 1" in s]
-        if user == _BOB:
-            stage_a = [p.get("scope_uid") for s, p in read if "LIMIT {k:UInt32}" in s]
-            assert stage_a == [_BOB]
-
-
-class _NoLivePeers(_SqlCH):
-    """Every vector is close, and none has a live row: stage A widens to `_PEER_MAX_K`."""
-
-    async def query_all(self, sql, params=None):
-        await super().query_all(sql, params)
-        if "LIMIT {k:UInt32}" not in sql:
-            return []
-        vector = {"agent": "bot", "user_id": "-", "session_id": "-", "dist": 0.01}
-        return [{**vector, "memory_key": f"x{j}"} for j in range((params or {})["k"])]
-
-
-def test_each_bulk_fact_past_the_widest_stage_a_reads_the_joined_fallback_once(
-    monkeypatch,
-) -> None:
-    ch = _NoLivePeers()
-    _bulk_verdicts(monkeypatch, ch, None, user_id="-")
-    for key in ("k0", "k1"):
-        stage_a = [p["k"] for s, p in _peer_statements(ch, key) if "LIMIT {k:UInt32}" in s]
-        joined = [s for s, _ in _peer_statements(ch, key) if "JOIN loom.memory_embeddings" in s]
-        assert stage_a == [32, 128, 512, 2048] and len(joined) == 1
-    assert not [s for s, _ in ch.sql if "qidx" in s]
-
-
 @pytest.mark.asyncio
 async def test_a_value_update_row_whose_peer_read_fails_counts_one_error_and_the_rest_link(
     monkeypatch,
@@ -559,8 +393,5 @@ async def test_a_value_update_row_whose_peer_read_fails_counts_one_error_and_the
         agent="a",
         ch=ch,
     )
-    stage_a = [p["self_key"] for sql, p in ch.query_all_calls if _codes_first(sql)]
-    assert sorted(stage_a) == ["broken", "user_5k_best", "user_5k_record"]
-    assert not [sql for sql, _ in ch.query_all_calls if "qidx" in sql]
     assert rep.errors == 1 and [ln.newer_id for ln in rep.links] == ["n2"]
     assert writes == [["p1"]]

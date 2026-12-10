@@ -124,21 +124,19 @@ def decide_links(
     new_key: str,
     new_text: str,
     new_at: Any,
-    new_created: Any,
     peers: list[dict[str, Any]],
 ) -> list[UpdateLink]:
     """Pure half: which peers form a value-update pair with the new row, and
     which side is older. `peers` rows carry memory_id, memory_key, value,
-    valid_at, created_at, cos. Ordering: valid_at first, created_at as the
-    tie-break; an undated side is treated as older than a dated one."""
+    valid_at, cos; the side with the later valid_at is the newer one."""
     out: list[UpdateLink] = []
-    n_at, n_cr = _as_dt(new_at), _as_dt(new_created)
+    n_at = _as_dt(new_at)
     for p in peers:
         if str(p.get("memory_key") or "") == new_key:
             continue
         if not is_value_update(new_text, str(p.get("value") or "")):
             continue
-        p_at, p_cr = _as_dt(p.get("valid_at")), _as_dt(p.get("created_at"))
+        p_at = _as_dt(p.get("valid_at"))
         # An update happens ACROSS time: the newer side must be dated strictly
         # later (by calendar day). Two rows on the same date, or two undated
         # rows, are an enumeration, not an update ("Article 12 …" and
@@ -148,7 +146,6 @@ def decide_links(
         if n_at is None or p_at is None or n_at.date() == p_at.date():
             continue
         new_is_newer = n_at > p_at
-        del n_cr, p_cr
         pid = str(p.get("memory_id") or "")
         cos = float(p.get("cos") or 0.0)
         if new_is_newer:
@@ -222,21 +219,21 @@ async def link_value_updates(
     embeddings_by_key: dict[str, list[float]],
     agent: str,
     min_cosine: float = 0.75,
-    concurrency: int = 6,
     ch: Any = None,
 ) -> UpdateReport:
     """For every freshly written memory row (dicts with memory_id, memory_key,
-    memory_type, value, valid_at, created_at), find value-update peers and
+    memory_type, value, valid_at), find value-update peers and
     write the supersession onto the older side (`agent`: the write's, named on an owed
     record). Returns what was linked."""
     import server.memory.store as memory_repo
+    from server.settings import settings
 
     if ch is None:
         from server.core.ch import get_client
 
         ch = get_client()
     report = UpdateReport()
-    sem = asyncio.Semaphore(max(1, concurrency))
+    sem = asyncio.Semaphore(int(settings.bulk_conflict_check_concurrency))
 
     def _eligible(row: dict[str, Any]) -> list[float] | None:
         emb = embeddings_by_key.get(str(row.get("memory_key") or ""))
@@ -277,7 +274,6 @@ async def link_value_updates(
             key,
             str(row.get("value") or ""),
             row.get("valid_at"),
-            row.get("created_at"),
             peers,
         )
 

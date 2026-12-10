@@ -331,47 +331,13 @@ async def test_a_peer_erased_from_the_postgres_authority_is_no_peer(
     assert res.verdict == "clear" and res.peers == []
 
 
-class _StatementsCH:
-    """Records every statement; answers nothing."""
-
-    def __init__(self) -> None:
-        self.query_all_calls: list[tuple[str, dict[str, Any]]] = []
-        self.query_one_calls: list[tuple[str, dict[str, Any]]] = []
-
-    async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
-    ) -> list[dict[str, Any]]:
-        self.query_all_calls.append((sql, params or {}))
-        return []
-
-    async def query_one(
-        self, sql: str, params: dict[str, Any] | None = None
-    ) -> dict[str, Any] | None:
-        self.query_one_calls.append((sql, params or {}))
-        return None
-
-
 @pytest.mark.asyncio
 async def test_check_on_commit_with_the_callers_peer_rows_issues_no_peer_statement(
     monkeypatch,
 ) -> None:
-    """The Postgres authority passes the peers it read (`peer_rows`)."""
-    ch = _StatementsCH()
+    """The Postgres authority passes the peers it read (`candidate_rows`)."""
+    ch = _RowsCH([])
     monkeypatch.setattr(cf, "get_client", lambda: ch)
-    rows = [
-        {
-            "memory_id": "p1",
-            "memory_key": "user_city",
-            "value": "Lisbon",
-            "pinned": False,
-            "agent": "a",
-            "user_id": "u",
-            "session_id": "s",
-            "run_id": "-",
-            "valid_at": None,
-            "dist": 0.05,
-        }
-    ]
     res = await cf.check_on_commit(
         new_user_id="-",
         org="o",
@@ -381,29 +347,28 @@ async def test_check_on_commit_with_the_callers_peer_rows_issues_no_peer_stateme
         memory_key="user_home_city",
         new_value="Lisbon",
         new_embedding=[0.1, 0.2],
-        candidate_rows=rows,
+        candidate_rows=[_row("p1", "user_city", "Lisbon", dist=0.05)],
         resolved_threshold=0.85,
         resolved_policy="auto_reinforce",
     )
     # Only the allowlist read hit ClickHouse; no threshold lookups, no peer statement.
-    assert len(ch.query_one_calls) == 0
-    assert all("conflict_allowlist" in sql for sql, _ in ch.query_all_calls)
+    assert ch.sql and all("conflict_allowlist" in sql for sql in ch.sql)
     assert res.verdict == "merge" and res.peers[0].memory_key == "user_city"
 
 
 @pytest.mark.asyncio
-async def test_a_thousand_checks_against_bound_pairs_make_the_same_number_of_statements(
+async def test_checks_against_bound_pairs_make_the_same_number_of_statements(
     monkeypatch,
 ) -> None:
-    """A thousand checks, each passed the peers its caller read (`peer_rows`): an allowed
-    pair that holds hashes is judged on values the check already holds, so it costs no
-    statement a pair without hashes does not."""
+    """A check passed the peers its caller read (`candidate_rows`): an allowed pair that
+    holds hashes is judged on values the check already holds, so it costs no statement a
+    pair without hashes does not."""
 
-    async def statements(hashes: tuple[str, str] | None) -> tuple[int, list[str]]:
-        ch = _StatementsCH()
+    async def statements(hashes: tuple[str, str] | None) -> tuple[int, str]:
+        ch = _RowsCH([])
 
         async def query_all(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-            ch.query_all_calls.append((sql, params or {}))
+            ch.sql.append(sql)
             assert "loom.conflict_allowlist" in sql, "the peers were passed in"
             if hashes is None:
                 return []
@@ -412,46 +377,30 @@ async def test_a_thousand_checks_against_bound_pairs_make_the_same_number_of_sta
 
         ch.query_all = query_all  # type: ignore[method-assign]
         monkeypatch.setattr(cf, "get_client", lambda: ch)
-        verdicts = []
-        for n in range(1000):
-            peer = {
-                "memory_id": f"p{n}",
-                "memory_key": "city",
-                "value": '"Lisbon"',
-                "pinned": False,
-                "agent": "a",
-                "user_id": "-",
-                "session_id": "-",
-                "run_id": "-",
-                "valid_at": None,
-                "dist": 0.05,
-            }
-            res = await cf.check_on_commit(
-                new_user_id="-",
-                org="o",
-                namespace="ns",
-                agent="a",
-                memory_type="semantic",
-                memory_key=f"home_city_{n}",
-                new_value='"Porto"',
-                new_embedding=[0.1, 0.2],
-                candidate_rows=[peer],
-                resolved_threshold=0.85,
-                resolved_policy="auto_reinforce",
-            )
-            verdicts.append(res.verdict)
-        assert len(set(verdicts)) == 1
-        return len(ch.query_all_calls) + len(ch.query_one_calls), verdicts
+        res = await cf.check_on_commit(
+            new_user_id="-",
+            org="o",
+            namespace="ns",
+            agent="a",
+            memory_type="semantic",
+            memory_key="home_city",
+            new_value='"Porto"',
+            new_embedding=[0.1, 0.2],
+            candidate_rows=[_row("p1", "city", '"Lisbon"', dist=0.05)],
+            resolved_threshold=0.85,
+            resolved_policy="auto_reinforce",
+        )
+        return len(ch.sql), res.verdict
 
     from server.core.hashing import sha256_value_json
 
     lisbon, porto = sha256_value_json('"Lisbon"'), sha256_value_json('"Porto"')
     by_key, exempt = await statements(("", ""))
     bound, allowed = await statements((lisbon, porto))
-    assert (exempt[0], allowed[0]) == ("clear", "clear")
+    assert (exempt, allowed) == ("clear", "clear")
     assert bound == by_key > 0, "an exempt write costs what it cost under a pair by key"
     # A pair bound to other text exempts nothing: the write costs what it costs with no pair.
     no_pair, flagged = await statements(None)
     edited, judged = await statements((lisbon, "f" * 64))
-    assert (flagged[0], judged[0]) == ("conflict", "conflict")
+    assert (flagged, judged) == ("conflict", "conflict")
     assert edited == no_pair

@@ -3742,8 +3742,8 @@ settings:
   # memory_bulk_follow_max_pairs: 1024
 
   # Similarity reads one request runs at once (at least 1): a bulk write's conflict
-  # checks, and a coding capture's reads of the stored memories nearest its facts.
-  # [restart]
+  # checks and value-update peer reads, and a coding capture's reads of the stored
+  # memories nearest its facts. [restart]
   # bulk_conflict_check_concurrency: 8
 
   # Cosine ≥ this with a canonical-form mismatch marks a write 'duplicate' with a

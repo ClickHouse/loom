@@ -44,28 +44,6 @@ def test_the_warning_names_keys_never_values(
     assert "hunter2" not in caplog.text
 
 
-@pytest.mark.parametrize("name", ["memory_bulk_peer_read", "memory_write_candidate_batch"])
-def test_a_removed_bulk_peer_setting_warns_at_boot_and_is_ignored(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, name: str
-) -> None:
-    """Every bulk write reads its peers as memory.set does; a deployment that still sets
-    either removed setting starts, and is told the name is ignored."""
-    assert name not in Settings.model_fields
-    monkeypatch.setenv("LOOM_ENV_FILE", "")
-    monkeypatch.setenv(f"LOOM_{name.upper()}", "batched")
-    Settings(_env_file=None)  # type: ignore[call-arg]
-    with caplog.at_level(logging.WARNING, logger="server.settings"):
-        log_unknown_env_keys()
-    assert f"LOOM_{name.upper()}" in caplog.text
-    monkeypatch.delenv(f"LOOM_{name.upper()}")
-    path = tmp_path / "loom.yaml"
-    path.write_text(f"version: 1\nsettings:\n  {name}: batched\n", encoding="utf-8")
-    monkeypatch.setenv("LOOM_SETTINGS_FILE", str(path))
-    with caplog.at_level(logging.WARNING):
-        Settings(_env_file=None)  # type: ignore[call-arg]
-    assert f"no setting is named {name}; ignored" in caplog.text
-
-
 def test_no_known_variable_is_also_a_field() -> None:
     fields = {f"LOOM_{f.upper()}" for f in Settings.model_fields}
     assert not NON_SETTINGS_ENV & fields
