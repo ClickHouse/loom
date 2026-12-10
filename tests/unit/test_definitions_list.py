@@ -327,38 +327,31 @@ async def test_a_copy_that_lapses_alone_reads_no_source(namespace: dict[str, Any
     assert reasons == ["not_namespace_wide", "no_term"] and namespace["asked"] == []
 
 
-async def test_a_copy_that_lapses_alone_reads_no_source_at_a_record_time(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """At a record time, as with no time field, only a copy `copy_lapse` passes has its
-    source read. Fails when the read is sent for every listed copy: a source key the
-    history cannot answer for yet then makes the answer incomplete for a read no grade
-    used."""
-    rows = [
-        _row(KEY, VALUE, NOW, promoted_from=["o/n/bot/-/-/definition/arr"]),
-        _row("definition/x", {"body": "no term"}, NOW - timedelta(days=1)),
-    ]
-    asked: list[str] = []
+@pytest.fixture
+def then(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Shared rows as the history of shared copies holds them at a record time, what the
+    read of each source key answers (`answer`), and the source keys read (`asked`)."""
+    state: dict[str, Any] = {"rows": [], "asked": [], "answer": None}
 
     async def shared_at(*_a: Any, **_k: Any) -> past_time.SharedSet:
         copies = {
-            r["memory_key"]: past_time.SharedCopy(r["memory_key"], 1, "current", None) for r in rows
+            r["memory_key"]: past_time.SharedCopy(r["memory_key"], 1, "current", None)
+            for r in state["rows"]
         }
         return past_time.SharedSet(copies=copies, oldest=1)
 
     async def rows_at(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
-        return [{**r, "total": len(rows)} for r in rows]
+        return [{**r, "total": len(state["rows"])} for r in state["rows"]]
 
     async def read_keys(
         org: str, ns: str, identity: Any, keys: list[str], instants: Any, **_k: Any
     ) -> past_time.PastRead:
-        # The history holds no row of any source key yet: each answers `pending`.
-        asked.extend(keys)
-        pending = past_time.KeyAnswer(Decision("pending"), gaps=frozenset({"pending"}))
+        state["asked"] += keys
+        answers = {key: state["answer"](key) for key in keys}
         coverage = past_time._coverage(
-            instants, ns, [pending] * len(keys), history=past_time.HistoryStart(), window=None
+            instants, ns, list(answers.values()), history=past_time.HistoryStart(), window=None
         )
-        return past_time.PastRead(dict.fromkeys(keys, pending), coverage)
+        return past_time.PastRead(answers, coverage)
 
     async def answers(value: Any) -> Any:
         return value
@@ -371,21 +364,54 @@ async def test_a_copy_that_lapses_alone_reads_no_source_at_a_record_time(
     monkeypatch.setattr(past_time, "read_keys", read_keys)
     # A day past the bound, so the bound is settled whatever the host clock reads.
     monkeypatch.setattr(definitions, "utc_now", lambda: NOW.replace(tzinfo=UTC) + timedelta(days=1))
+    return state
 
-    async def listed() -> Any:
-        return await definitions.handle_memory_definitions_list(
-            MemoryDefinitionsListInput(org="o", namespace="n", known_as_of=NOW)
-        )
 
-    out = await listed()
+async def _list_then() -> Any:
+    return await definitions.handle_memory_definitions_list(
+        MemoryDefinitionsListInput(org="o", namespace="n", known_as_of=NOW)
+    )
+
+
+async def test_a_copy_that_lapses_alone_reads_no_source_at_a_record_time(
+    then: dict[str, Any],
+) -> None:
+    """At a record time, as with no time field, only a copy `copy_lapse` passes has its
+    source read. Fails when the read is sent for every listed copy: a source key the
+    history cannot answer for yet then makes the answer incomplete for a read no grade
+    used."""
+    then["rows"] = [
+        _row(KEY, VALUE, NOW, promoted_from=["o/n/bot/-/-/definition/arr"]),
+        _row("definition/x", {"body": "no term"}, NOW - timedelta(days=1)),
+    ]
+    # The history holds no row of any source key yet: each answers `pending`.
+    pending = past_time.KeyAnswer(Decision("pending"), gaps=frozenset({"pending"}))
+    then["answer"] = lambda _key: pending
+    out = await _list_then()
     assert [e.lapse_reason for e in out.definitions] == ["not_namespace_wide", "no_term"]
     assert out.coverage.complete and out.coverage.gaps == [], out.coverage.gaps
-    assert asked == []
+    assert then["asked"] == []
     # A copy `copy_lapse` passes is read, and the gap of its read is the answer's.
-    rows.append(_row("definition/mrr", {"term": "MRR"}, NOW - timedelta(days=2)))
-    out = await listed()
-    assert asked == ["definition/mrr"] and out.definitions[2].lapse_reason == "gone"
+    then["rows"].append(_row("definition/mrr", {"term": "MRR"}, NOW - timedelta(days=2)))
+    out = await _list_then()
+    assert then["asked"] == ["definition/mrr"] and out.definitions[2].lapse_reason == "gone"
     assert [(g.kind, g.reason) for g in out.coverage.gaps] == [("memory", "pending")]
+
+
+async def test_a_source_labelled_high_since_lapses_at_a_record_time(then: dict[str, Any]) -> None:
+    """A key that is `high` in any version is `high` at every record time, as every read
+    of the past holds it: a definition whose source was labelled `high` after the time
+    asked reads `sensitive` at that time, though the version held then carries no label.
+    Fails when the grade takes the label of the version served."""
+    then["rows"] = [_row(KEY, VALUE, NOW)]
+    served: Decision[MemoryRow] = Decision("value", row=_head(KEY, VALUE))
+    assert served.row is not None and served.row.sensitivity == ""
+    then["answer"] = lambda _key: past_time.KeyAnswer(served, high=True)
+    [entry] = (await _list_then()).definitions
+    assert (entry.verdict, entry.lapse_reason) == ("lapsed", "sensitive")
+    then["answer"] = lambda _key: past_time.KeyAnswer(served)
+    [entry] = (await _list_then()).definitions
+    assert (entry.verdict, entry.lapse_reason) == ("governed", None)
 
 
 async def test_a_namespace_with_no_definition(namespace: dict[str, Any]) -> None:
