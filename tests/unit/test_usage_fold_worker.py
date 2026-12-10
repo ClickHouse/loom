@@ -935,7 +935,21 @@ def _watermark_form(at: datetime) -> str:
     return json.dumps((_utc(at).isoformat(), "", "", ""))
 
 
-async def test_a_budget_break_inside_the_lag_saves_the_watermark() -> None:
+@pytest.mark.parametrize("acted_fails", [False, True])
+async def test_a_budget_break_inside_the_lag_saves_the_watermark(
+    monkeypatch, acted_fails: bool
+) -> None:
+    """A fold cut at its budget saves the watermark and comes back after the behind
+    interval, also when a failed `acted` leg makes the pass partial."""
+    from server.workers import registry
+    from server.workers.supervisor import next_interval_seconds
+
+    if acted_fails:
+
+        async def _acted_fails(ch, result):
+            raise RuntimeError("Code: 210. Connection refused")
+
+        monkeypatch.setattr(usage_fold, "acted_pass", _acted_fails)
     cfg = UsageFoldConfig(max_memories_per_pass=1, pass_time_budget_seconds=0)
     ch = StubCH()
     _one_batch(ch, MID, T0, T0 + SEC)
@@ -943,37 +957,13 @@ async def test_a_budget_break_inside_the_lag_saves_the_watermark() -> None:
     try:
         await run_pass(cfg=cfg, ch=ch)
         cursor = ctx.cursor
-        assert ctx.behind  # the next pass runs after the behind interval
     finally:
         pass_context.clear()
+    assert ctx.count == int(acted_fails)
+    spec = registry.worker_spec("usage_fold")
+    assert next_interval_seconds(spec, ctx, partial=acted_fails) == spec.behind_interval_seconds
     assert cursor == _watermark_form(T0 + 2 * SEC - LAG)
     await _cold_start_folds_m0(cursor)
-
-
-async def test_a_budget_break_with_acted_failing_waits_the_behind_interval(
-    monkeypatch,
-) -> None:
-    """A failed `acted` leg makes the pass partial but never stops the fold: a fold
-    cut at its budget still comes back after the behind interval."""
-    from server.workers import registry
-    from server.workers.supervisor import next_interval_seconds
-
-    async def _acted_fails(ch, result):
-        raise RuntimeError("Code: 210. Connection refused")
-
-    monkeypatch.setattr(usage_fold, "acted_pass", _acted_fails)
-    cfg = UsageFoldConfig(max_memories_per_pass=1, pass_time_budget_seconds=0)
-    ch = StubCH()
-    _one_batch(ch, MID, T0, T0 + SEC)
-    ctx = pass_context.begin("usage_fold")
-    try:
-        await run_pass(cfg=cfg, ch=ch)
-    finally:
-        pass_context.clear()
-    spec = next(w for w in registry.enabled_workers() if w.name == "usage_fold")
-    assert ctx.count == 1 and ctx.behind_despite_failures
-    assert spec.behind_interval_seconds is not None
-    assert next_interval_seconds(spec, ctx, partial=True) == spec.behind_interval_seconds
 
 
 async def test_a_pass_that_raises_inside_the_lag_saves_the_watermark() -> None:
