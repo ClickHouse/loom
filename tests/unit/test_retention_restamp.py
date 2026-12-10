@@ -652,24 +652,24 @@ async def test_an_org_default_counts_only_in_the_range_that_starts_the_org(
     item = backfill_store.Item
     set_at = NOW - timedelta(days=1)
     raised_at = NOW - timedelta(minutes=20)
-    # The first range writes the 30-day default. The org moves to 400 days after that
-    # statement, so the range inside the org writes 400 while the first range's rows
-    # still hold 30: the change stays pending.
+    # `first` wrote 30; the org moved to 400 after its statement, so `inside` must not count it.
     first = backfill_store.Range(("", ""), ("o", "m"), (), (item("o", "", 30, set_at),))
     inside = backfill_store.Range(
         ("o", "m"), None, (item("o", "p", 7, raised_at),), (item("o", "", 400, raised_at),)
     )
     directory = _Directory(monkeypatch, first, inside)
 
-    sent_at = NOW - timedelta(minutes=30)
-    starts = _marker(issued_tag="s", issued_at=sent_at, issued_hi_org="o", issued_hi_namespace="m")
-    world.mutations["s"] = {"is_done": 1, "create_time": sent_at}
+    starts_at = NOW - timedelta(minutes=30)
+    starts = _marker(
+        issued_tag="s", issued_at=starts_at, issued_hi_org="o", issued_hi_namespace="m"
+    )
+    world.mutations["s"] = {"is_done": 1, "create_time": starts_at}
     assert await retention_backfill.backfill_step(None, starts) == "submitted"
     assert world.ledger[("o", "")].done_changed_at == set_at
 
-    sent = directory.markers[-1]
-    world.mutations[sent.issued_tag] = {"is_done": 1, "create_time": NOW}
-    assert await retention_backfill.backfill_step(None, sent) == "finished"
+    inside_sent = directory.markers[-1]
+    world.mutations[inside_sent.issued_tag] = {"is_done": 1, "create_time": NOW}
+    assert await retention_backfill.backfill_step(None, inside_sent) == "finished"
     assert world.ledger[("o", "p")].done_changed_at == raised_at
     assert world.ledger[("o", "")].done_changed_at == set_at
 
