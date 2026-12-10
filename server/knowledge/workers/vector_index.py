@@ -2,7 +2,7 @@
 asks for one. A pass with no such namespace is one read of the state table."""
 
 from server.core.ch import set_query_tag
-from server.knowledge.app.vector_index_build import MAX_PASS_SECONDS as MAX_PASS_SECONDS
+from server.core.vectors.index.build import MAX_PASS_SECONDS as MAX_PASS_SECONDS
 from server.knowledge.app.vector_index_build import WORKER, run_once
 from server.workers import pass_context
 from server.workers.status import record_pass

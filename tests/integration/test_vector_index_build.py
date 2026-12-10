@@ -30,8 +30,12 @@ import pytest
 
 from server.core import instances
 from server.core.ch import get_client
+from server.core.vectors.index import build as engine
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_build as build
-from server.knowledge.domain import vector_index as vi
+from server.knowledge.domain import vector_index as docs
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import vector_index as repo
@@ -130,8 +134,8 @@ def _every_writer_writes_index_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     a state it read before the method row or the drop: the catch-up starts at once.
     No search holds a state older than a `building` row either: the drop is the turn
     after the one that began the build."""
-    monkeypatch.setattr(build, "whole_after_ms", lambda: 0)
-    monkeypatch.setattr(build, "unread_after_ms", lambda: 0)
+    monkeypatch.setattr(engine, "whole_after_ms", lambda: 0)
+    monkeypatch.setattr(engine, "unread_after_ms", lambda: 0)
 
 
 class _Namespace:
@@ -143,7 +147,7 @@ class _Namespace:
         await get_client().execute(_SET_METHOD, {**self.params, "value": value})
 
     async def add_documents(self, label: str, docs: int) -> None:
-        width = await repo.declared_width()
+        width = await index_state.declared_width(DOCUMENT_INDEX)
         assert width, "the index table declares no vector index"
         await get_client().execute(
             _INSERT_CHUNKS, {**self.params, "label": label, "dim": width, "docs": docs}
@@ -153,22 +157,25 @@ class _Namespace:
         return [tuple(r.values()) for r in await get_client().query_all(sql, self.params)]
 
     async def state(self) -> vi.IndexState:
-        return await repo.build_state(self.org, self.ns)
+        return await index_state.build_state(DOCUMENT_INDEX, self.org, self.ns)
 
     async def turn(self, *, other_graphs: int = 0) -> str:
         """One turn of the namespace, as a pass gives it. `other_graphs` is the bytes
         of the graphs the pass read for the other namespaces' ready indexes."""
         below_age_ms, below_live = await instances.read_below(
-            get_client(), vi.VECTOR_INDEX_MIGRATION
+            get_client(), DOCUMENT_INDEX.migration
         )
-        env = build.Pass(
+        env = engine.Pass(
+            plane=build.DOCUMENTS,
             model=MODEL,
-            width=await repo.declared_width(),
+            width=await index_state.declared_width(DOCUMENT_INDEX),
             below_age_ms=below_age_ms,
             below_live=below_live,
-            ready_graphs={(self.org, "another"): other_graphs} if other_graphs else {},
+            ready_graphs={("loom.chunk_vectors", self.org, "another"): other_graphs}
+            if other_graphs
+            else {},
         )
-        return await build.advance(await self.state(), env)
+        return await engine.advance(await self.state(), env)
 
     async def until_ready(self) -> vi.IndexState:
         """Turns until the build is ready: one that begins and one that builds an index
@@ -195,7 +202,8 @@ class _Namespace:
         state = await self.state()
         assert state.build == vi.READY
         old = (await get_client().query_all(_HOURS_AGO, {"h": 2}))[0]["t"]
-        await repo.write_build(
+        await index_state.write_build(
+            DOCUMENT_INDEX,
             self.org,
             self.ns,
             vi.READY,
@@ -205,7 +213,11 @@ class _Namespace:
 
     async def add_versions(self, first: int, versions: int, *, shift: float) -> None:
         """Ingestions of the hot document, each with its index rows."""
-        params = {**self.params, "uri": HOT, "dim": await repo.declared_width()}
+        params = {
+            **self.params,
+            "uri": HOT,
+            "dim": await index_state.declared_width(DOCUMENT_INDEX),
+        }
         params.update(first=first, versions=versions, shift=shift)
         await get_client().execute(_INSERT_HOT_CHUNKS, params)
         await get_client().execute(
@@ -220,7 +232,8 @@ class _Namespace:
         assert state.build == vi.READY
         old = (await get_client().query_all(_HOURS_AGO, {"h": 2}))[0]["t"]
         walk = {"phase": vi.PHASE_CATCH_UP, "cursor": "", "inserted": 0, "walk_from": 0}
-        await repo.write_build(
+        await index_state.write_build(
+            DOCUMENT_INDEX,
             self.org,
             self.ns,
             vi.BUILDING,
@@ -230,7 +243,7 @@ class _Namespace:
 
     async def stamp(self) -> Any:
         """The version of the namespace's `build` row."""
-        rows = await repo.read_state(self.org)
+        rows = await index_state.read_state(DOCUMENT_INDEX, self.org)
         return next(r["written_at"] for r in rows if r["slot"] == vi.BUILD)
 
 
@@ -247,7 +260,12 @@ async def test_a_namespace_of_a_few_thousand_chunks_reaches_ready() -> None:
     )
     await get_client().execute(
         _INSERT_CHUNKS.replace("{model:String}", "'another-model'"),
-        {**ns.params, "label": "other", "dim": await repo.declared_width(), "docs": 2},
+        {
+            **ns.params,
+            "label": "other",
+            "dim": await index_state.declared_width(DOCUMENT_INDEX),
+            "docs": 2,
+        },
     )
     await ns.set_method(vi.HNSW)
 
@@ -255,7 +273,11 @@ async def test_a_namespace_of_a_few_thousand_chunks_reaches_ready() -> None:
 
     assert await ns.index_is_the_live_chunks() == 297 * CHUNKS_PER_DOC
     d = state.detail
-    assert (d["model"], d["width"], d["reset"]) == (MODEL, await repo.declared_width(), 0)
+    assert (d["model"], d["width"], d["reset"]) == (
+        MODEL,
+        await index_state.declared_width(DOCUMENT_INDEX),
+        0,
+    )
     assert d["rows"] == 297 * CHUNKS_PER_DOC and d["missing"] == 0 and d["dead"] == 0
     assert d["checked_recall"] >= vi.RECALL_FLOOR
     assert d["estimate"] < vi.RESCORING_BOUND_ROWS
@@ -335,7 +357,7 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
         when=datetime.now(UTC),
     )
     counts = await repo.counts(ns.org, ns.ns, model=MODEL, after="", upto=None)
-    assert counts["dead"] == 400 and counts["dead"] < vi.DEAD_ROWS_SHARE * counts["n"]
+    assert counts["dead"] == 400 and counts["dead"] < docs.DEAD_ROWS_SHARE * counts["n"]
     sampled = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=vi.RECALL_SAMPLE_VECTORS)
     retired = [key for key in sampled if key[0] == HOT and key[2] <= 40]
     assert retired, "no sampled vector is a retired copy: a check would not see the crowd"
@@ -389,7 +411,7 @@ async def test_a_build_failed_for_the_cache_is_ready_once_its_graph_fits() -> No
     ns = _Namespace("idx-cache")
     await ns.add_documents("a", 30)
     await ns.set_method(vi.HNSW)
-    cache = await repo.index_cache_bytes()
+    cache = await engine.index_cache_bytes()
     assert cache > 0
 
     outcomes = [await ns.turn(other_graphs=cache)]
@@ -419,7 +441,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
     it the same way, and the build is ready with every neighbour found."""
     ns = _Namespace("idx-copies")
     await ns.add_documents("a", 20)
-    width = await repo.declared_width()
+    width = await index_state.declared_width(DOCUMENT_INDEX)
     await get_client().execute(_INSERT_COPIES, {**ns.params, "dim": width, "n": 60})
     await ns.set_method(vi.HNSW)
 
@@ -454,7 +476,7 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
     copies = vi.CANDIDATE_COUNT + 40
     ns = _Namespace("idx-many-copies")
     await ns.add_documents("a", 20)
-    width = await repo.declared_width()
+    width = await index_state.declared_width(DOCUMENT_INDEX)
     await get_client().execute(_INSERT_COPIES, {**ns.params, "dim": width, "n": copies})
     await ns.set_method(vi.HNSW)
 
@@ -503,20 +525,20 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
     ns = _Namespace("idx-check-cut")
     await ns.add_documents("a", 4)
     await ns.set_method(vi.HNSW)
-    width = await repo.declared_width()
+    width = await index_state.declared_width(DOCUMENT_INDEX)
     monkeypatch.setattr(vi, "RECALL_SAMPLE_VECTORS", 3)
-    searched: list[vi.Key] = []
-    in_turn: list[vi.Key] = []
+    searched: list[docs.Key] = []
+    in_turn: list[docs.Key] = []
     read = repo.nearest_keys
 
-    async def nearest_keys(*args: Any, **kw: Any) -> dict[vi.Key, float]:
+    async def nearest_keys(*args: Any, **kw: Any) -> dict[docs.Key, float]:
         searched.append(kw["of"])
         in_turn.append(kw["of"])
         return await read(*args, **kw)
 
     monkeypatch.setattr(repo, "nearest_keys", nearest_keys)
     # A turn's budget is spent once it searched one sampled vector.
-    monkeypatch.setattr(build.Pass, "spent", lambda self: bool(in_turn))
+    monkeypatch.setattr(engine.Pass, "spent", lambda self: bool(in_turn))
 
     async def turn() -> vi.IndexState:
         in_turn.clear()
@@ -542,8 +564,13 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
     # the index can still be scored on.
     kept = {"left": [["doc://gone", 0, 1], list(sampled[0])], "hits": 0, "wanted": 10}
     walk = {"phase": vi.PHASE_SETTLE, "recall": kept}
-    await repo.write_build(
-        ns.org, ns.ns, vi.BUILDING, detail=json.dumps({**state.detail, **walk}), actor="test"
+    await index_state.write_build(
+        DOCUMENT_INDEX,
+        ns.org,
+        ns.ns,
+        vi.BUILDING,
+        detail=json.dumps({**state.detail, **walk}),
+        actor="test",
     )
     del searched[:]
     drawn = await repo.sample(ns.org, ns.ns, model=MODEL, vectors=3)
@@ -570,10 +597,10 @@ async def test_turning_the_method_off_drops_the_partitions() -> None:
 
     await ns.set_method(vi.BRUTE_FORCE)
     # The build's last fill statement started inside its time limit: no drop yet.
-    assert await build.turn_off(await ns.state()) == "waiting"
+    assert await engine.turn_off(build.DOCUMENTS, await ns.state()) == "waiting"
     assert len(await ns.rows(_INDEX_ROWS)) == 20 * CHUNKS_PER_DOC
     await ns.two_hours_later()
-    assert await build.turn_off(await ns.state()) == vi.OFF
+    assert await engine.turn_off(build.DOCUMENTS, await ns.state()) == vi.OFF
 
     assert await ns.rows(_INDEX_ROWS) == []
     state = await ns.state()

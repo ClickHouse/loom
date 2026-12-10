@@ -993,6 +993,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`checks`), when a suite covers its key; `checks.required` = an "
         "accept needs them satisfied. `source` is where the writer said the "
         "text came from and whether the caller can read it. "
+        "`same_text_keys` names other keys whose pending proposal holds the "
+        "same text. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."

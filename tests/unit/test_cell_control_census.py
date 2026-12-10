@@ -194,6 +194,16 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_record_online", "INSERT INTO", "{schema}"): 1,
         ("_apply", "INSERT INTO", "{schema}"): 1,
     },
+    # The vector index's ALTER over a fixed list of index tables, and the state rows of
+    # an index spec's state table.
+    "server/core/schema/vector_index_ddl.py": {
+        ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
+    },
+    "server/core/vectors/index/state.py": {("sql", "INSERT INTO", "{t}"): 4},
+    # The document index spec's table, emptied when a re-embedding publishes.
+    "server/insights/store/provider_index.py": {
+        ("", "TRUNCATE TABLE", "{DOCUMENT_INDEX.index_table}"): 1
+    },
     "server/core/schema/table_rebuild.py": {
         ("copy_sql", "INSERT INTO", "loom.{dst}"): 1,
         ("apply", "DROP TABLE", "loom.{twin}"): 2,

@@ -36,6 +36,7 @@ _ORDER = [
     "untested",
     "stale",
     "source_unavailable",
+    "same_text_pending",
 ]
 # A row at the pass threshold that nothing blocks.
 _READY: dict[str, Any] = {
@@ -251,6 +252,8 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
 
         ch = (
             RecordingCH()
+            # No two keys hold one text.
+            .on("groupArraySorted", [])
             .on("count()", [{"n": len(rows)}])
             .on("FROM loom.memory_usage_totals", _usage)
             # Every located pair is read, with no text: a pair the fetch does not

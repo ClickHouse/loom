@@ -1,9 +1,10 @@
 # The sites tests/unit/test_degraded_unnoted.py scans in the code, memory, knowledge and
-# tracker apps and the LLM clients that name nothing in `degraded`, each with why it need
-# not: broad handlers (`path::function::ordinal`), timeout handlers
-# (`path::function::timeout::ordinal`), refusal handlers (`path::function::refused::ordinal`)
-# and gather branches (`path::function::gather::ordinal`). The test lists the dirs and
-# the categories. The list only shrinks: a site that serves a smaller answer notes it.
+# tracker apps, the vector index engine and the LLM clients that name nothing in `degraded`,
+# each with why it need not: broad handlers (`path::function::ordinal`), timeout handlers
+# (`path::function::timeout::ordinal`), refusal handlers
+# (`path::function::refused::ordinal`) and gather branches
+# (`path::function::gather::ordinal`). The test lists the dirs and the categories. The list
+# only shrinks: a site that serves a smaller answer notes it.
 
 server/code/app/answers.py::_memory_context_cacheable::1                               cache_fallback
 server/code/app/answers_cache.py::_check_stored::1                                     write
@@ -120,6 +121,9 @@ server/code/app/spans.py::span_attrs::1                                         
 server/code/app/symbol/symbol.py::_read_edit_targets::1                                answer  # the batch fails with the read's own error, raised once the example-read group has closed, so the group neither wraps it nor raises it in place of a cancel
 server/code/app/unit_risk.py::read_rows::1                                             cache_fallback
 server/code/app/watches.py::notify_once::1                                             logged_only_nonanswer
+server/core/vectors/index/build.py::run_once::1                                        logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
+server/core/vectors/index/state.py::_state::1                                          write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
+server/core/vectors/index/state.py::verified_states::1                                 noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
 server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset or partition drop after an erased write; the write's own answer stands and the erasure step resets too
 server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
 server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
@@ -190,10 +194,7 @@ server/knowledge/app/sources.py::_WorkerViewer._role::1                         
 server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator
 server/knowledge/app/sources.py::_source_access::2                                     fail_closed  # unverifiable personal-source details stay private, as for another owner
 server/knowledge/app/sources_queue.py::queued::timeout::1                              write  # the wait for a namespace's sources lease ran out: sources_lease refuses the write as OVERLOADED, nothing smaller is served
-server/knowledge/app/vector_index_build.py::run_once::1                                logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
 server/knowledge/app/vector_index_read.py::page::1                                     noted_by_caller  # a failed read of a vector index: the scan answers in full, and `vector_index_read.record` names the namespace `failed`
-server/knowledge/app/vector_index_state.py::_state::1                                  write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
-server/knowledge/app/vector_index_state.py::verified_states::1                         noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers

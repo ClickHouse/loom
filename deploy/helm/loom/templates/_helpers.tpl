@@ -111,6 +111,14 @@ A JSON array: `include "loom.guardedNames" . | fromJsonArray`. */}}
 ["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_JWT_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
 {{- end -}}
 
+{{- /* The compiler-tier switches, as env names: the chart sets them "false" on the web
+pods that can lead the workers (loom.container). Mirrors COMPILER_TIER_SWITCHES in
+server/observability/problems.py; scripts/gates/helm_compiler_tiers.py fails when the
+two differ. A JSON array. */}}
+{{- define "loom.compilerTierNames" -}}
+["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
+{{- end -}}
+
 {{- /* Where a setting the chart guards is set instead: the root secret and its previous
 value through secrets.* (or the existingSecret, which then holds them, unchecked by the
 chart), the embedding space through embedding.*. Takes (dict "key" <env or
@@ -144,6 +152,15 @@ restarts mid-rollout keeps its own config instead of booting with the new one. *
 {{- range $guarded }}
 {{- if hasKey $.Values.secrets.extra . }}
 {{- fail (printf "set %s through %s, not secrets.extra" . (include "loom.guardedThrough" (dict "key" . "root" $))) }}
+{{- end }}
+{{- end }}
+{{- /* secrets.extra reaches a pod only through envFrom, which the web pods' "false"
+overrides. Refused rather than skipped, since with existingSecret no Secret carries it
+and a skip would leave the tier on; refused with workers.enabled too, so the values
+file stays valid when it is switched off. */}}
+{{- range include "loom.compilerTierNames" . | fromJsonArray }}
+{{- if hasKey $.Values.secrets.extra . }}
+{{- fail (printf "set %s through env, not secrets.extra" .) }}
 {{- end }}
 {{- end }}
 {{- /* The analytics export's name key reaches the export pod only. */}}
@@ -781,6 +798,21 @@ the scheduler places the pod where they fit. Sizes in Gi only. */}}
       value: auto
     - name: LOOM_WORKERS_PROCESS
       value: inline
+    {{- end }}
+    {{- if and $serves (not $.Values.workers.enabled) }}
+    {{- /* No compiler tier on a web pod that can lead the workers, unless the operator
+    turns one on: the env wins over the settings file, so a name settingsFile sets gets
+    no entry here. With workers.enabled the web pods run no workers, and a "false" would
+    only make them report the workers pods' tiers as off. */}}
+    {{- $settingsFile := $.Values.settingsFile | default dict }}
+    {{- range $name := include "loom.compilerTierNames" $ | fromJsonArray }}
+    {{- $own := or (hasKey $.Values.env $name) (hasKey $settingsFile (trimPrefix "LOOM_" $name | lower)) }}
+    {{- range $.Values.extraEnv }}{{ if eq .name $name }}{{ $own = true }}{{ end }}{{ end }}
+    {{- if not $own }}
+    - name: {{ $name }}
+      value: "false"
+    {{- end }}
+    {{- end }}
     {{- end }}
     {{- if not (hasKey $.Values.env "LOOM_CODE_SCIP_CLANG_JOBS") }}
     # A web pod that leads the workers runs one scip-clang job inside its limits.
