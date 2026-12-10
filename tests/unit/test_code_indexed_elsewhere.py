@@ -114,6 +114,47 @@ async def test_the_gates_answer_the_entrys_reason(host: str) -> None:
     assert await memory_links.descends(ORG, NS, "a" * 40, HEAD) is False
 
 
+async def test_no_memory_link_is_stamped_at_the_head_of_an_entry_indexed_elsewhere(
+    host: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A memory's code link is stamped as checked at the indexed head by the link pass
+    and by the recheck, and each asks for the repository's mirror before it reads
+    anything. An entry another Loom instance indexes has no mirror on any host: its
+    memories wait behind the `*` marker, which names no commit, and its links are not
+    rechecked. So nothing is stamped at the head of such an entry, whether a shipped
+    index is half applied or applied to its end, and no check of it is there to defer."""
+    from server.memory.app import code_link_pass, code_link_recheck, code_links
+
+    async def never(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("the index of an entry indexed elsewhere was read for a link")
+
+    monkeypatch.setattr(code_links, "_link", never)
+    monkeypatch.setattr(code_links, "_insert_at_head", never)
+    memory = {
+        "mid": "m1",
+        "org": ORG,
+        "namespace": NS,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "m1",
+        "status": "active",
+        "tombstoned_at": None,
+        "tags": [],
+        "files": ["src/a.py"],
+        "value": "claim",
+        "inputs": "i",
+    }
+    result = code_link_pass.PassResult()
+    waiting, linked = await code_links._link_repository(ORG, NS, [memory], {}, result)
+    assert linked == [] and result.skipped == [f"link {ORG}/{NS}: {GAP}"]
+    assert [(r["qualified_name"], r["state"], r["checked_commit"]) for r in waiting] == [
+        ("*", "pending", "")
+    ]
+    assert await code_link_recheck._no_mirror(ORG, NS, result) is True
+    assert result.skipped[-1] == f"recheck {ORG}/{NS}: {GAP}" and not result.errors
+
+
 async def test_a_read_that_serves_without_the_mirror_says_the_entry_is_indexed_elsewhere(
     host: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
