@@ -457,6 +457,42 @@ def _onto(doc: Mapping[str, Any], head: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
+async def _onto_moved_heads(
+    group: list[_Entry],
+    served: dict[int, dict[tuple[Any, ...], dict[str, Any]]],
+    acknowledged: set[tuple[Any, ...]],
+) -> list[dict[str, Any]]:
+    """The documents to send once more: each one a send was refused (`acknowledged` lacks
+    it) because its key's head moved after `_served_documents` read it, where one more
+    durable read shows that head a newer copy that owes no document of its own
+    (`_newer_copy`). Each is rebuilt onto its copy, in `served` too. A head deleted,
+    rewritten or redacted, a copy the refused send already carried and a read that
+    fails send nothing: their deliveries stay refused, for `_hand_over`. With none
+    refused, no read."""
+    refused = [
+        (sent, key, doc)
+        for e in group
+        if (sent := served.get(id(e)))
+        for doc in e.documents
+        if (key := _doc_key(doc)) in sent and _doc_key(sent[key]) not in acknowledged
+    ]
+    if not refused:
+        return []
+    keys = [identity_key(doc) for _, _, doc in refused]
+    try:
+        heads = await pg_memory.heads_owing(keys, durable=True)
+    except Exception as e:  # noqa: BLE001 — the documents that landed are still cleared
+        log.warning("pg_batch: moved heads not read again: %s", error_summary(e))
+        return []
+    again: list[dict[str, Any]] = []
+    for sent, key, doc in refused:
+        copy = _newer_copy(doc, heads)
+        if copy is not None and int(copy["version"]) > int(sent[key]["version"]):
+            sent[key] = _onto(doc, copy)
+            again.append(sent[key])
+    return again
+
+
 def _landed(
     group: list[_Entry],
     served: Mapping[int, Mapping[tuple[Any, ...], dict[str, Any]]],
@@ -517,15 +553,19 @@ async def _publish(group: list[_Entry]) -> None:
         finally:
             rows_finished.set()
 
+    async def send(documents: list[dict[str, Any]]) -> None:
+        for block in partition_blocks(documents, created_month):
+            admitted = await inserts.insert_embedding_rows(block, ch=ch)
+            acknowledged.update(_doc_key(row) for row in admitted)
+
     async def send_documents() -> None:
         # Both sends acquire the same consent fences; competing can split their claims.
         await rows_finished.wait()
         if not rows_landed:
             served.update((i, {}) for i in stubbed)
-        sent = [d for e in group for d in served.get(id(e), {}).values()]
-        for block in partition_blocks(sent, created_month):
-            admitted = await inserts.insert_embedding_rows(block, ch=ch)
-            acknowledged.update(_doc_key(row) for row in admitted)
+        await send([d for e in group for d in served.get(id(e), {}).values()])
+        # Once more, never a loop, for the documents refused over a head that moved.
+        await send(await _onto_moved_heads(group, served, acknowledged))
 
     with pg_lease.leased(deadline):
         rows_error, audit_error, docs_error = await asyncio.gather(

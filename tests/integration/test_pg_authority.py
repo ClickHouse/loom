@@ -9157,3 +9157,68 @@ async def test_an_erasure_leaves_the_namespaces_stamp(call: Any, pg_conn: Any, o
     )
     assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text
     assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == stamp
+
+
+async def test_a_set_flagged_a_conflict_leaves_its_writers_document_at_the_flagged_version(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A set of a new key judged a conflict is flagged right after its commit, which can
+    fall between its flush's read of the key's head and its send. Twenty such sets in a
+    row, on a server that runs no delivery worker: each leaves the key's search document
+    in ClickHouse at the flagged version, embedded, and no delivery owed. Fails when a
+    flush whose send is refused over a moved head hands its document over without reading
+    the head again: the document then waits for a delivery worker to embed its text."""
+    owed_sql = (
+        "SELECT targets, attempts FROM loom.memory_deliveries "
+        "WHERE org = $1 AND namespace = $2 AND NOT settled"
+    )
+
+    async def sent(op: str, body: dict[str, Any]) -> httpx.Response:
+        # Sixty calls on one credential: a rate limit's refusal is waited out.
+        return await past_rate_limit(lambda: call(op, body))
+
+    lost: list[str] = []
+    for _ in range(20):
+        ns = f"mark-{uuid.uuid4().hex[:8]}"
+
+        async def flushed(leased: str = "", ns: str = ns) -> bool:
+            return not await pg_conn.fetch(owed_sql + leased, org, ns)
+
+        registered = await sent(
+            "namespace.register",
+            {"namespace": ns, "owner_email": "w@example.com", "conflict_threshold": 0.60},
+        )
+        assert registered.status_code == 200, registered.text
+        peer = await sent("memory.set", _set(ns, "style", "Always use 2-space indentation"))
+        assert peer.status_code == 200, peer.text
+        await eventually(flushed, description="the peer's document published")
+        flagged = await sent(
+            "memory.set",
+            _set(ns, "style_v2", "Always use 2-space indentation throughout the project"),
+        )
+        assert flagged.status_code == 200, flagged.text
+        assert flagged.json()["conflict_verdict"] == "conflict", flagged.json()
+        # Every delivery is settled or handed over: none is left under a lease.
+        await eventually(
+            lambda flushed=flushed: flushed(" AND lease_until > now()"),
+            max_wait=60.0,
+            description="the namespace's flushes ended",
+        )
+        head = await pg_conn.fetchrow(
+            "SELECT version, row->>'status' AS status FROM loom.memory_current "
+            "WHERE org = $1 AND namespace = $2 AND memory_key = 'style_v2'",
+            org,
+            ns,
+        )
+        assert head["status"] == "conflicted", dict(head)
+        owed = await pg_conn.fetch(owed_sql, org, ns)
+        documents = ch_client.query(
+            "SELECT version, embedding_dim > 0, status FROM loom.memory_embeddings FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = 'style_v2' "
+            "AND tombstoned_at IS NULL",
+            settings=_SEQUENTIAL,
+            parameters={"o": org, "n": ns},
+        ).result_rows
+        if owed or documents != [(int(head["version"]), True, "conflicted")]:
+            lost.append(f"{ns}: owed {[tuple(d) for d in owed]}, documents {documents}")
+    assert not lost, f"{len(lost)} of 20 sets left no document at the flagged version: {lost}"

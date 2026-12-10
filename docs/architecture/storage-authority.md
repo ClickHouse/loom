@@ -611,6 +611,13 @@ delivery worker, or a search waiting at its barrier, builds the document from th
 or settles it without waiting out the lease. A flush that got no answer ends no lease:
 an insert of it may still be running.
 
+The flush reads the heads before it sends, and the send admits a document only at the
+head it finds under its lock. A document the send refuses, because its head moved between
+the read and the send, has its head read once more, durably. Onto a copy as above the
+flush sends the document a second time; any other head, a second refusal or a read that
+fails sends nothing more, and the delivery is handed over. A flush with no document
+refused makes neither that read nor that send.
+
 A send treats any error after it passed its refusal fences (a timeout, a late start, a
 ClickHouse refusal, even a refusal known to precede the send) as one that may have started
 the insert, so it leaves its fences to expire, about 142 s at the defaults, and every send
