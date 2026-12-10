@@ -3155,10 +3155,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      that runs the source sync worker ends that registration and queues its copies for
      retirement at the source's next turn. So people disconnect only once every Loom
      process runs N, and a rollback to N-1 retires every copied source whose owner
-     disconnected.
+     disconnected. N's owner deletion and namespace erasure call the revoke route before
+     they delete an account row, and a server one release behind deletes the rows
+     without asking the worker, which leaves the tokens in the worker's mount with no
+     row to name them. So the `person_authorization` key is added to the routes file
+     only once every server replica and every worker replica run a build with the revoke
+     route; before a server rollback the key is removed and the operator deletes the
+     token records under the worker's mount path, and people connect again after it. An
+     erasure ledger row an older build resumes lacks the `worker_credentials.revoke`
+     step name and runs the rest as before.
      `tests/unit/test_mcp_worker_route_config.py`,
-     `tests/integration/test_worker_authorize_routes.py` and
-     `tests/integration/test_worker_disconnect.py` check the server's half,
+     `tests/integration/test_worker_authorize_routes.py`,
+     `tests/integration/test_worker_disconnect.py` and
+     `tests/integration/test_mcp_worker_pg_erasure.py` check the server's half,
      `source_worker/tests/test_profile_authorization.py` and
      `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
      gate does not check this rule.

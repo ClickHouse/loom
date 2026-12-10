@@ -31,6 +31,17 @@ from tests.unit.test_connected_account_callbacks import (
 
 
 @pytest.fixture(autouse=True)
+def _no_worker_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The account store an owner erasure asks the workers about holds no row."""
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+    async def none(*args: object, **kwargs: object) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(worker_accounts, "accounts_of_owner", none)
+
+
+@pytest.fixture(autouse=True)
 def _no_worker_source_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests cover the Postgres worker rows; the erasure of the worker rows in the
     source registry is covered in test_connected_account_cleanup."""
@@ -562,9 +573,12 @@ async def test_a_failed_worker_row_erasure_is_answered_over_a_native_refusal(
     assert ran == ["native"]
 
 
+@pytest.mark.parametrize("unconfirmed", [False, True])
 async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, unconfirmed: bool
 ) -> None:
+    from server.core.errors import OverloadedError
+    from server.knowledge.app import mcp_worker_credentials as credentials
     from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 
     order: list[tuple[str, str]] = []
@@ -588,6 +602,13 @@ async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
     async def erase_sources(org: str, owner: str, before: int | None) -> None:
         order.append(("registry", owner))
 
+    async def revoke_for_owner(org: str, subject: str, *, before: int | None) -> int:
+        order.append(("workers", subject))
+        if unconfirmed:
+            raise OverloadedError("worker-credential cleanup is incomplete; retry", retry_after_s=1)
+        return 1
+
+    monkeypatch.setattr(credentials, "revoke_for_owner", revoke_for_owner)
     monkeypatch.setattr(store, "owned", nothing)
     monkeypatch.setattr(store, "owner_identities", nothing)
     monkeypatch.setattr(worker_accounts, "owners", owners)
@@ -597,5 +618,11 @@ async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
     monkeypatch.setattr(accounts, "_erase_worker_sources", erase_sources)
     monkeypatch.setattr(accounts.pg, "enabled", lambda: True)
+    if unconfirmed:
+        # A token a worker has not confirmed deleted: the rows that name it stay.
+        with pytest.raises(OverloadedError):
+            await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
+        assert order == [("workers", "person")]
+        return
     await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
-    assert order == [("postgres", "person"), ("registry", "person")]
+    assert order == [("workers", "person"), ("postgres", "person"), ("registry", "person")]

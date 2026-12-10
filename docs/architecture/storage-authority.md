@@ -1242,7 +1242,13 @@ Postgres. A Postgres table that holds no memory content is listed with its reaso
 never an end user (`user_id` is `-`), so only a namespace scope counts them
 (`PG_NAMESPACE_ONLY`); an owner's deletion removes the subject's rows
 (`pg_mcp_worker_enrollment.SUBJECT_TABLES`,
-[worker account stores](mcp-source-worker-boundary.md#worker-account-stores)). Under the
+[worker account stores](mcp-source-worker-boundary.md#worker-account-stores)). An
+account row names a token in its worker's secret mount, and the worker deletes it
+before the row goes: a namespace erasure's `worker_credentials.revoke` step runs after
+`memory.refusals.delivered` and before `pg_knowledge.delete`, deletes each account row
+its worker confirmed, fails as retryable while one is unconfirmed, marks nothing in
+`erasure_ledger.pg_steps` and is never part of a restore replay; an owner's deletion
+makes the same pass before it deletes the subject's rows. Under the
 ClickHouse authority the saga has no Postgres step and the census no Postgres rows.
 
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,

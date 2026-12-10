@@ -613,9 +613,10 @@ async def _erase_worker_owners(
     owner named by one of `subjects`, and each owner a verified alias ties to one of
     them in its own org, by the reactivation cutoff rule: a row written (a worker
     source registered) at or after the owner's revocation cutoff is kept, and an
-    unrevoked owner's are all kept. Each owner's Postgres worker accounts, challenges
-    and reader links go first, then its worker source rows: a registration needs a
-    current worker account, so none lands behind the delete."""
+    unrevoked owner's are all kept. Each owner's accounts are revoked at their workers
+    first (`revoke_for_owner`), then its Postgres worker accounts, challenges and
+    reader links go, then its worker source rows: a registration needs a current worker
+    account, so none lands behind the delete."""
     owners = {(account.org, account.subject) for account in accounts}
     if pg.enabled():  # the worker tables live only under the Postgres authority
         owners.update(await worker_accounts.owners(subjects, org=org))
@@ -631,6 +632,11 @@ async def _erase_worker_owners(
         # An outright revocation ends every row; cutoffs end rows written before the latest.
         before = None if None in cutoffs else max(c for c in cutoffs if c is not None)
         if pg.enabled():
+            # The workers delete the owner's tokens first: an unconfirmed one raises, and
+            # the retry erases the owner's remaining rows, sources and copies.
+            from server.knowledge.app.mcp_worker_credentials import revoke_for_owner
+
+            await revoke_for_owner(owner_org, owner, before=before)
             await worker_accounts.erase_subject(owner_org, owner, before=before)
         await _erase_worker_sources(owner_org, owner, before)
 

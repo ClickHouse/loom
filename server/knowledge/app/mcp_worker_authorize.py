@@ -58,6 +58,10 @@ _PENDING = "connect-worker:"
 _START_SECONDS = 10.0  # not a setting: bounds the retries of one start
 _FINISH_SECONDS = 30.0  # not a setting: bounds the retries of one finish
 _RETRY_WAIT_SECONDS = (0.1, 0.3)  # not a setting: the random wait before a retry
+# A finish whose connection Loom did not link asks the worker to delete the token it may
+# have stored, inside the finish's own bound.
+_CLEANUP_ATTEMPTS = 3  # not a setting: asks of one failed finish
+_CLEANUP_WAIT_SECONDS = 0.2  # not a setting: the wait between two of them
 
 _Name = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -240,7 +244,8 @@ async def finish(
     """Finish the authorization `state` names for the caller who started it. `code` is
     None for a declined consent. The entry is read, checked and only then spent, so a
     request without the cookie leaves it for its owner; it is spent before the worker is
-    asked."""
+    asked. A connection the worker may hold a token of and Loom did not link is revoked
+    at the worker before the answer."""
     with private_work():
         try:
             org, subject = await accounts.own_subject(auth)
@@ -286,13 +291,30 @@ async def _still_current(authority: EnrollmentAuthority, account: enrollment.Acc
         return await authority.is_current(conn)
 
 
+async def _delete_unlinked(account: enrollment.AccountKey, until: float) -> None:
+    """Ask the worker to delete the token of `account`'s connection, which Loom did not
+    link, until it confirms or the attempts are spent. Its revocation marks or creates
+    the revoked record, so a finish still running there stores nothing that stays."""
+    from server.knowledge.app.mcp_worker_credentials import revoke_at_worker
+
+    routes = current_routes()
+    if routes is None:
+        return
+    for attempt in range(_CLEANUP_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(_CLEANUP_WAIT_SECONDS)
+        if await revoke_at_worker(routes, account, 1, until=until) != "pending":
+            return
+
+
 async def _link(
     auth: AuthInfo, entry: dict[str, Any], subject: str, code: str, arrived: float
 ) -> bool:
     """Hand the code to the worker and link the account it stored. The caller's
     standing, the approval and the erasure ledger are read before each call that
     carries the code: when one changed since the start no such call is made, and this
-    returns False or raises."""
+    returns False or raises. When the worker may have stored a token and the link did
+    not follow, the worker is asked to delete it before this raises."""
     key = approvals.ApprovalKey(
         entry["org"], entry["namespace"], UUID(entry["worker_id"]), entry["profile_digest"]
     )
@@ -336,6 +358,20 @@ async def _link(
             authority, connection_id=connection_id, generation=1, deadline=deadline
         )
 
-    _FinishAnswer.model_validate_json(await admitted(hand_over, until))
-    await admitted(link, until)
+    stored = False  # whether the worker may hold a token of this connection
+    try:
+        try:
+            answer = await admitted(hand_over, until)
+        except WorkerReadRefused as refusal:
+            # The worker refuses `denied` and `overloaded` before it writes; after a
+            # timeout or a failure it may have stored the token.
+            stored = refusal.reason not in ("denied", "overloaded")
+            raise
+        stored = True
+        _FinishAnswer.model_validate_json(answer)
+        await admitted(link, until)
+    except Exception:  # whatever failed, a token the worker stored is not left
+        if stored:
+            await _delete_unlinked(account, until)
+        raise
     return True

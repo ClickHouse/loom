@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 _KEY_ID = "0123456789abcdef"
 _FAMILY = {"iss", "aud", "iat", "exp", "operation", "binding"}
 _START, _FINISH, _ENROLL = "/v1/authorize/start", "/v1/authorize/finish", "/v1/enroll"
+_REVOKE = "/v1/authorize/revoke"
 _UNAVAILABLE = (200, {"status": "unavailable"})
 
 
@@ -59,8 +60,9 @@ def _json(body: dict[str, Any], status: int = 200) -> httpx.Response:
 
 
 class _Worker:
-    """The source worker: it answers the address, stores a token for a redeemed code, and
-    attests only a connection it stored."""
+    """The source worker: it answers the address, stores a token for a redeemed code,
+    attests only a connection it stored, and deletes a stored token when asked to revoke
+    its connection."""
 
     def __init__(self, worker_id: UUID, grant_key: Ed25519PrivateKey) -> None:
         self.worker_id = worker_id
@@ -69,9 +71,14 @@ class _Worker:
         self.stored: dict[str, dict[str, Any]] = {}
         self.calls: list[str] = []
         self.redeemed: list[str] = []
+        # The connection of every revocation, in the order they arrived.
+        self.revoked: list[str] = []
         self.codes: list[str] = []
         # How many more calls of a path answer 429.
         self.overloaded: dict[str, int] = {}
+        # A path's next calls answer a status: how many more, and which.
+        self.refusing: dict[str, tuple[int, int]] = {}
+        self.denies_enrollment = False
         # Awaited when a call is answered 429, before the caller can ask again.
         self.when_overloaded: Callable[[], Awaitable[None]] | None = None
         self.drops_after_redeeming = False
@@ -97,6 +104,10 @@ class _Worker:
         if self.overloaded.get(path):
             self.overloaded[path] -= 1
             return _json({"status": "overloaded"}, 429)
+        left, status = self.refusing.get(path, (0, 0))
+        if left:
+            self.refusing[path] = (left - 1, status)
+            return _json({"status": "denied" if status == 403 else "unavailable"}, status)
         claims = jwt.decode(
             request.headers["authorization"].removeprefix("Bearer "),
             self.grant_verifier,
@@ -108,7 +119,7 @@ class _Worker:
         connection = binding["connection_id"]
         if path == _ENROLL:
             assert request.content == b"{}" and claims["operation"] == "enroll"
-            stored = self.stored.get(connection)
+            stored = None if self.denies_enrollment else self.stored.get(connection)
             if stored is None or any(
                 stored[name] != binding[name]
                 for name in ("org", "requester", "worker_id", "profile_digest")
@@ -118,6 +129,11 @@ class _Worker:
             statement["iss"] = f"urn:loom:source-worker:{self.worker_id}"
             return _json({"statement": jwt.encode(statement, self.key, algorithm="EdDSA")})
         assert request.content == b"" and binding["generation"] == 1
+        if path == _REVOKE:
+            assert set(claims) == _FAMILY and claims["operation"] == "authorize_revoke"
+            self.revoked.append(connection)
+            self.stored.pop(connection, None)
+            return _json({"status": "ok", "credential": "deleted"})
         if path == _START:
             assert set(claims) == _FAMILY | {"state"}
             assert claims["operation"] == "authorize_start"
@@ -875,3 +891,99 @@ async def test_the_worker_stops_answering_after_it_redeemed_the_code(
     state, cookie = await world.started(alice)
     assert (await world.finish(alice, state, cookie))[:2] == world.connected
     assert len(await world.accounts(pg_conn)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_finish_the_worker_did_not_answer_leaves_no_token(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    # The worker stores the token and drops the connection.
+    world.worker.drops_after_redeeming = True
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert len(world.worker.redeemed) == 1
+    # Loom had the worker delete the token before it answered.
+    assert world.worker.calls == [_START, _FINISH, _REVOKE] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_finish_whose_link_failed_leaves_no_token(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    entry = await world.entry(state)
+    assert entry is not None
+    # The worker redeems the code and stores the token, then refuses the enrollment
+    # that would link the account.
+    world.worker.denies_enrollment = True
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.redeemed == [entry["connection_id"]]
+    assert world.worker.calls == [_START, _FINISH, _ENROLL, _REVOKE]
+    assert world.worker.stored == {} and await world.accounts(pg_conn) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["denied", "overloaded"])
+async def test_a_finish_the_worker_refused_asks_for_no_cleanup(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """The worker refuses `denied` and `overloaded` before it writes, so no revocation
+    follows either."""
+    from server.knowledge.app import mcp_worker_authorize
+
+    monkeypatch.setattr(mcp_worker_authorize, "_FINISH_SECONDS", 1.0)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    if refusal == "denied":
+        world.worker.refusing = {_FINISH: (1, 403)}
+    else:
+        world.worker.overloaded = {_FINISH: 10**6}
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.count(_REVOKE) == 0 and await world.accounts(pg_conn) == {}
+
+
+@pytest.mark.asyncio
+async def test_three_unconfirmed_cleanups_answer_unavailable_and_log_no_secret(
+    world: _World, pg_conn: Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    marker = f"planted-{uuid4().hex}"
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.drops_after_redeeming = True
+    world.worker.refusing = {_REVOKE: (10**6, 503)}
+    began = time.monotonic()
+    with caplog.at_level(logging.DEBUG):
+        answer = await world.finish(alice, state, cookie, code=marker)
+    assert answer[:2] == world.unavailable
+    # Three asks 200 ms apart, none confirmed: the answer is the same word.
+    assert world.worker.calls == [_START, _FINISH, _REVOKE, _REVOKE, _REVOKE]
+    assert 0.4 <= time.monotonic() - began < 15
+    assert len(world.worker.stored) == 1 and await world.accounts(pg_conn) == {}
+    assert marker not in caplog.text and state not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_person_erased_inside_the_ten_minutes_links_nothing(
+    world: _World, pg_conn: Connection
+) -> None:
+    """An owner erasure follows the revocation of the person's sign-in: their finish is
+    refused at the bearer check, so no code reaches the worker and nothing is linked."""
+    from server.auth import revocation
+    from server.knowledge.app import connected_accounts
+
+    # A revocation by subject reaches every organization: a name no other test uses.
+    name = f"erased-{uuid4().hex}"
+    person = world.person(name)
+    state, cookie = await world.started(person)
+    await revocation.revoke(name, reason="worker authorize test")
+    await connected_accounts.stop_subjects(
+        [name], org=world.org, revoke=False, erase_owner=True, respect_cutoff=True
+    )
+    with pytest.raises(HTTPException) as refused:
+        await world.finish(person, state, cookie)
+    assert refused.value.status_code == 401
+    assert world.worker.calls == [_START] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {}
