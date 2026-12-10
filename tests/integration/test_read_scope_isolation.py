@@ -113,6 +113,28 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # answer is the gate's (the period is over, which only the handler checks).
     "valid_from": {datetime: "2020-01-01T00:00:00+00:00"},
     "valid_to": {datetime: "2020-01-02T00:00:00+00:00"},
+    # memory.consolidate_apply: one cluster of two members in the shape a preview answers,
+    # so its model accepts the body and the answer is the gate's.
+    "clusters": {
+        list: [
+            {
+                "cluster_hash": "a" * 64,
+                "canonical_key": "canary",
+                "canonical_value": "canary",
+                "members": [
+                    {
+                        "memory_key": f"canary/{n}",
+                        "memory_id": f"canary-{n}",
+                        "content_sha256": "a" * 64,
+                    }
+                    for n in range(2)
+                ],
+            }
+        ]
+    },
+    # namespace.tune_apply: one draft named as namespace.tune answers it, so its model
+    # accepts the body and the answer is the gate's.
+    "proposals": {list: [{"target": "namespace.guide", "id": "0123456789abcdef"}]},
 }
 
 
@@ -303,6 +325,12 @@ def tokens(seed: _Seed) -> dict[str, str]:
     }
 
 
+def _takes(annotation: Any, word: str) -> bool:
+    """Whether a field of literal words, optional or not, takes `word`."""
+    args = typing.get_args(annotation)
+    return word in args or any(word in typing.get_args(a) for a in args)
+
+
 def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     """A body for an input model aimed at V's rows. None when a required field
     cannot be synthesised."""
@@ -370,6 +398,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     for name, f in fields.items():
         if name == "memory_keys" and "memory_key" in fields:
             continue  # an op taking either names one key
+        if name == "namespace_scope" and not _takes(f.annotation, hints[name]):
+            continue  # context.pack names only a wider scope: unset, it reads this namespace
         if name in hints:
             out[name] = hints[name]
         elif f.is_required() and name in _SHAPED_HINTS:
@@ -1164,7 +1194,9 @@ async def _drain_queue(org: str, ns: str) -> None:
     ch = get_client()
     await ch.connect()  # the in-process client, on this test's event loop
     try:
-        rows = await q.claim_batch(limit=10, lease_seconds=120, org_filter=org, namespace_filter=ns)
+        rows = await q.claim_batch(
+            limit=10, lease_seconds=120, org_filter=org, namespace_filter=ns, exclude_orgs=()
+        )
         assert rows, "nothing was queued"
         for row in rows:
             await q.mark_done(row, written=await q.replay_row(row))
