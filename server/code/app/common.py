@@ -422,8 +422,12 @@ async def index_as_of(
         if not block:
             return block
         if now is not None and (now.unfinished or (since is not None and since.moved(now))):
+            # stale whatever the lag, which a half-applied shipment leaves unknown, also
+            # in a block cached before it began
             block["stale"], block["stale_reason"] = True, "shipment_unfinished"
-            block["status"] = freshness_status(block["lag_commits"], True)
+            block["status"] = "stale"
+            if now.unfinished:
+                block["lag_commits"] = -1
         # Freshness on the span wherever as_of is emitted (search, ask, grep):
         # "was the index stale when it served this" joins latency and quality.
         set_code_span_attributes(lag_commits=block["lag_commits"], stale=block["stale"])
@@ -705,9 +709,11 @@ def _published_lag(state: Any, cfg: Any, git_head: str) -> int:
     """A host without the mirror has no clone to count with: the lag another process
     published for this same index head and clone tip, else -1 (unknown)."""
     from server.code.app.index_status import published_clone_head, published_lags
+    from server.code.domain.index.repos import externally_indexed
 
     tip = published_clone_head(state, cfg.git_branch)
-    return published_lags(state, {"git_head": git_head}, tip)["git_head"]
+    marks = {"git_head": git_head}
+    return published_lags(state, marks, tip, shipped=externally_indexed(cfg))["git_head"]
 
 
 async def _lag_commits_cached(cfg: Any, git_head: str) -> tuple[int, str]:

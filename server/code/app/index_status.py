@@ -308,15 +308,21 @@ def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHe
     ]
 
 
-def published_lags(state: IndexState, marks: dict[str, str], clone_head: str) -> dict[str, int]:
+def published_lags(
+    state: IndexState, marks: dict[str, str], clone_head: str, *, shipped: bool = False
+) -> dict[str, int]:
     """The lags another process published in its status snapshot, for each watermark
     whose commit (and the clone tip) are still the ones it counted from: what a host
     without the mirror reports. -1 for the rest. A `git_head` lag the snapshot leaves
     unknown is the one the entry's last shipment carried, when that shipment is of this
     commit and this tip (`_shipped_lag`): no host counts commits for an entry another
-    Loom instance indexes."""
+    Loom instance indexes. For such an entry (`shipped`) whose state names an
+    unfinished shipment the `git_head` lag is -1 (unknown), whatever a snapshot or the
+    last shipment counted: the rows are then of two commits."""
     out = _snapshot_lags(state, marks, clone_head)
-    if marks.get("git_head") and out["git_head"] < 0:
+    if marks.get("git_head") and shipment_unfinished(state, external=shipped):
+        out["git_head"] = -1
+    elif marks.get("git_head") and out["git_head"] < 0:
         out["git_head"] = _shipped_lag(state, marks["git_head"], clone_head)
     return out
 
@@ -408,9 +414,8 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         # No mirror here (yet): the counts another process published, for the same
         # commits, so every replica answers alike.
         clone_head = published_clone_head(state, cfg.git_branch)
-        lags.update(published_lags(state, {k: val(k) for k in lags}, clone_head))
-        if shipment_unfinished(state, external=externally_indexed(cfg)):
-            lags["git_head"] = -1  # rows of two commits: how far behind is not known
+        marks = {k: val(k) for k in lags}
+        lags.update(published_lags(state, marks, clone_head, shipped=externally_indexed(cfg)))
     else:
         clone_head, lags = await _clone_lags(cfg, state, lags, val)
     # The entry's own tier is the headline; every tier with a watermark is

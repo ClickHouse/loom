@@ -943,6 +943,38 @@ async def test_the_stats_command_keys_a_shipped_entry_s_counts_by_its_marks(
     assert "code_files" in capsys.readouterr().out
 
 
+def test_no_published_lag_is_filled_in_while_a_shipment_is_half_applied() -> None:
+    """A host without the mirror reads the lag another process published, and for an
+    entry another Loom instance indexes the last shipment's `ahead` when that lag is
+    unknown. While the state names an unfinished shipment the lag is -1 for every
+    caller: the status, an answer's block and the tier health alike, whatever a
+    snapshot from before counted. After the shipment's end it is counted again, and
+    an entry indexed here reads the snapshot as before."""
+    from server.code.app import index_status
+    from server.code.app.index import tier_health as health_reads
+
+    tip = "e" * 40
+    shipped = {"commit": HEAD, "remote_head": tip, "ahead": 2, "complete": False}
+    snapshot = {"git_head": HEAD, "clone_head": tip, "fast_tier_lag": 2, "compiler_tiers": []}
+    state: dict[str, Any] = {
+        "git_head": {"value": HEAD},
+        "index_shipment": {"value": "batch-1", "detail": json.dumps(shipped)},
+        "status_snapshot": {"value": json.dumps(snapshot)},
+        "index_shipment_unfinished": {"value": "batch-2"},
+    }
+    marks = {"git_head": HEAD}
+    assert index_status.published_lags(state, marks, tip, shipped=True) == {"git_head": -1}
+    assert health_reads._published_lag(state, "ingest", True) == -1
+    # an entry indexed here leaves such a row inert: the snapshot's lag, as before
+    assert index_status.published_lags(state, marks, tip) == {"git_head": 2}
+    assert health_reads._published_lag(state, "ingest") == 2
+    state["index_shipment_unfinished"]["value"] = ""  # the shipment has reached its end
+    assert index_status.published_lags(state, marks, tip, shipped=True) == {"git_head": 2}
+    assert health_reads._published_lag(state, "ingest", True) == 2
+    del state["status_snapshot"]  # no snapshot: the last shipment's own count
+    assert index_status.published_lags(state, marks, tip, shipped=True) == {"git_head": 2}
+
+
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

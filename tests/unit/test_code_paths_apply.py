@@ -1750,6 +1750,7 @@ async def test_an_answer_says_the_index_is_stale_while_a_shipment_is_half_applie
     stale = {"commit": A, "stale": True, "stale_reason": "shipment_unfinished", "status": "stale"}
     warm = await common.index_as_of(env.store, ORG, NS)
     assert {k: warm[k] for k in stale} == stale and states == []  # the cached block, and the row
+    assert warm["lag_commits"] == -1  # not the 0 the block cached before the shipment counted
     common.invalidate_index_as_of(ORG, NS)
     cold = await common.index_as_of(env.store, ORG, NS)
     assert cold == warm and states == [NS]
@@ -1768,7 +1769,7 @@ async def test_an_answer_says_the_index_is_stale_while_a_shipment_is_half_applie
     assert await _apply(env, delta) == "applied"  # this process drops its cached block
     block = await common.index_as_of(env.store, ORG, NS)
     assert (block["commit"], block["stale"], block["status"]) == (B, False, "fresh")
-    assert "stale_reason" not in block
+    assert "stale_reason" not in block and block["lag_commits"] == 0  # the shipment's again
     common.invalidate_index_as_of(ORG, NS)
 
 
