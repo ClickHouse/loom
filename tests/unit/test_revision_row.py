@@ -73,6 +73,20 @@ def test_what_the_write_sets_wins_over_a_reset() -> None:
     assert row["status"] == "conflicted" and row["grounding"] == "quoted"
 
 
+def test_a_revision_mapping_cannot_supply_capture_origin() -> None:
+    src = _every_column_row().model_copy(update={"capture_origin": "codex"})
+    changed = _new(capture_origin="claude-code")
+    assert mr.build_revision_row(src, changed)["capture_origin"] == ""
+    assert mr.build_revision_row(src, {"value": changed["value"]})["capture_origin"] == ""
+
+    same = _new(
+        value=mr.build_memory_version_row(src)["value"],
+        content_sha256=src.content_sha256,
+        capture_origin="claude-code",
+    )
+    assert mr.build_revision_row(src, same)["capture_origin"] == "codex"
+
+
 def test_rows_get_their_own_lists() -> None:
     a = mr.build_revision_row(_every_column_row(), _new())
     a["conflict_with"].append("x")

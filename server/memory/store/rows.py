@@ -513,8 +513,9 @@ def build_revision_row(
     """The version row of a revision: `new` (the columns the write sets) over
     the live row `existing`, through `build_memory_version_row`, with
     REVISION_RESETS applied to every column `new` does not set. The
-    attestation is carried (a changed value reads "stale"). See
-    REVISION_RESETS for the rule, column by column."""
+    attestation is carried (a changed value reads "stale"). Capture origin
+    comes from the writer argument or carries forward with an unchanged,
+    known content hash. See REVISION_RESETS for the other columns."""
     # Fresh lists per row: a caller appends to conflict_with after the build.
     overrides: dict[str, Any] = {
         c: (list(v) if isinstance(v, list) else v)
@@ -522,8 +523,13 @@ def build_revision_row(
         if c not in new
     }
     overrides.update(new)
-    if capture_origin is not None:
-        overrides["capture_origin"] = capture_origin
+    if (
+        capture_origin is None
+        and existing.content_sha256
+        and new.get("content_sha256") == existing.content_sha256
+    ):
+        capture_origin = existing.capture_origin
+    overrides["capture_origin"] = capture_origin or ""
     return build_memory_version_row(existing, **overrides)
 
 

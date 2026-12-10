@@ -253,11 +253,15 @@ def test_content_changes_take_the_verified_writer_origin_and_copies_keep_the_old
         assert revision_capture_origin("a" * 64, "a" * 64) is None
         origin = revision_capture_origin("a" * 64, "b" * 64)
         assert origin == "claude-code"
-        assert build_revision_row(row, {"value": "copy"})["capture_origin"] == "codex"
+        same = {"value": '"old"', "content_sha256": row.content_sha256}
+        assert build_revision_row(row, same)["capture_origin"] == "codex"
+        replacement = {
+            "value": '"replacement"',
+            "content_sha256": "b" * 64,
+            "capture_origin": "codex",
+        }
         assert (
-            build_revision_row(row, {"value": "replacement"}, capture_origin=origin)[
-                "capture_origin"
-            ]
+            build_revision_row(row, replacement, capture_origin=origin)["capture_origin"]
             == "claude-code"
         )
     finally:
