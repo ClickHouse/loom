@@ -810,9 +810,10 @@ class ClickHouseSettings(BaseModel):
     # update_by_id, delete) re-reads once with select_sequential_consistency=1.
     # Costs only on a miss; a no-op on single-node MergeTree.
     ch_read_your_writes: bool = True
-    # memory.search on a namespace this process wrote within this many seconds
-    # reads with select_sequential_consistency from the start. 0 = off (the
-    # empty-pool retry remains the backstop).
+    # Seconds a namespace counts as just written: its reads at the search barrier and
+    # facts.traverse use select_sequential_consistency
+    # (docs/architecture/clickhouse.md#read-your-writes). 0 = off (the empty-pool retry
+    # remains the backstop).
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
     # client-side bound that frees the pool slot. 0 = no general read bound.

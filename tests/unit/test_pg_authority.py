@@ -1351,8 +1351,11 @@ async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
     helped: list[object] = []
     backlog = iter([True, False])
 
-    async def _through(org: str, namespaces: list[str], owed: int) -> dict[str, int]:
-        return {"n": 9}
+    async def _through(
+        org: str, namespaces: list[str], owed: int, window_s: float
+    ) -> pg_memory.Barrier:
+        assert window_s == 0.0  # a key's wait reads no write stamps
+        return pg_memory.Barrier({"n": 9}, False)
 
     async def _owed_seqs(*args: object, except_version: int | None) -> list[int]:
         looked_up.append((*args, except_version))
@@ -1366,7 +1369,7 @@ async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
         helped.append(seqs)
         return 1
 
-    monkeypatch.setattr(pg_memory, "unsearchable_through", _through)
+    monkeypatch.setattr(pg_memory, "barrier", _through)
     monkeypatch.setattr(pg_memory, "owed_seqs", _owed_seqs)
     monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
     monkeypatch.setattr(pg_delivery, "deliver_namespace", _deliver)
@@ -1380,8 +1383,11 @@ async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
 async def test_a_wait_for_a_key_that_owes_nothing_checks_no_backlog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _through(org: str, namespaces: list[str], owed: int) -> dict[str, int]:
-        return {"n": 9}
+    async def _through(
+        org: str, namespaces: list[str], owed: int, window_s: float
+    ) -> pg_memory.Barrier:
+        assert window_s == 0.0  # a key's wait reads no write stamps
+        return pg_memory.Barrier({"n": 9}, False)
 
     async def _owed_seqs(*_: object, **__: object) -> list[int]:
         return []
@@ -1389,7 +1395,7 @@ async def test_a_wait_for_a_key_that_owes_nothing_checks_no_backlog(
     async def _backlog(*_: object, **__: object) -> bool:
         raise AssertionError("a key that owes nothing has nothing to wait for")
 
-    monkeypatch.setattr(pg_memory, "unsearchable_through", _through)
+    monkeypatch.setattr(pg_memory, "barrier", _through)
     monkeypatch.setattr(pg_memory, "owed_seqs", _owed_seqs)
     monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
     await pg_admission.wait_key_published("o", "n", ("a", "u", "s", "k"))
@@ -3704,15 +3710,15 @@ async def test_only_a_reentrant_pass_waits_at_the_barrier_less_than_its_bound(
 
     waits: list[float] = []
 
-    async def _behind(org: str, namespaces: Any, owed: int) -> dict[str, int]:
-        return {"n": 3}
+    async def _behind(org: str, namespaces: Any, owed: int, window_s: float) -> Any:
+        return pg_memory.Barrier({"n": 3}, False)
 
     async def _wait(org: str, namespace: str, through: int, *, deadline: float, owed: int) -> None:
         waits.append(deadline - time.monotonic())
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_projection_wait_ms", 2000)
-    monkeypatch.setattr(pg_memory, "unsearchable_through", _behind)
+    monkeypatch.setattr(pg_memory, "barrier", _behind)
     monkeypatch.setattr(pg_validation, "wait_searchable", _wait)
     assert await pg_validation.admit("o", ["n"], cap) is True
     assert bound - 0.1 < waits[0] <= bound
@@ -6207,8 +6213,8 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
     admitted: list[Any] = []
     parked: list[Any] = []
 
-    async def _admit(org: str, namespaces: list[str] | None, *, owed: int) -> bool:
-        admitted.append((namespaces, owed))
+    async def _admit(org: str, namespaces: list[str] | None, *, owed: int, stamps: bool) -> bool:
+        admitted.append((namespaces, owed, stamps))
         return False
 
     async def _parked(org: str, ns: str | None, *, after: Any, limit: int) -> list[Any]:
@@ -6231,7 +6237,7 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
         scope=scope,
         ch=_CH(),
     )
-    assert admitted == [(waited, pg_memory.MEMORY_ROW)]
+    assert admitted == [(waited, pg_memory.MEMORY_ROW, False)]
     assert parked == [None if waited is None else "n"]
 
 
@@ -6575,7 +6581,7 @@ async def _report_while_the_authority_is_down(op: str, monkeypatch: pytest.Monke
         raise pg.PostgresUnavailableError("down")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "unsearchable_through", down)
+    monkeypatch.setattr(pg_memory, "barrier", down)
     if op == "namespace.audit":
         monkeypatch.setattr(namespace_audit, "get_client", lambda: audit_case._CH({}))
         return await namespace_audit.handle_namespace_audit(audit_case._inp())

@@ -780,24 +780,35 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Barrier.** A search captures, for each namespace it reads, the namespace's current
   generation, and retrieves once every revision through it is published. Usually none is
   pending, since a flush follows each write at once, or at the publication's pace on a busy
-  process ([publication](#publication)), and the barrier is one query. The barrier query
-  reads `loom.memory_deliveries` through `memory_deliveries_owed`, which holds only the
-  deliveries still owed and not parked, so settled and parked rows are not read. It stops at
-  a listed namespace's first delivery owing a searched target. Owed rows that owe only other
-  targets are still read: the index leaves `targets` out, so clearing a target stays a
-  heap-only update. When a revision is pending, the search publishes what a stopped writer
-  left, claiming its namespace's due deliveries through the same index, within
+  process ([publication](#publication)), and the barrier is one statement. It reads
+  `loom.memory_deliveries` through `memory_deliveries_owed`, which holds only the deliveries
+  still owed and not parked, so settled and parked rows are not read. It stops at a listed
+  namespace's first delivery owing a searched target. Owed rows that owe only other targets
+  are still read: the index leaves `targets` out, so clearing a target stays a heap-only
+  update. When a revision is pending, the search publishes what a stopped writer left,
+  claiming its namespace's due deliveries through the same index, within
   `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
-  `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency. A
-  `memory.search` with `namespace_scope: taken_up` captures the addressed namespace alone: a
-  revision of a taken-up namespace that is not yet published is not found. A taken-up hit is
-  judged by the validation rule below, and one that fails it is dropped with no refill and no
-  count in `stale_dropped`. Writes committed after the capture do not move the barrier: it
-  promises coverage through it, not a snapshot across the two stores. A
-  `memory.delete_version` check waits the same way for its own key's rows alone
-  ([lifecycle](memory-architecture.md#lifecycle)): one pass over the namespace's owed
-  deliveries through the same index, each matched to its revision by primary key, lists the
-  key's owed revisions; the wait then reads and claims only those, by primary key.
+  `PROJECTION_BEHIND`. The same statement, so the same snapshot, reads the write stamps
+  (below) of every namespace the barrier captures, all the org's when it reads them all, by
+  their primary key. The search reads ClickHouse with sequential consistency when a delivery
+  was owed or a stamp is within `LOOM_CH_READ_YOUR_WRITES_WINDOW_S` plus the second a stamp
+  may trail its write, and every leg launched after the barrier inherits that. A read that
+  goes sequentially anyway, such as `memory.list` or a search re-read under sequential
+  consistency, leaves the stamps out of the statement. A statement Postgres does not answer
+  fails the search with 503 `POSTGRES_UNAVAILABLE`, with no plain read in its place. A stamp
+  read in a statement of its own could miss a delivery cleared between the two, and a search
+  over several namespaces that read only the addressed one's stamp would miss a write to
+  another (`tests/unit/test_search_barrier.py`). A `memory.search` with
+  `namespace_scope: taken_up` captures the addressed namespace alone: a revision of a
+  taken-up namespace that is not yet published is not found, and a write stamp of one does
+  not make the search read sequentially. A taken-up hit is judged by the validation rule
+  below, and one that fails it is dropped with no refill and no count in `stale_dropped`.
+  Writes committed after the capture do not move the barrier: it promises coverage through
+  it, not a snapshot across the two stores. A `memory.delete_version` check waits the same
+  way for its own key's rows alone ([lifecycle](memory-architecture.md#lifecycle)): one pass
+  over the namespace's owed deliveries through the same index, each matched to its revision
+  by primary key, lists the key's owed revisions; the wait then reads and claims only those,
+  by primary key.
 - **Write stamp.** `loom.namespace_write_stamps` holds, per namespace, when it last
   received ClickHouse rows, on the Postgres clock every replica shares
   (`server/core/write_stamps.py`). The transaction that clears a delivery's memory row or
@@ -816,9 +827,9 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `POSTGRES_UNAVAILABLE`, and a block that raises sends none. The stamp statement is the
   last of its transaction and takes its rows in byte order, after every refusal,
   delivery and head lock, so two writers cannot deadlock over stamps. A stamp is only
-  raised, never lowered or deleted, and holds no content, so erasure leaves it. It is
-  kept for the barrier's choice of sequential reads; until the barrier reads it, the
-  KeeperMap write key and the re-reads make that choice
+  raised, never lowered or deleted, and holds no content, so erasure leaves it. The
+  barrier reads it to choose sequential reads; a write a process of the previous build
+  answered raises none, so the KeeperMap write key and the re-reads still cover it
   ([rolling-upgrade rule 164](rolling-upgrades.md#the-rules)).
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
@@ -838,8 +849,9 @@ ClickHouse retrieves and ranks; Postgres says what is current
   chunk hits (`source=chunk`), summaries, records, entity summaries, the current-state
   observation leg and `memory.timeline` are not checked, nor is the rest of an `as_of`
   replay, which reads ClickHouse's history. `memory.search_trace` waits at the same
-  barrier and, outside an `as_of` replay, leaves out the candidates the authority no
-  longer serves and counts them in its `stale_dropped`, with no refill. `memory.ask`
+  barrier, reads sequentially on the same decision and, outside an `as_of` replay, leaves
+  out the candidates the authority no longer serves and counts them in its
+  `stale_dropped`, with no refill. `memory.ask`
   judges its finished pool by the same rule, outside an `as_of` replay, and drops what
   fails with no refill and no count: its own legs (identifier injection, bridge and facet
   completion) read ClickHouse after the search's page was checked, and a row they add
@@ -1237,14 +1249,15 @@ Under the Postgres authority `namespace.snapshot` reads the heads the authority 
 so a delete ClickHouse has not published, or never will (a parked delivery), is not
 snapshotted. `namespace.inventory`'s memory counts read ClickHouse once it holds every
 revision committed so far, at the same barrier as a search (503 `PROJECTION_BEHIND` past
-its wait), and then read it sequentially; a parked delivery is not waited for.
+its wait), and read it sequentially on the barrier's decision; a parked delivery is not
+waited for.
 `namespace.worklist` and `curator.status` read at the same barrier and fail the same
 way; after its per-kind limit the worklist lists a row only while the row is its key's
 live head at the version
 ClickHouse read, in the same redaction state, so a row the authority no longer serves
-leaves the list and stays in its kind's `total`. A call that waited at the barrier
-shares the read of a kind of entries only with calls that waited too, so two reads of
-a kind can run at once for one namespace. The
+leaves the list and stays in its kind's `total`. A call the barrier sends to sequential
+reads shares the read of a kind of entries only with calls that read sequentially too, so
+two reads of a kind can run at once for one namespace. The
 diagnostic reports (`namespace.audit`, `namespace.validate`, `namespace.tune`,
 `memory.inspect`, and `knowledge.inspect`'s decision counts and memory findings) start
 at the same barrier, but a wait that runs out, or a Postgres that does not answer, does

@@ -73,68 +73,6 @@ def test_option_answers_begin_with_the_chosen_letter() -> None:
     assert "'ANSWER: D) 3" in _COUNT_SYSTEM
 
 
-def test_recent_write_registry_notes_memory_table_inserts_and_expires() -> None:
-    from server.memory.app import recent_writes
-
-    recent_writes._RECENT_WRITES.clear()
-    assert recent_writes.namespaces_of_rows(
-        "loom.memory", [{"org": "o", "namespace": "n1"}, {"org": "o", "namespace": "n1"}]
-    ) == {("o", "n1")}
-    assert recent_writes.namespaces_of_rows(
-        "loom.memory_chunks", [{"org": "o", "namespace": "n2", "x": 1}]
-    ) == {("o", "n2")}
-    # Other tables and rows without both columns are ignored. So are the ledgers a
-    # read writes about itself: a search does not make the next one read sequentially.
-    for table in ("loom.agent_events", "loom.memory_exposures", "loom.memory_served_daily"):
-        assert recent_writes.namespaces_of_rows(table, [{"org": "o", "namespace": "n"}]) == set()
-    recent_writes.observe_insert("loom.memory_exposures", [{"org": "o", "namespace": "read"}])
-    # The recall credit of a search is its own too; a count a search shows is a write.
-    credit = {"org": "o", "namespace": "read", "event_type": "recall"}
-    recent_writes.observe_insert("loom.memory_usage_events", [credit])
-    assert not recent_writes.written_recently("o", "read", 20.0)
-    used = {"org": "o", "namespace": "read", "event_type": "used"}
-    recent_writes.observe_insert("loom.memory_usage_events", [credit] * 64 + [used])
-    assert recent_writes.written_recently("o", "read", 20.0)
-    recent_writes._RECENT_WRITES.clear()
-    recent_writes.observe_insert("loom.memory_embeddings", [{"org": "o", "namespace": "read"}])
-    assert recent_writes.written_recently("o", "read", 20.0)
-    assert recent_writes.namespaces_of_rows("loom.memory", [{"org": "o"}]) == set()
-
-    recent_writes.note_recent_write("o", "n1", now=100.0)
-    assert recent_writes.written_recently("o", "n1", 20.0, now=110.0)
-    assert not recent_writes.written_recently("o", "n1", 20.0, now=121.0)
-    assert not recent_writes.written_recently("o", "other", 20.0, now=101.0)
-    assert not recent_writes.written_recently("o", "n1", 0.0, now=101.0)  # window off
-    recent_writes._RECENT_WRITES.clear()
-
-
-def test_recent_write_registry_stays_bounded() -> None:
-    from server.memory.app import recent_writes
-
-    recent_writes._RECENT_WRITES.clear()
-    for i in range(recent_writes._RECENT_WRITES_MAX + 10):
-        recent_writes.note_recent_write("o", f"ns{i}", now=float(i))
-    assert len(recent_writes._RECENT_WRITES) <= recent_writes._RECENT_WRITES_MAX
-    # The newest survive the trim.
-    assert ("o", f"ns{recent_writes._RECENT_WRITES_MAX + 9}") in recent_writes._RECENT_WRITES
-    recent_writes._RECENT_WRITES.clear()
-
-
-def test_fresh_namespace_read_gates_on_window_flag_and_registry() -> None:
-    from server.memory.app import recent_writes
-    from server.memory.app.search.consistency import _fresh_namespace_read
-
-    recent_writes._RECENT_WRITES.clear()
-    recent_writes.note_recent_write("o", "fresh")
-    base = dict(already_sequential=False, enabled=True, window_s=20.0)
-    assert _fresh_namespace_read("o", "fresh", **base)
-    assert not _fresh_namespace_read("o", "cold", **base)
-    assert not _fresh_namespace_read("o", "fresh", **{**base, "already_sequential": True})
-    assert not _fresh_namespace_read("o", "fresh", **{**base, "enabled": False})
-    assert not _fresh_namespace_read("o", "fresh", **{**base, "window_s": 0.0})
-    recent_writes._RECENT_WRITES.clear()
-
-
 def test_fresh_hit_reread_fires_only_for_a_just_ingested_hit() -> None:
     from datetime import datetime, timedelta
 

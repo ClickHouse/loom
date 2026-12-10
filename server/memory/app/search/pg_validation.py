@@ -18,12 +18,12 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
-from server.core.ch import sequential_reads
+from server.core.ch import sequential_reads, sequential_reads_active
 from server.memory.app.pg_admission import ProjectionBehindError, wait_searchable
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.search_types import hit_row_key, is_shared_row
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, read_your_writes_enabled
 from server.observability import pg_pipeline
 from server.settings import settings
 
@@ -36,22 +36,30 @@ async def admit(
     namespaces: Sequence[str] | None,
     cap_s: float | None = None,
     owed: int = pg_memory.SEARCHED,
+    *,
+    stamps: bool = True,
 ) -> bool:
-    """Wait until these namespaces' (all the org's when None) revisions through their
-    current generations have the `owed` targets in ClickHouse, no longer than
-    LOOM_PG_PROJECTION_WAIT_MS (and `cap_s`, a re-entrant pass's time left); whether
-    anything was behind, which the rest of the search then reads sequentially. A wait is
-    recorded in `loom.pg.search_wait_ms` under the op the request invoked."""
+    """Whether the rest of the read goes sequentially, which the barrier's one statement
+    decides: a revision of these namespaces (all the org's when None) still owes ClickHouse
+    one of the `owed` targets, or one of them has a write stamp within
+    LOOM_CH_READ_YOUR_WRITES_WINDOW_S. What is owed is waited for first, no longer than
+    LOOM_PG_PROJECTION_WAIT_MS (and `cap_s`, a re-entrant pass's time left). A wait is
+    recorded in `loom.pg.search_wait_ms` under the op the request invoked. The stamps are
+    not read for a caller that reads sequentially anyway (`stamps=False`) or inside
+    `sequential_reads()`."""
     if not pg.enabled():
         return False
-    behind = await pg_memory.unsearchable_through(org, namespaces, owed)
-    if not behind:
-        return False
+    window_s = 0.0
+    if stamps and read_your_writes_enabled() and not sequential_reads_active():
+        window_s = settings.ch_read_your_writes_window_s
+    seen = await pg_memory.barrier(org, namespaces, owed, window_s)
+    if not seen.behind:
+        return seen.fresh
     started = time.monotonic()
     wait_s = settings.pg_projection_wait_ms / 1000
     deadline = started + (wait_s if cap_s is None else min(wait_s, cap_s))
     try:
-        for namespace, through in sorted(behind.items()):
+        for namespace, through in sorted(seen.behind.items()):
             await wait_searchable(org, namespace, through, deadline=deadline, owed=owed)
     except ProjectionBehindError:
         # The wait reached its deadline: the op answers 503 PROJECTION_BEHIND, a report
@@ -92,26 +100,26 @@ async def published_reads(
 ) -> AsyncIterator[None]:
     """A report's reads of ClickHouse under Postgres: they start once ClickHouse holds
     every revision committed in `namespaces` so far (`admit`; a parked delivery is not
-    waited for) and read sequentially when anything was behind. Past the wait, with
-    Postgres down or with this process's pool full, the call fails with that 503, or,
-    given `skip`, reads what ClickHouse holds and reports why through `skip`. A report
-    run inside another's reads (tune's audit) waits no second time, and neither does one
-    whose caller already found Postgres down (`down`, said by that caller). On
-    ClickHouse, the reads as they are."""
+    waited for) and read sequentially when the barrier says so (a delivery owed or a write
+    stamp within the window). Past the wait, with Postgres down or with this process's
+    pool full, the call fails with that 503, or, given `skip`, reads what ClickHouse holds
+    and reports why through `skip`. A report run inside another's reads (tune's audit)
+    waits no second time, and neither does one whose caller already found Postgres down
+    (`down`, said by that caller). On ClickHouse, the reads as they are."""
     if _published.get():
         yield
         return
-    behind = True
+    sequential = True
     if not down:
         try:
-            behind = await admit(org, namespaces)
+            sequential = await admit(org, namespaces)
         except (ProjectionBehindError, pg.PostgresUnavailableError, pg.PgPoolBusyError) as e:
             if skip is None:
                 raise
             skip(f"{e.code}: {_UNPUBLISHED[e.code]}")
     token = _published.set(True)
     try:
-        with sequential_reads() if behind else nullcontext():
+        with sequential_reads() if sequential else nullcontext():
             yield
     finally:
         _published.reset(token)
