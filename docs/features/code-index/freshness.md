@@ -67,7 +67,10 @@ shipment that began after the first read, one that reached its end before the se
 and one that did both inside the read. `commit` is the head as it is after the read. An
 answer never says fresh over rows that were read while a shipment was written, at the
 cost of one more small read for each answer of such an entry. An entry this deployment
-indexes itself reads nothing more.
+indexes itself reads nothing more. `code.verify_citations` also reads the base namespace
+of the one asked, for what the asked one does not resolve. Its block is the asked
+namespace's, and it is stale with the same reason when a shipment was applied to the
+base while the answer read it.
 
 What a search keeps for a later call follows the same state. The search memo of such an
 entry is found only until its next shipment ends, and a continuation page says

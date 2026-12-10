@@ -12,7 +12,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Generator
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -459,13 +459,15 @@ class AsOfAcross:
     """An answer's freshness block across its reads of index rows: the marks taken
     before the first read (`as_of_watch`), and `after`, which makes the block once the
     last read is done. `watch` is None for an entry this deployment indexes itself: its
-    block is made as it always was, with no statement added before the reads."""
+    block is made as it always was, with no statement added before the reads. `others`
+    holds the marks of each further namespace the answer reads (`also`)."""
 
     block: _Block
     repo: CodeRepo
     org: str
     ns: str
     watch: ShipmentWatch | None
+    others: dict[str, ShipmentWatch] = field(default_factory=dict, compare=False)
 
     @property
     def applied(self) -> str | None:
@@ -476,11 +478,34 @@ class AsOfAcross:
         head's own commit ends with the head where it was."""
         return self.watch.applied if self.watch is not None else None
 
+    async def also(self, ns: str) -> None:
+        """Take the marks of another namespace of the org before the answer's first read
+        of its rows, once. The block stays that of the answer's own namespace, and
+        `after` makes it stale when a shipment was applied to this one. A namespace this
+        deployment indexes itself reads nothing."""
+        if ns != self.ns and ns not in self.others:
+            if (watch := await shipment_watch(self.repo, self.org, ns)) is not None:
+                self.others[ns] = watch
+
     async def after(self) -> dict[str, Any]:
-        """The block, made after the answer's last read of index rows."""
+        """The block, made after the answer's last read of index rows. It is stale, with
+        the reason of an unfinished shipment, also when a shipment was applied to
+        another namespace the answer read since that one's marks were taken (`also`).
+        Marks of such a namespace that cannot be read leave the answer no block."""
         if self.watch is None:
-            return await self.block(self.repo, self.org, self.ns)
-        return await self.block(self.repo, self.org, self.ns, since=self.watch)
+            block = await self.block(self.repo, self.org, self.ns)
+        else:
+            block = await self.block(self.repo, self.org, self.ns, since=self.watch)
+        if not block:
+            return block
+        for ns, since in self.others.items():
+            later = await shipment_watch(self.repo, self.org, ns)
+            if later is None or since.unread or later.unread:
+                return {}  # noted where the marks were read
+            if since.moved(later):
+                block["stale"], block["stale_reason"] = True, "shipment_unfinished"
+                block["status"] = freshness_status(block["lag_commits"], True)
+        return block
 
     def __await__(self) -> Generator[Any, None, dict[str, Any]]:
         return self.after().__await__()

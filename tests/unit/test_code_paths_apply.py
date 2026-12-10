@@ -3020,6 +3020,123 @@ async def test_code_ask_keys_its_abstain_cache_by_a_settled_head_alone(
     assert await across.after() == early
 
 
+def _verifying(env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements) -> SimpleNamespace:
+    """`code.verify_citations` over the in-memory store: a cited path resolves in a
+    namespace that holds a live file row of it. `meanwhile` is what an apply on another
+    process does while the file rows of the shipped entry are next read."""
+    from server.code.api.models_verify import CodeVerifyCitationsInput
+    from server.code.app import citations, search_fanout
+
+    verifying = SimpleNamespace(meanwhile=[])
+
+    async def file_rows_for_paths(org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        while ns == NS and verifying.meanwhile:
+            await verifying.meanwhile.pop(0)()
+        live = {str(r["path"]): r for r in env.store.live("code_files", org, ns)}
+        return {path: live[path] for path in paths if path in live}
+
+    async def paths_by_suffix(org: str, ns: str, suffixes: list[str]) -> dict[str, list[str]]:
+        return {}
+
+    async def authorized(org: str, namespaces: list[str], *, op: str) -> None:
+        return None
+
+    async def no_mirror(cfg: Any, **kw: Any) -> tuple[str, str]:
+        return "", "no_git_mirror: not cloned here"
+
+    async def of(ns: str, base: str, text: str) -> Any:
+        return await citations.handle_code_verify_citations(
+            CodeVerifyCitationsInput(org=ORG, namespace=ns, base_namespace=base, text=text)
+        )
+
+    verifying.of = of
+    env.store.file_rows_for_paths = file_rows_for_paths
+    env.store.paths_by_suffix = paths_by_suffix
+    monkeypatch.setattr(citations, "CodeRepo", lambda: answers)
+    monkeypatch.setattr(citations, "schedule_code_trace", lambda **row: None)
+    monkeypatch.setattr(citations, "history_dir", no_mirror)
+    monkeypatch.setattr(search_fanout, "authorize", authorized)
+    return verifying
+
+
+@pytest.mark.parametrize("how", ["half applied", "applied whole"])
+async def test_a_citation_read_from_a_base_namespace_under_a_shipment_makes_the_answer_stale(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements, how: str
+) -> None:
+    """`code.verify_citations` reads the base namespace for what the addressed one does
+    not resolve, and carries the addressed namespace's block. Here the base is an entry
+    another Loom instance indexes, and a shipment to B is applied to it, half or whole,
+    while its rows are read: the path B added resolves there. The block is still the
+    addressed namespace's, at its own head, and it is stale with the reason. The base's
+    marks are taken before its first read and read again when the block is made."""
+    verifying = _verifying(env, monkeypatch, answers)
+    here = "code-here"
+    await env.store.set_state(ORG, here, "git_head", A)
+    delta = await _at_a_then_a_delta(env)
+
+    async def applied() -> None:
+        await (_half if how == "half applied" else _whole)(env, delta)
+
+    verifying.meanwhile.append(applied)
+    out = await verifying.of(here, NS, "the fix is in src/g0.py")
+    [cited] = out.citations
+    assert (cited["verdict"], cited["target"]["namespace"]) == ("resolved", NS)  # B's file
+    assert (out.as_of["stale"], out.as_of.get("stale_reason")) == (True, "shipment_unfinished")
+    assert out.as_of["commit"] == A  # the addressed namespace's own head
+    assert answers.issued == [
+        "file_rows_for_paths",  # the addressed namespace, which holds no such path
+        "paths_by_suffix",
+        "state_rows",  # the base's marks, before its first read
+        "file_rows_for_paths",
+        "all_state",  # the addressed namespace's block
+        "state_rows",  # the base's marks, as the block is made
+    ]
+    assert answers.consistent == ["state_rows", "state_rows"]
+
+    await _whole(env, delta)
+    out = await verifying.of(here, NS, "the fix is in src/g0.py")  # no shipment across it
+    assert (out.as_of["commit"], out.as_of["stale"]) == (A, False)
+    assert "stale_reason" not in out.as_of
+
+
+async def test_a_base_namespace_indexed_here_or_not_read_adds_no_statement(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
+) -> None:
+    """The marks of a base namespace are read only for an entry another Loom instance
+    indexes, and only when the answer reads its rows. With a base this deployment
+    indexes itself the answer issues the statements it did: the addressed entry's
+    marks, the reads of the two namespaces, and the block. A base whose rows are not
+    read, because the addressed namespace resolves every citation, is not asked."""
+    from server.code.store.index import build_row
+
+    verifying = _verifying(env, monkeypatch, answers)
+    here = "code-here"
+    await env.store.set_state(ORG, here, "git_head", A)
+    await _at_a_then_a_delta(env)  # the shipped entry is settled at A
+    row = build_row(
+        "code_files", org=ORG, namespace=here, path="src/here.py", lang="python", indexed_commit=A
+    )
+    await env.store.insert_rows("code_files", [row])
+
+    out = await verifying.of(NS, here, "the fix is in src/here.py")
+    [cited] = out.citations
+    assert (cited["verdict"], cited["target"]["namespace"]) == ("resolved", here)
+    assert (out.as_of["commit"], out.as_of["status"]) == (A, "fresh")
+    assert answers.issued == [
+        "state_rows",
+        "file_rows_for_paths",
+        "paths_by_suffix",
+        "file_rows_for_paths",
+        "all_state",
+    ]
+
+    answers.issued.clear()
+    out = await verifying.of(here, NS, "the fix is in src/here.py")
+    [cited] = out.citations
+    assert (cited["verdict"], cited["target"]["namespace"]) == ("resolved", here)
+    assert answers.issued == ["file_rows_for_paths", "all_state"]
+
+
 def _asking(env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements) -> SimpleNamespace:
     """`code.ask` over the in-memory store, which holds its answer cache too. The
     retrieval finds nothing, so an ask that reaches it abstains. `meanwhile` is what an

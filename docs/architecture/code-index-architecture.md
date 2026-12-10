@@ -771,6 +771,9 @@ differs between the two. A shipment that begins and ends inside the read names n
 at either end: it leaves another `index_shipment`, and another head unless it is a
 complete snapshot of the head's own commit. Every handler that carries the block goes
 through `as_of_watch`, `as_of_beside` or `as_of_across`, which a test holds the tree to.
+An answer that reads a second namespace takes that one's marks before its first read of
+it (`AsOfAcross.also`) and reads them again as it makes the block, which is stale when
+either namespace's marks moved: `code.verify_citations` reads its base namespace so.
 What a search keeps for a later call is kept under `index_shipment` as the marks read
 it: the memo's key holds it, and a ranked pool carries it for its later pages
 (`page_stale`). `code.ask` keeps its abstain under the head and that `index_shipment`,
