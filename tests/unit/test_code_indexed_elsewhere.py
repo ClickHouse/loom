@@ -846,37 +846,57 @@ async def test_the_coverage_counts_move_with_a_shipment_of_the_head_s_own_commit
 
 async def test_the_search_coverage_note_keys_a_shipped_entry_s_counts_by_its_marks() -> None:
     """The note a `code.search` answer carries reads the table counts. For an entry
-    another Loom instance indexes their key holds the shipment marks, its state is read
-    sequentially consistent, and while a shipment is half applied nothing counted is
-    kept or published. A namespace indexed here keeps the key it had."""
+    another Loom instance indexes their key holds the shipment marks and its state is
+    read sequentially consistent. While a shipment is half applied nothing counted is
+    kept or published: the counts row published with the state makes the note, and
+    during a first shipment, which has none, the answer carries no note and no table is
+    counted. A namespace indexed here keeps the key it had."""
     from server.code.app import common
     from server.code.store.index import counts_fingerprint, state_fingerprint
     from server.core.ch import sequential_reads_active
 
+    low = {"code_chunks": 10, "code_chunks_embedded": 2, "code_chunks_embeddable": 10}
     state: dict[str, Any] = {
         "git_head": {"value": HEAD},
         "index_shipment": {"value": "batch-1"},
         "index_shipment_unfinished": {"value": "batch-2"},
     }
+    reads: list[bool] = []
     asked: list[dict[str, Any]] = []
 
     class Repo:
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
-            asked.append({"sequential": sequential_reads_active()})
+            reads.append(sequential_reads_active())
             return state
 
         async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
-            asked[-1].update(kw)
-            return {"code_chunks": 2, "code_chunks_embedded": 2, "code_chunks_embeddable": 2}
+            asked.append(kw)
+            shared = kw.get("shared_state")
+            return json.loads(shared["value"]) if shared else low
 
-    await common._coverage_note(Repo(), ORG, NS)  # type: ignore[arg-type]
-    await common._coverage_note(Repo(), ORG, "code-here")  # type: ignore[arg-type]
-    shipped, here = asked
-    assert shipped["sequential"] and not shipped["keep"]
+    # a first shipment half applied: no counts row, no note, nothing counted
+    assert await common._coverage_note(Repo(), ORG, NS) == ("", "")  # type: ignore[arg-type]
+    assert asked == [] and reads == [True]
+
+    # a later shipment half applied: the row the last applied batch published
+    state["table_counts"] = {"value": json.dumps(low), "detail": "an earlier key"}
+    note, failed = await common._coverage_note(Repo(), ORG, NS)  # type: ignore[arg-type]
+    assert note.startswith("lexical only until embeddings finish") and failed == ""
+    [shipped] = asked
+    assert not shipped["keep"] and shipped["shared_state"] == state["table_counts"]
     assert shipped["fingerprint"] == counts_fingerprint(state, shipped=True)
     assert shipped["fingerprint"].endswith("|batch-1|batch-2")
-    assert not here["sequential"] and here["keep"]
-    assert here["fingerprint"] == state_fingerprint(state)
+
+    # a namespace indexed here: the key it had, kept, no row handed in, as before
+    del state["table_counts"]
+    note, _ = await common._coverage_note(Repo(), ORG, "code-here")  # type: ignore[arg-type]
+    here = asked[-1]
+    assert note.startswith("lexical only") and reads[-1] is False
+    assert here == {
+        "fingerprint": state_fingerprint(state),
+        "max_age_s": here["max_age_s"],
+        "keep": True,
+    }
 
 
 async def test_the_stats_command_keys_a_shipped_entry_s_counts_by_its_marks(

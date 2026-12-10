@@ -340,6 +340,10 @@ async def _coverage_note(repo: CodeRepo, org: str, ns: str) -> tuple[str, str]:
         shipped = externally_indexed(repo_for_namespace(org, ns))
         with sequential_reads() if shipped else contextlib.nullcontext():
             state = await repo.all_state(org, ns)
+        unfinished = shipment_unfinished(state, external=shipped)
+        if unfinished and not (state.get("table_counts") or {}).get("value"):
+            # a first shipment half applied: no published counts, and none is scanned for
+            return "", ""
         counts = await repo.table_counts(
             org,
             ns,
@@ -348,7 +352,9 @@ async def _coverage_note(repo: CodeRepo, org: str, ns: str) -> tuple[str, str]:
             if shipped
             else state_fingerprint(state),
             max_age_s=_counts_max_age_s(state),
-            keep=not shipment_unfinished(state, external=shipped),
+            # the published row read with the state answers while a shipment is half applied
+            **({"shared_state": state.get("table_counts")} if unfinished else {}),
+            keep=not unfinished,
         )
         note = coverage_note_text(float(coverage_fields(counts)["embedding_coverage"]))
     except Exception as e:  # noqa: BLE001 — the note is advisory
