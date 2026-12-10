@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any
 import pytest
 
 from server.auth.directory import ClassificationUnavailable
+from server.core.errors import NotFoundError
 from server.core.leases import LeaseBusy
 from server.identity.api.models_namespace_catalog import (
     NamespaceAuditInput,
@@ -28,19 +30,31 @@ from server.identity.api.models_namespace_catalog import (
 from server.memory.app import curator_gates as gates
 from server.memory.app import curator_opinions, curator_status, finding_counts
 from server.memory.domain import curator as codes
+from server.memory.domain.curator_prompts import REASON_TITLES, VERDICT_TITLES
 from server.memory.domain.worklist import Caller, Waiting
 from server.memory.store import finding_counts as counts_store
 from server.memory.workers import curator as worker
 from server.settings import Settings, settings
+from server.tasks.api.models_run import (
+    RunBeginInput,
+    RunCompleteInput,
+    RunGetInput,
+    RunGradeInput,
+    RunRelianceInput,
+)
 from server.tasks.app import run
 from server.tasks.domain.session_runs import (
     PASS_AGENT,
     PASS_VERSION_BASE,
+    is_curator_run_id,
     is_pass_run_id,
+    is_request_run_id,
     pass_run_id,
+    request_filed_s,
+    request_run_id,
 )
 from server.tasks.store import runs as runs_store
-from server.workers import pass_context
+from server.workers import pass_context, registry
 from server.workers.registry import enabled_worker_names
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -51,6 +65,7 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 # The run ledger's own statements, which the `world` fixture replaces with a list.
 _INSERT_RUNS, _PASS_ROWS = runs_store.insert_runs, runs_store.pass_rows
+_REQUEST_ROWS = runs_store.request_rows
 
 ORG = "o"
 NOW = 1_800_000_000
@@ -67,6 +82,8 @@ class _Ledger:
 
     def __init__(self) -> None:
         self.versions: list[dict[str, Any]] = []
+        # What each read of requests asked for: (namespaces, rows of each).
+        self.request_reads: list[tuple[list[str], int]] = []
 
     async def insert_runs(self, ch: Any, rows: list[Any]) -> None:
         self.versions += [dict(r) for r in rows]
@@ -92,6 +109,40 @@ class _Ledger:
         ]
         return sorted(rows, key=lambda r: r["run_id"], reverse=True)[:limit]
 
+    async def request_rows(
+        self, ch: Any, org: str, namespaces: list[str], each: int
+    ) -> list[dict[str, Any]]:
+        """As `request_rows` reads: the id range, the version floor, the newest `each`
+        of each namespace."""
+        rows = [
+            r
+            for r in self.final()
+            if r["org"] == org
+            and r["namespace"] in namespaces
+            and "curq-" <= r["run_id"] < "curq."
+            and r["version"] >= PASS_VERSION_BASE
+        ]
+        self.request_reads.append((list(namespaces), each))
+        kept: dict[str, int] = {}
+        out = []
+        for r in sorted(rows, key=lambda r: r["run_id"], reverse=True):
+            kept[r["namespace"]] = kept.get(r["namespace"], 0) + 1
+            if kept[r["namespace"]] <= each:
+                out.append(r)
+        return out
+
+    def requests(self, namespace: str) -> list[dict[str, Any]]:
+        """The namespace's request rows, oldest first, each with its metadata parsed."""
+        rows = [
+            r
+            for r in self.final()
+            if r["namespace"] == namespace and is_request_run_id(r["run_id"])
+        ]
+        return [
+            {**r, "metadata": json.loads(r["metadata"])}
+            for r in sorted(rows, key=lambda r: r["run_id"])
+        ]
+
     def plant(self, namespace: str, age_s: int, status: str = "completed") -> str:
         """A pass row that started `age_s` seconds ago, at the version floor."""
         run_id = pass_run_id(NOW - age_s)
@@ -110,7 +161,9 @@ class _Ledger:
 
     def passes(self, namespace: str) -> list[dict[str, Any]]:
         """The namespace's pass rows, oldest first, each with its metadata parsed."""
-        rows = [r for r in self.final() if r["namespace"] == namespace]
+        rows = [
+            r for r in self.final() if r["namespace"] == namespace and is_pass_run_id(r["run_id"])
+        ]
         return [
             {**r, "metadata": json.loads(r["metadata"])}
             for r in sorted(rows, key=lambda r: r["run_id"])
@@ -301,6 +354,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(curator_status, "count_sections", count_sections)
     monkeypatch.setattr(runs_store, "insert_runs", w.ledger.insert_runs)
     monkeypatch.setattr(runs_store, "pass_rows", w.ledger.pass_rows)
+    monkeypatch.setattr(runs_store, "request_rows", w.ledger.request_rows)
     monkeypatch.setattr(settings, "curator_cadence_seconds", DAY)
     monkeypatch.setattr(settings, "restricted_serve", True)
     return w
@@ -325,7 +379,15 @@ async def test_no_pass_before_the_fleet_is_ready(world: _World) -> None:
     reserve the pass id: a tick that read a namespace then would fail or forge a row."""
     world.modes = {"team": "findings"}
     world.fleet = False
-    assert await worker.run_pass() == {"due": 0, "passes": 0, "skipped": 0, "busy": 0, "failed": 0}
+    assert await worker.run_pass() == {
+        "due": 0,
+        "passes": 0,
+        "skipped": 0,
+        "busy": 0,
+        "failed": 0,
+        "requests": 0,
+        "requests_closed": 0,
+    }
     assert world.ledger.versions == []
     # The same namespace gets its pass once the fleet is ready.
     world.fleet = True
@@ -1247,3 +1309,518 @@ async def test_three_reports_at_their_bound_leave_the_model_step_its_start(
     assert ages == [pytest.approx(codes.FINDINGS_START_SECONDS - 1 + codes.REPORT_SECONDS)]
     assert ages[0] < codes.OPINION_START_SECONDS
     assert _stored(world) == [_row("team")]
+
+
+# ---------------------------------------------------------------- requests for opinions
+
+
+def _chosen(*numbers: int) -> list[tuple[str, str]]:
+    """The proposals a request names: an id and a keyed hash prefix each."""
+    return [(f"00000000-0000-0000-0000-{n:012d}", f"{n:016x}") for n in numbers]
+
+
+def _passed(world: _World, namespace: str) -> None:
+    """The namespace's pass of this cadence, run in `assist` mode ten minutes ago: no
+    pass of it is due, whatever its mode."""
+    world.ledger.plant(namespace, 600)
+    world.ledger.versions[-1]["metadata"] = '{"mode":"assist","outcome":"ok"}'
+
+
+async def _file(world: _World, namespace: str, *numbers: int, age_s: int = 0) -> dict[str, Any]:
+    """A request filed `age_s` seconds ago for the proposals `numbers`, as the row the
+    filing writes."""
+    filed_s = int(world.clock.time()) - age_s
+    metadata = codes.request_open_metadata(_chosen(*(numbers or (1, 2, 3))))
+    return dict(await run.open_request(ORG, namespace, filed_s, metadata))
+
+
+def _state(world: _World, row: dict[str, Any]) -> str:
+    """What a request row reads as now, as `curator.status` derives it."""
+    facts = codes.request_facts(row["metadata"])
+    return codes.request_state(
+        status=row["status"],
+        outcome=facts.outcome,
+        filed_s=request_filed_s(row["run_id"]),
+        taken_s=facts.taken_s,
+        now_s=int(world.clock.time()),
+    )
+
+
+class _Step:
+    """The model step in place of `curator_opinions.run_step`: one opinion for each
+    proposal a request names, and nothing for a pass."""
+
+    def __init__(self) -> None:
+        # In order: (namespace, the proposals named), None for a pass's step.
+        self.calls: list[tuple[str, list[tuple[str, str]] | None]] = []
+        # Called before the step answers, with its namespace.
+        self.before: Any = lambda namespace: None
+        self.work: Any = lambda work: None
+
+    async def __call__(
+        self, org: str, namespace: str, began: float, *, chosen: Any = None
+    ) -> curator_opinions.ModelWork:
+        self.calls.append((namespace, None if chosen is None else list(chosen)))
+        self.before(namespace)
+        if chosen is None:
+            return curator_opinions.ModelWork()
+        work = curator_opinions.ModelWork(
+            code=codes.MODEL_OK, llm_calls=len(chosen), spend_usd=0.01 * len(chosen)
+        )
+        work.opinions = [
+            {
+                "memory_id": memory_id,
+                "hash_prefix": prefix,
+                "verdict": "fits",
+                "reason": "in_scope",
+                "guide_revision": 3,
+            }
+            for memory_id, prefix in chosen
+        ]
+        self.work(work)
+        return work
+
+    def asked(self) -> list[tuple[str, list[tuple[str, str]]]]:
+        """The steps run for a request, in order."""
+        return [(ns, chosen) for ns, chosen in self.calls if chosen is not None]
+
+
+@pytest.fixture
+def step(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Step:
+    s = _Step()
+    monkeypatch.setattr(curator_opinions, "run_step", s)
+    return s
+
+
+@pytest.mark.asyncio
+async def test_an_open_request_is_taken_before_a_scheduled_pass(world: _World, step: _Step) -> None:
+    """A request served after the passes of a tick would wait behind every due
+    namespace, and one a tick never read would expire unserved."""
+    world.modes = {"asked": "assist", "due": "findings"}
+    filed = await _file(world, "asked", 1, 2, 3)
+    done = await worker.run_pass()
+    assert (done["requests"], done["requests_closed"], done["passes"]) == (1, 0, 2)
+    # The request's lease and step come first, then the two passes.
+    assert world.started() == ["asked", "asked", "due"]
+    assert step.calls[0] == ("asked", _chosen(1, 2, 3))
+    assert step.asked() == [("asked", _chosen(1, 2, 3))]
+    # Three versions of one row: filed, taken, closed. The row is the server's own.
+    versions = [v for v in world.ledger.versions if is_request_run_id(v["run_id"])]
+    assert [v["status"] for v in versions] == ["active", "active", "completed"]
+    assert {v["run_id"] for v in versions} == {filed["run_id"]} == {request_run_id(NOW)}
+    assert all(v["version"] >= PASS_VERSION_BASE for v in versions)
+    assert versions[0]["version"] < versions[1]["version"] < versions[2]["version"]
+    opened, taken, closed = (json.loads(v["metadata"]) for v in versions)
+    ids = [{"memory_id": i, "hash_prefix": p} for i, p in _chosen(1, 2, 3)]
+    assert opened == {"asked": 3, "ids": ids, "taken_s": 0, "outcome": ""}
+    assert taken == {**opened, "taken_s": NOW}
+    assert closed == {
+        "asked": 3,
+        "taken_s": NOW,
+        "outcome": "done",
+        "priced": True,
+        "prompt_version": 1,
+        "model": "ok",
+        "llm_calls": 3,
+        "spend_usd": 0.03,
+        "opinions": [
+            {**entry, "verdict": "fits", "reason": "in_scope", "guide_revision": 3} for entry in ids
+        ],
+        "unanswered": [],
+    }
+    row = versions[2]
+    assert {k: row[k] for k in ("org", "namespace", "agent", "user_id", "session_id")} == {
+        "org": ORG,
+        "namespace": "asked",
+        "agent": PASS_AGENT,
+        "user_id": "-",
+        "session_id": "-",
+    }
+    assert (row["environment"], row["goal"]) == ("worker", "Curator opinions (on demand)")
+    assert (row["memories_used"], row["memories_written"]) == ([], [])
+    assert row["started_at"] == datetime.fromtimestamp(NOW, UTC)
+    # A closed request is served once: the next tick takes nothing.
+    world.clock.advance(300)
+    done = await worker.run_pass()
+    assert (done["requests"], done["requests_closed"], len(step.asked())) == (0, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_request_does_not_move_the_scheduled_cadence(world: _World, step: _Step) -> None:
+    """A request read as a pass would make its namespace's pass not due for a cadence,
+    or date the next pass's id by the request's."""
+    world.modes = {"team": "assist", "fresh": "assist"}
+    _passed(world, "team")
+    # Filed ahead of the clock: a due rule that read it would see a pass in the future.
+    await run.open_request(ORG, "fresh", NOW + 50, codes.request_open_metadata(_chosen(9)))
+    await _file(world, "team", 1)
+    done = await worker.run_pass()
+    # `team` had its pass of the cadence; `fresh` never had one and is due at once.
+    assert (done["requests"], done["due"], done["passes"]) == (2, 1, 1)
+    assert [p["run_id"] for p in world.ledger.passes("fresh")] == [pass_run_id(NOW)]
+    assert len(world.ledger.passes("team")) == 1
+    # A cadence after its last pass `team` is due, whatever its request's time.
+    world.clock.advance(DAY - 600 + 1)
+    done = await worker.run_pass()
+    assert (done["due"], done["passes"]) == (1, 1)
+    assert world.ledger.passes("team")[-1]["run_id"] == pass_run_id(NOW + DAY - 599)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_the_pass_statement_never_reads_a_request_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The two ranges are apart in the statements themselves: a request the pass
+    statement answered would be the namespace's newest pass, and a pass the request
+    statement answered would be served as a request."""
+    ch = KeptCH(tmp_path, ddl("agent_runs"))
+    monkeypatch.setattr(runs_store, "insert_runs", _INSERT_RUNS)
+    monkeypatch.setattr(runs_store, "pass_rows", _PASS_ROWS)
+    monkeypatch.setattr(runs_store, "request_rows", _REQUEST_ROWS)
+    monkeypatch.setattr(run, "get_client", lambda: ch)
+    await run.open_pass(ORG, "team", NOW - 30, {})
+    for age in (20, 10, 0):
+        await run.open_request(ORG, "team", NOW - age, codes.request_open_metadata(_chosen(1)))
+    await run.open_request(ORG, "other", NOW - 5, codes.request_open_metadata(_chosen(2)))
+    # A caller's row under a request-shaped id, at a request path's version.
+    forged = {"org": ORG, "namespace": "team", "agent": PASS_AGENT, "goal": "forged"}
+    await ch.insert(
+        "loom.agent_runs",
+        [{**forged, "run_id": request_run_id(NOW + 400 * DAY), "version": NOW * 1_000_000_000}],
+    )
+    passes = await run.pass_rows(ORG, ["team", "other"], 0, 10)
+    assert [r["run_id"] for r in passes] == [pass_run_id(NOW - 30)]
+    requests = await run.request_rows(ORG, ["team", "other"], 2)
+    # The newest two of each namespace, newest first, and no row under the floor.
+    assert [(r["namespace"], r["run_id"]) for r in requests] == [
+        ("team", request_run_id(NOW)),
+        ("other", request_run_id(NOW - 5)),
+        ("team", request_run_id(NOW - 10)),
+    ]
+    assert [r["run_id"] for r in await run.request_rows(ORG, ["other"], 5)] == [
+        request_run_id(NOW - 5)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_request_filed_just_after_a_tick_is_served_at_the_next(
+    world: _World, step: _Step
+) -> None:
+    """A tick may start up to its interval and its deadline after the last one read
+    the ledger: a queued age under that sum would expire a request no tick could have
+    taken."""
+    world.modes = {"team": "assist"}
+    _passed(world, "team")
+    assert (await worker.run_pass())["requests"] == 0
+    world.clock.advance(1)
+    filed = await _file(world, "team", 1, 2)
+    world.clock.advance(1019)
+    (row,) = world.ledger.requests("team")
+    assert _state(world, row) == "queued"
+    done = await worker.run_pass()
+    assert (done["requests"], done["requests_closed"]) == (1, 0)
+    (row,) = world.ledger.requests("team")
+    assert (row["run_id"], row["status"], _state(world, row)) == (
+        filed["run_id"],
+        "completed",
+        "done",
+    )
+    assert row["metadata"]["taken_s"] == NOW + 1020
+
+
+@pytest.mark.asyncio
+async def test_a_request_reads_expired_only_after_the_queued_age(
+    world: _World, step: _Step
+) -> None:
+    """A request that stayed `queued` for good would block the namespace's next one,
+    and one served long after it was filed would spend on proposals its reviewer has
+    decided since."""
+    queued = {"status": "active", "outcome": "", "filed_s": NOW, "taken_s": 0}
+    assert codes.request_state(**queued, now_s=NOW + 1200) == "queued"
+    assert codes.request_state(**queued, now_s=NOW + 1201) == "expired"
+    world.modes = {"team": "assist"}
+    _passed(world, "team")
+    await _file(world, "team", 1, 2)
+    world.clock.advance(1201)
+    (row,) = world.ledger.requests("team")
+    assert _state(world, row) == "expired"
+    done = await worker.run_pass()
+    assert (done["requests"], done["requests_closed"], step.asked()) == (0, 1, [])
+    (row,) = world.ledger.requests("team")
+    assert (row["status"], row["metadata"]["outcome"]) == ("failed", "expired")
+    assert (row["metadata"]["asked"], row["metadata"]["llm_calls"]) == (2, 0)
+    assert "ids" not in row["metadata"] and _state(world, row) == "expired"
+
+
+@pytest.mark.asyncio
+async def test_a_taken_request_reads_running_and_a_dead_one_is_closed_after_the_pass_age(
+    world: _World, step: _Step
+) -> None:
+    """A taken row closed while its taker may be alive would be closed twice, and one
+    never closed would read `running` for good."""
+    world.modes = {"team": "assist"}
+    _passed(world, "team")
+    await run.take_request(await _file(world, "team", 1), NOW)
+    world.clock.advance(codes.PASS_ABANDONED_SECONDS)
+    (row,) = world.ledger.requests("team")
+    assert _state(world, row) == "running"
+    done = await worker.run_pass()
+    assert (done["requests"], done["requests_closed"]) == (0, 0)
+    assert len(world.ledger.versions) == 3  # the pass row, the filed and the taken version
+    world.clock.advance(1)
+    (row,) = world.ledger.requests("team")
+    assert _state(world, row) == "abandoned"
+    done = await worker.run_pass()
+    assert (done["requests"], done["requests_closed"], step.asked()) == (0, 1, [])
+    (row,) = world.ledger.requests("team")
+    assert (row["status"], row["metadata"]["outcome"]) == ("failed", "abandoned")
+    assert (row["metadata"]["taken_s"], row["metadata"]["opinions"]) == (NOW, [])
+
+
+@pytest.mark.asyncio
+async def test_a_request_under_a_lost_lease_writes_nothing_more(world: _World, step: _Step) -> None:
+    """A lost lease cancels its block and the supervisor stops a pass: another replica
+    may hold the namespace by now, and a closing row from the stopped worker would be
+    written beside the new holder's."""
+    world.modes = {"team": "assist"}
+    _passed(world, "team")
+    for stopped in (asyncio.CancelledError, pass_context.PassStopped):
+        world.ledger.versions = [v for v in world.ledger.versions if v["run_id"][:4] == "cur-"]
+
+        def stop(namespace: str, stopped: type[BaseException] = stopped) -> None:
+            raise stopped
+
+        step.before = stop
+        await _file(world, "team", 1, 2)
+        with pytest.raises(stopped):
+            await worker.run_pass()
+        (row,) = world.ledger.requests("team")
+        assert (row["status"], row["metadata"]["taken_s"]) == ("active", NOW)
+        assert (row["metadata"]["outcome"], _state(world, row)) == ("", "running")
+        assert "opinions" not in row["metadata"]
+        assert len([v for v in world.ledger.versions if is_request_run_id(v["run_id"])]) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_request_in_a_namespace_that_left_assist_closes_with_no_call(
+    world: _World, step: _Step
+) -> None:
+    """The mode is the namespace's consent to model calls: a request filed under
+    `assist` and served after the mode changed would send text the admin withdrew."""
+    world.modes = {"team": "findings", "later": "assist"}
+    for name in world.modes:
+        _passed(world, name)
+        await _file(world, name, 1, 2)
+    # `later` leaves `assist` before its first call: the step says so.
+    step.work = lambda work: (
+        setattr(work, "mode_changed", True),
+        setattr(work, "opinions", []),
+        setattr(work, "llm_calls", 0),
+        setattr(work, "code", codes.MODEL_NOT_CALLED),
+    )
+    done = await worker.run_pass()
+    assert (done["requests"], done["requests_closed"]) == (1, 1)
+    assert step.asked() == [("later", _chosen(1, 2))]
+    for name in world.modes:
+        (row,) = world.ledger.requests(name)
+        assert (row["status"], row["metadata"]["outcome"]) == ("completed", "mode_changed"), name
+        assert (row["metadata"]["llm_calls"], row["metadata"]["opinions"]) == (0, []), name
+        assert _state(world, row) == "mode_changed", name
+
+
+@pytest.mark.asyncio
+async def test_a_request_in_a_namespace_that_may_not_be_read_is_left_alone(
+    world: _World, step: _Step
+) -> None:
+    """A namespace whose classification cannot be read is not served: its request
+    stays as filed and reads `expired` in time. A restricted namespace that is served
+    gets its audit row before the model step."""
+    world.modes = {"unread": "assist", "secret": "assist"}
+    world.unreadable, world.restricted = {"unread"}, {"secret"}
+    for name in world.modes:
+        _passed(world, name)
+        await _file(world, name, 1)
+    done = await worker.run_pass()
+    assert (done["requests"], done["requests_closed"], done["failed"]) == (1, 0, 0)
+    assert world.events == [("lease", "secret"), ("audit", "secret")]
+    (row,) = world.ledger.requests("unread")
+    assert (row["status"], row["metadata"]["taken_s"]) == ("active", 0)
+    assert step.asked() == [("secret", _chosen(1))]
+    # A busy lease leaves the row for its holder, or the next tick.
+    world.busy = {"secret"}
+    await _file(world, "secret", 2, age_s=-1)
+    done = await worker.run_pass()
+    assert (done["requests"], done["busy"]) == (0, 1)
+    assert world.ledger.requests("secret")[-1]["metadata"]["taken_s"] == 0
+
+
+def test_the_largest_request_row_fits_the_metadata_cap() -> None:
+    """Every version of a request row is a run ledger row: one over the bound would be
+    cut by a reader that trusts it, and the lookback's size rests on it."""
+    longest = [
+        (str(uuid.UUID(int=2**128 - 1 - n)), curator_opinions.hash_prefix(f"{n:064x}"))
+        for n in range(codes.OPINIONS_A_PASS)
+    ]
+    opened = codes.request_open_metadata(longest)
+    taken = {**opened, "taken_s": 9_999_999_999}
+    facts = codes.request_facts(taken)
+    assert (facts.asked, facts.ids) == (codes.OPINIONS_A_PASS, tuple(longest))
+    work = curator_opinions.ModelWork(
+        code=codes.MODEL_UNAVAILABLE, llm_calls=10**6, spend_usd=123456.123456, unpriced=True
+    )
+    work.opinions = [
+        {
+            "memory_id": memory_id,
+            "hash_prefix": prefix,
+            "verdict": max(VERDICT_TITLES, key=len),
+            "reason": max(REASON_TITLES, key=len),
+            "guide_revision": 2**63 - 1,
+        }
+        for memory_id, prefix in longest
+    ]
+    closed = worker._closed(facts, codes.REQUEST_MODE_CHANGED, work)
+    assert "ids" not in closed and closed["priced"] is False
+    sizes = [len(run._dumps(m)) for m in (opened, taken, closed)]
+    assert max(sizes) < codes.PASS_METADATA_MAX, sizes
+    # The row with the most entries is the closed one, as a pass row's.
+    assert sizes[2] == max(sizes)
+
+
+@pytest.mark.asyncio
+async def test_a_request_shaped_id_is_refused_to_a_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row holds the ids and hash prefixes of chosen proposals and is the worker's
+    alone: a caller that opened, closed or graded a run under its id would forge or end
+    a request, and one that read it would see what `curator.status` shows an admin."""
+    request_id = request_run_id(NOW)
+    held = {
+        "org": ORG,
+        "namespace": "team",
+        "agent": PASS_AGENT,
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": request_id,
+        "status": "active",
+        "metadata": "{}",
+    }
+    opened: list[str] = []
+
+    async def fetch_run(ch: Any, org: str, ns: str, run_id: str, **_: Any) -> Any:
+        return dict(held) if run_id == request_id else None
+
+    async def open_run(ch: Any, input: Any, run_id: str, existing: Any) -> Any:
+        opened.append(run_id)
+        return run_id
+
+    async def runs_to_grade(ch: Any, org: str, ns: str, **_: Any) -> list[Any]:
+        return [dict(held)]
+
+    async def readable(org: str, namespace: str, namespaces: list[str]) -> list[str]:
+        return [namespace]
+
+    def no_read() -> Any:
+        raise AssertionError("the ledger was read for a request-shaped id")
+
+    scope = {"org": ORG, "namespace": "team"}
+    monkeypatch.setattr(run, "get_client", lambda: None)
+    monkeypatch.setattr(runs_store, "fetch_run", fetch_run)
+    monkeypatch.setattr(runs_store, "runs_to_grade", runs_to_grade)
+    monkeypatch.setattr(run, "_open_run", open_run)
+    monkeypatch.setattr(run, "readable_namespaces", readable)
+    # run.begin remaps the id to the caller's own, and the same one on a retry.
+    begin = RunBeginInput(**scope, agent="a", goal="forged", run_id=request_id)
+    assert await run.handle_run_begin(begin) == await run.handle_run_begin(begin)
+    assert len(set(opened)) == 1 and not is_curator_run_id(opened[0])
+    # run.complete answers as for a missing run, with the row there.
+    with pytest.raises(NotFoundError):
+        await run.handle_run_complete(
+            RunCompleteInput(**scope, run_id=request_id, status="completed")
+        )
+    # run.grade takes no such row, by its id or by its session.
+    graded = RunGradeInput(**scope, run_id=request_id, grade="pass")
+    assert await run._runs_to_grade(None, graded) == []
+    # run.get and run.reliance answer `found: false` before any read of the ledger.
+    monkeypatch.setattr(run, "get_client", no_read)
+    assert (await run.handle_run_get(RunGetInput(**scope, run_id=request_id))).found is False
+    reliance = await run.handle_run_reliance(RunRelianceInput(**scope, run_id=request_id))
+    assert reliance.found is False
+
+
+def test_the_queued_age_is_the_tick_plus_the_supervisors_bound() -> None:
+    """The constant is derived from the worker's registry row: a tick or a deadline
+    changed there without it would expire requests a tick was still to reach, or keep
+    one `queued` after every tick that could take it has ended."""
+    (tick,) = [w.cadence_seconds() for w in registry._WORKERS if w.name == worker.WORKER]
+    deadline = registry.pass_deadline_seconds(worker.WORKER)
+    assert deadline == registry.DEADLINE_CAP_SECONDS
+    assert codes.REQUEST_QUEUED_SECONDS == tick + deadline == 1200
+    # A request taken at the last second a tick may start one still closes in the tick.
+    assert codes.TICK_START_SECONDS + codes.PASS_SECONDS < deadline
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_raises_closes_the_request_abandoned_and_the_tick_goes_on(
+    world: _World, step: _Step, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row left active after a failed step would read `running` for four minutes
+    and block the namespace's next request; a raised error would leave the requests and
+    the passes after it unserved."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        pass_context, "note_failure", lambda e, what="": noted.append((what, str(e)))
+    )
+    world.modes = {"broken": "assist", "fine": "assist"}
+    for name in world.modes:
+        await _file(world, name, 1, 2)
+
+    def fail(namespace: str) -> None:
+        if namespace == "broken" and len(step.calls) == 1:
+            raise RuntimeError("the opinion rows could not be read")
+
+    step.before = fail
+    done = await worker.run_pass()
+    assert (done["requests"], done["failed"], done["passes"]) == (1, 1, 2)
+    assert noted == [("request", "the opinion rows could not be read")]
+    (broken,) = world.ledger.requests("broken")
+    assert (broken["status"], broken["metadata"]["outcome"]) == ("failed", "abandoned")
+    assert (broken["metadata"]["opinions"], broken["metadata"]["taken_s"]) == ([], NOW)
+    (fine,) = world.ledger.requests("fine")
+    assert (fine["status"], fine["metadata"]["outcome"]) == ("completed", "done")
+    assert len(fine["metadata"]["opinions"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_an_erasure_since_the_request_was_filed_closes_it_with_no_opinion(
+    world: _World, step: _Step
+) -> None:
+    """An erasure that reached the namespace may have deleted a proposal the request
+    names: an opinion stored after it would keep the id and hash prefix of erased
+    content in a row every later status reads."""
+    world.modes = {"team": "assist"}
+    _passed(world, "team")
+    world.erasing = {"team"}
+    await _file(world, "team", 1, 2)
+    assert (await worker.run_pass())["requests"] == 1
+    (row,) = world.ledger.requests("team")
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "done")
+    assert (row["metadata"]["opinions"], row["metadata"]["unanswered"]) == ([], [])
+    assert (row["metadata"]["asked"], row["metadata"]["llm_calls"]) == (2, 2)
+
+
+@pytest.mark.asyncio
+async def test_the_worker_reads_requests_two_hundred_namespaces_a_statement(
+    world: _World, step: _Step
+) -> None:
+    """One statement a namespace would be thousands of reads a tick on a deployment
+    with many namespaces, and one statement for all would bind them in one parameter."""
+    world.modes = {f"n{i:03d}": "findings" for i in range(450)}
+    for name in world.modes:
+        _passed(world, name)
+    await worker.run_pass()
+    assert [(len(names), each) for names, each in world.ledger.request_reads] == [
+        (200, codes.REQUEST_ROWS_A_TICK),
+        (200, codes.REQUEST_ROWS_A_TICK),
+        (50, codes.REQUEST_ROWS_A_TICK),
+    ]

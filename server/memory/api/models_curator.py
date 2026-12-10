@@ -179,6 +179,34 @@ class CuratorWithheldOpinion(BaseModel):
     title: str
 
 
+class CuratorRequest(BaseModel):
+    """The namespace's newest request for the model's opinion on chosen proposals, from
+    its row of the run ledger. The curator's worker serves a request at its next tick."""
+
+    # The request row's id. `run.get` and `run.list` do not serve the row.
+    request_id: str
+    # `queued` until a worker takes the request, then `running`; `done` once its row
+    # holds the opinions; `mode_changed` when the namespace left `assist` mode before a
+    # call; `expired` when no worker took it in 20 minutes; `abandoned` when its worker
+    # stopped or its model work failed. Only `queued` and `running` are open.
+    state: str
+    # When the request was filed, as the run ledger serves a time.
+    filed_at: str
+    # The proposals the request names.
+    asked: int = 0
+    # The opinions its row stores.
+    answered: int = 0
+    # The model calls it made.
+    calls: int = 0
+    # What those calls cost, in USD; null when a call's model has no price.
+    usd: float | None = 0.0
+    # Why the model work stopped before the last proposal: `no_provider`, `off`,
+    # `over_cap` or `unavailable`, as `last_pass.model` states them. "" otherwise.
+    model: str = ""
+    # The words for `model`, the same on every surface. "" with "".
+    model_title: str = ""
+
+
 class CuratorOpinions(BaseModel):
     """The opinions on the namespace's pending proposals, the newest proposal first."""
 
@@ -193,6 +221,9 @@ class CuratorOpinions(BaseModel):
     # (`memory_proposals_scan_cap`): both lists are empty because a cut list would read
     # as complete. "" when the section was computed.
     unavailable: str = ""
+    # The namespace's newest request for opinions on chosen proposals, in every mode
+    # and whatever `unavailable` says; null for a namespace with none.
+    request: CuratorRequest | None = None
 
 
 class CuratorSetup(BaseModel):

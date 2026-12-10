@@ -1,7 +1,9 @@
 """A curator pass's run id (`cur-` and ten digits) is the server's alone, over HTTP on
 live ClickHouse: `run.begin` opens no run under one, `run.complete` and `run.grade`
 answer as for a run that does not exist, `run.get` and `run.list` serve a pass's row,
-and the row is no ungraded work and no run of the namespace's tally.
+and the row is no ungraded work and no run of the namespace's tally. The id of a request
+for the curator's opinions (`curq-` and ten digits) is the server's alone too: `run.begin`
+opens no run under one, and `run.get` and `run.complete` answer as for an id no run holds.
 
 The pass rows are planted through `ch_client`: no op writes one.
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
@@ -18,7 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
-from server.tasks.domain.session_runs import is_pass_run_id
+from server.tasks.domain.session_runs import is_curator_run_id, is_pass_run_id
 from tests.integration._resources import unique_org
 
 NS = "curator-pass"
@@ -105,6 +107,36 @@ async def test_a_caller_cannot_open_a_run_under_a_pass_id(
         untouched = await _ok(c, "run.get", {**scope, "run_id": held})
         assert (untouched["run"]["goal"], untouched["run"]["status"]) == (GOAL, "completed")
         assert (await _ok(c, "run.get", {**scope, "run_id": free}))["found"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_caller_cannot_open_or_close_a_run_under_a_request_id(
+    control_plane_url: str, ch_client: Any, mint_test_token: Callable[..., str]
+) -> None:
+    """A begin that kept the supplied id would let a caller file a request the worker
+    serves with model calls, and a complete that wrote would close one that waits."""
+    org = unique_org("curator-pass")
+    scope = {"org": org, "namespace": NS}
+    held, free = f"curq-{int(time.time()) - 60:010d}", f"curq-{int(time.time()):010d}"
+    _plant(ch_client, org, held, status="active")
+    async with _client(control_plane_url, mint_test_token(org=org)) as c:
+        for supplied in (held, free):
+            body = {**scope, "agent": "a", "run_id": supplied, "goal": "forged"}
+            opened = await _ok(c, "run.begin", body)
+            assert opened["run_id"] != supplied, supplied
+            assert not is_curator_run_id(opened["run_id"])
+            assert (await _ok(c, "run.get", {**scope, "run_id": supplied}))["found"] is False
+        missing = f"r-{uuid.uuid4().hex}"
+        complete = {**scope, "status": "completed"}
+        assert await _refusal(
+            c, "run.complete", {**complete, "run_id": held}, held
+        ) == await _refusal(c, "run.complete", {**complete, "run_id": missing}, missing)
+    still = ch_client.query(
+        "SELECT status, goal FROM loom.agent_runs FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND run_id = {id:String}",
+        parameters={"org": org, "ns": NS, "id": held},
+    ).result_rows
+    assert still == [("active", GOAL)]
 
 
 @pytest.mark.asyncio

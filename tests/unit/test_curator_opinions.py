@@ -36,7 +36,7 @@ from server.observability import budget, genai
 from server.settings import settings
 from server.settings.catalog import LLM_MAX_TOKENS
 from server.tasks.app import run
-from server.tasks.domain.session_runs import PASS_AGENT
+from server.tasks.domain.session_runs import PASS_AGENT, pass_run_id
 from server.workers import pass_context
 from tests.unit import test_curator_worker as _worker_tests
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -145,6 +145,20 @@ class _Assist:
         self.events: list[str] = []
         self.failures: list[tuple[str, str]] = []
         self.cost_events: list[dict[str, Any]] = []
+        # What each read of proposals by id asked for: (ids, limit).
+        self.reads_by_id: list[tuple[list[str], int]] = []
+
+    async def request(self, *chosen: tuple[int, int]) -> dict[str, Any]:
+        """Five minutes on, file a request that names each `(proposal, edit)` by its id
+        and the hash prefix of that edit of its content, run a tick and answer the
+        request's row."""
+        self.world.clock.advance(300)
+        named = [(_id(n), opinions.hash_prefix(_sha(n, edit))) for n, edit in chosen]
+        filed_s = int(self.world.clock.time())
+        await run.open_request(ORG, NS, filed_s, codes.request_open_metadata(named))
+        done = await worker.run_pass()
+        assert (done["requests"], done["failed"]) == (1, 0), done
+        return self.world.ledger.requests(NS)[-1]
 
     def last(self) -> dict[str, Any]:
         """The namespace's newest pass row, its metadata parsed."""
@@ -173,9 +187,13 @@ def assist(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Assist:
         revision, content = a.guide or (0, "")
         return SimpleNamespace(found=found, revision=revision, content=content)
 
-    async def opinion_rows(org: str, namespace: str, *, limit: int, **_: Any) -> list[Any]:
+    async def opinion_rows(
+        org: str, namespace: str, *, limit: int, ids: list[str] | None = None, **_: Any
+    ) -> list[Any]:
         assert (org, namespace) == (ORG, NS)
-        return [{k: v for k, v in p.items() if k != "text"} for p in a.proposals][:limit]
+        a.reads_by_id += [] if ids is None else [(list(ids), limit)]
+        listed = [p for p in a.proposals if ids is None or p["id"] in ids]
+        return [{k: v for k, v in p.items() if k != "text"} for p in listed][:limit]
 
     async def opinion_texts(
         org: str, namespace: str, rows: list[dict[str, Any]], *, chars: int, **_: Any
@@ -718,12 +736,17 @@ async def test_opinions_on_proposals_of_one_instant_come_in_one_order(
         return SimpleNamespace(found=True, revision=1)
 
     async def pass_rows(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
-        return [{"metadata": json.dumps({"prompt_version": 1, "opinions": stored})}]
+        metadata = json.dumps({"prompt_version": 1, "opinions": stored})
+        return [{"run_id": pass_run_id(1), "metadata": metadata}]
+
+    async def no_request(org: str, namespaces: list[str], each: int) -> list[Any]:
+        return []
 
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     monkeypatch.setattr(store, "pass_mode", assist_mode)
     monkeypatch.setattr(curator_gates, "current_guide", current_guide)
     monkeypatch.setattr(run, "pass_rows", pass_rows)
+    monkeypatch.setattr(run, "request_rows", no_request)
     served = await opinions.current_opinions(ORG, NS)
     assert [o.memory_id for o in served.items] == order
 
@@ -814,6 +837,149 @@ async def test_an_erasure_during_the_pass_stores_no_opinion(assist: _Assist) -> 
     assert (row["metadata"]["outcome"], row["metadata"]["opinions"]) == ("erasure", [])
     assert row["metadata"]["unanswered"] == []
     assert _model_of(row) == ("ok", 2)
+
+
+# ---------------------------------------------------------------- a request's model step
+
+
+@pytest.mark.asyncio
+async def test_a_request_asks_only_its_ids(assist: _Assist) -> None:
+    """A request that asked about every pending proposal would spend a pass's worth of
+    calls on three chosen ones, and one that named a row no model may be sent would
+    send it."""
+    assist.proposals = [_proposal(n) for n in (1, 2, 3, 4, 5)]
+    # Id 9 is no pending proposal of the namespace's shared scope: decided, marked
+    # `high`, another namespace's or a user's. The read by id answers nothing for it.
+    named = [(_id(n), opinions.hash_prefix(_sha(n))) for n in (4, 9, 2)]
+    await run.open_request(ORG, NS, _worker_tests.NOW, codes.request_open_metadata(named))
+    done = await worker.run_pass()
+    assert (done["requests"], done["passes"]) == (1, 1)
+    # The request's two, in its order, then the pass's: the rest, and none again.
+    assert assist.model.asked() == [4, 2, 1, 3, 5]
+    assert assist.reads_by_id == [([_id(4), _id(9), _id(2)], 3)]
+    (row,) = assist.world.ledger.requests(NS)
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "done")
+    assert (row["metadata"]["asked"], _model_of(row)) == (3, ("ok", 2))
+    assert [o["memory_id"] for o in row["metadata"]["opinions"]] == [_id(4), _id(2)]
+    assert row["metadata"]["priced"] is True and "ids" not in row["metadata"]
+    # Each call was made under the gates of a pass, and for the namespace.
+    calls = [i for i, e in enumerate(assist.events) if e == "call"]
+    for i in calls:
+        assert assist.events[i - 3 : i] == ["mode", "flush", "cap"]
+    assert {c.identity["operation"] for c in assist.model.calls} == {"worker.curator"}
+    # `curator.status` serves the request's opinions beside the pass's.
+    served = await opinions.current_opinions(ORG, NS)
+    assert sorted(o.memory_id for o in served.items) == [_id(n) for n in (1, 2, 3, 4, 5)]
+
+    # No call starts 60 s after the take: the third proposal waits for a pass.
+    assist.proposals = [_proposal(n) for n in (6, 7, 8)] + assist.proposals
+    assist.model.calls.clear()
+    assist.model.took_s = 31.0
+    row = await assist.request((6, 0), (7, 0), (8, 0))
+    assert (assist.model.asked(), _model_of(row)) == ([6, 7], ("ok", 2))
+    assert (row["metadata"]["outcome"], row["metadata"]["unanswered"]) == ("done", [])
+
+
+@pytest.mark.asyncio
+async def test_an_id_whose_content_changed_or_that_has_an_opinion_is_not_asked(
+    assist: _Assist,
+) -> None:
+    """A request filed on one text and asked on another would store an opinion its
+    reviewer never chose to pay for, and one asked again on the same text and guide
+    would pay twice for the same answer."""
+    assist.proposals = [_proposal(n) for n in (1, 2, 3)]
+    await assist.tick()
+    assert assist.model.asked() == [1, 2, 3]
+    assist.model.calls.clear()
+    # 1 has an opinion on its content. 2 was edited after the request was filed: the
+    # row holds the prefix of the text before. 3 was edited before: the row holds the
+    # prefix of the text it has now, on which no opinion is stored.
+    assist.proposals[1]["content_sha256"] = _sha(2, edit=1)
+    assist.proposals[2]["content_sha256"] = _sha(3, edit=1)
+    row = await assist.request((1, 0), (2, 0), (3, 1))
+    assert assist.model.asked() == [3]
+    assert (row["metadata"]["asked"], _model_of(row)) == (3, ("ok", 1))
+    assert [o["memory_id"] for o in row["metadata"]["opinions"]] == [_id(3)]
+    # The same request again: every id it names has its opinion, and no call is made.
+    assist.model.calls.clear()
+    row = await assist.request((1, 0), (3, 1))
+    assert (assist.model.calls, _model_of(row)) == ([], ("not_called", 0))
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "done")
+    # An opinion under an earlier revision of the guide is none on this one.
+    assist.guide = (4, GUIDE)
+    row = await assist.request((1, 0))
+    assert assist.model.asked() == [1]
+    assert [o["guide_revision"] for o in row["metadata"]["opinions"]] == [4]
+
+
+@pytest.mark.asyncio
+async def test_a_model_without_a_price_marks_the_request_unpriced(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call of a model the price table does not list bills 0: served as the spend,
+    it would read as a request that cost nothing."""
+    assist.proposals = [_proposal(n) for n in (1, 2)]
+
+    def billed(n: int) -> None:
+        opinions.cost_accumulator.report_llm("a-model-with-no-price", 100, 10)
+
+    assert not opinions.cost_accumulator.is_priced("a-model-with-no-price")
+    assist.model.after = billed
+    await assist.tick()
+    # A pass row's metadata holds no such mark: its keys are the ones it had.
+    assert "priced" not in assist.last()["metadata"]
+    assist.proposals = [_proposal(n) for n in (3, 4)] + assist.proposals
+    row = await assist.request((3, 0), (4, 0))
+    assert (row["metadata"]["priced"], row["metadata"]["llm_calls"]) == (False, 2)
+
+
+@pytest.mark.asyncio
+async def test_the_lookback_reads_each_range_with_its_own_bound(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read as one range of 100 rows, a busy day of requests would push the opinions
+    of the scheduled passes out of the read: `curator.status` would stop serving them
+    and the next pass would pay for each again."""
+    reads: list[tuple[Any, ...]] = []
+    pass_rows, request_rows = run.pass_rows, run.request_rows
+
+    async def passes(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
+        reads.append(("passes", org, list(namespaces), lower, limit))
+        return await pass_rows(org, namespaces, lower, limit)
+
+    async def requests(org: str, namespaces: list[str], each: int) -> list[Any]:
+        reads.append(("requests", org, list(namespaces), each))
+        return await request_rows(org, namespaces, each)
+
+    monkeypatch.setattr(run, "pass_rows", passes)
+    monkeypatch.setattr(run, "request_rows", requests)
+    now = _worker_tests.NOW
+
+    def stored(n: int) -> dict[str, Any]:
+        entry = {"memory_id": _id(n), "hash_prefix": f"{n:016x}", "guide_revision": 3}
+        return {
+            "prompt_version": 1,
+            "opinions": [{**entry, "verdict": "fits", "reason": "in_scope"}],
+        }
+
+    # One pass, older than 150 requests; a request and a pass of one second.
+    row = await run.open_pass(ORG, NS, now - 1000, {})
+    await run.close_pass(row, failed=False, metadata=stored(1000))
+    for age in range(150):
+        row = await run.open_request(ORG, NS, now - age, {})
+        await run.close_request(row, failed=False, metadata=stored(age))
+    row = await run.open_pass(ORG, NS, now - 3, {})
+    await run.close_pass(row, failed=False, metadata=stored(2000))
+    lookback = await opinions._lookback(ORG, NS)
+    assert sorted(reads) == [
+        ("passes", ORG, [NS], 0, codes.OPINION_LOOKBACK_ROWS),
+        ("requests", ORG, [NS], codes.REQUEST_LOOKBACK_ROWS),
+    ]
+    order = [int(m["opinions"][0]["memory_id"][-12:]) for m in lookback]
+    # The newest row first, a request before the pass of its second, and the old pass
+    # after the hundred requests the read keeps.
+    assert order == [0, 1, 2, 3, 2000, *range(4, 100), 1000]
+    assert (codes.OPINION_LOOKBACK_ROWS, codes.REQUEST_LOOKBACK_ROWS) == (100, 100)
 
 
 @pytest.mark.asyncio

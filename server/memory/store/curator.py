@@ -415,16 +415,23 @@ async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) ->
 # value column: under FINAL it would be read for every row scanned. `created_at` holds
 # whole seconds, so the version, the nanosecond of the row's last write, orders the
 # proposals of one second, and the id those of one version.
-_OPINION_ROWS_SQL = """
+_OPINION_ROWS = """
     SELECT toString(memory_id) AS id, memory_key, version, content_sha256
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
       AND user_id = '-' AND session_id = '-'
-      AND sensitivity != 'high'
+      AND sensitivity != 'high'"""
+_OPINION_ROWS_ORDER = """
     ORDER BY created_at DESC, version DESC, memory_id
     LIMIT {lim:UInt32}
 """
+_OPINION_ROWS_SQL = _OPINION_ROWS + _OPINION_ROWS_ORDER
+# The same rows among the ids named: an id of a row that is decided, marked high, filed
+# under a user or a session, or of another namespace answers nothing.
+_OPINION_ROWS_BY_ID_SQL = (
+    _OPINION_ROWS + "\n      AND memory_id IN {ids:Array(UUID)}" + _OPINION_ROWS_ORDER
+)
 
 # The text of the rows named, as the startup context prints a value, cut in the
 # statement so a long value is never read into the server. The rows are named by id and
@@ -448,15 +455,22 @@ _OPINION_TEXTS_SQL = """
 
 
 async def opinion_rows(
-    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    limit: int,
+    ids: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's pending proposals a model may be asked about,
     the newest first and, of those created in one second, the last written first: each
     with its `id`, `memory_key`, live `version` and the stored `content_sha256` as text.
-    No value is read."""
-    rows = await (ch or _default_client()).query_all(
-        _OPINION_ROWS_SQL, params={"org": org, "ns": namespace, "lim": int(limit)}
-    )
+    With `ids`, only those among the ids named. No value is read."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    sql = _OPINION_ROWS_SQL
+    if ids is not None:
+        sql, params["ids"] = _OPINION_ROWS_BY_ID_SQL, list(ids)
+    rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         {
             "id": str(r["id"]),
