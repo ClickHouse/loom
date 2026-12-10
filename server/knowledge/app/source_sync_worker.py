@@ -39,6 +39,14 @@ a refusal ended, so a turn the bound cuts keeps the request and the next one rea
 resources not yet stamped; the first complete turn clears it. The reads spend the pass's
 document bound and time bound as scheduled reads do.
 
+A registration's selection changes only through a replacement its owner registered, which
+keeps the source ID and advances the selection generation. The first turn after one
+retires every copy under the source's tag whose resource the selection no longer holds,
+before anything else and without the worker, and records the generation once it reached
+the end; a turn the pass bound cuts inside the sweep goes on from the copies still stored.
+A resource both selections hold keeps its copy, its address and its entry, so it is not
+read again; an added one has no copy and is read by that turn.
+
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
 registration's mode and the owner's worker account at the registered generation; each
@@ -106,6 +114,8 @@ _LISTED = "worker_listed_at"
 _REFUSED_AT = "refused_at"
 # On a resource's entry: the stamp of the refresh request its text was last asked for.
 _REFRESHED_FOR = "refreshed_for"
+# The mirror sync state key for the selection generation whose sweep reached the end.
+_SWEPT = "worker_selection_swept"
 
 
 async def registered(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -540,7 +550,9 @@ async def _known_copies(
     src: KnowledgeSource, selected: tuple[ResourceIdentity, ...], recorded: dict[str, Any]
 ) -> list[_Copy]:
     """Each selected resource's copy. A copy's address is its source ID's and its resource's,
-    and a registration's selection never changes, so every stored copy is a selected one."""
+    and a replaced selection keeps the source ID, so a resource both selections hold keeps
+    its copy and its entry. The copies of resources a replacement took out are not read
+    here: the sweep retires them (`_sweep`)."""
     uris = [resource_uri(src.source_id, item.id) for item in selected]
     tag = source_id_tag(src.source_id)
     with sequential_reads():
@@ -555,6 +567,40 @@ async def _known_copies(
             entry = {k: raw[k] for k in ("retry_at", _REFRESHED_FOR) if k in raw}
         copies.append(_Copy(item, uri, uri in stored, entry, stored.get(uri, False)))
     return copies
+
+
+async def _sweep(
+    src: KnowledgeSource,
+    generation: int,
+    selected: tuple[ResourceIdentity, ...],
+    detail: dict[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+) -> None:
+    """Retire the copies the selection no longer holds, once per replaced selection: every
+    live copy the sync wrote under the source's tag whose address is not a selected
+    resource's. It asks the worker nothing and spends no place in the document bound. A
+    first generation's selection was never replaced, so it is never swept. Out of time,
+    the sweep stops and records nothing, so the next turn lists the copies again; only a
+    sweep that reached the end records its generation."""
+    if generation <= 1 or detail.get(_SWEPT) == generation:
+        return
+    held = {resource_uri(src.source_id, item.id) for item in selected}
+    with sequential_reads():
+        stored = await source_store.source_revisions(
+            src.org, src.mirror, source_id_tag(src.source_id), searchable_only=False
+        )
+    for copy in stored:
+        if copy["source_uri"] in held:
+            continue
+        if run.budget.exhausted():
+            result.mark(sync.TurnMark.PASS_BOUND)
+            return
+        await require_current(src)
+        pass_context.check_stop()
+        if await sync.retire(src, copy["source_uri"]):
+            result.removed += 1
+    result.kind_state[_SWEPT] = generation
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
@@ -583,6 +629,7 @@ async def _sync_copies(
     requested: str = "",
 ) -> None:
     config, selected = decode_worker_source(src)
+    await _sweep(src, config.selection_generation, selected, detail, run, result)
     recorded = detail.get(WORKER_COPIES)
     copies = await _known_copies(src, selected, recorded if isinstance(recorded, dict) else {})
     listed = str(detail.get(_LISTED) or "")

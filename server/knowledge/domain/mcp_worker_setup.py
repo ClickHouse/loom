@@ -124,6 +124,7 @@ class SetupState:
 
     Resolve the source ID and selection generation for this owner and destination.
     Pass no grant if its evidence is absent or superseded by denial or revocation.
+    `paused` is the held registration's flag when the plan replaces its selection.
     """
 
     caller: SetupCaller
@@ -136,6 +137,7 @@ class SetupState:
     now: int
     store_qualified: bool = False
     erasure_qualified: bool = False
+    paused: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -287,6 +289,7 @@ def plan_worker_setup(state: SetupState, intent: SetupIntent) -> WorkerSetupPlan
             mode=intent.mode,
             reader_policy=reader_policy,
             interval_seconds=intent.interval_seconds,
+            paused=state.paused,
         )
     except ValueError:
         raise WorkerSetupRejected("invalid_setup") from None

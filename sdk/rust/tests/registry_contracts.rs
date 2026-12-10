@@ -5097,6 +5097,31 @@ fn knowledge_source_worker_preview() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker_preview:expires_at"
     );
+    assert_eq!(
+        encoded["adds"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_preview:adds"
+    );
+    assert_eq!(
+        encoded["removes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_preview:removes"
+    );
+    assert_eq!(
+        encoded["keeps"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_preview:keeps"
+    );
+    assert_eq!(
+        encoded["team_links_end"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_preview:team_links_end"
+    );
+    assert_eq!(
+        encoded["retiring"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_preview:retiring"
+    );
 }
 #[test]
 fn knowledge_source_worker_register() {
@@ -5116,6 +5141,16 @@ fn knowledge_source_worker_register() {
         encoded["name"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker_register:name"
+    );
+    assert_eq!(
+        encoded["copies"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_register:copies"
+    );
+    assert_eq!(
+        encoded["retiring"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_register:retiring"
     );
 }
 #[test]
