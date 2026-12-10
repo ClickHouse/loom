@@ -613,6 +613,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.schema_checks.list": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "knowledge.schema_checks.run": (
         "sdk_method",
@@ -791,6 +792,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "memory.consolidate": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.consolidate_apply": (
         "sdk_method",
         "dashboard",
     ),
@@ -1204,6 +1209,9 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.create": ("sdk_method",),
+    "org.get": ("sdk_method",),
+    "org.list": ("sdk_method",),
     "org.model_calls": (
         "sdk_method",
         "dashboard",
@@ -1212,6 +1220,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.update": ("sdk_method",),
     "policy.check": (
         "sdk_method",
         "dashboard",

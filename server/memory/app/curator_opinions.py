@@ -28,18 +28,27 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core.ch import own_write_reads
 from server.core.naming import is_reserved_name
 from server.llm import client as llm_client
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
-from server.memory.api.models_curator import CuratorCode, CuratorOpinion, CuratorOpinions
+from server.memory.api.models_curator import (
+    CuratorCode,
+    CuratorOpinion,
+    CuratorOpinions,
+    CuratorWithheldOpinion,
+)
 from server.memory.app import curator_gates as gates
 from server.memory.domain import curator as codes
 from server.memory.domain.curator_prompts import (
+    EVIDENCE_CHANGED,
     OPINION_SYSTEM,
     PROMPT_VERSION,
+    PROPOSAL_CHANGED,
     REASON_TITLES,
     VERDICT_TITLES,
+    WITHHELD_TITLES,
     opinion_user,
     parse_opinion,
 )
@@ -326,11 +335,17 @@ async def run_step(org: str, namespace: str, began: float) -> ModelWork:
 
 
 async def current_opinions(org: str, namespace: str) -> CuratorOpinions:
-    """The stored opinions that still answer their proposal, the newest proposal first:
-    of each pending proposal a model may be sent, the newest opinion whose hash prefix
-    matches the proposal's content now. None outside `assist` mode, without a guide or
+    """The stored opinions of the pending proposals a model may be sent, the newest
+    proposal first. A verdict is served only for a proposal's content now at the
+    guide's revision now: the newest opinion whose hash prefix and guide revision are
+    both the current ones. A proposal with stored opinions and none of that kind is
+    listed as withheld, with `evidence_changed` when one of them is on its content now
+    and `proposal_changed` otherwise. Nothing outside `assist` mode, without a guide or
     with no such proposal. With more such proposals than one listing reads the section
-    answers `too_large`: a cut list would read as complete."""
+    answers `too_large`: a cut list would read as complete.
+
+    The guide is read last and sequentially: a revision saved while the opinions were
+    read, or a moment ago on another replica, is the one the comparison uses."""
     if await store.pass_mode(org, namespace) != codes.MODE_ASSIST:
         return CuratorOpinions()
     cap = int(settings.memory_proposals_scan_cap)
@@ -339,26 +354,49 @@ async def current_opinions(org: str, namespace: str) -> CuratorOpinions:
         return CuratorOpinions(unavailable=codes.TOO_LARGE)
     if not rows:
         return CuratorOpinions()
-    guide = await gates.guide(org, namespace)
+    stored = await _stored(org, namespace)
+    with own_write_reads():
+        guide = await gates.guide(org, namespace)
     if guide is None:
         return CuratorOpinions()
-    newest: dict[tuple[str, str], _Stored] = {}
-    for stored in await _stored(org, namespace):
-        newest.setdefault((stored.memory_id, stored.hash_prefix), stored)
-    items = []
-    for r in rows:
-        o = newest.get((r["id"], hash_prefix(r["content_sha256"])))
-        if o is None:
+    # The keyed prefix cannot be computed in a statement: the key never leaves the
+    # process.
+    current = {r["id"]: hash_prefix(r["content_sha256"]) for r in rows}
+    served: dict[str, _Stored] = {}
+    # Proposals with a stored opinion on other text or another revision, each with
+    # whether one of those opinions is on its content now.
+    unserved: dict[str, bool] = {}
+    for o in stored:
+        prefix = current.get(o.memory_id)
+        if prefix is None:
             continue
-        items.append(
-            CuratorOpinion(
-                memory_id=o.memory_id,
-                memory_key=r["memory_key"],
-                verdict=CuratorCode(code=o.verdict, title=VERDICT_TITLES[o.verdict]),
-                reason=CuratorCode(code=o.reason, title=REASON_TITLES[o.reason]),
-                guide_revision=o.guide_revision,
-                prompt_version=o.prompt_version,
-                earlier_guide=o.guide_revision != guide.revision,
+        same_text = o.hash_prefix == prefix
+        if same_text and o.guide_revision == guide.revision:
+            served.setdefault(o.memory_id, o)
+        else:
+            unserved[o.memory_id] = unserved.get(o.memory_id, False) or same_text
+    out = CuratorOpinions()
+    for r in rows:
+        said = served.get(r["id"])
+        if said is not None:
+            out.items.append(
+                CuratorOpinion(
+                    memory_id=said.memory_id,
+                    memory_key=r["memory_key"],
+                    verdict=CuratorCode(code=said.verdict, title=VERDICT_TITLES[said.verdict]),
+                    reason=CuratorCode(code=said.reason, title=REASON_TITLES[said.reason]),
+                    guide_revision=said.guide_revision,
+                    prompt_version=said.prompt_version,
+                )
             )
-        )
-    return CuratorOpinions(items=items)
+        elif r["id"] in unserved:
+            reason = EVIDENCE_CHANGED if unserved[r["id"]] else PROPOSAL_CHANGED
+            out.withheld.append(
+                CuratorWithheldOpinion(
+                    memory_id=r["id"],
+                    memory_key=r["memory_key"],
+                    reason=reason,
+                    title=WITHHELD_TITLES[reason],
+                )
+            )
+    return out

@@ -265,6 +265,10 @@ def test_storage_probe_reads_how_far_the_sli_rollup_trails(monkeypatch) -> None:
         def query(self, sql: str, parameters: dict[str, Any] | None = None) -> _Res:
             if sql == otel_probes._SLI_MISSED_SQL:
                 return _Res([(3,)])
+            if sql == otel_probes._COST_MISSED_SQL:
+                return _Res([(2,)])
+            if sql == otel_probes._SPEND_MISSED_SQL:  # an aggregate: always one row
+                return _Res([(0,)])
             if "loom_telemetry.sli_minute" in sql:
                 return _Res(self.lag_rows)
             return _Res([])
@@ -273,6 +277,7 @@ def test_storage_probe_reads_how_far_the_sli_rollup_trails(monkeypatch) -> None:
     series = otel_probes._probe_storage()
     assert series["sli_rollup_lag_s"] == [(3725.5, {})]
     assert series["sli_rollup_missed_rows"] == [(3.0, {})]
+    assert series["cost_rollup_missed_rows"] == [(2.0, {})]
     # No sentinel yet (a rollup that never ran): no point, not a huge lag.
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: _Sync([]))
     series = otel_probes._probe_storage()
@@ -300,6 +305,7 @@ def test_storage_gauges_registered_only_with_a_probe_and_attributed_by_table() -
         "loom.ch.view_refresh.age_s",
         "loom.sli.rollup_lag_s",
         "loom.sli.rollup_missed_rows",
+        "loom.cost.rollup_missed_rows",
     ):
         assert name in meter.gauges, name
     assert "index_granularity = 256" in meter.descriptions["loom.ch.table.rows_per_mark"]

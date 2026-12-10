@@ -1079,7 +1079,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `name` | `str` | The source's name. |
 | `kind` | `str` | The source's kind. |
 | `credential_mode` | `str` | The registration's credential class; never the credential or account identity. |
-| `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified or for a worker source. |
+| `owned_by_caller` | `bool` | Whether the caller is this source's canonical owner: a connected source's, or a source worker's registration's in a declared session (the caller the answer shows `worker.connection_id`). |
+| `paused` | `bool` | Whether a worker source is paused: a registration takes no turn and serves no copy, an assigned source is not claimed by its worker subject. |
 | `access` | `str` | Namespace-wide or checked mirrored document access. |
 | `crawl_options` | `dict[str, Any]` | Crawl selectors, only for a current org and namespace administrator. |
 | `owner_subject` | `str` | Who connected a connected source: answered to its owner whose standing holds and to an administrator of the namespace; '' to anyone else, with sign-in off, and for every other source. |
@@ -1099,6 +1100,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
 | `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
+| `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
 
 ## `knowledge.source.list`
 
@@ -1257,6 +1259,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
 | `documents_pending` | `int` | Live documents still to be retired: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies the call did not retire itself; always zero for a mirrored source because its counts are withheld. |
+| `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 
 ## `knowledge.source.rotate`
 
@@ -1296,6 +1299,7 @@ Record a request to sync one document source in its sync state.
 | `name` | `str` | The source the request was recorded for. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker; false: the request waits until it does. |
 | `starts_after` | `str` | The earliest time the request worker starts this source's turn, ISO UTC; empty when the request waits for the sync worker's next pass (a source that is not shared with the whole namespace, or one whose last turn did not end ok). |
+| `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 
 ## `knowledge.source.update`
 
@@ -1315,6 +1319,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: replace the explicit delegation selectors; default unchanged. |
 | `include` | `list[str] \| None` | `None` | gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; default unchanged. |
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
+| `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1326,6 +1331,9 @@ Add items to a registered document source or remove them, change a gdrive source
 | `added` | `list[dict[str, Any]]` | The items this call added. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
+| `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
+| `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |
+| `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
 
 ## `knowledge.source.worker.claim`
 

@@ -624,7 +624,7 @@ identities. A path-membership query makes the live path set a resolution input;
 a changed set then restarts the walk conservatively. Unconsulted suffix additions
 remain pending until visited. Resolver caches and shared reads are scoped to the
 repair page so cached answers contribute to its input record.
-Primary file and pattern-file reads distinguish verified absence from a failed read;
+Definition, primary file and pattern-file reads distinguish verified absence from a failed read;
 a failed read leaves the page pending. Each header walk keeps its sibling include
 lists until it consumes them, independently of shared text-cache eviction.
 The completed prefix is saved only when its file hashes, definition inputs and

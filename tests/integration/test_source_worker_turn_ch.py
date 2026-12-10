@@ -183,6 +183,7 @@ def test_claim_commit_and_list_agree(
         "name": "notes",
         "enabled": True,
         "starts_after": "",
+        "copies": "kept",
     }
     assert _shown(control_plane_url, viewer, org)["requested_at"]
     second = _post(

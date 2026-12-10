@@ -265,6 +265,19 @@ describe("Flow: in your sessions", () => {
   });
 });
 
+describe("Flow: the totals", () => {
+  // The count includes searches that read the namespaces a person took up, so the note
+  // that explains it names them beside the all-namespaces fan-out.
+  it("the cross-namespace note names taken-up namespaces", async () => {
+    render(<Sharing />);
+    const note = await screen.findByText(/A cross-namespace recall is a search/);
+    expect(note).toHaveTextContent(
+      "A cross-namespace recall is a search that read more than the namespace it was addressed to: " +
+        "all your own namespaces, or the ones you took up.",
+    );
+  });
+});
+
 describe("Flow: nothing yet", () => {
   const EMPTY = {
     ...SUMMARY,

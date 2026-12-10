@@ -271,13 +271,16 @@ async def test_the_current_rows_are_read_once_for_two_bounds(
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
     sent: list[tuple[str, int]] = []
+    prefixes: set[str] = set()
 
-    async def _keys(_org: str, _ns: str, record_ns: int) -> list[SharedKey]:
+    async def _keys(_org: str, _ns: str, record_ns: int, prefix: str) -> list[SharedKey]:
         sent.append(("keys", record_ns))
+        prefixes.add(prefix)
         return [_key("k", 300 if record_ns >= 300 else 0, 300, first=300)]
 
-    async def _heads(_org: str, _ns: str) -> dict[str, tuple[int, bool]]:
+    async def _heads(_org: str, _ns: str, prefix: str) -> dict[str, tuple[int, bool]]:
         sent.append(("heads", 0))
+        prefixes.add(prefix)
         return {"k": (300, False)}
 
     monkeypatch.setattr(reads.store, "shared_keys", _keys)
@@ -288,3 +291,34 @@ async def test_the_current_rows_are_read_once_for_two_bounds(
     assert at.copies == {"k": SharedCopy("k", 300, "current", None)}
     assert start == SharedSet(oldest=300, before_history=True)
     assert await reads.shared_at("o", "n", K) == at
+    assert prefixes == {""}
+    # A prefix reaches both statements, so no copy outside it is read or counted.
+    await reads.shared_at("o", "n", K, prefix="definition/")
+    assert prefixes == {"", "definition/"}
+
+
+async def test_a_prefix_narrows_both_statements_on_the_sort_key() -> None:
+    """With a prefix the history's rows and the current rows are both read under it,
+    bound as a value; with none the statements name no key. Fails when a statement reads
+    every shared key of the namespace for a caller that asked for one prefix."""
+    from server.memory.store import past_time as store
+
+    class _Sent:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            self.calls.append((sql, params))
+            return []
+
+    ch: Any = _Sent()
+    await store.shared_keys("o", "n", K, "definition/", ch=ch)
+    await store.shared_heads("o", "n", "definition/", ch=ch)
+    await store.shared_keys("o", "n", K, ch=ch)
+    await store.shared_heads("o", "n", ch=ch)
+    narrowed, whole = ch.calls[:2], ch.calls[2:]
+    for sql, params in narrowed:
+        assert "AND startsWith(memory_key, {prefix:String})" in sql
+        assert params["prefix"] == "definition/"
+    for sql, params in whole:
+        assert "startsWith" not in sql and "prefix" not in sql and "prefix" not in params

@@ -1335,6 +1335,10 @@
               "body",
               "options"
             ],
+            "consolidate_apply": [
+              "body",
+              "options"
+            ],
             "copy_rule_delete": [
               "body",
               "options"
@@ -3719,6 +3723,7 @@
               "filters",
               "predicates",
               "as_of",
+              "known_as_of",
               "limit",
               "namespace"
             ],

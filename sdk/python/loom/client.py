@@ -2335,6 +2335,15 @@ class MemoryOps:
             await self._agent.call("memory.consolidate", body, **options),
         )
 
+    async def consolidate_apply(
+        self, body: _ops.MemoryConsolidateApplyBody | None = None, /, **options: Any
+    ) -> _ops.MemoryConsolidateApplyOutput:
+        """`memory.consolidate_apply`."""
+        return cast(
+            "_ops.MemoryConsolidateApplyOutput",
+            await self._agent.call("memory.consolidate_apply", body, **options),
+        )
+
     async def copy_rule_delete(
         self, body: _ops.MemoryCopyRuleDeleteBody | None = None, /, **options: Any
     ) -> _ops.MemoryCopyRuleDeleteOutput:
@@ -3372,6 +3381,20 @@ class OrgOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def create(self, body: _ops.OrgCreateBody | None = None, /, **options: Any) -> _ops.Org:
+        """`org.create`."""
+        return cast("_ops.Org", await self._agent.call("org.create", body, **options))
+
+    async def get(self, body: _ops.OrgGetBody | None = None, /, **options: Any) -> _ops.Org:
+        """`org.get`."""
+        return cast("_ops.Org", await self._agent.call("org.get", body, **options))
+
+    async def list(
+        self, body: _ops.OrgListBody | None = None, /, **options: Any
+    ) -> _ops.OrgListOutput:
+        """`org.list`."""
+        return cast("_ops.OrgListOutput", await self._agent.call("org.list", body, **options))
+
     async def model_calls(
         self, body: _ops.OrgModelCallsBody | None = None, /, **options: Any
     ) -> _ops.OrgModelCallsOutput:
@@ -3388,6 +3411,10 @@ class OrgOps:
             "_ops.OrgModelCallsOutput",
             await self._agent.call("org.set_model_calls", body, **options),
         )
+
+    async def update(self, body: _ops.OrgUpdateBody | None = None, /, **options: Any) -> _ops.Org:
+        """`org.update`."""
+        return cast("_ops.Org", await self._agent.call("org.update", body, **options))
 
 
 class PolicyOps:

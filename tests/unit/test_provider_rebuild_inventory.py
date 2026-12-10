@@ -72,7 +72,7 @@ def test_a_derive_index_surface_gets_no_twin():
     or renamed, and the prepared DDL never meets its vector index."""
     assert EmbeddingSurface("chunk_vectors", "embedding", "derive_index") in EMBEDDING_SURFACES
     derived = {s.table for s in EMBEDDING_SURFACES if s.action == "derive_index"}
-    assert derived == {vector_index_ddl.INDEX_TABLE}
+    assert derived == set(vector_index_ddl.INDEX_TABLES)
     assert not derived & set(REBUILD_TABLES)
     assert not derived & set(REEMBED_TABLES)
     # every other inventoried table but the preserved history still gets its twin
@@ -132,7 +132,7 @@ async def test_an_empty_table_still_takes_the_new_width(declared):
     """An index missing or left at another width would refuse the first insert."""
     ch = _IndexCH(rows=0, declared=declared)
     await reset_derived_index(3072, ch=ch)
-    assert ch.executed == list(vector_index_ddl.redeclare_statements(3072))
+    assert ch.executed == list(vector_index_ddl.redeclare_statements("chunk_vectors", 3072))
 
 
 @pytest.mark.asyncio

@@ -716,6 +716,18 @@ type ConnectionListInput = wire.ConnectionListInput
 // ConnectionListOutput is the response from connection.list.
 type ConnectionListOutput = wire.ConnectionListOutput
 
+// ConsolidateApplyCluster is a model used by Loom operations.
+type ConsolidateApplyCluster = wire.ConsolidateApplyCluster
+
+// ConsolidateApplyMember is a model used by Loom operations.
+type ConsolidateApplyMember = wire.ConsolidateApplyMember
+
+// ConsolidateApplyResult is a model used by Loom operations.
+type ConsolidateApplyResult = wire.ConsolidateApplyResult
+
+// ConsolidateMember is a model used by Loom operations.
+type ConsolidateMember = wire.ConsolidateMember
+
 // ConsolidationRunRow is a model used by Loom operations.
 type ConsolidationRunRow = wire.ConsolidationRunRow
 
@@ -1015,6 +1027,9 @@ type CuratorStatusOutput = wire.CuratorStatusOutput
 
 // CuratorStewardship is a model used by Loom operations.
 type CuratorStewardship = wire.CuratorStewardship
+
+// CuratorWithheldOpinion is a model used by Loom operations.
+type CuratorWithheldOpinion = wire.CuratorWithheldOpinion
 
 // DatasetClarificationOut is a model used by Loom operations.
 type DatasetClarificationOut = wire.DatasetClarificationOut
@@ -1790,6 +1805,9 @@ type KnowledgeSourceAddOutput = wire.KnowledgeSourceAddOutput
 // KnowledgeSourceAssignedItem is a model used by Loom operations.
 type KnowledgeSourceAssignedItem = wire.KnowledgeSourceAssignedItem
 
+// KnowledgeSourceAssignment is a model used by Loom operations.
+type KnowledgeSourceAssignment = wire.KnowledgeSourceAssignment
+
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
 type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 
@@ -2200,6 +2218,12 @@ type MemoryClearInput = wire.MemoryClearInput
 
 // MemoryClearOutput is the response from memory.clear.
 type MemoryClearOutput = wire.MemoryClearOutput
+
+// MemoryConsolidateApplyInput is the request to memory.consolidate_apply.
+type MemoryConsolidateApplyInput = wire.MemoryConsolidateApplyInput
+
+// MemoryConsolidateApplyOutput is the response from memory.consolidate_apply.
+type MemoryConsolidateApplyOutput = wire.MemoryConsolidateApplyOutput
 
 // MemoryConsolidateInput is the request to memory.consolidate.
 type MemoryConsolidateInput = wire.MemoryConsolidateInput
@@ -3065,6 +3089,30 @@ type OpsProjectionFailuresRetryInput = wire.OpsProjectionFailuresRetryInput
 // OpsProjectionFailuresRetryOutput is the response from ops.projection_failures.retry.
 type OpsProjectionFailuresRetryOutput = wire.OpsProjectionFailuresRetryOutput
 
+// Org is a model used by Loom operations.
+type Org = wire.Org
+
+// OrgCreateInput is the request to org.create.
+type OrgCreateInput = wire.OrgCreateInput
+
+// OrgCreateOutput is the response from org.create.
+type OrgCreateOutput = wire.OrgCreateOutput
+
+// OrgGetInput is the request to org.get.
+type OrgGetInput = wire.OrgGetInput
+
+// OrgGetOutput is the response from org.get.
+type OrgGetOutput = wire.OrgGetOutput
+
+// OrgHTTPResponse is a model used by Loom operations.
+type OrgHTTPResponse = wire.OrgHTTPResponse
+
+// OrgListInput is the request to org.list.
+type OrgListInput = wire.OrgListInput
+
+// OrgListOutput is the response from org.list.
+type OrgListOutput = wire.OrgListOutput
+
 // OrgModelCallsInput is the request to org.model_calls.
 type OrgModelCallsInput = wire.OrgModelCallsInput
 
@@ -3076,6 +3124,12 @@ type OrgSetModelCallsInput = wire.OrgSetModelCallsInput
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = wire.OrgSetModelCallsOutput
+
+// OrgUpdateInput is the request to org.update.
+type OrgUpdateInput = wire.OrgUpdateInput
+
+// OrgUpdateOutput is the response from org.update.
+type OrgUpdateOutput = wire.OrgUpdateOutput
 
 // OtherClaim is a model used by Loom operations.
 type OtherClaim = wire.OtherClaim
@@ -3307,6 +3361,9 @@ type ProposalCitationCheck = wire.ProposalCitationCheck
 
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy = wire.ProposalPolicy
+
+// ProposalSource is a model used by Loom operations.
+type ProposalSource = wire.ProposalSource
 
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput
@@ -7800,6 +7857,20 @@ func (s MemoryService) Consolidate(ctx context.Context, opts ...Option[MemoryCon
 	return callOperation[MemoryConsolidateOutput](s.client, ctx, "memory.consolidate", in)
 }
 
+// ConsolidateApply calls memory.consolidate_apply.
+func (s MemoryService) ConsolidateApply(ctx context.Context, in MemoryConsolidateApplyInput) (*MemoryConsolidateApplyOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryConsolidateApplyOutput](s.client, ctx, "memory.consolidate_apply", in)
+}
+
 // CopyRuleDelete calls memory.copy_rule.delete.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) CopyRuleDelete(ctx context.Context, ruleID string, opts ...Option[MemoryCopyRuleDeleteInput]) (*MemoryCopyRuleDeleteOutput, error) {
@@ -9381,6 +9452,29 @@ func (s OpsService) ProjectionFailuresRetry(ctx context.Context, opts ...Option[
 	return callOperation[OpsProjectionFailuresRetryOutput](s.client, ctx, "ops.projection_failures.retry", in)
 }
 
+// Create calls org.create.
+// Use WithInput to supply additional request fields.
+func (s OrgService) Create(ctx context.Context, name string, opts ...Option[OrgCreateInput]) (*OrgCreateOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	return callOperation[OrgCreateOutput](s.client, ctx, "org.create", in)
+}
+
+// Get calls org.get.
+// Use WithInput to supply additional request fields.
+func (s OrgService) Get(ctx context.Context, name string, opts ...Option[OrgGetInput]) (*OrgGetOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	return callOperation[OrgGetOutput](s.client, ctx, "org.get", in)
+}
+
+// List calls org.list.
+// Use WithInput to supply additional request fields.
+func (s OrgService) List(ctx context.Context, opts ...Option[OrgListInput]) (*OrgListOutput, error) {
+	in := applyOptions(opts)
+	return callOperation[OrgListOutput](s.client, ctx, "org.list", in)
+}
+
 // ModelCalls calls org.model_calls.
 // Use WithInput to supply additional request fields.
 func (s OrgService) ModelCalls(ctx context.Context, opts ...Option[OrgModelCallsInput]) (*OrgModelCallsOutput, error) {
@@ -9400,6 +9494,11 @@ func (s OrgService) SetModelCalls(ctx context.Context, enabled bool, opts ...Opt
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[OrgSetModelCallsOutput](s.client, ctx, "org.set_model_calls", in)
+}
+
+// Update calls org.update.
+func (s OrgService) Update(ctx context.Context, in OrgUpdateInput) (*OrgUpdateOutput, error) {
+	return callOperation[OrgUpdateOutput](s.client, ctx, "org.update", in)
 }
 
 // Check calls policy.check.
@@ -11044,6 +11143,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.changes":                     {idempotent: true, readOnly: true},
 	"memory.clear":                       {idempotent: true, readOnly: false},
 	"memory.consolidate":                 {idempotent: false, readOnly: false},
+	"memory.consolidate_apply":           {idempotent: true, readOnly: false},
 	"memory.copy_rule.delete":            {idempotent: true, readOnly: false},
 	"memory.copy_rule.list":              {idempotent: true, readOnly: true},
 	"memory.copy_rule.run":               {idempotent: false, readOnly: false},
@@ -11160,8 +11260,12 @@ var operationPolicies = map[string]operationPolicy{
 	"ops.projection_failures.list":       {idempotent: true, readOnly: false},
 	"ops.projection_failures.resolve":    {idempotent: true, readOnly: false},
 	"ops.projection_failures.retry":      {idempotent: true, readOnly: false},
+	"org.create":                         {idempotent: true, readOnly: false},
+	"org.get":                            {idempotent: true, readOnly: false},
+	"org.list":                           {idempotent: true, readOnly: false},
 	"org.model_calls":                    {idempotent: true, readOnly: false},
 	"org.set_model_calls":                {idempotent: true, readOnly: false},
+	"org.update":                         {idempotent: true, readOnly: false},
 	"policy.check":                       {idempotent: true, readOnly: true},
 	"policy.decisions":                   {idempotent: true, readOnly: true},
 	"policy.delete":                      {idempotent: true, readOnly: false},
@@ -11265,13 +11369,19 @@ var operationPolicies = map[string]operationPolicy{
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{
+	"facts.list":                 {fields: []string{"as_of"}, block: "coverage"},
+	"facts.path":                 {fields: []string{"as_of"}, block: "coverage"},
+	"facts.related":              {fields: []string{"as_of"}, block: "coverage"},
+	"facts.traverse":             {fields: []string{"as_of"}, block: "coverage"},
 	"knowledge.get":              {fields: []string{"known_as_of", "revision"}, block: "history_coverage"},
 	"knowledge.search":           {fields: []string{"known_as_of"}, block: "coverage"},
 	"memory.ask":                 {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.bulk_get":            {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.definitions.list":    {fields: []string{"known_as_of"}, block: "coverage"},
 	"memory.get":                 {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
 	"memory.get_by_id":           {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.list":                {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.record.query":        {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.search":              {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"namespace.guide_get":        {fields: []string{"known_as_of"}, block: "coverage"},
 	"namespace.history_coverage": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},

@@ -33,6 +33,7 @@ from collections.abc import AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.ch_errors import error_code
 from server.core.ch_names import database, logical, split_table
 from server.core.ch_writes import async_insert_settings
 from server.core.errors import BackendUnavailableError, LoomServerError
@@ -136,6 +137,8 @@ _SKEW_REFRESH_S = 60.0
 _watch_ch: Any = None
 # A server without the cluster answers for itself.
 _CLUSTER_DOESNT_EXIST = 701
+# A statement names a column its table does not have.
+_UNKNOWN_IDENTIFIER = 47
 
 
 def process_id() -> str:
@@ -486,7 +489,6 @@ def _processes_sql(source: str) -> str:
 
 async def _still_running(ch: Any, ids: list[str]) -> int | None:
     """How many of `ids` run on any replica; None when that cannot be read."""
-    from server.core.ch_errors import error_code
     from server.settings import settings
 
     cluster = settings.ch_cluster
@@ -512,7 +514,6 @@ _WRITERS_SQL = (
 async def _running_writers(ch: Any) -> set[str] | None:
     """The processes with a carried insert running on any replica; None when
     that cannot be read."""
-    from server.core.ch_errors import error_code
     from server.settings import settings
 
     cluster = settings.ch_cluster
@@ -775,8 +776,8 @@ async def unknown_columns(ch: Any, table: str) -> list[str]:
 
 
 def invalidate(table: str) -> None:
-    """The server refused a write to `table` for lists it no longer matches: the
-    next write reads them again (and re-acknowledges) before it sends."""
+    """The server refused a write to `table`, or its version lookup, for lists it no
+    longer matches: the next write reads them again (and re-acknowledges) before it sends."""
     t = _TABLES.get(table)
     if t is not None:
         t.stored = None
@@ -846,15 +847,26 @@ async def _newest_versions(
     for i in range(0, len(keys), _LOOKUP_CHUNK):
         # Sequentially consistent: another replica may have just written the row.
         with own_write_reads():
-            found = await ch.query_all(
-                f"""
-                SELECT {key_sql}, {", ".join(cols)} FROM {table}
-                WHERE ({key_sql}) IN {{keys:Array(Tuple({key_type}))}}
-                ORDER BY version DESC
-                LIMIT 1 BY {key_sql}
-                """,
-                {"keys": keys[i : i + _LOOKUP_CHUNK]},
-            )
+            try:
+                found = await ch.query_all(
+                    f"""
+                    SELECT {key_sql}, {", ".join(cols)} FROM {table}
+                    WHERE ({key_sql}) IN {{keys:Array(Tuple({key_type}))}}
+                    ORDER BY version DESC
+                    LIMIT 1 BY {key_sql}
+                    """,
+                    {"keys": keys[i : i + _LOOKUP_CHUNK]},
+                )
+            except Exception as e:
+                if error_code(e) != _UNKNOWN_IDENTIFIER:
+                    raise
+                # A carried column was dropped since the lists were read: the retry
+                # reads them again and carries what the table has now.
+                log.warning("rmt carry: %s lacks a column its lookup names (%s)", table, e)
+                invalidate(table)
+                raise BackendUnavailableError(
+                    f"rmt carry: {table} changed under this write; retry"
+                ) from None
         for r in found:
             out[t.key_of(r)] = r
     return out

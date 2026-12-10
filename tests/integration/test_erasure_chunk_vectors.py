@@ -17,17 +17,18 @@ import pytest
 
 from server.core.ch import get_client
 from server.core.ch_errors import error_code
-from server.erasure.app import saga_steps
-from server.erasure.store import census
-from server.erasure.store import steps_chunk_vectors as steps
-from server.erasure.store import steps_ledgers as ledger_steps
-from server.knowledge.app import chunk_writes, vector_index_state
-from server.knowledge.domain.vector_index import (
+from server.core.vectors.index import state as index_state
+from server.core.vectors.index.domain import (
     DROP_PENDING,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
 )
-from server.knowledge.store import vector_index as vector_index_repo
+from server.erasure.app import saga_steps
+from server.erasure.store import census
+from server.erasure.store import steps_chunk_vectors as steps
+from server.erasure.store import steps_ledgers as ledger_steps
+from server.knowledge.app import chunk_writes
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from tests.integration._chunk_vectors import COUNT_BY_NAMESPACE_AND_USER, INSERT_VECTORS, vectors
 from tests.integration._resources import unique_org
 
@@ -77,7 +78,7 @@ _BUILD_FILLING = (
 
 async def _state(org: str, slot: str = "") -> dict[tuple[str, str], str]:
     """The `detail` of the newest row of each slot of the org's namespaces."""
-    rows = await vector_index_repo.read_state(org)
+    rows = await index_state.read_state(DOCUMENT_INDEX, org)
     return {
         (str(r["namespace"]), str(r["slot"])): str(r["detail"])
         for r in rows
@@ -86,7 +87,7 @@ async def _state(org: str, slot: str = "") -> dict[tuple[str, str], str]:
 
 
 async def _written(org: str) -> dict[tuple[str, str], Any]:
-    rows = await vector_index_repo.read_state(org)
+    rows = await index_state.read_state(DOCUMENT_INDEX, org)
     return {(str(r["namespace"]), str(r["slot"])): r["written_at"] for r in rows}
 
 
@@ -166,8 +167,8 @@ async def test_a_resumed_user_erasure_finishes_a_drop_it_had_announced() -> None
     org = unique_org("idx-resume")
     await _fill(org, "shared", "bob", 2)  # the user's own rows left with an earlier drop
     await _fill(org, "bobs", "bob", 1)
-    await vector_index_state.request_reset(
-        org, ["shared"], RESET_ERASURE, actor="process:erasure", drop=DROP_PENDING
+    await index_state.request_reset(
+        DOCUMENT_INDEX, org, ["shared"], RESET_ERASURE, actor="process:erasure", drop=DROP_PENDING
     )
     assert await _state(org) == {("shared", "reset"): _PENDING}
 
@@ -208,7 +209,7 @@ async def test_a_namespace_erasure_deletes_its_index_state_and_no_other() -> Non
     org, other_org = unique_org("idx-state"), unique_org("idx-state-other")
     for o, namespaces in ((org, ["team", "kept"]), (other_org, ["team"])):
         await get_client().execute(_METHOD_HNSW, {"org": o, "ns": namespaces})
-        await vector_index_state.request_reset(o, namespaces, "reembed", actor="test")
+        await index_state.request_reset(DOCUMENT_INDEX, o, namespaces, "reembed", actor="test")
     await _fill(org, "team", "alice", 3)
     await _fill(org, "kept", "alice", 1)
 

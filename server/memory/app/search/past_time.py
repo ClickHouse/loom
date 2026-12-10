@@ -58,7 +58,7 @@ from server.memory.app.past_time import (
 )
 from server.memory.app.retrieval.fusion import _rrf_lexical_weight
 from server.memory.app.retrieval.lexical import _lexical_score_expr
-from server.memory.app.search.embed import _bounded_query_embed
+from server.memory.app.search.embed import _bounded_embed
 from server.memory.app.search.payload import _apply_bodies
 from server.memory.app.search.request import _apply_top_k_ceiling
 from server.memory.app.search.scoring import rows_per_key
@@ -100,7 +100,7 @@ def asked(op: str, input: Any) -> Instants | None:
         as_of_basis=input.as_of_basis,
         stated_dates_only=input.stated_dates_only,
         todays={
-            "namespace_scope": input.namespace_scope == "all_mine",
+            "namespace_scope": input.namespace_scope in ("all_mine", "taken_up"),
             "page": getattr(input, "page", ""),
             "legs": "sessions" in (getattr(input, "legs", None) or ()),
             "bodies": input.bodies in ("unit", "source"),
@@ -194,7 +194,7 @@ async def _query_vector(input: MemorySearchInput, embedder: Any) -> list[float] 
     if input.search_mode == "lexical":
         return None
     try:
-        return await _bounded_query_embed(embedder, input.query)
+        return await _bounded_embed(embedder, input.query)
     except Exception as e:  # noqa: BLE001 — the words leg answers when the embedder cannot
         log.warning("past-time search: query embed failed, words leg only: %s", type(e).__name__)
         degradations.partial("embedder", "words_leg_only", e)

@@ -174,7 +174,10 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.reports.submit": "writer",
   // The Schema check section of a document's preview and of the memory drawer reads when it
   // is opened; a writer runs the check from it, and an admin attaches, changes and detaches it.
+  // The Review queue's Schema checks tab reads the list on open, and an admin detaches a
+  // check whose target is gone from it.
   "knowledge.schema_checks.get": "viewer",
+  "knowledge.schema_checks.list": "viewer",
   "knowledge.schema_checks.run": "writer",
   "knowledge.schema_checks.set": "admin",
   // The Review queue's Reports tab reads the list on open and one report when it is opened.

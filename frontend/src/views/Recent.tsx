@@ -390,6 +390,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     searchWhy,
     searchExtra,
     searchAbstain,
+    rankedError,
     keywordTotal,
     keywordKeys,
     keywordFor,
@@ -935,6 +936,13 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           <PastTimeControl time={NO_TIME} onChange={onTime} />
         </div>
       )}
+      {!searching && !ranking && rankedError && (
+        <p role="status" className="mb-3 text-xs text-text-muted">
+          {flatList.length > 0
+            ? `Ranked search failed (${rankedError}); showing the keyword matches only.`
+            : `Search failed (${rankedError}).`}
+        </p>
+      )}
       {!searching && !ranking && searchAbstain && (
         <Alert
           role="status"
@@ -1032,6 +1040,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         flatList.length === 0 &&
         !searching &&
         !ranking &&
+        !rankedError &&
         filterRead &&
         !filterPending &&
         (showDeleted && !narrowed ? null : (

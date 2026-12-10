@@ -629,6 +629,9 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
+      # The web pods switch every compiler tier off; the chart's list matches COMPILER_TIER_SWITCHES.
+      - name: compiler tiers off the web pods
+        run: python3 -m scripts.gates.helm_compiler_tiers
       - name: install promtool v3.5.0
         run: |
           curl -sSfL -o /tmp/prometheus.tgz https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
@@ -1307,7 +1310,9 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
+          tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
           tests/integration/test_consolidation_run_ids.py

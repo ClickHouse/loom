@@ -43,6 +43,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from itertools import islice
 from typing import Any, Literal
 
 from server.core import pg
@@ -668,7 +669,7 @@ async def _admit(org: str, namespace: str) -> None:
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
+    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
 
 
 async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> KeyId | None:
@@ -1391,8 +1392,8 @@ class RankedRead:
     left_out: tuple[KeyAnswer, ...]
     history: HistoryStart
     window: Window | None
-    # The candidates the rule kept, served or not, less each chosen one the guards then
-    # dropped: a search's pool at the time asked.
+    # The candidates the rule kept, served or not, less each one the guards then read
+    # and dropped: a search's pool at the time asked.
     pool: int
 
     def coverage(
@@ -1465,6 +1466,13 @@ async def read_ranked(
     statement. A candidate a gap or an unstated date left out is counted, without its
     row.
 
+    A chosen candidate the guards then drop (the fence hides it, or its version has
+    left the history since the walk) gives its place to the next kept candidate in the
+    same order: the guards read, once, the next `limit` of them that the fence already
+    read does not hide, and the first that pass fill the places left. A refused text
+    is not dropped: it is served with no text. A search whose chosen candidates all
+    pass sends no further statement.
+
     The caller has waited at the Postgres authority's barrier. The statements run under
     the ceilings of a caller-shaped read. A store or a ledger that fails fails the
     request."""
@@ -1522,29 +1530,43 @@ async def read_ranked(
             candidates.append((key, row))
         elif not answer.dropped and (answer.gaps or answer.decision.date_not_stated):
             counted.append(key)
-    chosen = list(choose(candidates) if choose else [key for key, _ in candidates])[:limit]
-    content = _Content(
-        {key: key for key in (*chosen, *counted)}, versions, bounds, heads, registration
-    )
-    answers, _, _ = await _guarded(
-        org,
-        namespace,
-        content,
-        instants,
-        stated_dates_only=stated_dates_only,
-        started_s=started_s,
-        now=now,
-        rule=rule,
-        read_text=read_text,
-    )
+    order = list(choose(candidates) if choose else [key for key, _ in candidates])
+    chosen = order[:limit]
+
+    async def guarded(keys: Iterable[KeyId]) -> tuple[dict[KeyId, KeyAnswer], Fence]:
+        content = _Content({key: key for key in keys}, versions, bounds, heads, registration)
+        answers, _, fence = await _guarded(
+            org,
+            namespace,
+            content,
+            instants,
+            stated_dates_only=stated_dates_only,
+            started_s=started_s,
+            now=now,
+            rule=rule,
+            read_text=read_text,
+        )
+        return answers, fence
+
+    answers, fence = await guarded((*chosen, *counted))
     served = {key: answers[key] for key in chosen if kept(key, answers[key])}
+    dropped = len(chosen) - len(served)
+    # One further read, of at most `limit` candidates, bounds the statements of a
+    # request whatever an erasure reaches; its ledger is read after its own text. It
+    # names no candidate the fence of the first read hides: under a fence over the
+    # whole namespace that is every one, and nothing is read.
+    rest = (key for key in order[limit:] if not fence.drops(versions.get(key, []), key))
+    if dropped and (further := list(islice(rest, limit))):
+        refill, _ = await guarded(further)
+        passed = [key for key in further if kept(key, refill[key])]
+        dropped += len(further) - len(passed)
+        served |= {key: refill[key] for key in passed[: limit - len(served)]}
     left_out = tuple(
         replace(answer, decision=replace(answer.decision, row=None))
         for key in counted
         if not (answer := answers[key]).dropped
     )
-    pool = len(candidates) - (len(chosen) - len(served))
-    return RankedRead(served, left_out, history, window, pool)
+    return RankedRead(served, left_out, history, window, len(candidates) - dropped)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1785,25 +1807,29 @@ def judge_shared(
     return SharedSet(copies, oldest, False, predate, pending)
 
 
-async def shared_at_each(org: str, namespace: str, record_bounds: Sequence[int]) -> list[SharedSet]:
+async def shared_at_each(
+    org: str, namespace: str, record_bounds: Sequence[int], prefix: str = ""
+) -> list[SharedSet]:
     """The namespace's shared copies at each of `record_bounds` (`judge_shared`), read
     with no text: the history's row of each key at each bound, then the current row of
-    each key, which no bound narrows and one statement reads for them all. A shared
-    copy lies under no user, so a caller whose read scope is narrowed to a user or a
-    session reads none, as with no time field. A store that fails fails the request."""
+    each key, which no bound narrows and one statement reads for them all. With
+    `prefix`, only the keys that start with it are read and judged, so the gaps count
+    no other copy. A shared copy lies under no user, so a caller whose read scope is
+    narrowed to a user or a session reads none, as with no time field. A store that
+    fails fails the request."""
     if not row_in_read_scope(request_scope(), *_SHARED_IDENTITY):
         return [SharedSet() for _ in record_bounds]
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
-        keys = [await store.shared_keys(org, namespace, bound) for bound in record_bounds]
-        heads = await store.shared_heads(org, namespace)
+        keys = [await store.shared_keys(org, namespace, bound, prefix) for bound in record_bounds]
+        heads = await store.shared_heads(org, namespace, prefix)
     return [
         judge_shared(found, heads, bound) for found, bound in zip(keys, record_bounds, strict=True)
     ]
 
 
-async def shared_at(org: str, namespace: str, record_ns: int) -> SharedSet:
-    """The namespace's shared copies at `record_ns` (`shared_at_each`)."""
-    return (await shared_at_each(org, namespace, [record_ns]))[0]
+async def shared_at(org: str, namespace: str, record_ns: int, prefix: str = "") -> SharedSet:
+    """The namespace's shared copies under `prefix` at `record_ns` (`shared_at_each`)."""
+    return (await shared_at_each(org, namespace, [record_ns], prefix))[0]
 
 
 async def shared_fenced(org: str, namespace: str, started_s: int) -> bool:

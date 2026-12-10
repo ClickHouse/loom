@@ -139,6 +139,7 @@ Does this draft already exist?
 | `rerank` | `dict[str, Any]` | The rerank stage — ran, model, prompt, pool size, picks [{number, label: same\|related, confidence}], tokens, ms, and the HyDE scan's own block; a pick leads `nearest` and never changes the verdict |
 | `answer` | `str` | One sentence — already reported? fixed by which PR, in which release? or a PR that may already address it. |
 | `related_prs` | `list[dict[str, Any]]` | On none / related, PRs that may already address the draft (code.pr_check) — [{number, title, state, relation, score, merged_at}] |
+| `coverage` | `Coverage \| None` | Set when `as_of` was sent: which items existed and whether each was closed are as of that instant (level `identified`); their titles, texts, vectors and the thresholds are today's, so the block is never complete. |
 
 ## `tracker.flaky`
 

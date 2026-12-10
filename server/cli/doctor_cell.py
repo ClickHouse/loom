@@ -4,8 +4,8 @@ sessions and on every session, the defects of the org triggers and the `loom.ten
 guard (`cell_triggers.missing`), and the point-in-time reads attach makes, run again on
 every doctor run: the login roles that can make an org held or lower the mode, and the
 role and database settings and subscriptions that pass an unchecked writer
-(`cell_attach_pg`). `--stray-orgs` also reads the orgs the cell's stores hold without a
-tenancy row (`stray_org_checks`).
+(`cell_attach_pg`), and the org registry's (`_registry_reads`). `--stray-orgs` also reads
+the orgs the cell's stores hold without a tenancy row (`stray_org_checks`).
 
 A refusal (ClickHouse access denied, no LOOM_PG_DSN, another recorded authority or a
 Postgres of another deployment) fails the doctor's exit and reads no cell state;
@@ -195,10 +195,133 @@ async def _checks(ch: Any, allowed_roles: tuple[str, ...] = ()) -> list[tuple[st
             (name, WARN, f"not read: {_reason(e)}")
             for name in ("cell_tenancy_privilege", "cell_unchecked_writers")
         ]
+    registry = await _registry_reads(ch)
     return (
         _grades(state, marked, marks_all, defects)
         + reads
+        + registry
         + [_doctor_scim_token_check(settings, first)]
+    )
+
+
+_UNREGISTERED = (
+    "SELECT t.org FROM loom.tenancy t WHERE NOT EXISTS "
+    "(SELECT 1 FROM loom.orgs o WHERE o.org = t.org) ORDER BY t.org LIMIT 6"
+)
+_NAMED = 5  # not a setting: the orgs one doctor line names
+
+
+def _named(orgs: list[str]) -> str:
+    shown = ", ".join(repr(o) for o in orgs[:_NAMED])
+    return shown + (" and more" if len(orgs) > _NAMED else "")
+
+
+async def _registry_reads(ch: Any) -> list[tuple[str, str, str]]:
+    """The org registry's state (docs/architecture/cells.md, "The org directory"): a held
+    org with no registry row, `required_at` with no `backfilled_at`, a live process below
+    the gate once required, and a registry row the router places on no cell's feed here.
+    The cell's own reads and the router's are bounded, and named when unread, apart."""
+    try:
+        out, rows = await _bounded(_local_registry_reads(ch))
+    except Exception as e:  # noqa: BLE001 — an unread registry is named, not a failed run
+        return [("org_registry", WARN, f"not read: {_reason(e)}")]
+    return [*out, await _unplaced(rows)]
+
+
+async def _local_registry_reads(ch: Any) -> tuple[list[tuple[str, str, str]], set[str]]:
+    """The lines read from the cell's own stores, and the orgs loom.orgs holds."""
+    from server.core import instances, org_registry, pg
+    from server.identity.store.org_replica import RegistryState
+
+    async with pg.dedicated(statement_timeout_ms=_STATEMENT_MS) as conn:
+        found = await conn.fetchrow(
+            "SELECT required_at, backfilled_at FROM loom.org_registry_state"
+        )
+        unregistered = [str(r["org"]) for r in await conn.fetch(_UNREGISTERED)]
+        rows = {str(r["org"]) for r in await conn.fetch("SELECT org FROM loom.orgs")}
+    state = (
+        RegistryState(found["required_at"], found["backfilled_at"])
+        if found
+        else RegistryState(None, None)
+    )
+    out: list[tuple[str, str, str]] = []
+    if not unregistered:
+        out.append(("org_registry_rows", PASS, "every held org has a registry row"))
+    else:
+        effect = (
+            "refused with ORG_NOT_FOUND"
+            if state.required_at
+            else "registered by the org_backfill worker"
+        )
+        out.append(
+            (
+                "org_registry_rows",
+                WARN,
+                f"held orgs with no registry row ({effect}): {_named(unregistered)}",
+            )
+        )
+    if state.required_at is None:
+        out.append(("org_registry_switch", PASS, "not required"))
+    elif state.backfilled_at is None:
+        out.append(
+            (
+                "org_registry_switch",
+                WARN,
+                f"required at {state.required_at.isoformat()}, not backfilled yet: run no "
+                "org-writing CLI command until the org_backfill worker sets backfilled_at",
+            )
+        )
+    else:
+        out.append(("org_registry_switch", PASS, "required and backfilled"))
+    if state.required_at is not None:
+        _age, live = await instances.read_below(ch, org_registry.GATE_MIGRATION)
+        if live:
+            out.append(
+                (
+                    "org_registry_gate",
+                    WARN,
+                    f"a live process runs a build below migration {org_registry.GATE_MIGRATION}, "
+                    "which has no org registry gate, after the registry became required: a "
+                    "downgrade past it is not supported",
+                )
+            )
+        else:
+            out.append(("org_registry_gate", PASS, "every live process runs the gate"))
+    return out, rows
+
+
+async def _unplaced(rows: set[str]) -> tuple[str, str, str]:
+    """Registry rows whose org the router's feed of this cell does not list: an org a
+    directory restore lost, whose row the sync worker cannot carry back. A router that
+    cannot be read fails this line alone."""
+    from server.core import cell_router
+    from server.identity.workers.org_directory_sync import ask
+
+    if missing := cell_router.unset():
+        return ("org_registry_placements", PASS, f"nothing to check: {', '.join(missing)} unset")
+
+    async def _feed() -> set[str]:
+        placed: set[str] = set()
+        after = 0
+        while True:
+            answer = await ask("org feed read", "GET", "/changes", params={"after": str(after)})
+            placed.update(c["org"] for c in answer["changes"])
+            if not answer["more"]:
+                return placed
+            after = int(answer["cursor"])
+
+    try:
+        placed = await _bounded(_feed())
+    except Exception as e:  # noqa: BLE001 — an unread router must not hide the local lines
+        return ("org_registry_placements", WARN, f"not read: {_reason(e)}")
+    lost = sorted(rows - placed)
+    if not lost:
+        return ("org_registry_placements", PASS, "the router places every registered org here")
+    return (
+        "org_registry_placements",
+        WARN,
+        f"registered orgs the router does not place on this cell, whose rows the sync "
+        f"worker cannot carry back (a directory restore lost their placement): {_named(lost)}",
     )
 
 

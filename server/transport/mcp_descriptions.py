@@ -129,7 +129,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "to native memory rather than declaring 'nothing in Loom'.\n\n"
         "Searches the addressed namespace; `namespace_scope: all_mine` "
         "also reads the caller's own memory namespaces (up to the "
-        "fan-out cap). Results carry their source namespace.\n\n"
+        "fan-out cap). Results carry their source namespace. "
+        "`namespace_scope: taken_up` leaves `results` as they are for the "
+        "addressed namespace and answers up to three hits of the "
+        "namespaces the caller took up in `taken_up_results`, each with "
+        "its `author`.\n\n"
         "Results are point-in-time. RE-CALL on repeat questions — the "
         "user may have updated memories in the dashboard or another agent "
         "between turns. Don't reuse a previous answer.\n\n"
@@ -987,7 +991,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`advice_reasons` says why: advice, not a decision. "
         "Each proposal lists the state of its regression suite's checks "
         "(`checks`), when a suite covers its key; `checks.required` = an "
-        "accept needs them satisfied. "
+        "accept needs them satisfied. `source` is where the writer said the "
+        "text came from and whether the caller can read it. "
+        "`same_text_keys` names other keys whose pending proposal holds the "
+        "same text. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
@@ -2206,7 +2213,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Merge clusters of near-duplicate memories into one canonical memory each. "
         "Costs one model call per cluster, also under `dry_run`, which writes no memory "
         "and records no consolidation run. A merging call asks the model again, so its "
-        "merges can differ from the preview."
+        "merges can differ from the preview. A `dry_run` answers each cluster with a "
+        "`cluster_hash` and its `members`: memory.consolidate_apply writes the chosen "
+        "clusters as previewed."
+    ),
+    "memory.consolidate_apply": (
+        "Write clusters a memory.consolidate `dry_run` returned, each named by its "
+        "`cluster_hash` and sent back as previewed, with no model call. A cluster whose "
+        "memories changed since the preview, or whose text or members were altered, is "
+        "skipped as `changed` and nothing of it is written; preview again. A resend of "
+        "an applied cluster answers `already_applied`."
     ),
     "memory.agents_list": "The agent names that have written into this namespace.",
     "memory.resolve_orphan_duplicates": (
@@ -2229,7 +2245,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.record.history": "Every version of one typed record, newest first.",
     "conversation.threads": "Recent conversation threads of a namespace, newest first.",
-    "cost.budget_status": "This namespace's upstream spend in the last 24 h against its cap.",
+    "cost.budget_status": "This namespace's daily upstream spend against its cap.",
     "cost.agent_summary": (
         "The coding agent's own spend (turns, sessions, cost) over a date "
         "window, grouped by model or another dimension."

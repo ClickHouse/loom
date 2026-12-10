@@ -87,8 +87,10 @@ def test_a_printed_profile_digest_is_the_one_the_worker_accepts(config):
 
     class Store:
         async def get(self, connection_id):
-            # An operator's record: resolving it loads no token record.
-            return SimpleNamespace(auth="bearer")
+            # An operator's record, bound to the printed digest: resolving it loads no
+            # token record.
+            bound = SimpleNamespace(org="tenant", profile_digest=digest)
+            return SimpleNamespace(auth="bearer", binding=bound)
 
     backend = DirectBackend(Store(), _parse_settings(raw).profiles)
 

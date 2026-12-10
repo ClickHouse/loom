@@ -493,9 +493,10 @@ of three mechanisms:
    never moves the reinforcement signal.
 2. **Refreshable materialized views** (`REFRESH EVERY 1 MINUTE APPEND`) append rows newer
    than their high-water mark: BM25 statistics, the daily cost rollup, hourly exposure
-   breadth, last seen per subject, the request SLIs per minute. The SLI rollup's mark is
-   `agent_events.ingested_at`, when ClickHouse took the row, so a delayed flush is not
-   skipped.
+   breadth, last seen per subject, the request SLIs per minute. The marks of the SLI rollup
+   and the cost rollup are `agent_events.ingested_at`, when ClickHouse took the row, so a
+   delayed flush is not skipped. The cost rollup keeps one mark per month, in a row that
+   sorts into that month's partition and commits with the rows it vouches for.
 3. **Workers** poll for rows that need work and write new versions: stub embeddings
    (`embedding_worker`, `code_embed_recovery`), entities (`entity_extractor`), usage folds
    (`usage_fold`), deferred extraction (`extraction_queue`, `observe_extract`), failed
@@ -669,7 +670,11 @@ flush never fails a request; a crash loses the queue.
   own patch-parts probe (every `LOOM_MEMORY_EMBEDDINGS_PATCH_PARTS_PROBE_SECONDS`). Both
   `on` and `auto` read as off while `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` is false or the
   replica does not know the setting. Its over-fetch is
-  `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`.
+  `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`. `scripts/ops/vector_codes_recall.py`
+  measures each codes-first read on a live install: it reads the cell's largest
+  namespaces exact and codes-first and passes a read when each of at least 20 probes
+  keeps at least 0.95 of the exact top hits and their mean is at least 0.99
+  ([running it](../operations/deployment.md#measure-codes-first-recall)).
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
   `embedding_dim > 0`.
@@ -846,7 +851,7 @@ is not a column of `namespaces`: many writers insert whole rows there, and a bui
 release behind would write the column back to its default.
 
 A process reads an org's state rows with one `FINAL` statement and keeps them 30 s
-(`server/knowledge/app/vector_index_state.py`), with the set of namespaces whose method
+(`server/core/vectors/index/state.py`), with the set of namespaces whose method
 is `hnsw` computed at that read, so a write to a namespace with no method costs a
 dictionary lookup and the unchanged chunk insert. An org that has such a namespace also
 reads the declared index's width then, and keeps it as long. The state is rows in
@@ -940,6 +945,17 @@ build the graphs. A pass reads the state table once, one row per
 namespace with every age computed by ClickHouse from its own clock. With no namespace
 whose method is `hnsw` that read is the whole pass, and once an hour a read of the
 table's partition metadata.
+
+The worker runs one index engine that any source table can use
+(`server/core/vectors/index/`). The engine takes an `IndexSpec`: a plane's index and
+state tables, the state table's migration, its worker and its cap setting, read at
+call time (`knowledge_vector_index_max_namespaces_per_org` for documents). It renders
+every state statement for the spec's state table. The build reaches the plane through
+a `Plane`: the spec, an `IndexStore` with the statements on the source and index tables
+(`server/knowledge/store/vector_index.py` for documents), `BuildHooks` with the
+erasure steps, the embedder's model and the worker's pass context, and the plane's
+own rules: the rows of a fill statement, the spare keys of a search, the key's parse
+and the dead-row bound.
 
 A `build` row says `building`, `ready`, `failed` or `off`, and its `detail` names the
 `reset`, the model and the width it is of. A namespace whose method is `hnsw` is built
@@ -1150,7 +1166,9 @@ both inserted fails the uniqueness check.
 | work a pass starts                             | in its first 100 s       | `PASS_BUDGET_SECONDS`                  |
 | pass deadline                                  | 420 s                    | `MAX_PASS_SECONDS`                     |
 
-The constants are in `server/knowledge/domain/vector_index.py` and the build's module.
+The constants are in `server/core/vectors/index/domain.py` and the build's module; the
+batch size, the spare keys and the dead-row bound are the document index's, in
+`server/knowledge/domain/vector_index.py`.
 The batch size, the rescoring bound and the recall floor are provisional until they are
 measured on a corpus of production size.
 
@@ -1168,13 +1186,13 @@ statement read `chunks` and never the index.
 namespace's ages computed by ClickHouse's clock, and the age of the newest beat of a
 process below the state table's migration. A process reads the beat once for every org
 and each org's rows once beside it, and keeps them 30 s
-(`vector_index_state.verified_states`): the rows are dropped with the beat, so no
+(`state.verified_states`): the rows are dropped with the beat, so no
 search decides on a state older than that. The rows are read with sequential
 consistency, so a `building` row or a `reset` another replica took before the read is
 in it, which is what the 31 s wait before a drop relies on. The read is only for an org
 that has a namespace whose method is `hnsw`: any other search costs the state read a
 write already shares. The rule is one function, `IndexState.refusal`
-(`server/knowledge/domain/vector_index.py`): the method is `hnsw`; the `build` row says
+(`server/core/vectors/index/domain.py`): the method is `hnsw`; the `build` row says
 `ready` and names the newest reset, the request's model and the query vector's width,
 with no erasure's drop to come; and the row was written in the last ten minutes and
 after that beat. The ages grow with the time since the read, so a stamp that goes stale
@@ -1250,7 +1268,7 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 | this process saw such a failure in the last 30 s                  | brute force | `failed`               | note       |
 | both statements returned a whole page                             | the index   | none                   | no         |
 
-When the state read a write shares (`vector_index_state.indexed_namespaces`) fails, no
+When the state read a write shares (`state.indexed_namespaces`) fails, no
 namespace is known to have an index: the search scans and names none in
 `vector_index_skipped`.
 
@@ -1812,13 +1830,14 @@ adds `select_sequential_consistency = 1` where it matters:
   key, a profile section) run inside `own_write_reads()`.
 - **Searches of a namespace written recently** (within
   `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`; an empty pool
-  re-runs the search that way (`LOOM_CH_READ_YOUR_WRITES`). A write by this process is
-  known in-process: an insert into a `loom.memory*` table, except what a read writes
-  about itself (`loom.memory_exposures`, `loom.memory_served_daily` and a search's
-  `recall` credit in `loom.memory_usage_events`), so a search does not make the next one
-  read with sequential consistency. One by another process is known through
+  re-runs the search that way (`LOOM_CH_READ_YOUR_WRITES`). Under the Postgres authority
+  the search barrier's statement reads the write stamp of each namespace the barrier
+  captures, which every searched publication and direct write raises on the Postgres clock
+  ([storage authority](storage-authority.md#search)). A write is also known through
   `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
   the server's clock, before it answers.
+- **A `facts.traverse` of a namespace whose graph was written** within the same window
+  walks under `sequential_reads()` and is not kept in the walk memo.
 
 The scope is a context variable, so spawned tasks inherit it.
 
@@ -1835,17 +1854,19 @@ per-namespace bounds ([skill packages](skills.md#a-save)), the archive gate of a
 fetch (an archive or a newer publish another replica acknowledged decides what
 `skill.get` serves; [skill packages](skills.md#reading-team-skills)), the order of a
 namespace's vector index resets and the state read of a write an erasure overtook
-([the state table](#the-index-row-is-written-first)), a knowledge delete's read after a
-restore and, under the Postgres authority, three more: the read that drops a knowledge head
-ClickHouse no longer holds, the erasure's read of the document ids it refuses afterwards
-([storage authority](storage-authority.md#knowledge-documents)) and the originals
-sweep's ClickHouse read after its read of the unpublished commits
+([the state table](#the-index-row-is-written-first)), the audit verifier's walk (a
+window it closes holds every row Postgres published before the pass;
+[audit](../features/observability/audit.md#the-verifier-worker)), a knowledge delete's
+read after a restore and, under the Postgres authority, three more: the read that drops
+a knowledge head ClickHouse no longer holds, the erasure's read of the document ids it
+refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)) and
+the originals sweep's ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)). They hold
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
 `loom.auth_attempts`, `loom.signing_keys`, `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
-`loom.chunk_vector_state` has more than one.
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
+`loom.chunk_vector_state` or `loom.audit_log` has more than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own
@@ -1998,6 +2019,8 @@ rows. When any replica is older, every Loom session turns the cache off when it 
   `server/core/schema/table_rebuild.py`: apply-time rewrites and rebuilds.
 - `server/core/vectors/codes_state.py`, `patch_parts.py`:
   vector read policy.
+- `server/core/vectors/index/`: the vector index engine (`IndexSpec`, the state
+  statements, the build).
 - `server/memory/store/rows.py`, `inserts.py`: the version-row builders.
 - `server/knowledge/domain/live_chunks.py`: `live_chunk_sql`, `LIVE_CHUNK_SQL_ALL`.
 - `server/erasure/store/census.py`: `_CENSUS`, `STEP_ONLY_TABLES`, `CANONICAL_OWNER_TABLES`,

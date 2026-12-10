@@ -27,7 +27,7 @@ and `dispute` for the underlying facts. The first applicable rule selects the st
 | ---------------------------------------------------------------------------------------------------- | ---------------------- |
 | Diagnostic-only lifecycle, including a quarantined procedure                                         | `inspect_only`         |
 | Visible unresolved dispute                                                                           | `clarify_dispute`      |
-| Changed or missing source, or changed, unresolved or missing code                                    | `recheck_source`       |
+| Changed or missing source, a source that is not syncing, or changed, unresolved or missing code      | `recheck_source`       |
 | Pending review or an attestation covering different content                                          | `obtain_review`        |
 | Unavailable required evidence, or a candidate procedure                                              | `validate_lead`        |
 | Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |
@@ -38,6 +38,26 @@ a successful read showing no verifier gives `none`. Freshness measures the sourc
 or code the claim describes. A fresh link alone leaves an unreviewed claim a lead.
 A reported conflict calls for investigation. When dispute evidence is unavailable,
 `dispute` is `unknown`. Optional unknown dispute coverage appears in the reasons.
+
+A document hit's lifecycle and review are not read. Its `freshness.source` says whether
+the document's source is syncing, from the sync state `knowledge.search` reads for the
+hit's [`synced_from`](../knowledge.md#searching):
+
+| Document hit                                                                                            | `freshness.source`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A writer's own document (`asserted`)                                                                    | `not_applicable`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| A copy an assigned source's worker uploaded                                                             | `not_syncing` when the source waits for a person (`needs_reconnect`, `blocked`, `revoked`), its last turn failed, or no turn verified it for more than a day. `unchanged` when its last turn ended `ok` or `importing` and verified it within the day. `unknown` when no verified turn was read, or its status is one the build does not know. A source that lists its container whole once per full interval (`selection: listed`, `changed_since: false`) reads `not_syncing` from a day after its last verified turn until its next turn ends without an error: at the default full interval of one day, from when that turn is due until it ends. |
+| A copy an MCP worker source keeps                                                                       | `unchanged` when a turn read that resource's text and the copy matched it within the day, `not_syncing` when that is more than a day old, `unknown` when the state records no such read. The source's status is not read. A `snapshot` source reads a resource's text once, and again only on a refresh request, so its copy reads `not_syncing` from a day after that read.                                                                                                                                                                                                                                                                          |
+| Any other imported document, a document of class `derived` or `external`, or one with no recorded class | `unknown`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| A copy whose sync state could not be read                                                               | `unknown`; the search answers and `degraded` lists `knowledge: synced_at_unread`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+
+`not_syncing` gives `next_step: recheck_source` with the reason `source_recheck_needed`:
+the copy may be behind its source. `unchanged` adds the reason `source_unchanged` and
+leaves the step to the hit's other facts. `knowledge.search` and the knowledge section
+of `search.query` serve the value. The knowledge items of `context.pack` and the
+knowledge entries of `memory.stack` read no sync state: a copy reads `unknown` there and
+a writer's own document `not_applicable`. The value is derived on each read and stored
+nowhere.
 
 A `memory.search` hit that is a definition says whether another live definition of its
 namespace holds one of its names with different text. The hit must be a whole
@@ -230,6 +250,10 @@ its `content` with `namespace.guide_set` and the current revision as `expected_r
 makes both pairs of calls from a memory's and a guide's **History**
 ([the pages](../dashboard.md#the-pages)).
 
+Typed records keep a version history too. `memory.record.query` with `known_as_of` returns
+the records a schema held at a record time, and with `as_of` the record that applied at a
+world time ([typed records and definitions](past-time-reads.md#typed-records-and-definitions)).
+
 ## What changed between two times: `memory.changes`
 
 `memory.changes` lists the keys of a namespace whose newest version at `until` differs
@@ -321,12 +345,29 @@ on every row from the token and the operation. The `source_class` values are in
 
 `memory.provenance` returns both, plus:
 
-- `source_trace` and a `source_kind` derived from it (`conversation`, `extracted`,
-  `observed`, `consolidated`, `app`, `manual`, `other`);
+- `source_trace` and a `source_kind` derived from it, with a `source_label` in words;
 - the `source_resource_id` the writer cited;
 - the conversation `thread_id` and `thread_exists` (false when the namespace does not
-  record transcripts, or the transcript is gone);
+  record transcripts, when the transcript is gone, and when the caller's read scope does
+  not read it: a token narrowed to one user or one session reads none);
 - the authored links (`memory.link`) touching the row.
+
+The first rule that matches the trace names the kind. The `source` of a listed
+[proposal](writing.md#proposals) names its `kind` by the same rules.
+
+| `source_trace`                                            | `source_kind`  |
+| --------------------------------------------------------- | -------------- |
+| empty                                                     | `manual`       |
+| `conversation:<thread>`                                   | `conversation` |
+| `learning:<candidate>`                                    | `learning`     |
+| `run:<run>`                                               | `run`          |
+| `contrast:<session><<session>`                            | `contrast`     |
+| `curated_doc://<address>#<heading>`                       | `document`     |
+| `extract:...`, `pipeline:set_from_messages`               | `extracted`    |
+| `observe...`                                              | `observed`     |
+| `consolidate...`, `memory.consolidate`, `profile.fold...` | `consolidated` |
+| any other `<scheme>://...`                                | `app`          |
+| anything else                                             | `other`        |
 
 Search hits carry `source_class` and `verified`, which the optional trust term
 (`LOOM_MEMORY_SEARCH_TRUST_WEIGHT`) reads.

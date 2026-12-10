@@ -209,6 +209,25 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "(storage probe, every five minutes); above 0 the SLIs undercount",
         "1",
     ),
+    (
+        "loom.cost.rollup_missed_rows",
+        "cost_rollup_missed_rows",
+        "Ledger rows the cost rollup will never count: rows of the last two days its "
+        "month's mark passed before their insert committed, and rows taken in the last "
+        "day dated before the two months it folds (storage probe, every five minutes). "
+        "Affects cost.summary and dashboards, not budgets, which read "
+        "loom.agent_spend_hourly",
+        "1",
+    ),
+    (
+        "loom.budget.rollup_missed_usd",
+        "budget_rollup_missed_usd",
+        "Paid ledger spend (USD) of the three hours before loom.agent_spend_hourly's "
+        "mark whose insert committed after the mark had passed it, so the cost-cap "
+        "reads never count it (storage probe, every five minutes); above 0 the caps "
+        "undercount",
+        "USD",
+    ),
 )
 
 
@@ -332,6 +351,30 @@ def _level_reading(cache: _TTLCache, key: str) -> Callable[[Any], Any]:
         data = cache.get() or {}
         v = data.get(key)
         return [Observation(v)] if v is not None else []
+
+    return _cb
+
+
+# When this process started, for the audit verify lag before any progress row exists.
+_PROCESS_STARTED = time.time()
+
+
+def _audit_verify_lag_reading(cache: _TTLCache) -> Callable[[Any], Any]:
+    """Seconds since the oldest audit window the verifier has yet to verify, read from
+    its durable progress row, so every process reports it whichever one runs the
+    verifier, or none does. With no progress row, the seconds since this process
+    started; nothing while the verifier is off or before the first reading."""
+
+    def _cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        if not _settings.audit_verifier_enabled:
+            return []
+        data = cache.get() or {}
+        if "audit_verify_open_since" not in data:
+            return []
+        since = data["audit_verify_open_since"] or _PROCESS_STARTED
+        return [Observation(max(time.time() - since, 0.0))]
 
     return _cb
 
@@ -1115,6 +1158,13 @@ def register_state_gauges(
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_store_gauges(meter, reading)
+        meter.create_observable_gauge(
+            name="loom.audit.verify_lag_seconds",
+            callbacks=[_audit_verify_lag_reading(cache)],
+            description="Seconds since the oldest audit window the verifier has yet to "
+            "verify; grows while the verifier is behind, stalled or not running",
+            unit="s",
+        )
         _register_integrity_gauges(meter, reading)
         _register_retention_gauges(meter, _rseries)
         _register_code_plane_gauges(meter, _series)

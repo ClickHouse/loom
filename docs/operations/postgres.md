@@ -396,6 +396,37 @@ one:
 UPDATE loom.audit_outbox SET attempts = 0, due_at = now() WHERE …
 ```
 
+An audit row retried by the `loom.memory_deliveries` or the `loom.audit_outbox` statement
+keeps the time of its first commit, in a window the audit verifier may have passed: its
+publisher queues that window to be verified again
+([verifier](../features/observability/audit.md#the-verifier-worker)).
+
+## Vacuum and wraparound
+
+Loom sets no autovacuum cost parameters on any table: every table stays in the shared
+cost balance at the server's `autovacuum_vacuum_cost_limit` and
+`autovacuum_vacuum_cost_delay` (on a managed service, its server parameters). Raising
+them raises the WAL rate of each index vacuum pass, and every Loom commit runs with
+`synchronous_commit` on and waits for the standby to flush past the WAL queued before
+it: size them against the cell's WAL and replication budget, and raise them only when
+the dead-tuple gauges show a table vacuum does not keep up with
+([monitoring](monitoring.md#retention-sweeps)). The queues and swept tables vacuum by a
+fixed count of 1000 dead rows.
+
+Each idempotent request commits at least twice on `loom.idempotency`, so a busy cell
+passes `autovacuum_freeze_max_age` (200,000,000 by default) about daily and every table
+of the database, `memory_revisions` included, takes an anti-wraparound vacuum that often.
+Postgres stops taking writes when the database's transaction id age nears 2^31. The
+retention workers read the ages (`loom.pg.database.xid_age`, `mxid_age`,
+`loom.pg.table.xid_age`), alerting above 1,000,000,000; a healthy database stays under
+about 400,000,000 at the default freeze age. They also read what holds the xmin horizon
+(`loom.pg.database.oldest_xmin_age` by `holder`), alerting above 10,000,000: a long
+transaction, an inactive replication slot or a forgotten prepared transaction stops
+vacuum from removing dead rows in every table and, held long enough, from freezing.
+End the transaction, drop or advance the slot, or commit or roll back the prepared
+transaction. A running VACUUM and a logical walsender are not counted. The reads need no
+grant beyond the server's role.
+
 ## Rolling upgrades and rollback
 
 Every replica must run a build that records the authority. A deployment of the

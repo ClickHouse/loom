@@ -537,14 +537,12 @@ class Scenario:
         counted as written before it, and a key whose demote it did not receive as
         still arriving."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
-        values = (
-            "The citrus orchard grows beside the southern river.",
-            "An engineer replaces a cracked transistor on the circuit board.",
-        )
-        for label, value in zip(self.builds, values, strict=True):
-            self.call(
-                label, "memory.set", {**self.ident, "memory_key": f"facts/{label}", "value": value}
-            )
+        # Each build promotes a fact on its own subject: a promote refuses a text the conflict
+        # threshold judges close to a shared copy under another key, as `by N` is to `by N-1`.
+        facts = {
+            "N-1": "The harbour pilot boards at the outer buoy.",
+            "N": "Invoices are archived after seven years.",
+        }
 
         def held(what: str) -> None:
             block = self.call("N", "namespace.history_coverage", scope).get("coverage") or {}
@@ -559,9 +557,11 @@ class Scenario:
             self.check(bool(dated) and not counted, f"the history of shared copies holds {what}")
 
         for label in self.builds:
-            self.call(label, "memory.promote", {**self.ident, "memory_key": f"facts/{label}"})
+            fact = {**self.ident, "memory_key": f"shared/{label}"}
+            self.call(label, "memory.set", {**fact, "value": facts[label]})
+            self.call(label, "memory.promote", fact)
             held(f"the copy {label} promoted")
-        demoted = self.call("N-1", "memory.demote", {**scope, "memory_key": "facts/N-1"})
+        demoted = self.call("N-1", "memory.demote", {**scope, "memory_key": "shared/N-1"})
         self.check(demoted.get("demoted") is True, "N-1 demotes the copy it promoted")
         held("the demote by N-1")
 

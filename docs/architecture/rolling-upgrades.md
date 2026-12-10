@@ -2983,6 +2983,111 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
      checks N's side, and the mixed-version gate does not check this rule.
 
+160. **The cost rollup resumes from `ingested_at`** (`ingested_hwm` on
+     `loom.agent_cost_rollup_daily`, its per-month sentinel rows and the query of
+     `agent_cost_rollup_refresh`, migration 168): N-1's `cost.summary` reads the rollup
+     for one org, which never matches a sentinel's empty org, and a live tail of the
+     ledger rows with `ts > max(ts_hwm)`. The new query still writes `ts_hwm` = max(ts)
+     of its refresh on every data row, capped at ClickHouse's clock, so N-1 counts no
+     row twice except one stamped ahead of that clock, which it counts twice until the
+     clock passes its `ts`; uncapped, that row would hide every org's later events from
+     N-1. It misses the rows with a `ts` at or below the max that the 70 s
+     `ingested_at` margin has not yet let a refresh fold, for at most the margin plus
+     one refresh. Budgets read `loom.agent_spend_hourly` and are unaffected. A rollback
+     keeps N's query, so N-1's `cost.summary` keeps that lag until N serves again; nothing
+     else needs a step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's
+     tail over the new rollup, and the mixed-version gate does not check this rule.
+
+161. **A consolidation preview that is applied** (`memory.consolidate_apply`, and
+     `cluster_hash` and `members` on each `consolidated` entry of a `memory.consolidate`
+     dry run; no migration): N-1 does not have the op and answers it as an unknown
+     operation, and its dry run carries no `cluster_hash`, so a client offers no apply
+     from a preview N-1 served. A preview N served is applied only by a replica on N:
+     while both builds serve, a client sends the apply again until a replica on N
+     answers, and a refused call writes nothing. The chosen clusters are a new op and not
+     a field of `memory.consolidate` because N-1 would ignore the field and merge every
+     cluster. The hash is keyed with the deployment's root secret, which both builds hold,
+     and nothing is stored for a preview: no gate holds the rollout and a rollback leaves
+     nothing behind. The summaries, tombstones and run rows an apply wrote are the rows a
+     merging call writes, which N-1 reads. `tests/unit/test_consolidate_apply_handler.py`
+     checks N's side, and the mixed-version gate does not check this rule.
+
+162. **A whole-namespace search past the scope ceiling** (`SCOPE_TOO_LARGE`, no
+     migration): N refuses a `memory.search` or `memory.search_trace` that reads a
+     whole namespace whose kept count passes `LOOM_SEARCH_SCOPE_CEILING_ROWS`
+     ([search cost per tenant](failure-and-recovery.md#search-cost-per-tenant)). N-1
+     serves it, so while both serve the same request is served or refused by the
+     replica it reaches. The refusal is a cost bound, not an access rule, so nothing
+     depends on every replica refusing. N-1 has no such setting and the default needs
+     nothing configured; no gate holds the rollout, and a rollback needs no step.
+     `tests/unit/test_search_scope_bounds.py` checks N's side, and the mixed-version
+     gate does not check this rule.
+
+163. **A withheld opinion in `curator.status`** (no migration): N serves a verdict only
+     for a proposal's content now at the guide's revision now, lists every other pending
+     proposal that has a stored opinion under `opinions.withheld` with `proposal_changed`
+     or `evidence_changed`, counts them in `proposals.opinion_withheld`, and answers no
+     `earlier_guide`. N-1 serves an opinion given under an earlier revision of the guide
+     in `items` with `earlier_guide: true`, and answers neither `withheld` nor
+     `opinion_withheld`. N's dashboard and `loom curator status` read such an item as
+     withheld with `evidence_changed`, show no verdict for it, and read a missing
+     `withheld` as an empty list. N-1's dashboard and command, answered by N, show the
+     verdicts N serves and no line for a withheld one. The pass rows are unchanged, and
+     each build reads the other's. No gate holds the rollout and a rollback needs
+     nothing. `frontend/src/views/admin/Proposals.test.tsx` and
+     `tests/unit/test_cli_curator.py` check how N reads N-1's answer; the mixed-version
+     gate does not check this rule.
+
+164. **A namespace's write stamp** (`loom.namespace_write_stamps`, a Postgres table N-1
+     never reads, rules 1 and 9): N raises it before the commit of each clear of a
+     searched target and of each transaction that holds a direct ClickHouse write, and
+     after any other direct write. N-1 raises none, so while N-1 serves, a write it
+     cleared or wrote directly leaves no stamp. N's search reads the stamps of every
+     namespace it reads in its barrier's statement, and N keeps setting and reading the
+     KeeperMap write key, and keeps the re-reads that catch such a write, until N-1 no
+     longer serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback
+     needs no step: N-1 ignores the table and reads its own key.
+     `tests/unit/test_write_stamps.py` checks when N raises it and
+     `tests/unit/test_search_barrier.py` how a search reads it; the mixed-version gate
+     does not check this rule.
+
+165. **An upload record's location** (`loom.blob_uploads.location`, migration
+     `169_blob_upload_location.sql`): N records the object an end user's upload stores
+     before storing it, and a user erasure on N keeps every object another user's record
+     locates and the catalog rows naming them, so that user's upload of the same bytes
+     in flight keeps its original. N-1 inserts its records without the column and reads
+     none of it, and its user erasure still deletes every object under an original's
+     prefix and every catalog row of it. While N-1 serves, another user's upload of the
+     same bytes in flight can answer `410 BLOB_GONE` once its document lands, from an
+     N-1 erasure, or from an N erasure when N-1 wrote that upload: N reads a record
+     without a location as one that keeps nothing. Nothing runs after the rollout, and a
+     rollback needs no step. `tests/unit/test_document_object_store.py` checks that a
+     record without a location keeps nothing, and the mixed-version gate does not check
+     this rule.
+
+166. **An erasure's Postgres step runs in pages** (`pg_erasure_page_rows`, a new LIVE
+     setting N-1 neither reads nor needs; no migration, no wire change): N removes the
+     scope in transactions of at most that many heads and revisions, each cut from what
+     Postgres still holds, so no cursor or list lives in a process. N-1 resuming a saga N
+     started runs its one transaction over what N's pages left. N removed every user row
+     in the same page as the consolidated rows it fed, so N-1's read of the dependents
+     through the keys still held misses none still present. N resumes an N-1 run the same
+     way, and an N-1 run committed all of its scope or none. Only N's last page marks the
+     step, so a restore between pages runs it again on either build. A rollback needs no
+     step. `tests/integration/test_pg_authority.py` checks a run stopped between pages and
+     resumed, and the mixed-version gate does not check this rule.
+
+167. **A document hit's source freshness `not_syncing`** (no migration): on a hit of a
+     copy a source's worker keeps, N serves `use_guidance.freshness.source` as
+     `unchanged`, `not_syncing` or `unknown` from the source's sync state, and
+     `not_applicable` on a writer's own document. N-1 serves `unknown` for every
+     document hit. The value is derived on each read and stored in no row, blob or
+     parked page, so N-1 never reads `not_syncing`; while both builds serve, the same
+     hit can read `not_syncing` from N and `unknown` from N-1. A client generated with
+     a closed enum reads the value once it is regenerated. Nothing runs after the
+     rollout, and a rollback needs no step. `tests/unit/test_knowledge_use_guidance.py`
+     checks the value, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

@@ -43,7 +43,7 @@ def _fake_completion(
 ) -> list[tuple[float, dict[str, str]]]:
     from contextlib import asynccontextmanager
 
-    from server.core import pg
+    from server.core import pg, write_stamps
     from server.memory.store import pg_memory
 
     lag = _Instrument()
@@ -59,11 +59,13 @@ def _fake_completion(
 
     @asynccontextmanager
     async def transaction() -> Any:
-        yield _Conn()
+        with write_stamps.collecting():  # a clear notes its namespaces' stamps
+            yield _Conn()
         if not commits:
             raise pg.PostgresUnavailableError("the commit failed")
 
     monkeypatch.setattr(pg, "transaction", transaction)
+    locked = [{"org": "o", "namespace": "n", **r} for r in locked]
     try:
         asyncio.run(pg_memory.complete([("o", "n", 1)], pg_memory.SEARCH_DOC))
     except pg.PostgresUnavailableError:
@@ -121,14 +123,14 @@ def test_the_barrier_records_a_wait_only_when_something_was_behind(
     monkeypatch.setattr(pg_pipeline, "_search_wait", waits)
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
-    async def unsearchable(org: str, namespaces: Any, owed: int) -> dict[str, int]:
-        return behind
+    async def unsearchable(org: str, namespaces: Any, owed: int, window_s: float) -> Any:
+        return pg_memory.Barrier(behind, False)
 
     async def wait(*a: Any, **k: Any) -> None:
         if raises:
             raise ProjectionBehindError("behind")
 
-    monkeypatch.setattr(pg_memory, "unsearchable_through", unsearchable)
+    monkeypatch.setattr(pg_memory, "barrier", unsearchable)
     monkeypatch.setattr(pg_validation, "wait_searchable", wait)
     from server.observability import genai
 

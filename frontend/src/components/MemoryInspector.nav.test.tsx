@@ -87,7 +87,7 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 vi.mock("./SessionBriefPanel", () => ({ SessionBriefPanel: () => null }));
-import { getConversationThread, getMemory, memoryRelated, relatedFacts } from "../api";
+import { getConversationThread, getMemory, getProvenance, memoryRelated, relatedFacts } from "../api";
 
 const writer: WhoAmI = {
   authenticated: true,
@@ -412,6 +412,20 @@ describe("the drawer's provenance and source conversation", () => {
     await userEvent.click(link);
     expect(useStore.getState().view).toBe("sessions");
     expect(location.pathname + location.search).toBe("/conversations?namespace=ns&thread=t-42");
+  });
+
+  // `thread_exists` is false for a transcript that is gone and for one outside the
+  // reader's read scope, so the row names both causes and offers no link.
+  it("a source conversation the reader cannot open says it may be gone or not theirs to read", async () => {
+    const served = await getProvenance(identity, "api/rate-limit");
+    vi.mocked(getProvenance).mockResolvedValueOnce({ ...served, thread_exists: false });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Provenance/ }));
+    expect(await screen.findByText("transcript not available")).toBeInTheDocument();
+    expect(
+      screen.getByText("Recording was off, it expired past the 180-day window, or you may not read it."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "View source conversation" })).not.toBeInTheDocument();
   });
 });
 

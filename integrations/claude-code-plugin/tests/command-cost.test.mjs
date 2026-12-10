@@ -101,6 +101,15 @@ test("a call is named by the timed programs it ran, each with the bare words aft
     ["tox run -e py311", ["tox run"]],
     // A bare word after a word that starts a program reads as its subcommand.
     ["npx tsx build", ["npx tsx build"]],
+    // A program a launcher starts is part of the name, by any of the launcher's spellings.
+    ["uvx ruff check .", ["uvx ruff check"]],
+    ["yarn dlx prettier --check .", ["yarn dlx prettier"]],
+    // `x` and `dlx` are a script's name after a tool that has no such word.
+    ["yarn x --prod", ["yarn x"]],
+    // Not known as launchers: a wrapper outside the lists, `uv tool run`, `cargo make` before a flag.
+    ["corepack npx tsx build.ts", ["corepack npx tsx"]],
+    ["uv tool run ruff check .", ["uv tool run"]],
+    ["cargo make --no-workspace build", ["cargo make"]],
     // A redirect between a runner and its target leaves the runner.
     ["make 2>err.log check", ["make"]],
     // A bare runner before a redirect to a file is still the runner.
@@ -159,7 +168,22 @@ test("a call with a command of unknown cost, in the background or with no timed 
     "cargo run --release",
     "cargo run > out.log",
     "uv run npx tsx build.ts",
+    "uv run bunx vite build",
+    "uv run python -m pytest tests",
     "pnpm exec npx tsc -p .",
+    "npm exec npx tsc -p .",
+    // A launcher by another spelling, a doubled one, one written as a path, one that is `python -m`'s module.
+    "uvx --from ruff ruff check",
+    "pnpx -y tsx build.ts",
+    "pnpm dlx --package typescript tsc",
+    "npm x -- tsc",
+    "bun x --bun vite build",
+    "bun exec ./scripts/build.sh",
+    "yarn dlx tsx build.ts",
+    "npx bunx tsx build.ts",
+    "./node_modules/.bin/npx tsx build.ts",
+    "python -m npx tsx build.ts",
+    "python -m npx --yes tsx build.ts",
     "pdm run watch --port 3000",
     "pnpm exec node build.js",
     "npm exec -- tsc",

@@ -44,6 +44,10 @@ class MemorySearchInput(BaseModel):
       • "all_mine"  — also the caller's own namespaces, up to the fan-out cap
                       (the rest in `namespaces_skipped`); see
                       docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
+      • "taken_up"  — `input.namespace` as under "this", and up to three hits
+                      of the namespaces the caller took up, apart in
+                      `taken_up_results`. Where the deployment default is
+                      "all_mine" it reads as "all_mine".
       • unset       — the deployment default (setting
                       `memory_search_default_namespace_scope`, default
                       "this").
@@ -80,8 +84,10 @@ class MemorySearchInput(BaseModel):
     scope: Literal["private", "shared"] = "private"
     # "this" reads input.namespace only; "all_mine" also the caller's own
     # namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
+    # "taken_up" reads input.namespace as "this" does and answers up to three hits of
+    # the namespaces the caller took up in `taken_up_results`.
     # None → `memory_search_default_namespace_scope` (default "this").
-    namespace_scope: Literal["this", "all_mine"] | None = None
+    namespace_scope: Literal["this", "all_mine", "taken_up"] | None = None
     # Recall fusion mode. Default "rrf" = Reciprocal Rank Fusion of lexical +
     # semantic — parameter-free and score-scale-independent, so heterogeneous
     # score distributions fuse without per-corpus alpha tuning. Others:
@@ -485,7 +491,8 @@ class MemorySearchInput(BaseModel):
     # instead of the module default. 0 = default. Private attr; not on the wire.
     _context_pack_block_tokens: int = 0
     # Internal: the read makes no LLM call whatever its recipe (context.pack's
-    # search), as the fast posture does, but keeps the recipe's recall width.
+    # search), as the fast posture does, but keeps the recipe's recall width,
+    # less the set-expansion legs.
     _llm_free: bool = False
     # Internal: False serves this search's definitions without their dispute mark.
     # memory.ask sets it: it marks the definitions of its whole pool in one read.
@@ -560,6 +567,9 @@ class _MemorySearchHit(BaseModel):
         # `governed` rides only on a governed definition the term leg served.
         if self.governed is None:
             data.pop("governed", None)
+        # `author` rides only on a hit of `taken_up_results`.
+        if self.author is None:
+            data.pop("author", None)
         # `resolved_from` rides only on a hit seated for a
         # hidden duplicate.
         if self.resolved_from is None:
@@ -652,6 +662,9 @@ class _MemorySearchHit(BaseModel):
     # term or an alias (an admin promoted it and its source still holds the promoted
     # text); off the wire on every other hit.
     governed: bool | None = None
+    # On a hit of `taken_up_results`: the recorded writer of the row the hit came from,
+    # "" when the row names none. Off the wire on every other hit.
+    author: str | None = None
     # The row's tags, present only under `include_tags=true`:
     # a list (possibly empty for chunk / digest / derived hits) when asked,
     # absent from the payload otherwise.
@@ -838,6 +851,10 @@ class MemorySearchOutput(BaseModel):
     # The served hits in rank order, with the rows of `kinds_first` ahead on the first page;
     # empty when nothing passed the noise floor.
     results: list[_MemorySearchHit]
+    # `namespace_scope: taken_up` only: up to three hits of the namespaces the caller
+    # took up, highest similarity first, each with its `namespace` and `author`. They
+    # are apart from `results`, which are those of scope "this". Empty otherwise.
+    taken_up_results: list[_MemorySearchHit] = Field(default_factory=list)
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
@@ -868,12 +885,14 @@ class MemorySearchOutput(BaseModel):
     # by its passage.
     tokens_returned: int = 0
     # The namespaces in this search's scope: the addressed one first, then the
-    # fan-out under namespace_scope=all_mine. A tiered all_mine search can stop
+    # fan-out under namespace_scope=all_mine, or under taken_up each taken-up
+    # namespace whose read completed. A tiered all_mine search can stop
     # before it reaches the last of them. A single-namespace caller sees
     # exactly [input.namespace].
     namespaces_searched: list[str] = Field(default_factory=list)
     # Namespaces of the caller the fan-out did not read because it stops at
-    # `memory_search_fanout_max_namespaces`; address one by name to search it.
+    # `memory_search_fanout_max_namespaces`, or under taken_up the taken-up
+    # namespaces after the third; address one by name to search it.
     namespaces_skipped: list[str] = Field(default_factory=list)
     # Distinct memories in the fused pool before the top_k cut
     # ("showing 10 of 124"); the handle that serves the next slice when the
@@ -1070,6 +1089,11 @@ class MemorySearchTraceInput(MemorySearchInput):
     """Same shape as memory.search; returns the vector leg's per-candidate scoring
     breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
+
+    # "this" reads input.namespace only; "all_mine" also the caller's own
+    # namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
+    # The trace has no second list, so it does not take "taken_up".
+    namespace_scope: Literal["this", "all_mine"] | None = None
 
 
 class _SearchTraceHit(BaseModel):

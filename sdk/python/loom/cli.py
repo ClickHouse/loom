@@ -48,7 +48,9 @@ with `--kind` one kind's rows (`loom worklist --help`).
 
 `loom memory apply` previews one change over a set of memories, with the pinned and
 verified rows counted, saves the rows that would change as a plan file with `--out`, and
-applies a plan file with `--from` and `--apply` (`loom memory --help`).
+applies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the
+merges of one agent's near-duplicate memories to a file with `--out`, and merges the
+clusters named with `--apply <file> --only <hash>` (`loom memory --help`).
 
 `loom namespace list` prints the namespaces you reach and whether each is in your
 sessions (`loom namespace --help`).

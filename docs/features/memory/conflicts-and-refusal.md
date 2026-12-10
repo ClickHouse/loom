@@ -488,6 +488,7 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.dedup_collapse`            | writer | Every pair of a namespace (or key `prefix`) onto its canonical; no LLM; `dry_run` by default.                                                                                                             |
 | `memory.resolve_orphan_duplicates` | writer | Re-activate duplicates whose canonical is gone; `dry_run` to preview.                                                                                                                                     |
 | `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` previews at the same LLM cost.                                                                                                   |
+| `memory.consolidate_apply`         | writer | Write the clusters chosen from a `memory.consolidate` `dry_run`, each as previewed and named by its `cluster_hash`; no LLM call.                                                                          |
 
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
 `memory.consolidate` makes one LLM call per cluster, skips rows younger than
@@ -504,6 +505,32 @@ it asks the model nothing for it, in a `dry_run` too, counts it in
 <key>`. When the model names a summary key such a suite covers, the write is refused: the
 cluster is recorded as `failed` with the reason `checks_required`, counted in
 `clusters_checks_required` and in `clusters_failed`, and its memories stay as they were.
+
+To merge only the clusters a person read, preview with `dry_run`, choose, and send the
+chosen entries of `consolidated` to `memory.consolidate_apply` as they were answered, with
+the preview's `agent` and `user_id`. Each previewed entry carries a `cluster_hash` and its
+`members`: the key, id and content hash of each memory and the first 600 characters of
+its text (`value_truncated` marks a longer one). The apply asks no model. It writes the
+previewed summary and retires the members as a merging call does, with one embedding call
+for each summary, and records a consolidation run with no model and no tokens. A request
+holds at most 50 clusters, and each is answered with a `status`:
+
+| `status`          | `reason`                                                                   | Meaning                                                                                                                                                                                                 |
+| ----------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                      |
+| `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                              |
+| `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review or labelled `high`. |
+| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier, name or negation a member states now.                                                                                                            |
+| `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                           |
+| `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                 |
+| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                  |
+
+A skipped cluster writes nothing and records no run: preview again to merge what the
+memories hold now. An edited merged text is never applied, since the hash binds the text
+the model wrote. A resend of a call that ended after it stored a summary and before it
+retired the members retires the ones still as previewed and writes no second summary.
+While one apply runs for a namespace, agent and user, a second answers 503 with
+`retry_after_s`.
 
 ## Refusal: the blacklist
 

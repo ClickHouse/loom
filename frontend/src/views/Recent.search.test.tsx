@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryListEntry, MyNamespaceEntry, WhoAmI } from "../api";
+import { ApiError } from "../lib/errors";
 import { SENSITIVE_LABEL } from "../lib/format";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
@@ -1062,6 +1063,29 @@ describe("Recent search after a local write", () => {
     });
     await waitFor(() => expect(screen.queryByText("oat_pref")).toBeNull());
     expect(screen.getByText("milk_note")).toBeInTheDocument();
+  });
+
+  it.each([
+    [false, "Search failed (The namespace is too large to search whole.)."],
+    [true, "Ranked search failed (The namespace is too large to search whole.); showing the keyword matches only."],
+  ])("says why a refused ranked search shows what it shows (keyword rows: %s)", async (keyword, line) => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? keyword
+          ? { entries: [entry("milk_note")], total: 1, today: 0, truncated: false }
+          : { entries: [], total: 0, today: 0, truncated: false }
+        : { entries: [entry("milk_note"), entry("oat_pref")], total: 2, today: 0, truncated: false },
+    );
+    vi.mocked(searchMemory).mockRejectedValue(
+      new ApiError({ status: 422, code: "SCOPE_TOO_LARGE", message: "The namespace is too large to search whole." }),
+    );
+    render(<Recent />);
+    await screen.findByText("oat_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "milk");
+    expect(await screen.findByText(line, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.queryByText("oat_pref")).toBeNull();
+    if (keyword) expect(screen.getByText("milk_note")).toBeInTheDocument();
+    else expect(screen.queryByText(/No memories match/)).toBeNull();
   });
 
   it("searches again after a write here, so a deleted or pinned hit shows as it now is", async () => {

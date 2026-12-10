@@ -14,6 +14,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from server.core.past_time import Coverage
+
 SchemaFieldType = Literal["string", "number", "integer", "boolean"]
 
 
@@ -222,9 +224,15 @@ class MemoryRecordQueryInput(BaseModel):
     filters: dict[str, str] = Field(default_factory=dict)
     # Typed comparisons or state checks, AND-composed with `filters`.
     predicates: list[RecordPredicate] = Field(default_factory=list)
-    # Only records whose `valid_at`..`valid_to` interval covers this instant; None = no bound.
+    # A world time: for each logical key, the record that applied then, read from the
+    # records' version history; a record whose `valid_to` equals it is outside. None =
+    # no bound.
     as_of: datetime | None = None
-    # At most this many records (1–1000), most recently updated first.
+    # A record time: the records as the query returned them then, read from the records'
+    # version history. With `as_of`, what was recorded by then about that world time.
+    # None = what is held now.
+    known_as_of: datetime | None = None
+    # At most this many records (1–1000), most recently recorded first.
     limit: int = Field(default=100, ge=1, le=1000)
 
 
@@ -234,18 +242,35 @@ class MemoryRecordRow(BaseModel):
     memory_id: str = ""
     record: dict[str, Any] = Field(default_factory=dict)
     field_states: dict[str, str] = Field(default_factory=dict)
-    # The version's lifecycle state; memory.record.query selects active rows, history also
-    # shows superseded versions and the tombstoned one a decision retirement wrote.
+    # The version's lifecycle state; memory.record.query selects active rows, or under
+    # `as_of` the record that applied then; history also shows superseded versions and the
+    # tombstoned one a decision retirement wrote.
     status: Literal["active", "superseded", "rejected", "tombstoned"] = "active"
     valid_at: datetime | None = None
     valid_to: datetime | None = None
+    # The five fields below are set only by memory.record.query with a time field.
+    # The stamp of the version row served, as a decimal string.
+    version: str | None = None
+    # When that version was recorded.
+    recorded_at: datetime | None = None
+    # Under `as_of`, where the record's world start came from: its `valid_at`, or the
+    # time it was first written.
+    valid_basis: Literal["stated", "first_write"] | None = None
+    # `current`: the record has no later version. `changed`: it has one. `deleted`:
+    # its newest version is tombstoned.
+    since: Literal["current", "changed", "deleted"] | None = None
+    # When the record's next version was recorded; None while it has none.
+    superseded_at: datetime | None = None
 
 
 class MemoryRecordQueryOutput(BaseModel):
-    # Matching active records, most recently updated first.
+    # The matching records, most recently recorded first: active ones, or under `as_of`
+    # the record that applied then, which may be `superseded`.
     rows: list[MemoryRecordRow]
     # True when more records matched than `limit`.
     truncated: bool = False
+    # Set when `known_as_of` or `as_of` was sent: what the answer covers.
+    coverage: Coverage | None = None
 
 
 class MemoryRecordHistoryInput(BaseModel):
