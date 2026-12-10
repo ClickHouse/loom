@@ -56,8 +56,13 @@ catches the reused number. Such a fix ships in the next minor release.
   only `DROP VIEW IF EXISTS` of an insert-time materialized view and
   `DROP TABLE IF EXISTS` of a superseded table, each when no file under `server/`,
   `scripts/`, `bench/` or `dev/` names it: neither a serving build nor an operator tool
-  (they run against the production service) reads it. Narrowing a type is a review question, since a regex
-  cannot tell it from a widening.
+  (they run against the production service) reads it. `CREATE OR REPLACE TABLE` and
+  `REPLACE TABLE` are exchanges too: ClickHouse swaps in a new table and drops the old one
+  with its rows. The test allows one only by file name with the reason
+  (`REVIEWED_REPLACES`). Migration 179 is one: it replaces the KeeperMap
+  `loom.oauth_signin_state` on the same Keeper path with the same columns to change its
+  key limit, and the keys live in Keeper, so every key stays. Narrowing a type is a review
+  question, since a regex cannot tell it from a widening.
 - **Retire a column in two releases.** First ship a release whose code no longer reads or
   writes it; drop it only once no serving build names it.
 - **Every writer carries a new column.** Adding a column to `loom.memory` or

@@ -965,14 +965,17 @@ ClickHouse Keeper, in the KeeperMap table `loom.oauth_signin_state`, and changes
 only by compare-and-set, so each is spent exactly once. Loom requires a Keeper and
 refuses to start without one; an embedded deployment runs its own.
 
-The table holds at most 2,000,000 keys, about 600 MB of Keeper memory when sessions fill
-it. The limit is per ClickHouse service, each with its own Keeper: per cell under the
-Postgres authority with a router, and for the whole deployment without one. A session holds
-one key from its sign-in until 30 days after its last refresh or its end, so a sign-out
-frees no key for 30 days. Codes, device grants, identity-provider callback marks, MCP
-approvals awaiting their click, machine client assertions and revoked identity-provider
-tokens hold short-lived keys on top. A ClickHouse service therefore holds about 2,000,000
-sessions signed in, refreshed or ended in the last 30 days, less its short-lived keys.
+The table holds at most 2,000,000 keys: about 600 MB of Keeper memory when sessions fill
+it, and about 1.2 GB when a flood of device grants does, since a device grant's key takes
+about twice a session's. An embedded deployment's Keeper runs inside the Loom server
+process, so the server carries that memory: size its host for it. The limit is per
+ClickHouse service, each with its own Keeper: per cell under the Postgres authority with a
+router, and for the whole deployment without one. A session holds one key from its sign-in
+until 30 days after its last refresh or its end, so a sign-out frees no key for 30 days.
+Codes, device grants, identity-provider callback marks, MCP approvals awaiting their click,
+machine client assertions and revoked identity-provider tokens hold short-lived keys on
+top. A ClickHouse service therefore holds about 2,000,000 sessions signed in, refreshed or
+ended in the last 30 days, less its short-lived keys.
 
 Read the count on the service:
 
