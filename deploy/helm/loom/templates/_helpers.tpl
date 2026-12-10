@@ -111,6 +111,12 @@ A JSON array: `include "loom.guardedNames" . | fromJsonArray`. */}}
 ["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_JWT_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
 {{- end -}}
 
+{{- /* "true" when cache.cloneMirrors is false. A release upgraded with --reuse-values
+from a chart without the value has none, and clones as before. */}}
+{{- define "loom.webClonesNoMirror" -}}
+{{- if and (hasKey .Values.cache "cloneMirrors") (not .Values.cache.cloneMirrors) }}true{{ end }}
+{{- end }}
+
 {{- /* The compiler-tier switches, as env names: the chart sets them "false" on the web
 pods that can lead the workers (loom.container). Mirrors COMPILER_TIER_SWITCHES in
 server/observability/problems.py; scripts/gates/helm_compiler_tiers.py fails when the
@@ -204,6 +210,25 @@ and an extraEnv entry, appended after the chart's own, would win over them. */}}
 {{- end }}
 {{- range $k, $_ := .Values.settingsFile | default dict }}
 {{- if has (printf "LOOM_%s" (upper $k)) $shape }}{{ fail (printf "set %s through %s, not settingsFile, while postgres.connectionBudget is set" $k $through) }}{{ end }}
+{{- end }}
+{{- end }}
+{{- /* cache.cloneMirrors false renders the mirror switches on the web pods only
+(loom.container). env, secrets.extra, settingsFile and extraEnv all reach the workers pods
+too, and an extraEnv entry, appended last, would also win over the web pods' entries. */}}
+{{- if include "loom.webClonesNoMirror" . }}
+{{- if not .Values.workers.enabled }}
+{{- fail "cache.cloneMirrors false needs workers.enabled: without workers pods no pod clones the git mirrors" }}
+{{- end }}
+{{- $mirrorNames := list "LOOM_CODE_MIRROR_WARMUP" "LOOM_CODE_HISTORY_CLONE_ON_READ" }}
+{{- range $mirrorNames }}
+{{- if hasKey $.Values.env . }}{{ fail (printf "set %s through cache.cloneMirrors, not env" .) }}{{ end }}
+{{- if hasKey $.Values.secrets.extra . }}{{ fail (printf "set %s through cache.cloneMirrors, not secrets.extra" .) }}{{ end }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has .name $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not extraEnv" .name) }}{{ end }}
+{{- end }}
+{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- if has (printf "LOOM_%s" (upper $k)) $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not settingsFile" $k) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
@@ -832,6 +857,13 @@ for the workers. */}}
       value: "false"
     {{- end }}
     {{- end }}
+    {{- end }}
+    {{- if and $serves (include "loom.webClonesNoMirror" $) }}
+    # The workers pods clone the git mirrors; a web pod clones none.
+    - name: LOOM_CODE_MIRROR_WARMUP
+      value: "false"
+    - name: LOOM_CODE_HISTORY_CLONE_ON_READ
+      value: "false"
     {{- end }}
     {{- if not (hasKey $.Values.env "LOOM_CODE_SCIP_CLANG_JOBS") }}
     # A web pod that leads the workers runs one scip-clang job inside its limits.
