@@ -39,6 +39,7 @@ import { callReason } from "../lib/callReason";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
+import { NOT_ANSWERED, PastTimeControl, SINCE, timeChosen, usePastTime } from "../components/PastTimeControl";
 import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, Panel, SectionHeading, Unavailable } from "../components/ui";
@@ -66,19 +67,22 @@ export function StructureTab() {
   );
 }
 
-/** One section's read: the rows, a failure with Retry, and a reload after a change. */
-function useSection<T>(read: (signal: AbortSignal) => Promise<T>) {
+/** One section's read: the rows, a failure with Retry, and a reload after a change.
+ *  `asked` names what the read is of: when it changes the rows shown are dropped and read
+ *  again. */
+function useSection<T>(read: (signal: AbortSignal) => Promise<T>, asked = "") {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   useAbortableEffect(
     (signal, live) => {
       setError(null);
+      if (asked) setData(null);
       read(signal)
         .then((d) => live() && setData(d))
         .catch((e) => live() && setError(e));
     },
-    [reload],
+    [reload, asked],
   );
   return { data, setData, error, refresh: () => setReload((n) => n + 1) };
 }
@@ -324,11 +328,26 @@ function formatCell(v: unknown): string {
   return v === null || v === undefined ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 
-/** The records of one schema as they stand, and the fields where a newer record disagreed
- *  with the one it superseded; a disagreement opens the superseded record's versions. */
+/** The records of one schema as they stand, or with a time chosen as they were then,
+ *  and the fields where a newer record disagreed with the one it superseded; a
+ *  disagreement opens the superseded record's versions. The two times are kept in the
+ *  address. An answer for a time that carries no coverage is not shown: it is today's. */
 function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () => void }) {
   const identity = useIdentity();
-  const records = useSection((signal) => queryRecords(identity, schema.name, { signal }));
+  const [time, setTime] = usePastTime();
+  const then = timeChosen(time);
+  const records = useSection(
+    async (signal) => {
+      const answer = await queryRecords(identity, schema.name, {
+        signal,
+        known_as_of: time.knownAsOf,
+        as_of: time.asOf,
+      });
+      if (then && !answer.coverage) throw new Error(NOT_ANSWERED);
+      return answer;
+    },
+    `${time.knownAsOf ?? ""}|${time.asOf ?? ""}`,
+  );
   const conflicts = useSection((signal) => recordConflicts(identity, schema.name, { signal }));
   const [prior, setPrior] = useState<{ key: string; rows: TypedRecord[] } | null>(null);
   const [opening, setOpening] = useState(false);
@@ -360,24 +379,39 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
       title={`Records of ${schema.name}`}
       className="w-full max-w-[880px]"
     >
+      <div className="mb-3">
+        <PastTimeControl time={time} onChange={setTime} coverage={then ? rows?.coverage : null} />
+      </div>
       <SectionState error={records.error} loading={rows === null} things="records" onRetry={records.refresh} />
-      {rows?.rows.length === 0 && <p className="text-sm text-text-muted">No record yet.</p>}
+      {rows?.rows.length === 0 && (
+        <p className="text-sm text-text-muted">{then ? "No record then." : "No record yet."}</p>
+      )}
       {!!rows?.rows.length && (
         <>
           <Table
             aria-label={`Records of ${schema.name}`}
             size="sm"
-            headers={[{ label: "Key" }, ...columns.map((c) => ({ label: c }))]}
-            rows={rows.rows.map((r) => ({
-              id: r.record_id,
-              items: [
-                { label: <span className="font-mono text-xs">{r.memory_key}</span> },
-                ...columns.map((c) => ({ label: <span className="text-xs">{formatCell(r.record[c])}</span> })),
-              ],
-            }))}
+            headers={[
+              { label: "Key" },
+              ...(then ? [{ label: "Since then" }] : []),
+              ...columns.map((c) => ({ label: c })),
+            ]}
+            rows={rows.rows.map((r) => {
+              const since = r.since ? SINCE[r.since] : undefined;
+              return {
+                id: r.record_id,
+                items: [
+                  { label: <span className="font-mono text-xs">{r.memory_key}</span> },
+                  ...(then ? [{ label: since ? <Badge size="sm" state={since.state} text={since.text} /> : "" }] : []),
+                  ...columns.map((c) => ({ label: <span className="text-xs">{formatCell(r.record[c])}</span> })),
+                ],
+              };
+            })}
           />
           {rows.truncated && (
-            <p className="mt-1 text-xs text-text-muted">The {RECORD_LIMIT} most recently updated records.</p>
+            <p className="mt-1 text-xs text-text-muted">
+              The {RECORD_LIMIT} most recently {then ? "recorded" : "updated"} records.
+            </p>
           )}
         </>
       )}
