@@ -6,9 +6,9 @@ from __future__ import annotations
 import hmac
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -544,7 +544,11 @@ async def _prepare_restore(
 
 
 async def _refuse_ambiguous_recovery(
-    run: _RestoreRun, target: dict[str, Any], attempt: dict[str, Any], batch: int
+    run: _RestoreRun,
+    target: dict[str, Any],
+    attempt: dict[str, Any],
+    batch: int,
+    rows: Sequence[Mapping[str, Any]],
 ) -> None:
     org, namespace = run.scope
     started_s = int(attempt["started_s"])
@@ -560,13 +564,32 @@ async def _refuse_ambiguous_recovery(
     # Retaining this decision prevents a later retry from recreating it.
     if any(may_cover(e["scope_type"], e["scope_value"], namespace) for e in erasures):
         reason = "erasure"
-    elif attempt["retention"] or await _retention_may_remove(run, target, started_s):
+    elif (
+        not pg.enabled()
+        and _history_may_expire(rows)
+        and (attempt["retention"] or await _retention_may_remove(run, target, started_s))
+    ):
         reason = "retention"
     else:
         return
     await run.write("blocked", {"reason": reason}, batch=batch)
     raise PreconditionFailedError(
         "Erasure or retention may have removed a restore batch's commit evidence", reason=reason
+    )
+
+
+def _history_may_expire(rows: Sequence[Mapping[str, Any]]) -> bool:
+    # Use the shortest history TTL because a policy reduction may be in flight.
+    # A due explicit expiry can also remove the raw witness before history lands.
+    now = datetime.fromtimestamp(time.time() + erasure_ledger.LEDGER_CLOCK_MARGIN_S, UTC)
+    cutoff = now - timedelta(days=1)
+    return any(
+        row["created_at"].replace(tzinfo=UTC) <= cutoff
+        or (
+            (expires_at := row.get("expires_at")) is not None
+            and expires_at.replace(tzinfo=UTC) <= now
+        )
+        for row in rows
     )
 
 
@@ -582,14 +605,14 @@ async def _retention_may_remove(run: _RestoreRun, target: dict[str, Any], since_
 
 async def _commit_restore_slice(
     run: _RestoreRun, plan: dict[str, Any], batch: int, start: int, stop: int
-) -> tuple[int, list[dict[str, Any]], Any]:
+) -> tuple[int, Any]:
     async with account_change(*run.scope):
         target = await run.target()
         assert target is not None
         if not target.get("active"):
             raise PreconditionFailedError("The restore target is no longer active")
         if (checkpoint := await run.read("batch", batch)) is not None:
-            return int(checkpoint["erased_skipped"]), [], None
+            return int(checkpoint["erased_skipped"]), None
         if (blocked := await run.read("blocked", batch)) is not None:
             raise PreconditionFailedError(
                 "A restore batch's commit evidence was removed", reason=blocked.get("reason", "")
@@ -609,7 +632,7 @@ async def _commit_restore_slice(
             )
             rows = [row for row in rows if row["version"] not in present]
             if rows:
-                await _refuse_ambiguous_recovery(run, target, attempt, batch)
+                await _refuse_ambiguous_recovery(run, target, attempt, batch, rows)
         if rows:
             await _require_recoverable_restore_fleet(run.ch)
             if any(row["capture_origin"] for row in rows):
@@ -620,7 +643,7 @@ async def _commit_restore_slice(
                 row["restore_mutation_id"] = plan["mutation"]
             expected = [(str(row["memory_id"]), int(row["version"])) for row in rows]
             started_s = int(time.time())
-            retention = await _retention_may_remove(run, target, started_s)
+            retention = not plan["postgres"] and await _retention_may_remove(run, target, started_s)
             payload = run.input.payload
             versions = {int(row["version"]) for row in rows}
             capture_sources = [
@@ -659,16 +682,16 @@ async def _commit_restore_slice(
         else:
             committed = None
         await run.write("batch", {"erased_skipped": erased}, batch=batch)
-    return erased, rows, committed
+    return erased, committed
 
 
 async def _restore_batch(
     run: _RestoreRun, plan: dict[str, Any], batch: int, start: int, stop: int
 ) -> int:
-    erased, rows, committed = await _commit_restore_slice(run, plan, batch, start, stop)
+    erased, committed = await _commit_restore_slice(run, plan, batch, start, stop)
     if plan["postgres"]:
-        if rows:
-            await memory_snapshot.publish_restore_batch(rows, committed, ch=run.ch)
+        if committed is not None:
+            await memory_snapshot.publish_restore_batch(committed, ch=run.ch)
         return erased
     if await run.read("embedding", batch) is None:
         targets = [

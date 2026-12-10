@@ -30,7 +30,7 @@ from server.memory.store.restore_progress import (
 )
 from server.memory.store.restore_progress import committed_versions as committed_versions
 from server.memory.store.restore_progress import publication_pending as publication_pending
-from server.memory.store.rows import identity_key
+from server.memory.store.rows import identity_key, search_document_row
 from server.settings import settings
 
 
@@ -319,6 +319,12 @@ async def commit_restore_batch(
     try:
         return await pg_publish.commit(
             rows,
+            targets=[
+                pg_memory.MEMORY_ROW
+                | pg_memory.AUDIT_ROW
+                | (pg_memory.SEARCH_DOC if pg_memory.embedded(row) else 0)
+                for row in rows
+            ],
             admission=pg_memory.Admission(generations=policy, source_rows=capture_sources),
             before_commit=admitted,
         )
@@ -332,18 +338,37 @@ async def commit_restore_batch(
         ) from None
 
 
-async def publish_restore_batch(
-    rows: Sequence[Mapping[str, Any]], committed: pg_memory.Committed | None, *, ch: Any
-) -> None:
-    from server.memory.app.embed_queue import queue_written
+async def publish_restore_batch(committed: pg_memory.Committed, *, ch: Any) -> None:
+    from server.embedding import get_embedder
+    from server.memory.domain.excerpt import build_excerpt
     from server.memory.store import pg_publish
+    from server.memory.store.conflict_resolver import OWED_MARK
 
-    if committed is not None:
-        try:
-            await pg_publish.publish(committed, ch=ch)
-        except pg_lease.PublicationPending:
-            return  # delivery and embedding both remain owed to the worker
-    await queue_written(rows, ch=ch)
+    owed = [
+        row
+        for row, targets in zip(committed.rows, committed.targets, strict=True)
+        if targets & pg_memory.SEARCH_DOC
+    ]
+    documents = []
+    if owed:
+        model = get_embedder().model_name
+        mark = OWED_MARK if settings.memory_conflict_resolver_enabled else None
+        documents = [
+            search_document_row(
+                row,
+                embedding_model=model,
+                embedding=[],
+                key_embedding=[],
+                key_text="",
+                excerpt=build_excerpt(str(row["value"]), memory_key=str(row["memory_key"])),
+                conflict_checked_at=mark,
+            )
+            for row in owed
+        ]
+    try:
+        await pg_publish.publish(committed, ch=ch, documents=documents)
+    except pg_lease.PublicationPending:
+        return  # the delivery worker owns any row or document still owed
 
 
 async def queue_restore_embeddings(

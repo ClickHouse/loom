@@ -6,8 +6,9 @@ from typing import Any
 from uuid import UUID
 
 from server.core import pg
+from server.core.errors import PreconditionFailedError
 from server.core.repo_base import _CHClient
-from server.memory.store.pg_memory import MEMORY_ROW
+from server.memory.store.pg_memory import MEMORY_ROW, SEARCHED
 
 
 async def committed_versions(
@@ -25,10 +26,11 @@ async def committed_versions(
         fetch = conn.fetch if conn is not None else pg.fetch
         rows = await fetch(
             """
-            SELECT r.version FROM loom.memory_revisions r
+            SELECT r.version, r.row IS NULL AS cleared FROM loom.memory_revisions r
             JOIN unnest($3::uuid[], $4::bigint[]) AS expected(memory_id, version)
               ON r.memory_id = expected.memory_id AND r.version = expected.version
-            WHERE r.org = $1 AND r.namespace = $2 AND r.row->>'restore_mutation_id' = $5
+            WHERE r.org = $1 AND r.namespace = $2
+              AND (r.row->>'restore_mutation_id' = $5 OR r.row IS NULL)
             """,
             org,
             namespace,
@@ -36,6 +38,9 @@ async def committed_versions(
             [version for _, version in expected],
             mutation,
         )
+        # Payload cleanup retains the version identity but removes the restore marker.
+        if any(row.get("cleared", False) for row in rows):
+            raise PreconditionFailedError("Restore commit evidence was removed by history cleanup")
     else:
         # The raw insert and the materialized history can both witness the write.
         # A lost materialized-view acknowledgement does not hide a surviving raw version.
@@ -73,7 +78,7 @@ async def publication_pending(org: str, namespace: str, mutation: str) -> bool:
             org,
             namespace,
             mutation,
-            MEMORY_ROW,
+            SEARCHED,
         )
     )
 

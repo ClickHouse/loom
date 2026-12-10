@@ -7304,7 +7304,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     from server.identity.app.namespace_snapshot import handle_namespace_restore
     from server.memory.app import snapshot_rows
     from server.memory.app.pg_delivery import deliver_namespace
-    from server.memory.store import insert_memory_versions, pg_publish
+    from server.memory.store import inserts, pg_memory
     from server.operations.base import Role
     from server.settings import settings
 
@@ -7356,7 +7356,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
         version_base=time.time_ns(),
         actor="human:w@example.com",
     )
-    await insert_memory_versions(source_rows, publish_now=False)
+    await inserts.insert_memory_versions(source_rows, publish_now=False)
     snapshot = await call("namespace.snapshot", {"namespace": source, "include_audit_tail_n": 0})
     assert snapshot.status_code == 200, snapshot.text
     payload = snapshot.json()
@@ -7382,12 +7382,14 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
             )
         await verify(rows, **kwargs)
 
-    real = pg_publish.insert_memory_versions
+    real = inserts.insert_memory_versions
+    real_documents = inserts.insert_embedding_rows
     failed: list[int] = []
+    interrupted_documents: list[int] = []
 
     async def _refused_once(rows: Any, **kwargs: Any) -> int:
         # The first batch's publication: its flush's insert into loom.memory.
-        if kwargs.get("published") and not failed:
+        if kwargs.get("published") and any(row["namespace"] == ns for row in rows) and not failed:
             # The publisher owns this batch's delivery lease. Its committed heads
             # must already protect a target without a capture credential.
             assert not ch_client.query(
@@ -7401,8 +7403,15 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
             raise TimeoutError("ClickHouse did not answer")
         return await real(rows, **kwargs)
 
+    async def _refuse_first_document(rows: Any, **kwargs: Any) -> Any:
+        if any(row["namespace"] == ns for row in rows) and not interrupted_documents:
+            interrupted_documents.extend(int(row["version"]) for row in rows)
+            raise TimeoutError("embedding write did not answer")
+        return await real_documents(rows, **kwargs)
+
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
-    monkeypatch.setattr(pg_publish, "insert_memory_versions", _refused_once)
+    monkeypatch.setattr(inserts, "insert_memory_versions", _refused_once)
+    monkeypatch.setattr(inserts, "insert_embedding_rows", _refuse_first_document)
     monkeypatch.setattr(snapshot_rows, "_verify_capture_sources", _verify_while_locked)
     # Run the handler in this process so the injected publisher and source-lock
     # assertion execute against the real PostgreSQL transaction.
@@ -7423,15 +7432,23 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
         )
         assert response.publication_pending
         assert failed == [1]
-        monkeypatch.setattr(pg_publish, "insert_memory_versions", real)
-        # Only the refused batch may still hold its writer's lease; the rest are due at once.
-        leased = await pg_conn.fetchval(
-            "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "
-            "AND targets <> 0 AND lease_until > now()",
+        assert interrupted_documents
+        monkeypatch.setattr(inserts, "insert_memory_versions", real)
+        monkeypatch.setattr(inserts, "insert_embedding_rows", real_documents)
+        # Rows in this batch landed before the simulated interruption. The
+        # document target remains claimable even after memory delivery clears.
+        pending_documents = await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.memory_deliveries d "
+            "JOIN loom.memory_revisions r USING (org, namespace, seq) "
+            "WHERE d.org = $1 AND d.namespace = $2 AND r.version = ANY($3::bigint[]) "
+            "AND d.targets & $4::int <> 0 AND d.targets & $5::int = 0",
             org,
             ns,
+            interrupted_documents,
+            pg_memory.SEARCH_DOC,
+            pg_memory.MEMORY_ROW,
         )
-        assert leased <= 2
+        assert pending_documents == len(interrupted_documents)
         owed = -1
         for _ in range(40):  # the refused batch waits out its lease; the server may help
             await deliver_namespace(org, ns)
@@ -7458,6 +7475,13 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
         parameters={"o": org, "n": ns},
     ).result_rows
     assert landed[0][0] == 5
+    embedded = ch_client.query(
+        "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND namespace = {n:String} AND tombstoned_at IS NULL",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns},
+    ).result_rows
+    assert embedded == [(len(memories),)]
     await assert_policy_protected()
     monkeypatch.setattr(snapshot_rows, "_verify_capture_sources", verify)
     erased = await call(

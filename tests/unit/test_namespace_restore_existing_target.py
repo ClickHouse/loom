@@ -966,6 +966,71 @@ async def test_restore_recovers_only_its_committed_versions(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("expiry", ["fresh", "old_history", "explicit"])
+async def test_restore_retry_respects_earliest_history_expiry(
+    resumable_restore, monkeypatch, expiry: str
+) -> None:
+    ch, inp = resumable_restore
+    assert ch.namespace_row is not None
+    ch.namespace_row["retention_days"] = 30
+    now = BORN.timestamp()
+    monkeypatch.setattr(
+        namespace_snapshot,
+        "time",
+        SimpleNamespace(time=lambda: now, time_ns=lambda: int(now) * 1_000_000_000),
+    )
+    created = datetime.fromtimestamp(now - (2 * 86_400 if expiry == "old_history" else 0), UTC)
+    expires = datetime.fromtimestamp(now, UTC) if expiry == "explicit" else None
+    inp = inp.model_copy(
+        update={
+            "payload": inp.payload.model_copy(
+                update={
+                    "memories": [
+                        memory.model_copy(update={"created_at": created, "expires_at": expires})
+                        for memory in inp.payload.memories
+                    ]
+                }
+            )
+        }
+    )
+    sends = []
+
+    async def commit(rows: Any, *, ch: Any, before_write: Any, **_kw: Any) -> None:
+        await before_write()
+        sends.append(rows[0]["memory_key"])
+        if len(sends) == 1:
+            raise ConnectionError("restore insert did not answer")
+        await ch.insert("loom.memory", rows)
+
+    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "commit_restore_batch", commit)
+    with pytest.raises(ConnectionError, match="restore insert"):
+        await namespace_snapshot.handle_namespace_restore(inp)
+    if expiry != "fresh":
+        with pytest.raises(PreconditionFailedError, match="may have removed"):
+            await namespace_snapshot.handle_namespace_restore(inp)
+        assert sends == ["key-0"]
+    else:
+        assert (await namespace_snapshot.handle_namespace_restore(inp)).restored
+        assert sends == ["key-0", "key-0", "key-1", "key-2"]
+
+
+@pytest.mark.asyncio
+async def test_postgres_restore_refuses_replay_after_receipt_payload_cleanup(monkeypatch) -> None:
+    from server.memory.store import restore_progress
+
+    async def fetch(sql: str, *_parameters: Any) -> list[dict[str, Any]]:
+        assert "r.row IS NULL" in sql
+        return [{"version": 7, "cleared": True}]
+
+    monkeypatch.setattr(restore_progress.pg, "enabled", lambda: True)
+    monkeypatch.setattr(restore_progress.pg, "fetch", fetch)
+    with pytest.raises(PreconditionFailedError, match="history cleanup"):
+        await restore_progress.committed_versions(
+            object(), ORG, NS, "restore", [("00000000-0000-0000-0000-000000000007", 7)]
+        )
+
+
+@pytest.mark.asyncio
 async def test_erasure_removing_an_unacknowledged_receipt_prevents_replay(
     resumable_restore, monkeypatch
 ) -> None:
