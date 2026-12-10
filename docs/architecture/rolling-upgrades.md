@@ -3429,7 +3429,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_provider_runtime.py` and `tests/unit/test_provider_discard.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-183. **A SQL user whose grant names its views** (migration `183_sql_runs_view.sql`, the
+184. **A SQL user whose grant names its views** (migration `183_sql_runs_view.sql`, the
      view `loom.sql_v1_runs`; the settings profile `loom_sql_surface_views`). N's
      `loom sql-access grant` puts its user on the profile `loom_sql_surface_views` alone
      and gives it `SELECT` on exactly the views its grant names. N-1 tells a SQL user of

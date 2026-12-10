@@ -127,7 +127,11 @@ async def main() -> None:
         cwd="/work/repo",
         plugins=[{"type": "local", "path": PLUGIN}],
         setting_sources=["project"],
-        skills=["clickhouse-loom:loom-code", "clickhouse-loom:loom-memory", "clickhouse-loom:loom-mentor"],
+        skills=[
+            "clickhouse-loom:loom-code",
+            "clickhouse-loom:loom-memory",
+            "clickhouse-loom:loom-mentor",
+        ],
         allowed_tools=["mcp__plugin_clickhouse-loom_loom__*"],
         env={
             "LOOM_BASE_URL": "https://<loom>",
