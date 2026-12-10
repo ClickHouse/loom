@@ -887,11 +887,14 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
 
 
 def _delegated_role(
-    auth: Any, org: str, namespace: str, creator: str, own: str, restricted: bool, code: bool
+    auth: Any, org: str, namespace: str, *, creator: str, own: str, restricted: bool
 ) -> str:
     """A delegated token's `my_role`: the role its gate admits it at, from its creator's
-    active role and its own (`authz.delegated_role`); "" for none."""
+    active role and its own (`authz.delegated_role`); "" for none. A namespace is code as
+    the gate counts one, by its configured entry (`authz._is_code_namespace`), not by the
+    directory row's kind, which `namespace.register` sets for any name."""
     from server.auth.authz import delegated_role, grant_role
+    from server.auth.directory import directory
 
     role = delegated_role(
         auth,
@@ -900,7 +903,7 @@ def _delegated_role(
         creator=grant_role(creator),
         own=grant_role(own),
         restricted=restricted,
-        code=code,
+        code=directory().code_entry(org, namespace) is not None,
     )
     return "" if role is None else role.name.lower()
 
@@ -954,9 +957,8 @@ async def handle_namespace_browse(
     resolved join policy and the caller's standing on it, so a client can render Join /
     Request / Pending without a second call: for a delegated token, its own grant or request,
     which its leave or withdraw ends, and the role its gate admits (`authz.delegated_role`),
-    as `code.repos` reports them. Member counts come
-    from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
-    rather than omitting the row.
+    as `code.repos` reports them. Member counts come from a LEFT JOIN against
+    `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
     where = [
         "n.org = {org:String}",
@@ -1058,12 +1060,16 @@ async def handle_namespace_browse(
             policy = _jp.effective_join_policy(r)
             standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
             is_code = str(r.get("kind") or "memory") == "code"
-            status, role = own.get(r["namespace"], ("none", ""))[0], standing[1]
-            if creator and auth is not None:
-                held = own.get(r["namespace"], ("none", ""))[1]
-                restricted = hidden is None or r["namespace"] in hidden
+            status, held = own.get(r["namespace"], ("none", ""))
+            role = standing[1]
+            if creator:
                 role = _delegated_role(
-                    auth, input.org, r["namespace"], role, held, restricted, is_code
+                    auth,
+                    input.org,
+                    r["namespace"],
+                    creator=role,
+                    own=held,
+                    restricted=hidden is None or r["namespace"] in hidden,
                 )
             try:  # a label: none until the registry is read and skipped entries are known
                 cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None

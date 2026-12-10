@@ -280,7 +280,7 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
         "('o', 'mem-closed', 'alice', 'viewer', 'active', now(), 'ann', 1), "
         "('o', 'mem-closed', 'alice@x.com', 'writer', 'pending', now(), 'ann', 1), "
         "('o', 'code-closed', 'Carol@X.com', 'viewer', 'pending', now(), 'ann', 1), "
-        # a delegated token's own grant, which its gate does not read off a restricted row
+        # a delegated token's own grant, which its gate reads only on a restricted row
         "('o', 'code-closed', 'tok', 'viewer', 'active', now(), 'ann', 1)",
     )
 
@@ -334,6 +334,79 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
     monkeypatch.setattr(ns_app, "resolve_subject", lambda *_a: "you")
     assert sorted(listed("", "viewer")) == ["code-closed", "code-open", "mem-closed"]  # auth off
     assert listed("root", "admin", include_closed=False) == ["code-open"]
+
+
+def test_browse_lists_a_delegated_token_s_role_as_its_gate_admits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delegated token's role is its creator's within the token's claim
+    (`authz._check_delegated`): on a memory namespace only where the claim reaches, on a
+    configured repository wherever the creator's grant is (a code read needs that grant
+    alone), but not on a `code` row with no configured entry, which the gate does not count
+    as code; on a restricted repository only where the claim names it, at the lower of
+    the creator's grant and the token's own."""
+    import asyncio
+
+    from server.auth.directory import directory
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+    from server.identity.store import namespace_guides
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+    from tests.unit.principals import acting_as, principal
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = LocalCH(
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, "
+        "requires_approval, classification, active, created_at, updated_at) VALUES "
+        "('o', 'mem', 'memory', 'public', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-cfg', 'code', 'private', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-bare', 'code', 'private', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-r', 'code', 'private', 'approval', 1, 'restricted', 1, now(), now())",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_at,"
+        " granted_by, version) VALUES "
+        "('o', 'mem', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-cfg', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-bare', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-r', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-r', 'tok', 'viewer', 'active', now(), 'ann', 1)",
+    )
+
+    async def _restricted(*_a: Any) -> set[str]:
+        return {"code-r"}
+
+    async def _no_guides(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
+        return [subject]
+
+    for target in ("server.core.ch", "server.identity.app.namespace"):
+        monkeypatch.setattr(f"{target}.get_client", lambda: ch)
+    monkeypatch.setattr(ns_app, "_restricted_names", _restricted)
+    monkeypatch.setattr(ns_app, "subject_aliases", _spellings)
+    monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
+    monkeypatch.setattr(directory(), "restricted_code_namespaces", lambda org: set())
+    configured = {"code-cfg", "code-r"}
+    monkeypatch.setattr(
+        directory(), "code_entry", lambda org, ns: object() if ns in configured else None
+    )
+
+    def roles(*named: str) -> dict[str, str]:
+        token = principal(
+            "viewer", org="o", subject="tok", namespaces=("team-a", *named), creator="alice"
+        )
+        with acting_as(token):
+            body = NamespaceBrowseInput(org="o", limit=100)
+            return {
+                r.namespace: r.my_role
+                for r in asyncio.run(ns_app.handle_namespace_browse(body)).rows
+            }
+
+    assert roles() == {"mem": "", "code-cfg": "viewer", "code-bare": "", "code-r": ""}
+    assert roles("code-r")["code-r"] == "viewer"
 
 
 @pytest.mark.asyncio
