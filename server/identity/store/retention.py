@@ -68,13 +68,3 @@ async def insert_org_row(row: dict[str, Any], *, ch: _CHClient | None = None) ->
     await ch.insert(
         "loom.org_retention", [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
     )
-
-
-async def org_retention_may_have_run(org: str, since_s: int, *, ch: _CHClient) -> bool:
-    """An active organization default or an intervening retention reduction."""
-    row = await ch.query_one(
-        "SELECT retention_days > 0 OR retention_lowered_at >= toDateTime64({since:Int64}, 3, 'UTC')"
-        " AS enabled FROM loom.org_retention FINAL WHERE org = {org:String} LIMIT 1" + _SEQUENTIAL,
-        params={"org": org, "since": since_s},
-    )
-    return bool(row and row["enabled"])

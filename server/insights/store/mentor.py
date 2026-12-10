@@ -358,7 +358,10 @@ class ProfileReads:
                     ) AS provenance
                 FROM (
                     SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
-                           created_at, source_class, actor, capture_origin
+                           created_at, source_class, actor,
+                           -- the origin while it holds for the value (`rows._bound_capture`)
+                           if(capture_sha256 != '' AND capture_sha256 = content_sha256,
+                              capture_origin, '') AS capture_origin
                     FROM loom.memory FINAL
                     WHERE org = {org:String} AND namespace = {ns:String}
                       AND status = 'conflicted' AND tombstoned_at IS NULL

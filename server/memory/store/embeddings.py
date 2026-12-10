@@ -589,11 +589,7 @@ async def queue_for_embedding(
 
 
 async def queue_heads_for_embedding(
-    heads: Sequence[Mapping[str, Any]],
-    *,
-    embedding_model: str,
-    ch: _CHClient | None = None,
-    require_admitted: bool = False,
+    heads: Sequence[Mapping[str, Any]], *, embedding_model: str, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """`queue_for_embedding` for heads already read as embedding-mirror rows
     (`memory_mirror_rows_for_keys`, or the embedding worker's orphan scan): one stub for
@@ -633,12 +629,6 @@ async def queue_heads_for_embedding(
         built += len(stubs)
         queued += await insert_embedding_rows(stubs, ch=ch)
     if len(queued) < built:
-        if require_admitted:
-            from server.core.errors import BackendUnavailableError
-
-            raise BackendUnavailableError(
-                "Restore embedding publication was interrupted; retry the restore"
-            )
         _log.warning(
             "%d of %d embedding stubs were not admitted by the embeddings insert: the head "
             "of each changed during the write, or its stored content hash is not the hash "

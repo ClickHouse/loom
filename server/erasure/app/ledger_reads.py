@@ -58,11 +58,10 @@ async def unfinished_reaching(
     margin_s: int,
     *,
     skip_abandoned: bool = False,
-    ch: Any = None,
 ) -> list[dict[str, Any]]:
     """The org's unfinished erasures that may reach `namespace` (`ledger.unfinished_reaching`)."""
     return await ledger.unfinished_reaching(
-        org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned, ch=ch
+        org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned
     )
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -22,32 +23,48 @@ def test_writer_actor_kind_comes_from_the_token() -> None:
     assert writer_actor(fallback="process:consolidation") == "process:consolidation"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("descendant", [False, True])
-async def test_capture_origin_is_signed_and_first_write_ignores_body_value(
-    monkeypatch: pytest.MonkeyPatch, descendant: bool
-) -> None:
+_SECRET = "s3" * 16
+
+
+def _memory_row(**kw: Any) -> Any:
+    from datetime import datetime
+
+    from server.memory.store.rows import MemoryRow
+
+    fields: dict[str, Any] = {
+        "memory_id": "m1",
+        "org": "o",
+        "namespace": "n",
+        "agent": "agent",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "fact",
+        "memory_type": "semantic",
+        "value": "old",
+        "confidence": 1.0,
+        "version": 1,
+        "pinned": False,
+        "created_at": datetime(2026, 1, 1),
+        "expires_at": None,
+        "content_sha256": "a" * 64,
+    }
+    return MemoryRow(**(fields | kw))
+
+
+def test_capture_origin_is_signed_and_a_first_write_ignores_the_body_value() -> None:
     from datetime import UTC, datetime
 
     from server.auth.jwt import TokenError, mint_token, verify_token
-    from server.memory.app import provenance
+    from server.memory.app.provenance import capture_origin
     from server.memory.store.rows import build_first_version_row
 
-    expected_origin = "" if descendant else "claude-code"
     token = mint_token(
-        "sa:claude",
-        "o",
-        ["n"],
-        ["writer"],
-        capture_origin=expected_origin or None,
-        requires_capture_support=descendant,
-        parents=["capture-parent"] if descendant else None,
-        secret="s3" * 16,
+        "sa:claude", "o", ["n"], ["writer"], capture_origin="claude-code", secret=_SECRET
     )
-    auth = verify_token(token, secret="s3" * 16)
-    assert auth.capture_origin == expected_origin
+    auth = verify_token(token, secret=_SECRET)
+    assert auth.capture_origin == "claude-code"
     with pytest.raises(TokenError):
-        mint_token("sa:claude", "o", ["n"], ["writer"], capture_origin="fake", secret="s3" * 16)
+        mint_token("sa:claude", "o", ["n"], ["writer"], capture_origin="fake", secret=_SECRET)
     with pytest.raises(TokenError, match="service-account"):
         mint_token(
             "alice",
@@ -56,216 +73,82 @@ async def test_capture_origin_is_signed_and_first_write_ignores_body_value(
             ["writer"],
             is_service_account=False,
             capture_origin="claude-code",
-            secret="s3" * 16,
+            secret=_SECRET,
         )
-
     set_current_auth(auth)
-
-    async def fleet_support() -> None:
-        assert not descendant
-
-    monkeypatch.setattr(provenance, "require_capture_resolver_support", fleet_support)
-    origin = await provenance.capture_origin_for_write()
-    assert origin == expected_origin
-    at = datetime(2026, 1, 1, tzinfo=UTC)
-    row = build_first_version_row(
-        {
-            "org": "o",
-            "namespace": "n",
-            "agent": "agent",
-            "user_id": "-",
-            "session_id": "-",
-            "memory_key": "fact",
-            "memory_type": "semantic",
-            "value": "{}",
-            "version": 1,
-            "content_sha256": "a" * 64,
-            "actor": "process:claude",
-            "source_class": "observed",
-            "capture_origin": "codex",
-        },
-        now=at,
-        capture_origin=origin,
-    )
-    assert row["capture_origin"] == expected_origin
-    set_current_auth(None)
-
-
-def test_capture_credential_marker_is_rejected_as_a_role_by_the_preceding_verifier() -> None:
-    import jwt
-
-    from server.auth.authz import Role
-    from server.auth.jwt import mint_token, verify_token
-
-    secret = "s3" * 16
-    token = mint_token("sa:codex", "o", ["n"], ["writer"], capture_origin="codex", secret=secret)
-    claims = jwt.decode(token, options={"verify_signature": False})
-
-    # The preceding build indexes every claim against Role by name and refuses
-    # the whole token when an entry is unknown.
-    with pytest.raises(KeyError):
-        [Role[name.upper()] for name in claims["roles"]]
-    auth = verify_token(token, secret=secret)
-    assert auth.roles == (Role.WRITER,)
-    assert auth.capture_origin == "codex"
-
-
-def test_mint_token_refuses_a_descendant_with_capture_origin() -> None:
-    from server.auth.jwt import TokenError, mint_token
-
-    with pytest.raises(TokenError, match="descendants cannot claim capture origin"):
-        mint_token(
-            "sa:codex",
-            "o",
-            ["n"],
-            ["writer"],
-            parents=["capture-parent"],
-            capture_origin="codex",
-            requires_capture_support=True,
-            secret="s3" * 16,
+    try:
+        row = build_first_version_row(
+            {
+                "memory_key": "fact",
+                "value": "{}",
+                "content_sha256": "a" * 64,
+                "capture_origin": "codex",
+                "capture_sha256": "b" * 64,
+            },
+            now=datetime(2026, 1, 1, tzinfo=UTC),
+            capture_origin=capture_origin(),
         )
+    finally:
+        set_current_auth(None)
+    assert (row["capture_origin"], row["capture_sha256"]) == ("claude-code", "a" * 64)
 
 
-@pytest.mark.parametrize(
-    "change", ["no-marker", "two-markers", "no-origin", "user-token", "both", "no-parents"]
-)
-def test_capture_credential_refuses_inconsistent_signed_claims(change: str) -> None:
+@pytest.mark.parametrize("change", ["unknown-origin", "user-token"])
+def test_a_capture_origin_claim_outside_a_captured_credential_refuses_the_token(
+    change: str,
+) -> None:
     import jwt
 
     from server.auth.jwt import TokenError, mint_token, verify_token
 
-    secret = "s3" * 16
-    token = mint_token("sa:codex", "o", ["n"], ["writer"], capture_origin="codex", secret=secret)
+    token = mint_token("sa:codex", "o", ["n"], ["writer"], capture_origin="codex", secret=_SECRET)
     claims = jwt.decode(token, options={"verify_signature": False})
-    if change == "no-marker":
-        claims["roles"] = ["writer"]
-    elif change == "two-markers":
-        claims["roles"].append(claims["roles"][-1])
-    elif change == "no-origin":
-        del claims["capture_origin"]
-    elif change == "user-token":
-        claims["sa"] = False
-    elif change == "both":
-        claims["parents"] = ["capture-parent"]
-        claims["requires_capture_support"] = True
+    if change == "unknown-origin":
+        claims["capture_origin"] = "cursor"
     else:
-        del claims["capture_origin"]
-        claims["requires_capture_support"] = True
-
-    inconsistent = jwt.encode(claims, secret, algorithm="HS256")
-    with pytest.raises(TokenError, match="invalid capture credential"):
-        verify_token(inconsistent, secret=secret)
+        claims["sa"] = False
+    with pytest.raises(TokenError, match="capture_origin"):
+        verify_token(jwt.encode(claims, _SECRET, algorithm="HS256"), secret=_SECRET)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("instance_ids", "blocked"),
-    [(["legacy"], True), (["ccp1-current"], False), (["ccp1-current", "legacy"], True)],
-)
-async def test_capture_origin_waits_until_every_live_replica_reports_support(
-    monkeypatch: pytest.MonkeyPatch, instance_ids: list[str], blocked: bool
-) -> None:
-    from server.core import instances
-    from server.core.errors import BackendUnavailableError
-    from server.memory.app.provenance import capture_origin_for_write
-    from server.settings import settings
+def test_a_stored_origin_holds_only_for_the_value_it_was_stamped_on() -> None:
+    from server.memory.store.rows import _bound_capture, build_memory_version_row
 
-    set_current_auth(SimpleNamespace(subject="test", org="o", capture_origin="claude-code"))
-    monkeypatch.setattr(settings, "deployment", "rolling-test")
-
-    async def live_rows(_ch):
-        return [{"instance_id": instance_id, "schema_version": 128} for instance_id in instance_ids]
-
-    monkeypatch.setattr(instances, "read_live", live_rows)
-    try:
-        if blocked:
-            with pytest.raises(BackendUnavailableError) as exc:
-                await capture_origin_for_write()
-            assert exc.value.status_code == 503
-            assert exc.value.extra["retry_after_s"] == 5
-        else:
-            assert await capture_origin_for_write() == "claude-code"
-    finally:
-        set_current_auth(None)
-
-
-def test_instance_id_advertises_capture_provenance_capability() -> None:
-    from server.core.instances import CAPTURED_CONFLICT_PROVENANCE_MARKER, instance_id
-
-    assert instance_id().startswith(CAPTURED_CONFLICT_PROVENANCE_MARKER)
-
-
-def test_memory_version_builder_carries_capture_origin() -> None:
-    from datetime import datetime
-
-    from server.memory.store.rows import MemoryRow, build_memory_version_row
-
-    row = MemoryRow(
-        memory_id="id",
-        org="o",
-        namespace="n",
-        agent="agent",
-        user_id="-",
-        session_id="-",
-        memory_key="fact",
-        memory_type="semantic",
-        value="value",
-        confidence=1.0,
-        version=1,
-        pinned=False,
-        created_at=datetime(2026, 1, 1),
-        expires_at=None,
-        capture_origin="codex",
-    )
-    assert build_memory_version_row(row, version=2)["capture_origin"] == "codex"
+    stamped = {"capture_origin": "codex", "capture_sha256": "a" * 64}
+    assert _bound_capture(stamped | {"content_sha256": "a" * 64})["capture_origin"] == "codex"
+    # A build that does not know the columns carries both over its own revision.
+    assert _bound_capture(stamped | {"content_sha256": "b" * 64}) == {
+        "capture_origin": "",
+        "capture_sha256": "",
+    }
+    assert _bound_capture({"capture_origin": "codex", "content_sha256": ""})["capture_origin"] == ""
+    carried = build_memory_version_row(_memory_row(**stamped), version=2)
+    assert (carried["capture_origin"], carried["capture_sha256"]) == ("codex", "a" * 64)
 
 
 def test_content_changes_take_the_verified_writer_origin_and_copies_keep_the_old_one() -> None:
-    from datetime import datetime
-
     from server.auth.jwt import mint_token, verify_token
     from server.memory.app.provenance import revision_capture_origin
-    from server.memory.store.rows import MemoryRow, build_revision_row
+    from server.memory.store.rows import build_revision_row
 
     token = mint_token(
-        "sa:claude", "o", ["n"], ["writer"], capture_origin="claude-code", secret="s3" * 16
+        "sa:claude", "o", ["n"], ["writer"], capture_origin="claude-code", secret=_SECRET
     )
-    set_current_auth(verify_token(token, secret="s3" * 16))
+    row = _memory_row(capture_origin="codex", capture_sha256="a" * 64)
+    set_current_auth(verify_token(token, secret=_SECRET))
     try:
-        row = MemoryRow(
-            memory_id="m1",
-            org="o",
-            namespace="n",
-            agent="agent",
-            user_id="-",
-            session_id="-",
-            memory_key="fact",
-            memory_type="semantic",
-            value="old",
-            confidence=1.0,
-            version=1,
-            pinned=False,
-            created_at=datetime(2026, 1, 1),
-            expires_at=None,
-            content_sha256="a" * 64,
-            capture_origin="codex",
-        )
         assert revision_capture_origin("a" * 64, "a" * 64) is None
         origin = revision_capture_origin("a" * 64, "b" * 64)
-        assert origin == "claude-code"
-        same = {"value": '"old"', "content_sha256": row.content_sha256}
-        assert build_revision_row(row, same)["capture_origin"] == "codex"
-        replacement = {
-            "value": '"replacement"',
-            "content_sha256": "b" * 64,
-            "capture_origin": "codex",
-        }
-        assert (
-            build_revision_row(row, replacement, capture_origin=origin)["capture_origin"]
-            == "claude-code"
-        )
     finally:
         set_current_auth(None)
+    assert origin == "claude-code"
+    same = build_revision_row(row, {"value": '"old"', "content_sha256": "a" * 64})
+    assert (same["capture_origin"], same["capture_sha256"]) == ("codex", "a" * 64)
+    replacement = {"value": '"new"', "content_sha256": "b" * 64, "capture_origin": "codex"}
+    revised = build_revision_row(row, replacement, capture_origin=origin)
+    assert (revised["capture_origin"], revised["capture_sha256"]) == ("claude-code", "b" * 64)
+    by_caller = build_revision_row(row, replacement, capture_origin="")
+    assert (by_caller["capture_origin"], by_caller["capture_sha256"]) == ("", "")
 
 
 @pytest.mark.parametrize(

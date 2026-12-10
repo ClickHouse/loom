@@ -1027,8 +1027,6 @@ def _row(run: _Run, d: NsDecision, m: dict[str, Any]) -> Any:
     if user is None:
         return None
     m["user_id"] = user
-    # Imported rows did not arrive through a credential trusted by this deployment.
-    m["capture_origin"] = ""
     for col in ("verified_by", "locked_by"):
         m[col] = _actor(run, d.source_org, m.get(col))
     return _SnapshotMemoryRow.model_validate(

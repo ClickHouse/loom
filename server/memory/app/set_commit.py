@@ -270,7 +270,6 @@ class _SetWrite:
     writer_actor: str = ""
     source_class: str = ""
     memory_row: dict[str, Any] = field(default_factory=dict)
-    capture_origin: str = ""
     embedder: Any = None
     excerpt: str = ""
     embedding: list[float] = field(default_factory=list)

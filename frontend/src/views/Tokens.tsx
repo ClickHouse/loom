@@ -107,12 +107,12 @@ const CAPTURE_OPTIONS = [
   {
     value: "claude-code",
     label: "Claude Code capture",
-    hint: "Mark memories captured by this credential so the review queue can measure them.",
+    hint: "Mark its writes as captures, which the namespace's captured conflict policy can settle.",
   },
   {
     value: "codex",
     label: "Codex capture",
-    hint: "Mark memories captured by this credential so the review queue can measure them.",
+    hint: "Mark its writes as captures, which the namespace's captured conflict policy can settle.",
   },
 ] as const;
 

@@ -353,7 +353,6 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
                     "peer_id": str(uuid.uuid4()),
                     "memory_sha256": "a" * 64,
                     "peer_sha256": "b" * 64,
-                    "suggestion_hash": "c" * 64,
                 }
             ],
         }

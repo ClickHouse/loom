@@ -124,5 +124,7 @@ async def test_a_correction_with_the_heads_text_keeps_its_entities() -> None:
 async def test_a_correction_keeps_capture_origin_only_for_unchanged_content(
     text: str, expected_origin: str
 ) -> None:
-    row = await _correction("original", text, capture_origin="codex")
+    row = await _correction(
+        "original", text, capture_origin="codex", capture_sha256=sha256_value("original")
+    )
     assert row["capture_origin"] == expected_origin

@@ -53,8 +53,6 @@ log = logging.getLogger(__name__)
 TABLE = "loom.instances"
 CELL_TABLE = "loom.cell_heartbeats"
 QUERY_TAG = "instances.heartbeat"
-CAPTURED_CONFLICT_PROVENANCE_MARKER = "ccp1-"
-NAMESPACE_RESTORE_PROGRESS_MARKER = CAPTURED_CONFLICT_PROVENANCE_MARKER + "nr2-"
 
 # A row is live while its last beat is younger than this many intervals.
 _LIVE_INTERVALS = 3
@@ -96,14 +94,8 @@ def _this_process() -> tuple[int, str, datetime]:
     return _process
 
 
-def process_id() -> str:
-    """The process UUID used for usage accounting."""
-    return _this_process()[1]
-
-
 def instance_id() -> str:
-    # KeeperMap cannot gain a column during rollout; an opaque ID prefix advertises support.
-    return f"{NAMESPACE_RESTORE_PROGRESS_MARKER}{process_id()}"
+    return _this_process()[1]
 
 
 def _host() -> str:

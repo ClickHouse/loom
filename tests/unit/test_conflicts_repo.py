@@ -16,48 +16,12 @@ from server.memory.store.conflicts import (
     allowlist_list,
     allowlist_remove,
     count_conflict_backlog,
-    has_live_captured_rows,
     ids_in_scope,
-    latest_resolver_pair_audit,
     list_conflicted,
     lookup_target,
     mark_active_by_ids,
     settle,
 )
-
-
-@pytest.mark.asyncio
-async def test_latest_resolver_pair_audit_is_namespace_scoped_and_ordered() -> None:
-    ch = StubCH()
-    expected = {"row_hash": "h", "subject": "{}"}
-    ch.query_all_returns.append([expected])
-
-    row = await latest_resolver_pair_audit("o", "n", "new", "old", ch=ch)
-
-    assert row == expected
-    sql, params = ch.query_all_calls[0]
-    assert "event_type = 'memory.conflict_resolver'" in sql
-    assert "ORDER BY ts DESC" in sql
-    assert "SELECT DISTINCT" in sql
-    assert "LIMIT 2" in sql
-    assert "arrayExists" in sql
-    assert params == {"org": "o", "ns": "n", "mid": "new", "peer": "old"}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False])
-async def test_latest_resolver_pair_audit_requires_an_unambiguous_timestamp(tied: bool) -> None:
-    ch = StubCH()
-    newest = {"ts": datetime(2026, 9, 20, 0, 0, 1, tzinfo=UTC), "row_hash": "a"}
-    reverse = {
-        "ts": newest["ts"] if tied else datetime(2026, 9, 20, tzinfo=UTC),
-        "row_hash": "b",
-    }
-    ch.query_all_returns.append([newest, reverse])
-
-    assert await latest_resolver_pair_audit("o", "n", "new", "old", ch=ch) == (
-        None if tied else newest
-    )
 
 
 class StubCH:
@@ -82,18 +46,6 @@ class StubCH:
 
     async def insert(self, table, rows, settings=None):
         self.insert_calls.append((table, rows, settings or {}))
-
-
-@pytest.mark.asyncio
-async def test_live_captured_row_probe_is_namespace_scoped() -> None:
-    ch = StubCH()
-    ch.query_one_returns.append({"n": 1})
-
-    assert await has_live_captured_rows("o", "n", ch=ch)
-    sql, params = ch.query_one_calls[0]
-    assert "capture_origin IN ('claude-code', 'codex')" in sql
-    assert "tombstoned_at IS NULL" in sql
-    assert params == {"org": "o", "ns": "n"}
 
 
 @pytest.mark.asyncio
@@ -123,6 +75,7 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
     assert "e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement'" in sql
     assert "source_trace" not in sql
     assert "m.capture_origin IN ('claude-code', 'codex')" in sql
+    assert "capture_sha256 = content_sha256, capture_origin, ''" in sql
     assert "AS provenance" in sql
     assert "m.source_class = 'asserted' AND startsWith(m.actor, 'human:')" in sql
     assert params == {"org": "o", "ns": "n"}

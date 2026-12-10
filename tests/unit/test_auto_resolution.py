@@ -674,17 +674,13 @@ def _peer(mid: str, key: str = "user_city") -> Any:
 
 
 async def _refines(monkeypatch, **kw: Any) -> None:
-    from types import SimpleNamespace
-
     from server.memory import store
     from server.memory.app.conflicts import apply_refines
 
-    async def winner(*a, **k):
-        return SimpleNamespace(
-            memory_id="n1", status="active", capture_origin="", source_class="observed"
-        )
+    async def no_row(*a, **k):
+        return None
 
-    monkeypatch.setattr(store, "get_by_id", winner)
+    monkeypatch.setattr(store, "get_by_id", no_row)
     await apply_refines(
         org="o",
         namespace="ns",
@@ -698,53 +694,6 @@ async def _refines(monkeypatch, **kw: Any) -> None:
 
 
 _PEERS = {"o1": "active", "locked": "active", "retired": "superseded"}
-
-
-@pytest.mark.parametrize("miss_at", [1, 2])
-async def test_resolver_retries_a_missing_winner_before_retiring(
-    monkeypatch, emitted, miss_at: int
-) -> None:
-    from types import SimpleNamespace
-
-    from server.memory import store
-    from server.memory.app.conflicts import apply_refines
-
-    calls = 0
-    winner = SimpleNamespace(
-        memory_id="n1",
-        status="active",
-        source_class="observed",
-        content_sha256="reviewed",
-        capture_origin="codex",
-    )
-
-    async def read_winner(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return None if calls == miss_at else winner
-
-    wrote = _fake_supersede(monkeypatch, _PEERS)
-    monkeypatch.setattr(store, "get_by_id", read_winner)
-    changes: dict[str, list[dict[str, Any]]] = {}
-
-    async def settle() -> int:
-        return await apply_refines(
-            org="o",
-            namespace="ns",
-            new_memory_id="n1",
-            new_memory_key="user_city",
-            refined_peers=[_peer("o1")],
-            ch=object(),
-            reason=ar.CONFLICT_RESOLVER,
-            expected_sha256="reviewed",
-            record_into=changes,
-        )
-
-    with pytest.raises(RuntimeError, match="winning head"):
-        await settle()
-    assert not wrote and not changes
-    assert await settle() == 1
-    assert wrote == ["o1"] and len(changes[ar.CONFLICT_RESOLVER]) == 1
 
 
 async def test_refines_leaves_a_peer_rewritten_as_a_definition(monkeypatch, emitted) -> None:

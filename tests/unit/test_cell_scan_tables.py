@@ -154,7 +154,6 @@ _DATA_TABLES = frozenset(
         "loom.namespace_ontology",
         "loom.namespace_policies",
         "loom.namespace_snapshots",
-        "loom.namespace_restore_progress",
         "loom.namespace_types",
         "loom.namespace_visits",
         "loom.namespace_write_marks",

@@ -32,11 +32,7 @@ from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdic
 from server.memory.app.projections import (
     resolved_entity_list,
 )
-from server.memory.app.provenance import (
-    capture_origin_for_write,
-    revision_capture_origin,
-    writer_actor,
-)
+from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
 from server.memory.domain import lock as _lock
@@ -300,7 +296,7 @@ def _bulk_carried(state: _BulkWriteState, memory_key: str) -> dict[str, Any]:
 
 
 def _full_version_row(
-    state: _BulkWriteState, memory_row: dict[str, Any], now: datetime, capture_origin: str
+    state: _BulkWriteState, memory_row: dict[str, Any], now: datetime
 ) -> dict[str, Any]:
     """Every row carries every column (one insert, one column list): a revision
     carries the live row forward (`build_revision_row`), a first write takes the
@@ -313,12 +309,10 @@ def _full_version_row(
             live,
             memory_row,
             capture_origin=revision_capture_origin(
-                str(live.content_sha256 or ""),
-                str(memory_row.get("content_sha256") or ""),
-                origin=capture_origin,
+                str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
             ),
         )
-    return memory_repo.build_first_version_row(memory_row, now=now, capture_origin=capture_origin)
+    return memory_repo.build_first_version_row(memory_row, now=now, capture_origin=capture_origin())
 
 
 def _bulk_locked(state: _BulkWriteState, memory_key: str, action: _lock.LockAction) -> bool:
@@ -783,7 +777,6 @@ async def _bulk_build_rows(
     item per kept entry to `state`."""
 
     now_utc = state.now_utc
-    capture_origin = await capture_origin_for_write()
     read = 0  # characters the sensitivity detector read for the entries before this one
     for entry in input.entries:
         if entry.memory_key in state.unchecked_keys:
@@ -928,9 +921,7 @@ async def _bulk_build_rows(
             "on_expire": entry_on_expire,
             "updated_at": now_utc.replace(tzinfo=None),
         }
-        memory_row = _full_version_row(
-            state, memory_row, now_utc.replace(tzinfo=None), capture_origin
-        )
+        memory_row = _full_version_row(state, memory_row, now_utc.replace(tzinfo=None))
         # created vs updated, decided per row rather than labelling the whole batch
         # "created". Only byte-identical restatements are diverted by the skip-gate above; an
         # entry whose key already exists with DIFFERENT content is inserted as a new version,

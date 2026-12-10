@@ -42,9 +42,6 @@ _REVIEWED: dict[str, dict[str, str]] = {
         "value": "sign-in state: who signs in, for which client; dropped once it expires"
     },
     "loom.policy_decisions": {"detail": "rule ids and error codes, no memory text"},
-    "loom.namespace_restore_progress": {
-        "details": "opaque operation IDs, keyed authentication and counts"
-    },
     "loom.qa_link_candidates": {"bm25_body": "titles of the public tracker record"},
     "loom.revoked_tokens": {"reason": "why a token was revoked"},
     "loom.usage_meter": {"value": "an org's count of requests or its model spend for a day"},

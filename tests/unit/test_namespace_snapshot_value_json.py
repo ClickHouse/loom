@@ -107,24 +107,6 @@ class _CH:
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         self.sqls.append(sql)
-        if "FROM loom.namespaces" in sql:
-            return next(
-                (
-                    r
-                    for r in reversed(self.rows_for("loom.namespaces"))
-                    if r["namespace"] == params["ns"]
-                ),
-                None,
-            )
-        if "FROM loom.namespace_grants FINAL" in sql:
-            return next(
-                (
-                    r
-                    for r in reversed(self.rows_for("loom.namespace_grants"))
-                    if r["subject"] == params["sub"]
-                ),
-                None,
-            )
         return None
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:

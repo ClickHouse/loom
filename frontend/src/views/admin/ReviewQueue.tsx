@@ -931,7 +931,6 @@ function ConflictsPanel({
         peer_id: peerId,
         memory_sha256: target.content_sha256,
         peer_sha256: peer.content_sha256,
-        suggestion_hash: event.row_hash,
       });
     }
   }
@@ -996,7 +995,7 @@ function ConflictsPanel({
     const yes = await confirmAction({
       title: `Accept ${items.length} resolver suggestion${items.length === 1 ? "" : "s"}?`,
       message:
-        "Each suggestion is rechecked against the latest resolver audit and both current memory revisions. Changed or protected conflicts will be left for review.",
+        "Each pair is accepted only while both memories are the revisions shown here. Changed or protected conflicts stay in the queue.",
       confirmLabel: "Accept suggestions",
     });
     if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;

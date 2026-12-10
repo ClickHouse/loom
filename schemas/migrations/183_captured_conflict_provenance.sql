@@ -1,14 +1,18 @@
 -- A signed integration credential is the only source of captured-memory provenance.
+-- `capture_sha256` is the content hash the origin was stamped for: an older build's
+-- revision carries both columns forward, and a changed value no longer matches.
 ALTER TABLE loom.memory
     ADD COLUMN IF NOT EXISTS capture_origin LowCardinality(String) DEFAULT '';
+ALTER TABLE loom.memory
+    ADD COLUMN IF NOT EXISTS capture_sha256 String DEFAULT '';
 ALTER TABLE loom.memory_versions
     ADD COLUMN IF NOT EXISTS capture_origin LowCardinality(String) DEFAULT '';
+ALTER TABLE loom.memory_versions
+    ADD COLUMN IF NOT EXISTS capture_sha256 String DEFAULT '';
 ALTER TABLE loom.namespaces
     ADD COLUMN IF NOT EXISTS captured_conflict_policy LowCardinality(String) DEFAULT 'manual_review';
 ALTER TABLE loom.namespaces
     ADD COLUMN IF NOT EXISTS captured_conflict_confidence Float64 DEFAULT 0.98;
-ALTER TABLE loom.namespace_snapshots
-    ADD COLUMN IF NOT EXISTS captured_count UInt64 DEFAULT 0;
 -- Modify the insert trigger in place while adding provenance to its query.
 ALTER TABLE loom.memory_versions_mv MODIFY QUERY
 SELECT
@@ -22,5 +26,5 @@ SELECT
     mentioned_at, source_resource_id, content_sha256, verified_by, verified_at,
     verified_sha256, grounding, evidence, sensitivity, actor, source_class, lock_mode,
     lock_reason, lock_until, locked_by, locked_at, on_expire, expire_reason,
-    retention_days, org_retention_days, warm_days, capture_origin
+    retention_days, org_retention_days, warm_days, capture_origin, capture_sha256
 FROM loom.memory;

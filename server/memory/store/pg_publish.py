@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -98,7 +98,6 @@ async def commit(
     idempotent: bool = False,
     publisher_lease: bool = True,
     refuse_values: bool = False,
-    before_commit: Callable[[Any], Awaitable[None]] | None = None,
 ) -> Committed:
     """The commit alone; `publish` sends it. `idempotent`: these are the op's own rows,
     which the request's idempotency key records as committed (another write the request
@@ -119,7 +118,6 @@ async def commit(
         idempotency=idempotency.bound_key() if idempotent else None,
         publisher_lease=publisher_lease,
         refuse_values=refuse_values,
-        before_commit=before_commit,
     )
 
 

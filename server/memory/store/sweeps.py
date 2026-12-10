@@ -635,7 +635,6 @@ async def memory_mirror_rows_for_keys(
     *,
     ch: _CHClient | None = None,
     sequential: bool = False,
-    restore_mutation: str = "",
 ) -> list[dict[str, Any]]:
     """The live, embeddable memory rows of the given identity keys as embedding-mirror
     rows (`_EMBEDDING_MIRROR_COLUMNS` plus `version`): what a stub for the embed worker
@@ -652,14 +651,9 @@ async def memory_mirror_rows_for_keys(
           AND m.sensitivity != 'high'
           AND m.memory_type NOT IN {{unsearchable:Array(String)}}
           AND length(m.value) > 0
-        {"AND m.restore_mutation_id = {restore_mutation:String}" if restore_mutation else ""}
         {_SEQUENTIAL if sequential else ""}
         """,
-        {
-            "keys": [tuple(k) for k in keys],
-            "unsearchable": sorted(NON_SEARCHABLE_TYPES),
-            **({"restore_mutation": restore_mutation} if restore_mutation else {}),
-        },
+        {"keys": [tuple(k) for k in keys], "unsearchable": sorted(NON_SEARCHABLE_TYPES)},
         "keys",
     )
 

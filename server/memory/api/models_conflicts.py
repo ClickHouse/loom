@@ -172,14 +172,12 @@ class ConflictsResolveOutput(BaseModel):
 
 
 class ConflictsResolverAcceptItem(BaseModel):
-    # The row the resolver judged (the suggested winner) and its current peer.
+    # The row that stays (the resolver's suggested winner) and the row it supersedes.
     memory_id: str
     peer_id: str
-    # Current revisions observed with the resolver suggestion.
+    # The content hash of each as the person reviewed them; a row changed since is stale.
     memory_sha256: str = Field(min_length=64, max_length=64)
     peer_sha256: str = Field(min_length=64, max_length=64)
-    # The hash of the resolver audit row that supplied the suggestion.
-    suggestion_hash: str = Field(min_length=64, max_length=64)
 
 
 class ConflictsBulkAcceptInput(BaseModel):

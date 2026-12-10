@@ -338,7 +338,6 @@ def test_the_heartbeat_reports_the_cell_and_a_gated_process_is_not_serving(
     _cell_settings(monkeypatch)
     _view(monkeypatch)
     assert instances.row()["serving"] == 0
-    assert instances.row()["instance_id"].startswith(instances.CAPTURED_CONFLICT_PROVENANCE_MARKER)
     _serving_view(monkeypatch)
     assert instances.row()["serving"] == 1
     reported = instances.cell_row()

@@ -573,25 +573,6 @@ async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datet
         return None
 
 
-async def _refuse_capture_policy_change(input: NamespaceRegisterInput, ch: Any) -> None:
-    from server.identity.store import service_accounts as service_accounts_repo
-    from server.memory.app.snapshot_rows import captured_publication_pending
-
-    # Check queued revisions first. One that lands while the current heads
-    # are read will either be visible there or have been superseded there.
-    has_rows = await captured_publication_pending(
-        input.org, input.namespace
-    ) or await namespaces_repo.has_live_captured_rows(input.org, input.namespace, ch=ch)
-    has_credentials = await service_accounts_repo.has_captured_credentials(
-        input.org, input.namespace, ch=ch
-    )
-    if has_rows or has_credentials:
-        raise ValidationError(
-            "default_conflict_policy must remain manual_review after captured rows or "
-            "capture credentials exist"
-        )
-
-
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -634,8 +615,6 @@ async def handle_namespace_register(
         row = registry_row(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
-        if row["default_conflict_policy"] != "manual_review":
-            await _refuse_capture_policy_change(input, ch)
         refuse_curator_mode(row)
         async with _retention_admitted(row, existing, lengthens, ch):
             with identity_write(input.org):

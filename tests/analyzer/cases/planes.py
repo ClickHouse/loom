@@ -2070,24 +2070,6 @@ async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suite_drafts.pending_ids(ORG, NS, "billing", ids, ch=ch)
 
 
-async def _namespace_restore_receipts(ch: RecordingCH, _axes: dict[str, Any]) -> None:
-    from server.identity.store import restore_progress as journal
-    from server.identity.store import retention
-    from server.memory.store import restore_progress as versions
-    from server.memory.store.sweeps import memory_mirror_rows_for_keys
-
-    await journal.read(ch, ORG, NS, _UUID, "attempt", 1)
-    await journal.captured_count(ch, ORG, _UUID)
-    await retention.org_retention_may_have_run(ORG, 1, ch=ch)
-    await versions.committed_versions(ch, ORG, NS, _UUID, [(_UUID, 1), (_UUID, 2)])
-    await memory_mirror_rows_for_keys(
-        [(ORG, NS, AGENT, "-", "-", "restore-key")],
-        ch=ch,
-        sequential=True,
-        restore_mutation=_UUID,
-    )
-
-
 def cases() -> list[Case]:
     out = [
         Case(
@@ -2102,14 +2084,6 @@ def cases() -> list[Case]:
         )
         for name, module in HANDLER_MODULES
     ]
-    out.append(
-        Case(
-            "namespace_restore_receipts",
-            "server.memory.store.restore_progress",
-            _namespace_restore_receipts,
-            {},
-        )
-    )
     out.append(
         Case(
             "handlers.conversation_threads",

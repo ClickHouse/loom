@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -61,28 +61,23 @@ async def checked_write(
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None,
     ch: _CHClient,
     refuse_values: bool = False,
-    source_rows: Sequence[Mapping[str, Any]] = (),
-    before_send: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[None]:
     """Every value writer takes these fences too, closing the check/insert window.
 
     A failed send retains its Keeper holders until all admitted inserts expire;
     an old process cannot send an insert after another holder starts its check.
-    Extra expected heads are read-only guards fenced and checked with the inserted keys.
+    An expected head no row writes is a guard: fenced and checked, not written.
     """
     keys = {identity_key(r) for r in rows}
     if expected_heads is not None and not keys.issubset(expected_heads):
         raise ValueError("expected heads must include every inserted key")
-    fenced_keys = (set(expected_heads) if expected_heads is not None else keys) | {
-        identity_key(row) for row in source_rows
-    }
+    fenced_keys = set(expected_heads) if expected_heads is not None else keys
     from server.memory.store import refusals
 
-    guarded_rows = [*rows, *source_rows]
     names = sorted(
         set(
             [lease_name(key) for key in fenced_keys]
-            + refusals.fence_names(guarded_rows, forgetting=refuse_values)
+            + refusals.fence_names(rows, forgetting=refuse_values)
         )
     )
     # Before the fences: no fence is held across the read of the suites.
@@ -101,23 +96,12 @@ async def checked_write(
                 for key, head in expected_heads.items()
             ):
                 raise AdmissionContendedError("the memory changed while it was read")
-        await refusals.check_clickhouse(ch, guarded_rows)
+        await refusals.check_clickhouse(ch, rows)
         # The org's limit, from this read: new heads count as admitted before the insert,
         # deletes once it is in.
         added = live_heads_added(rows, current)
         for org, n in added.items():
-            org_quota.check(org, org_quota.MEMORIES, n)
-        for org, n in added.items():
-            if n > 0:
-                org_quota.record(org, org_quota.MEMORIES, n)
-        if before_send is not None:
-            try:
-                await before_send()
-            except BaseException:  # No insert was admitted, even if the hook was cancelled.
-                for org, n in added.items():
-                    if n > 0:
-                        org_quota.record(org, org_quota.MEMORIES, -n)
-                raise
+            org_quota.take(org, org_quota.MEMORIES, n)
         mark(True)
         if refuse_values:
             await refusals.record_clickhouse(ch, rows)

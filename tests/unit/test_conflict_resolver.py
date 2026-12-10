@@ -646,6 +646,37 @@ async def test_below_general_floor_only_eligible_captured_heads_change(
     assert bool(row_env.audits) == bool(expected)
 
 
+@pytest.mark.parametrize(
+    ("policy", "confidence", "captured", "peer_newer", "expected"),
+    [
+        # The general policy retires captured rows as it retires any other.
+        ("newest_wins", 0.99, "manual_review", False, [(cr.RETIRE, "m1", "m2")]),
+        # The captured policy retires below the general floor;
+        ("manual_review", 0.8, "resolver_update", False, [(cr.RETIRE, "m1", "m2")]),
+        # one the order refuses leaves the general action: none here,
+        ("manual_review", 0.8, "resolver_update", True, []),
+        # and a flag here.
+        ("manual_review", 0.97, "resolver_update", True, [(cr.FLAG, "m1", "m2")]),
+    ],
+)
+async def test_the_captured_policy_only_adds_retirements(
+    row_env: NS, policy: str, confidence: float, captured: str, peer_newer: bool, expected: list
+) -> None:
+    row_env.answer = _answer(_entry("p1", "update", confidence))
+    row_env.mem.capture_origin = "codex"
+    row_env.heads["m2"].capture_origin = "claude-code"
+    row_env.mem.session_id = row_env.heads["m2"].session_id = "s1"
+    row_env.peers[0]["session_id"] = "s1"
+    if peer_newer:
+        row_env.asserted = {"m1": _PEER_AT, "m2": _ROW_AT}
+    row_env.captured_settings = {
+        "captured_conflict_policy": captured,
+        "captured_conflict_confidence": 0.75,
+    }
+    await _resolve(policy, captured_policy=captured, captured_confidence=0.75)
+    assert row_env.acted == expected
+
+
 async def test_setting_changed_during_judge_is_rechecked_before_retirement(
     row_env: NS, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -668,7 +699,7 @@ async def test_setting_changed_during_judge_is_rechecked_before_retirement(
         return result
 
     monkeypatch.setattr(resolver, "judge", judge_then_owner_changes_settings)
-    await _resolve(captured_policy="resolver_update", captured_confidence=0.9)
+    await _resolve("manual_review", captured_policy="resolver_update", captured_confidence=0.9)
     assert row_env.acted == [(cr.FLAG, "m1", "m2")]
 
 
@@ -694,7 +725,7 @@ async def test_higher_confidence_floor_during_judge_blocks_retirement(
         return result
 
     monkeypatch.setattr(resolver, "judge", judge_then_owner_raises_floor)
-    await _resolve(captured_policy="resolver_update", captured_confidence=0.9)
+    await _resolve("manual_review", captured_policy="resolver_update", captured_confidence=0.9)
     assert row_env.acted == [(cr.FLAG, "m1", "m2")]
 
 
@@ -1343,12 +1374,17 @@ async def test_a_flag_already_raised_is_not_written_again(monkeypatch) -> None:
     monkeypatch.setattr(queue, "stamp_judged", stamp)
     a = _mem("m1", status="conflicted", conflict_with=["m2"])
     b = _mem("m2", org="o", status="conflicted", conflict_with=["m1"], session_id="s3")
+    # Confirmed, not written: the peer keeps its own mark; the pair goes in the audit row.
     assert await resolver._flag("o", a, b) is True and called == []
     assert stamped == []
     peer = _mem("m2", org="o", session_id="s2", content_sha256="sha-m2", version=7)
     assert await resolver._flag("o", _mem("m1"), peer) is True
     assert called[0]["expected_sha256"] == "sha-new", "only the judged write is flagged"
-    assert stamped == [] and stamp_kw == []
+    # The peer's side of the pair is judged too: its flag is not re-checked reversed.
+    assert [(q["session_id"], q["content_sha256"], q["version"]) for q in stamped] == [
+        ("s2", "sha-m2", 7)
+    ]
+    assert stamp_kw == [{"keep_owed": True}], "unless the peer is owed its own turn"
 
 
 async def test_unlinking_a_pair_leaves_other_flags_and_reactivates_a_row_left_with_none(
@@ -1566,11 +1602,11 @@ async def test_the_order_reads_valid_time_in_utc_caps_it_at_the_assertion_and_fa
 
 async def test_a_row_with_a_newer_flagged_peer_is_judged_as_itself(row_env: NS) -> None:
     # The flagged peer is the newer statement: the row is NEW all the same, and only its
-    # own mark is consumed. The peer's conditional stamp preserves any owed turn.
+    # own mark is stamped (the peer comes to its own turn from its own mark).
     row_env.mem.conflict_with = ["m2"]
     row_env.asserted = {"m1": _PEER_AT, "m2": _ROW_AT}
     await _resolve()
-    assert row_env.notes[0].memory_id == "m2" and row_env.stamped == ["office_city", "office_city"]
+    assert row_env.notes[0].memory_id == "m2" and row_env.stamped == ["office_city"]
     assert row_env.acted == [(cr.FLAG, "m1", "m2")], "an update not stated later flags"
 
 
@@ -2626,7 +2662,7 @@ async def test_the_audit_row_names_the_prompt_version(monkeypatch) -> None:
     async def emit(event: str, **kw: Any) -> None:
         emitted.append(kw["subject"])
 
-    monkeypatch.setattr(audit, "emit_strict", emit)
+    monkeypatch.setattr(audit, "emit", emit)
     await resolver._audit("o", "ns", _mem(), [{"action": cr.FLAG}], "gpt-6.1")
     assert emitted[0]["prompt_version"] == cr.PROMPT_VERSION == "v3"
 

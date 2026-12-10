@@ -311,7 +311,7 @@ async def _peer_rows_joined(
         """
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
-            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at, m.capture_origin,
+            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
             """
         + "cosineDistance(e.embedding, {emb:Array(Float32)})"
         + """ AS dist
@@ -423,7 +423,6 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         value=str(r.get("value") or ""),
         run_id=str(r.get("run_id") or "-"),
         valid_at=_as_datetime(r.get("valid_at")),
-        capture_origin=str(r.get("capture_origin") or ""),
     )
 
 
@@ -460,10 +459,6 @@ async def _substitution_verdict(
         policy = ""
     if policy != "newest_wins":
         return None
-    from server.memory.app.provenance import capture_origin
-
-    if capture_origin() or any(peer.capture_origin for peer in subst):
-        return ConflictResult(verdict="conflict", peers=peers, review=True)
     return substitution_result(subst, peers, new_valid_at=new_valid_at)
 
 
@@ -768,7 +763,6 @@ async def apply_refines(
     not retired: the pair is flagged for review and recorded
     (`auto_resolution.refuse_outranked`), and its id is added to `refused`."""
     from server.core.ch import sequential_reads
-    from server.memory.app.auto_resolution import CONFLICT_RESOLVER
     from server.memory.store import get_by_id, supersede_duplicates
 
     # A proposal (a fact on trial) retires nothing, whichever path reached this verdict.
@@ -776,17 +770,9 @@ async def apply_refines(
         new_row = await get_by_id(
             new_memory_id, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE
         )
-    except Exception as exc:
-        if reason == CONFLICT_RESOLVER:
-            raise
-        logging.getLogger(__name__).warning("refines: winner unavailable: %s", exc)
-        return 0
-    if reason == CONFLICT_RESOLVER and new_row is None:
-        raise RuntimeError("Conflict resolver could not read the winning head")
-    if new_row is None or str(getattr(new_row, "status", "") or "") == "proposed":
-        return 0
-    inline = reason != CONFLICT_RESOLVER
-    if inline and new_row.capture_origin:
+    except Exception:  # noqa: BLE001 — unreadable: the verdict applies
+        new_row = None
+    if new_row is not None and str(getattr(new_row, "status", "") or "") == "proposed":
         return 0
     victims = [
         {
@@ -811,11 +797,7 @@ async def apply_refines(
             current = await get_by_id(
                 new_memory_id, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE
             )
-        if reason == CONFLICT_RESOLVER and current is None:
-            raise RuntimeError("Conflict resolver could not verify the winning head")
         if current is None or str(current.content_sha256 or "") != expected_sha256:
-            return 0
-        if inline and current.capture_origin:
             return 0
     n = 0
     if victims:
@@ -836,9 +818,7 @@ async def apply_refines(
         )
         tracker = RetirementTracker(
             lambda row: (
-                refuses_cross_key_retirement(row)
-                or (inline and bool(getattr(row, "capture_origin", "")))
-                or (skip_peer is not None and skip_peer(row))
+                refuses_cross_key_retirement(row) or (skip_peer is not None and skip_peer(row))
             ),
             behind=behind,
         )

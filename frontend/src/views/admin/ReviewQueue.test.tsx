@@ -439,8 +439,8 @@ describe("ReviewQueue", () => {
     await user.click(screen.getByRole("button", { name: "Accept selected" }));
     await waitFor(() => expect(acceptResolverSuggestions).toHaveBeenCalledTimes(1), WAIT);
     expect(acceptResolverSuggestions).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, [
-      { memory_id: "a", peer_id: "b", memory_sha256: hashA, peer_sha256: hashB, suggestion_hash: "c".repeat(64) },
-      { memory_id: "c", peer_id: "d", memory_sha256: hashC, peer_sha256: hashD, suggestion_hash: "f".repeat(64) },
+      { memory_id: "a", peer_id: "b", memory_sha256: hashA, peer_sha256: hashB },
+      { memory_id: "c", peer_id: "d", memory_sha256: hashC, peer_sha256: hashD },
     ]);
     expect(await screen.findByText(/stale/)).toBeInTheDocument();
     expect(await screen.findByText("newer", { exact: true })).toBeInTheDocument();
@@ -550,7 +550,7 @@ describe("ReviewQueue", () => {
       await waitFor(
         () =>
           expect(acceptResolverSuggestions).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, [
-            { memory_id: "b", peer_id: "a", memory_sha256: hashB, peer_sha256: hashA, suggestion_hash: "d".repeat(64) },
+            { memory_id: "b", peer_id: "a", memory_sha256: hashB, peer_sha256: hashA },
           ]),
         WAIT,
       );

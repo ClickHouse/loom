@@ -1172,13 +1172,7 @@ async def _write_revision(
         char_limit=input.char_limit,
         content_sha256=new_sha,
         **(
-            {
-                "capture_origin": app_provenance.revision_capture_origin(
-                    str(existing.content_sha256 or ""),
-                    new_sha,
-                    origin=await app_provenance.capture_origin_for_write(),
-                )
-            }
+            memory_repo.capture_columns(app_provenance.capture_origin(), new_sha)
             if existing.content_sha256 != new_sha
             else {}
         ),

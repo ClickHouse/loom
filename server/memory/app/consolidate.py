@@ -289,9 +289,9 @@ def _consolidation_canonical_row(
         # Expiry post-action: a merged row takes the default.
         "on_expire": "",
         "expire_reason": "",
-        # Consolidation synthesizes derived content; it must not inherit capture trust.
+        # A merged row is derived content: no integration captured it.
         "capture_origin": "",
-        "restore_mutation_id": "",
+        "capture_sha256": "",
     }
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     if missing:  # pragma: no cover — schema drift guard

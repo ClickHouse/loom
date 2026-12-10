@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 229 tables + 5 views + 21 materialized views.
+-- Counts: 228 tables + 5 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (229)
+-- Tables (228)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2855,7 +2855,7 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
     `capture_origin` LowCardinality(String) DEFAULT '',
-    `restore_mutation_id` String DEFAULT '',
+    `capture_sha256` String DEFAULT '',
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -3695,7 +3695,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
     `capture_origin` LowCardinality(String) DEFAULT '',
-    `restore_mutation_id` String DEFAULT '',
+    `capture_sha256` String DEFAULT '',
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
@@ -3928,20 +3928,6 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, policy_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
--- loom.namespace_restore_progress
-CREATE TABLE IF NOT EXISTS loom.namespace_restore_progress
-(
-    `org` LowCardinality(String),
-    `namespace` LowCardinality(String),
-    `snapshot_id` UUID,
-    `event` LowCardinality(String),
-    `batch` UInt32,
-    `details` String
-)
-ENGINE = MergeTree
-ORDER BY (org, namespace, snapshot_id, batch, event)
-SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
-
 -- loom.namespace_snapshots
 CREATE TABLE IF NOT EXISTS loom.namespace_snapshots
 (
@@ -3954,8 +3940,7 @@ CREATE TABLE IF NOT EXISTS loom.namespace_snapshots
     `memory_count` UInt32 DEFAULT 0,
     `type_count` UInt32 DEFAULT 0,
     `grant_count` UInt32 DEFAULT 0,
-    `audit_tail_count` UInt32 DEFAULT 0,
-    `captured_count` UInt64 DEFAULT 0
+    `audit_tail_count` UInt32 DEFAULT 0
 )
 ENGINE = MergeTree
 PARTITION BY org
@@ -4065,8 +4050,7 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `retention_lowered_at` DateTime64(3) DEFAULT 0,
     `retention_lengthened_at` DateTime64(3) DEFAULT 0,
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
-    `captured_conflict_confidence` Float64 DEFAULT 0.98,
-    `restore_setup_id` String DEFAULT ''
+    `captured_conflict_confidence` Float64 DEFAULT 0.98
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -7014,7 +6998,7 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `org_retention_days` UInt16,
     `warm_days` UInt16,
     `capture_origin` LowCardinality(String),
-    `restore_mutation_id` String
+    `capture_sha256` String
 )
 AS SELECT
     org,
@@ -7083,7 +7067,7 @@ AS SELECT
     org_retention_days,
     warm_days,
     capture_origin,
-    restore_mutation_id
+    capture_sha256
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

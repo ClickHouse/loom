@@ -360,8 +360,8 @@ async def _flag(org: str, row: Any, peer: Any) -> bool:
         and str(peer.memory_id) in row.conflict_with
         and str(row.memory_id) in peer.conflict_with
     ):
-        # The normal write created the pair before the judge ran. It still needs the
-        # hash-bound resolver audit so bulk acceptance can consume this suggestion.
+        # Already on the review queue together; the peer keeps its own mark. The pair
+        # still goes in the audit row, where the Review queue reads the verdict.
         return True
     landed = await mark_peers_conflicted(
         org=org,
@@ -373,6 +373,9 @@ async def _flag(org: str, row: Any, peer: Any) -> bool:
     )
     if landed != "conflict":
         return False
+    # The pair is judged: the peer's flag is not an unjudged one to re-check, the other
+    # way round, next pass. A peer still owed its own turn keeps its mark.
+    await queue.stamp_judged(_queue_key(org, peer), keep_owed=True)
     return True
 
 
@@ -541,41 +544,20 @@ async def _settle_locked_pair(
         str(head.memory_id) in row.conflict_with or str(row.memory_id) in head.conflict_with
     ):
         return None, None  # nothing flagged between them: nothing to clear
-    captured_update = bool(
-        action in (cr.FLAG, cr.RETIRE, cr.NOTHING)
-        and cr.captured_update_eligible(
-            policy=why.get("captured_conflict_policy", ""),
-            verdict=why.get("judge_verdict", ""),
-            confidence=float(why.get("judge_confidence", "0")),
-            threshold=float(why.get("captured_conflict_confidence", "1")),
-            same_entity=why.get("judge_same_entity") == "true",
-            same_attribute=why.get("judge_same_attribute") == "true",
-            winner_origin=str(getattr(row, "capture_origin", "")),
-            retired_origin=str(getattr(head, "capture_origin", "")),
-            winner_agent=str(row.agent),
-            retired_agent=str(head.agent),
-            winner_user_id=str(row.user_id),
-            retired_user_id=str(head.user_id),
-            cross_session=_cross_session(
-                row,
-                {"agent": str(head.agent), "session_id": str(head.session_id)},
-            ),
-        )
-    )
+    # The captured policy only adds retirements: a pair it does not retire keeps the
+    # general policy's action, so a build that ignores it settles no more than this one.
+    general = action
+    captured_update = action in (cr.FLAG, cr.NOTHING) and _captured_update(why, row, head)
     if captured_update:
         action = cr.RETIRE
         why = dict(why) | {
             "applied_policy": "captured_resolver_update",
-            "winner_capture_origin": str(getattr(row, "capture_origin", "")),
-            "retired_capture_origin": str(getattr(head, "capture_origin", "")),
+            "winner_capture_origin": str(row.capture_origin),
+            "retired_capture_origin": str(head.capture_origin),
         }
     elif action == cr.NOTHING:
         counts.skipped_no_action += 1
         return None, None
-    elif action == cr.RETIRE and (_capture_origin(row) or _capture_origin(head)):
-        # A captured row never auto-settles against a human or unknown row, and
-        # the owner’s manual-review setting overrides the general namespace policy.
-        action = cr.FLAG
     if action in (cr.RETIRE, cr.FLAG):
         settled_action = await _ordered_pair_action(org, namespace, row, head, action)
         if settled_action is None:
@@ -586,6 +568,12 @@ async def _settle_locked_pair(
     outranked = action == cr.RETIRE and await _outranked(org, namespace, row, head)
     if outranked:
         action = cr.FLAG
+    if captured_update and action != cr.RETIRE:
+        captured_update = outranked = False
+        action = general
+        if action == cr.NOTHING:
+            counts.skipped_no_action += 1
+            return None, None
     retired = None
     if action == cr.RETIRE:
         retired = await _retire(org, namespace, row, head, why=why)
@@ -603,9 +591,9 @@ async def _settle_locked_pair(
     else:
         counts.cleared += 1
     taken: dict[str, Any] = {"action": action}
-    if captured_update and action == cr.RETIRE:
+    if captured_update:
         taken["applied_policy"] = "captured_resolver_update"
-        taken["retired_capture_origin"] = str(getattr(head, "capture_origin", ""))
+        taken["retired_capture_origin"] = str(head.capture_origin)
     if outranked:
         taken["reason"] = await _record_outranked(org, namespace, row, head)
     if action == cr.RETIRE and str(head.memory_id) in row.conflict_with:
@@ -630,8 +618,27 @@ async def _ordered_pair_action(
     return action
 
 
-def _capture_origin(row: Any) -> str:
-    return str(getattr(row, "capture_origin", "") or "")
+def _captured_update(why: Mapping[str, str], row: Any, head: Any) -> bool:
+    """Whether the namespace's captured policy retires `head` for the judged `row`."""
+    if why.get("captured_conflict_policy") != "resolver_update":
+        return False
+    return cr.captured_update_eligible(
+        policy=why.get("captured_conflict_policy", ""),
+        verdict=why.get("judge_verdict", ""),
+        confidence=float(why.get("judge_confidence", "0")),
+        threshold=float(why.get("captured_conflict_confidence", "1")),
+        same_entity=why.get("judge_same_entity") == "true",
+        same_attribute=why.get("judge_same_attribute") == "true",
+        winner_origin=str(row.capture_origin),
+        retired_origin=str(head.capture_origin),
+        winner_agent=str(row.agent),
+        retired_agent=str(head.agent),
+        winner_user_id=str(row.user_id),
+        retired_user_id=str(head.user_id),
+        cross_session=_cross_session(
+            row, {"agent": str(head.agent), "session_id": str(head.session_id)}
+        ),
+    )
 
 
 async def _outranked(org: str, namespace: str, row: Any, peer: Any) -> bool:
@@ -684,25 +691,21 @@ async def _audit(
 ) -> None:
     """One hash-only audit row per judged row that changed memory: ids, hashes and
     the verdicts, never the text."""
-    from server.memory.store.key_write_lock import key_write_locks
     from server.observability import audit
 
-    # Every pair in this audit shares the judged head. Bulk acceptance holds
-    # both head locks through its latest-suggestion read and retirement.
-    async with key_write_locks.hold(org, namespace, *queue.key_identity(row)):
-        await audit.emit_strict(
-            AUDIT_EVENT,
-            org=org,
-            namespace=namespace,
-            actor="process:loom",
-            subject={
-                "memory_id": str(row.memory_id),
-                "content_sha256": str(row.content_sha256 or ""),
-                "model": model,
-                "prompt_version": cr.PROMPT_VERSION,
-                "pairs": acted,
-            },
-        )
+    await audit.emit(
+        AUDIT_EVENT,
+        org=org,
+        namespace=namespace,
+        actor="process:loom",
+        subject={
+            "memory_id": str(row.memory_id),
+            "content_sha256": str(row.content_sha256 or ""),
+            "model": model,
+            "prompt_version": cr.PROMPT_VERSION,
+            "pairs": acted,
+        },
+    )
 
 
 async def _current(q: Mapping[str, Any]) -> Any:
@@ -1009,7 +1012,6 @@ async def _act_on_verdicts(
                 "judge_prompt_version": cr.PROMPT_VERSION,
                 "captured_conflict_policy": captured_policy,
                 "captured_conflict_confidence": str(captured_confidence),
-                "captured_origin": str(getattr(row, "capture_origin", "") or ""),
             }
             taken = await _settle_pair(org, namespace, row, peer, action, counts, why=why)
             if taken is not None:
@@ -1032,16 +1034,7 @@ async def _act_on_verdicts(
         except Exception as e:  # noqa: BLE001 — the pairs' own failure is raised below
             log.warning("conflict_resolver: audit after a failed pair not written: %s", e)
         raise
-    if acted and await queue.under_erasure(org):
-        return
-    if acted:
-        await _audit(org, namespace, row, acted, model)
-    # Only suppress the peer's reverse judgement after the suggestion is durable.
-    for pair in acted:
-        if pair.get("action") == cr.FLAG:
-            peer = await _head(org, namespace, str(pair["peer_id"]))
-            if peer is not None and str(peer.content_sha256 or "") == pair["peer_sha256"]:
-                await queue.stamp_judged(_queue_key(org, peer), keep_owed=True)
+    await _audit_unless_erasing(org, namespace, row, acted, model)
 
 
 async def _audit_unless_erasing(

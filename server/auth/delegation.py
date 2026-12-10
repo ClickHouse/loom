@@ -60,7 +60,6 @@ class Delegated:
     # recorded. `delegate` carries the parent's; the mint routes settle it
     # (`token_saves_to.saves_to_target`).
     saves_to: str = ""
-    requires_capture_support: bool = False
 
     @property
     def ttl_days(self) -> int:
@@ -95,7 +94,6 @@ class Delegated:
             read_user_id=self.read_user_id or None,
             consumer=consumer,
             capture_origin=capture_origin,
-            requires_capture_support=self.requires_capture_support,
             jti=jti,
             parents=self.parents,
             parent_subjects=self.parent_subjects,
@@ -125,7 +123,6 @@ class Delegated:
             parent_iats=tuple(self.parent_iats),
             creator=self.creator,
             saves_to=self.saves_to,
-            requires_capture_support=self.requires_capture_support,
         )
 
     def writes(self, namespace: str) -> bool:
@@ -230,7 +227,6 @@ async def delegate(
         parent_iats=[*parent.parent_iats, parent.issued_at],
         creator=creator,
         is_service_account=is_service_account,
-        requires_capture_support=bool(parent.capture_origin) or parent.requires_capture_support,
     )
     # A `*` token records no target (`token_saves_to`); a child that keeps `*` (a parent
     # `_expand_wildcard` does not narrow) takes none from its parent either.

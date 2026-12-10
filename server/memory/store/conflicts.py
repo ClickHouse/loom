@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.delete_marks import carried_trace
+from server.memory.store.rows import CAPTURE_ORIGIN_SQL
 
 if TYPE_CHECKING:
     from server.memory.store.rows import MemoryRow
@@ -68,7 +69,8 @@ async def list_conflicted(
     located = await ch.query_all(
         f"""
         SELECT memory_id, memory_key, memory_type, version,
-               pinned, created_at, conflict_with, sensitivity, capture_origin
+               pinned, created_at, conflict_with, sensitivity,
+               {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         ORDER BY version DESC
@@ -111,39 +113,6 @@ async def list_conflicted(
         row["value"] = by_pair.get((str(r["memory_id"]), int(r["version"])))
         out.append(row)
     return out
-
-
-async def latest_resolver_pair_audit(
-    org: str, namespace: str, memory_id: str, peer_id: str, *, ch: _CHClient | None = None
-) -> dict[str, Any] | None:
-    """A resolver audit that judged this pair in either direction, if the newest
-    timestamp identifies one distinct record."""
-    ch = ch or _default_client()
-    rows = await ch.query_all(
-        """
-        SELECT DISTINCT ts, event_type, org, namespace, actor, subject, request_id, row_hash
-        FROM loom.audit_log
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND event_type = 'memory.conflict_resolver'
-          AND (
-            (JSONExtractString(subject, 'memory_id') = {mid:String}
-             AND arrayExists(p -> JSONExtractString(p, 'peer_id') = {peer:String},
-                             JSONExtractArrayRaw(subject, 'pairs')))
-            OR
-            (JSONExtractString(subject, 'memory_id') = {peer:String}
-             AND arrayExists(p -> JSONExtractString(p, 'peer_id') = {mid:String},
-                             JSONExtractArrayRaw(subject, 'pairs')))
-          )
-        ORDER BY ts DESC
-        LIMIT 2
-        SETTINGS select_sequential_consistency = 1
-        """,
-        params={"org": org, "ns": namespace, "mid": memory_id, "peer": peer_id},
-    )
-    if not rows or (len(rows) > 1 and rows[0]["ts"] == rows[1]["ts"]):
-        return None
-    return dict(rows[0])
 
 
 async def ids_in_scope(
@@ -232,7 +201,7 @@ async def count_conflict_backlog(
                 ) AS provenance
             FROM (
                 SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
-                       created_at, source_class, actor, capture_origin
+                       created_at, source_class, actor, {CAPTURE_ORIGIN_SQL} AS capture_origin
                 FROM loom.memory FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND status = 'conflicted' AND tombstoned_at IS NULL
@@ -625,24 +594,6 @@ async def namespace_write_row(
         params={"org": org, "ns": namespace},
     )
     return dict(row or {})
-
-
-async def has_live_captured_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether a namespace holds captured memory that a rollback resolver cannot read."""
-    ch = ch or _default_client()
-    row = await ch.query_one(
-        """
-        SELECT count() AS n
-        FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND capture_origin IN ('claude-code', 'codex')
-          AND tombstoned_at IS NULL
-        SETTINGS select_sequential_consistency = 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
-    return bool(row and int(row.get("n") or 0))
 
 
 async def allowlisted_peers(

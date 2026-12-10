@@ -17,36 +17,14 @@ from server.memory import store
 from server.memory.app import blacklist_guard, namespace_rollback
 from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.store import pg_memory, pg_publish
-from server.memory.store.rows import identity_key
-from server.settings import settings
 from tests.unit.test_blacklist_restore_paths import row
 
 
-@pytest.mark.parametrize(
-    "count,change,captured",
-    [
-        (0, "none", False),
-        (1, "none", False),
-        (1, "grant", False),
-        (1, "commit", False),
-        (1, "none", True),
-        (1, "grant", True),
-        (1, "commit", True),
-    ],
-)
-async def test_restore_rechecks_policy_after_its_real_admin_grant(
-    monkeypatch, count, change, captured
-):
-    claimed = False
-
+@pytest.mark.parametrize("count,change", [(0, "none"), (1, "none"), (1, "grant"), (1, "commit")])
+async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, count, change):
     @asynccontextmanager
     async def lock(*args):
-        nonlocal claimed
-        claimed = True
-        try:
-            yield
-        finally:
-            claimed = False
+        yield
 
     generation = 4
     committed = []
@@ -75,53 +53,19 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
             )
 
     async def commit(rows, *, admission=None, **kwargs):
-        if captured:
-            assert claimed and all(r["capture_origin"] == "codex" for r in rows)
         wanted = admission.generations if admission else {}
         if change == "commit":
             await bump("o")
         if wanted.get(("o", "*"), generation) != generation:
             raise pg_memory.AdmissionMoved({("o", "*"): generation})
-        if (before := kwargs.get("before_commit")) is not None:
-            await before(SimpleNamespace())
         committed.extend(rows)
-        return SimpleNamespace()
 
-    memory = namespaces.snapshot_memory_row(store.build_memory_version_row(row("allowed")))
-    if captured:
-        memory = memory.model_copy(update={"capture_origin": "codex"})
-    source = {**memory.model_dump(), "org": "o", "namespace": "source"}
-
-    async def query_one(sql, **kwargs):
-        if "FROM loom.namespaces" in sql:
-            return next(
-                (
-                    args[1][0]
-                    for args, _ in ch.insert.call_args_list
-                    if args[0] == "loom.namespaces"
-                ),
-                None,
-            )
-        if "FROM loom.namespace_grants" in sql:
-            return next(
-                (
-                    args[1][0]
-                    for args, _ in ch.insert.call_args_list
-                    if args[0] == "loom.namespace_grants"
-                ),
-                None,
-            )
-        return None
-
-    ch = SimpleNamespace(query_one=query_one, insert=AsyncMock())
+    ch = SimpleNamespace(query_one=AsyncMock(return_value=None), insert=AsyncMock())
     publish = AsyncMock()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "bump_policy", bump)
     monkeypatch.setattr(pg_memory, "policy_generations", generations)
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
-    monkeypatch.setattr(
-        pg_memory, "heads_on_connection", AsyncMock(return_value={identity_key(source): source})
-    )
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "_cache", [])
@@ -129,17 +73,12 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
     grant_cache._entries.clear()
     monkeypatch.setattr(grant_cache, "_loading", {})
     monkeypatch.setattr(namespaces, "account_change", lock)
-    monkeypatch.setattr(namespaces, "grant_change", lock)
-    monkeypatch.setattr(namespaces, "require_capture_resolver_support", AsyncMock())
     monkeypatch.setattr(namespaces, "get_client", lambda: ch)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
     monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
     monkeypatch.setattr(namespaces.registration, "refused_as_in_use", AsyncMock(return_value=False))
     monkeypatch.setattr(pg_publish, "commit", commit)
     monkeypatch.setattr(pg_publish, "publish", publish)
-    monkeypatch.setattr(
-        namespaces.memory_snapshot, "publication_pending", AsyncMock(return_value=False)
-    )
     monkeypatch.setattr(namespaces.audit, "emit_strict", AsyncMock(return_value="receipt"))
     payload = NamespaceSnapshotOutput(
         snapshot_id="22222222-2222-2222-2222-222222222222",
@@ -151,13 +90,11 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
         grant_count=0,
         audit_tail_count=0,
         include_embeddings=False,
-        memories=[memory] * count,
+        memories=[namespaces.snapshot_memory_row(store.build_memory_version_row(row("allowed")))]
+        * count,
         types=[],
         grants=[],
         audit_tail=[],
-    )
-    payload.capture_proof = namespaces._captured_proof(
-        "o", "source", payload.snapshot_id, payload.memories, str(settings.jwt_secret)
     )
     call = namespaces.handle_namespace_restore(
         NamespaceRestoreInput(org="o", target_namespace="n", payload=payload)

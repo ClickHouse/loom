@@ -10,7 +10,7 @@ both at once (the registry test compares them to the schema)."""
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Container, Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -19,18 +19,13 @@ import server.memory.store as store
 from server.core import pg, pg_lease, usage_counters
 from server.core.datetimes import fits_datetime_column
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
-from server.core.hashing import hash_text, sha256_value, sha256_value_json
+from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import suite_holds
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
-from server.memory.store.restore_progress import (
-    captured_publication_pending as captured_publication_pending,
-)
-from server.memory.store.restore_progress import committed_versions as committed_versions
-from server.memory.store.restore_progress import publication_pending as publication_pending
-from server.memory.store.rows import identity_key, search_document_row
+from server.memory.store.rows import identity_key
 from server.settings import settings
 
 
@@ -42,8 +37,9 @@ def persisted_columns() -> tuple[str, ...]:
 SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
     c
     for c in persisted_columns()
-    # A restore receipt identifies a destination write, never a source snapshot field.
-    if c not in ("org", "namespace", "memory_id", "restore_mutation_id")
+    # Capture provenance holds only for a write this deployment verified: a restored row
+    # is the restorer's import, of no captured origin.
+    if c not in ("org", "namespace", "memory_id", "capture_origin", "capture_sha256")
 )
 # Columns a snapshot selects as other than themselves: the usage counters a read serves
 # (a statement selecting them joins `usage_counters.usage_join`), and ids and JSON as text.
@@ -69,7 +65,6 @@ RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
         "version",
         "tombstoned_at",
         "content_sha256",
-        "capture_origin",
     }
 )
 
@@ -138,49 +133,6 @@ def snapshot_fields(r: Mapping[str, Any], keep: Container[str]) -> dict[str, Any
     return data
 
 
-def capture_snapshot_hash(row: Mapping[str, Any]) -> str:
-    """Bind a proof to an exact source revision, including both stored forms of the value."""
-    value_json = row.get("value_json") or "{}"
-    return sha256_value(
-        [
-            str(row["memory_id"]),
-            int(row.get("version") or 0),
-            row["agent"],
-            row["user_id"],
-            row["session_id"],
-            row["memory_key"],
-            row.get("capture_origin") or "",
-            hash_text(row.get("content_sha256") or ""),
-            sha256_value_json(str(row.get("value") or "")),
-            sha256_value(value_json)
-            if isinstance(value_json, dict)
-            else sha256_value_json(value_json),
-        ]
-    )
-
-
-async def _verify_capture_sources(
-    sources: Sequence[Mapping[str, Any]], *, ch: Any, conn: Any
-) -> None:
-    """Read the original heads while the destination commit holds their erasure fences."""
-    if not sources:
-        return
-    keys = sorted({identity_key(row) for row in sources})
-    if conn is None:
-        live = await store.memory_rows_by_identity_keys(keys, ch=ch, sequential=True)
-        heads = {key: {**head.model_dump(), "value": head.value_text} for key, head in live.items()}
-    else:
-        heads = await pg_memory.heads_on_connection(conn, keys)
-    for source in sources:
-        head = heads.get(identity_key(source))
-        if (
-            head is None
-            or head.get("tombstoned_at") is not None
-            or capture_snapshot_hash(head) != capture_snapshot_hash(source)
-        ):
-            raise PreconditionFailedError("The captured snapshot source is no longer verifiable")
-
-
 def restore_rows(
     memories: Sequence[Any],
     *,
@@ -208,7 +160,6 @@ def restore_rows(
                 org=org,
                 namespace=target_namespace,
                 agent=agent,
-                capture_origin=m.capture_origin if agent == m.agent else "",
                 actor=actor or m.actor,
                 source_class="imported",
                 source_trace=copied_trace(source.source_trace),
@@ -287,110 +238,6 @@ async def insert_version_rows(
                 "landed while it was restored; restore it again to leave them out"
             ) from None
     return not publish_now
-
-
-def restore_batch_size() -> int:
-    return settings.pg_restore_batch_rows if pg.enabled() else settings.ch_restore_batch_rows
-
-
-async def commit_restore_batch(
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    ch: Any,
-    before_write: Callable[[Any], Awaitable[None]],
-    capture_sources: Sequence[Mapping[str, Any]] = (),
-) -> pg_memory.Committed | None:
-    """Commit one restore batch. PostgreSQL publication runs after the namespace claim."""
-    from server.memory.app import blacklist_guard
-    from server.memory.store import pg_publish
-
-    policy = await blacklist_guard.enforce_rows(rows)
-
-    async def admitted(conn: Any = None) -> None:
-        await _verify_capture_sources(capture_sources, ch=ch, conn=conn)
-        await before_write(conn)
-
-    if not pg.enabled():
-        await store.insert_memory_versions(
-            rows, ch=ch, before_send=admitted, source_rows=capture_sources
-        )
-        return None
-    store.check_memory_rows(rows)
-    try:
-        return await pg_publish.commit(
-            rows,
-            targets=[
-                pg_memory.MEMORY_ROW
-                | pg_memory.AUDIT_ROW
-                | (pg_memory.SEARCH_DOC if pg_memory.embedded(row) else 0)
-                for row in rows
-            ],
-            admission=pg_memory.Admission(generations=policy, source_rows=capture_sources),
-            before_commit=admitted,
-        )
-    except pg_memory.AdmissionMoved:
-        raise pg_memory.AdmissionContendedError(
-            "the write policy changed while it was checked"
-        ) from None
-    except pg_memory.MemoryErased:
-        raise PreconditionFailedError(
-            "an erasure reached memories in this restore batch; retry to leave them out"
-        ) from None
-
-
-async def publish_restore_batch(committed: pg_memory.Committed, *, ch: Any) -> None:
-    from server.embedding import get_embedder
-    from server.memory.domain.excerpt import build_excerpt
-    from server.memory.store import pg_publish
-    from server.memory.store.conflict_resolver import OWED_MARK
-
-    owed = [
-        row
-        for row, targets in zip(committed.rows, committed.targets, strict=True)
-        if targets & pg_memory.SEARCH_DOC
-    ]
-    documents = []
-    if owed:
-        model = get_embedder().model_name
-        mark = OWED_MARK if settings.memory_conflict_resolver_enabled else None
-        documents = [
-            search_document_row(
-                row,
-                embedding_model=model,
-                embedding=[],
-                key_embedding=[],
-                key_text="",
-                excerpt=build_excerpt(str(row["value"]), memory_key=str(row["memory_key"])),
-                conflict_checked_at=mark,
-            )
-            for row in owed
-        ]
-    try:
-        await pg_publish.publish(committed, ch=ch, documents=documents)
-    except pg_lease.PublicationPending:
-        return  # the delivery worker owns any row or document still owed
-
-
-async def queue_restore_embeddings(
-    rows: Sequence[Mapping[str, Any]], mutation: str, *, ch: Any
-) -> None:
-    """Queue only the restored versions still served at their keys."""
-    from server.core.ch import own_write_reads
-    from server.embedding import get_embedder
-
-    expected = {(identity_key(row), int(row["version"])) for row in rows}
-    if not expected:
-        return
-    heads = await store.memory_mirror_rows_for_keys(
-        sorted({key for key, _ in expected}), ch=ch, sequential=True, restore_mutation=mutation
-    )
-    with own_write_reads():
-        await store.queue_heads_for_embedding(
-            [head for head in heads if (identity_key(head), int(head["version"])) in expected],
-            embedding_model=get_embedder().model_name,
-            ch=ch,
-            require_admitted=True,
-        )
 
 
 def checked_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

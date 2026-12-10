@@ -283,13 +283,14 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     options={[
                       {
                         value: "manual_review",
-                        label: "Keep for human review",
-                        description: "Captured conflicts stay in the Review queue until someone decides.",
+                        label: "Like other memories",
+                        description: "Captured conflicts settle by the namespace conflict policy; the rest wait for review.",
                       },
                       {
                         value: "resolver_update",
-                        label: "Accept confident captured updates",
-                        description: "Settle only same-subject captured updates at the confidence floor below.",
+                        label: "Also accept confident captured updates",
+                        description:
+                          "Also retire the older of two captured memories when the resolver judges an update at the confidence below.",
                       },
                     ]}
                   />

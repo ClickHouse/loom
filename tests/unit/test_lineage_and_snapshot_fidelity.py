@@ -6,8 +6,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 from server.identity.api.models import _SnapshotMemoryRow
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,7 +23,6 @@ ATTESTATION = {
     "evidence",
     "tags",
     "valid_at",
-    "capture_origin",
 }
 
 
@@ -58,12 +55,7 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
 
     selected = set(SNAPSHOT_COLUMNS)
     assert ATTESTATION <= selected, sorted(ATTESTATION - selected)
-    assert selected == set(MEMORY_PERSISTED_COLS) - {
-        "org",
-        "namespace",
-        "memory_id",
-        "restore_mutation_id",
-    }
+    assert selected == set(MEMORY_PERSISTED_COLS) - {"org", "namespace", "memory_id"}
     # a snapshot reads live rows only, so the payload has no tombstoned_at
     payload_fields = set(_SnapshotMemoryRow.model_fields) | {"tombstoned_at"}
     assert payload_fields >= selected, sorted(selected - payload_fields)
@@ -88,7 +80,6 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
         valid_at=None,
         content_sha256="ab" * 32,
         tags=["t"],
-        capture_origin="claude-code",
     )
     (out,) = restore_rows(
         [row],
@@ -99,56 +90,9 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
         actor="process:restore",
     )
     assert set(out) == set(MEMORY_PERSISTED_COLS)
-    for col in (
-        "verified_by",
-        "verified_sha256",
-        "grounding",
-        "evidence",
-        "valid_at",
-        "capture_origin",
-    ):
+    for col in ("verified_by", "verified_sha256", "grounding", "evidence", "valid_at"):
         assert out[col] == getattr(row, col), col
     assert out["content_sha256"] == "ab" * 32 and out["tags"] == ["t"] and out["version"] == 7
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"agent": "other"},
-        {"user_id": "other"},
-        {"session_id": "other"},
-        {"memory_key": "another-key"},
-        {"value": '"changed"'},
-        {"value_json": '{"changed":true}'},
-        {"capture_origin": "claude-code"},
-        {"capture_origin": ""},
-        {"version": 99},
-    ],
-)
-def test_capture_proof_authenticates_the_original_revision(changes) -> None:
-    from server.identity.app.namespace_snapshot import _captured_proof
-
-    row = _SnapshotMemoryRow(
-        memory_id="55555555-5555-5555-5555-555555555555",
-        agent="a",
-        user_id="u",
-        session_id="s",
-        run_id="-",
-        memory_key="k",
-        memory_type="semantic",
-        value='"v"',
-        confidence=1.0,
-        source_trace="",
-        pinned=False,
-        capture_origin="codex",
-    )
-    proof = _captured_proof("o", "n", "snapshot", [row], "secret")
-    assert proof
-    assert proof != _captured_proof(
-        "o", "n", "snapshot", [row.model_copy(update=changes)], "secret"
-    )
-    assert proof != _captured_proof("o", "other", "snapshot", [row], "secret")
-    assert proof != _captured_proof("o", "n", "other-snapshot", [row], "secret")
 
 
 def test_a_restored_row_drops_a_copy_rules_marker() -> None:

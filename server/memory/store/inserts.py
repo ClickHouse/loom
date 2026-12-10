@@ -3,7 +3,7 @@ and the full-row check the loom.memory one applies."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from server.core.ch_writes import mirrored_insert_settings
@@ -42,8 +42,6 @@ async def insert_memory_versions(
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     on_send: Callable[[], None] | None = None,
-    before_send: Callable[[], Awaitable[None]] | None = None,
-    source_rows: Sequence[Mapping[str, Any]] = (),
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
 ) -> int:
@@ -66,8 +64,6 @@ async def insert_memory_versions(
     if pg.enabled() and not published:
         from server.memory.store import pg_memory, pg_publish
 
-        if source_rows:
-            raise ValueError("PostgreSQL source guards belong to the authoritative admission")
         if guard_heads:
             raise RuntimeError("guard heads require insert_versions_over_heads")
 
@@ -100,13 +96,9 @@ async def insert_memory_versions(
             expected_heads=checked_heads if expected_heads is not None or guard_heads else None,
             ch=ch,
             refuse_values=refuse_values,
-            source_rows=source_rows,
-            before_send=before_send,
         )
     )
     async with guard:
-        if pg.enabled() and before_send is not None:
-            await before_send()
         if on_send is not None:
             on_send()
         await ch.insert(

@@ -9,35 +9,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
 from server.core.ch import own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.repo_base import _CHClient, _default_client
-
-
-async def has_live_captured_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether live captured rows require the rollback policy fence."""
-    if pg.enabled() and await pg.fetchval(
-        """SELECT EXISTS (SELECT 1 FROM loom.memory_current
-           WHERE org = $1 AND namespace = $2 AND row->>'tombstoned_at' IS NULL
-             AND row->>'capture_origin' IN ('claude-code', 'codex'))""",
-        org,
-        namespace,
-    ):
-        return True
-    # ClickHouse can still serve a captured head while a different PostgreSQL
-    # head is waiting to be published.
-    ch = ch or _default_client()
-    row = await ch.query_one(
-        """
-        SELECT count() AS n FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND capture_origin IN ('claude-code', 'codex') AND tombstoned_at IS NULL
-        SETTINGS select_sequential_consistency = 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
-    return bool(row and int(row.get("n") or 0))
 
 
 async def fetch_row(

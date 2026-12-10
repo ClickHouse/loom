@@ -6,7 +6,6 @@ import asyncio
 import itertools
 import logging
 import time
-from collections.abc import Callable
 from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime
 from typing import Any, Literal
@@ -498,34 +497,20 @@ async def handle_conflicts_resolve(
 async def handle_conflicts_bulk_accept(
     input: ConflictsBulkAcceptInput,
 ) -> ConflictsBulkAcceptOutput:
-    """Accept current hash-only resolver update suggestions independently.
+    """Apply each reviewed decision (`memory_id` supersedes `peer_id`) on its own, as
+    `conflicts.resolve` with `decision=revise` does, only while both rows are the
+    revisions the person reviewed and still flagged against each other.
 
-    The transport requires ADMIN and authorizes the named namespace. Each item is
-    checked against the latest pair judgement, current row hashes, flags, pins and Undo
-    records before delegating the actual state change to the existing resolve handler.
+    The decision is the person's: the Review queue offers the resolver's update verdicts,
+    and a later verdict on the same revisions does not change what was accepted. The
+    transport requires ADMIN on the named namespace. A second item for a pair already
+    settled finds a row gone or unflagged and answers `stale`.
     """
     results: list[_ConflictBulkResult] = []
-    seen: set[tuple[str, str]] = set()
     for item in input.items:
-        pair = (
-            (item.memory_id, item.peer_id)
-            if item.memory_id < item.peer_id
-            else (item.peer_id, item.memory_id)
-        )
-        if pair in seen:
-            results.append(_bulk_accept_result(item, "failed", "Duplicate item"))
-            continue
-        checked = False
-        write_started = False
-
-        def mark_write_started() -> None:
-            nonlocal write_started
-            write_started = True
-
         try:
-            result = await _accept_bulk_item(input, item, mark_write_started)
-            checked = True
-        except Exception as e:  # noqa: BLE001 — one item failure must not stop independent selections
+            result = await _accept_bulk_item(input, item)
+        except Exception as e:  # noqa: BLE001 — one item's failure must not stop the others
             from server.memory.store.pg_memory import AdmissionContendedError
 
             degradations.partial("conflicts.bulk_accept", "item_unresolved", e)
@@ -535,10 +520,6 @@ async def handle_conflicts_bulk_accept(
                 log.warning("conflicts.bulk_accept: item failed for %s: %s", item.memory_id, e)
                 result = _bulk_accept_result(item, "failed", "Item could not be resolved")
         results.append(result)
-        # Only a candidate checked under the pair locks can consume the pair.
-        # A stale direction or hash must not hide a later current suggestion.
-        if (checked and result.status != "stale") or (not checked and write_started):
-            seen.add(pair)
     return ConflictsBulkAcceptOutput(
         results=results,
         requested=len(results),
@@ -556,13 +537,11 @@ def _bulk_accept_result(
     )
 
 
-async def _accept_bulk_item(
-    input: ConflictsBulkAcceptInput, item: Any, mark_write_started: Callable[[], None]
-) -> _ConflictBulkResult:
+async def _accept_bulk_item(input: ConflictsBulkAcceptInput, item: Any) -> _ConflictBulkResult:
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 
-    applied = await _resolve_current_bulk_pair(input, item, mark_write_started)
+    applied = await _resolve_reviewed_pair(input, item)
     if isinstance(applied, _ConflictBulkResult):
         return applied
     if not applied.resolved:
@@ -577,53 +556,14 @@ async def _accept_bulk_item(
             "peer_id": item.peer_id,
             "memory_sha256": item.memory_sha256,
             "peer_sha256": item.peer_sha256,
-            "suggestion_hash": item.suggestion_hash,
             "decision": "revise",
         },
     )
     return _bulk_accept_result(item, "resolved")
 
 
-async def _bulk_suggestion_stale_reason(input: ConflictsBulkAcceptInput, item: Any) -> str | None:
-    import json
-
-    from server.memory.store import conflicts as conflicts_repo
-    from server.observability import audit
-
-    event = await conflicts_repo.latest_resolver_pair_audit(
-        input.org, input.namespace, item.memory_id, item.peer_id
-    )
-    stored_hash = event.get("row_hash", "") if event else ""
-    if isinstance(stored_hash, bytes):
-        stored_hash = stored_hash.decode("utf-8")
-    if event is None or str(stored_hash).rstrip("\x00") != item.suggestion_hash:
-        return "Resolver suggestion changed"
-    if not audit.row_matches_hash(event):
-        return "Resolver audit record failed verification"
-    subject = json.loads(str(event["subject"]))
-    pair_record = (
-        next(
-            (p for p in subject.get("pairs", []) if str(p.get("peer_id")) == item.peer_id),
-            None,
-        )
-        if str(subject.get("memory_id")) == item.memory_id
-        else None
-    )
-    eligible = bool(
-        pair_record
-        and pair_record.get("action") == "flag"
-        and pair_record.get("verdict") == "update"
-        and pair_record.get("same_entity") is True
-        and pair_record.get("same_attribute") is True
-        and str(subject.get("content_sha256") or "") == item.memory_sha256
-        and str(pair_record.get("memory_sha256") or "") == item.memory_sha256
-        and str(pair_record.get("peer_sha256") or "") == item.peer_sha256
-    )
-    return None if eligible else "Suggestion is not an eligible update"
-
-
-async def _resolve_current_bulk_pair(
-    input: ConflictsBulkAcceptInput, item: Any, mark_write_started: Callable[[], None]
+async def _resolve_reviewed_pair(
+    input: ConflictsBulkAcceptInput, item: Any
 ) -> ConflictsResolveOutput | _ConflictBulkResult:
     import server.memory.store as memory_repo
     from server.memory.app import conflict_resolver as resolver
@@ -631,10 +571,10 @@ async def _resolve_current_bulk_pair(
     from server.memory.store import conflict_resolver as resolver_queue
     from server.memory.store.key_write_lock import key_write_locks, lock_name
 
-    rows = await _bulk_memory_pair(memory_repo, input, item)
-    winner, loser = rows
+    winner, loser = await _bulk_memory_pair(memory_repo, input, item)
     if winner is None or loser is None or winner.tombstoned_at or loser.tombstoned_at:
         return _bulk_accept_result(item, "stale", "A memory is no longer live")
+    # The resolver settles a pair under the same key locks.
     names = sorted(
         {resolver_queue.key_identity(winner), resolver_queue.key_identity(loser)},
         key=lambda key: lock_name(input.org, input.namespace, *key),
@@ -645,9 +585,6 @@ async def _resolve_current_bulk_pair(
                 key_write_locks.hold(input.org, input.namespace, *identity)
             )
         winner, loser = await _bulk_memory_pair(memory_repo, input, item)
-        stale_reason = await _bulk_suggestion_stale_reason(input, item)
-        if stale_reason:
-            return _bulk_accept_result(item, "stale", stale_reason)
         if not _bulk_pair_is_current(winner, loser, item):
             return _bulk_accept_result(item, "stale", "Memory revision or conflict changed")
         if _bulk_pair_is_protected(winner, loser):
@@ -659,7 +596,6 @@ async def _resolve_current_bulk_pair(
             return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
         write_fence_locked: set[str] = set()
         write_fence_protected: set[str] = set()
-        mark_write_started()
         resolved = await handle_conflicts_resolve(
             ConflictsResolveInput(
                 org=input.org,

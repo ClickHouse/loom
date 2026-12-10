@@ -34,7 +34,7 @@ from server.memory.api.models_observe import (
     ObserveRecordInput,
     ObserveRecordOutput,
 )
-from server.memory.app.provenance import capture_origin_for_write, writer_actor
+from server.memory.app.provenance import capture_origin, writer_actor
 from server.memory.domain.observation_tags import (
     BLACKLISTED_REASON,
     BLACKLISTED_TAG,
@@ -358,7 +358,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
             "content_sha256": content_sha,
         },
         now=now_naive,
-        capture_origin=await capture_origin_for_write(),
+        capture_origin=capture_origin(),
     )
 
     await insert_memory_versions([row], ch=ch)

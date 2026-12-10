@@ -118,7 +118,6 @@ _BODIES: dict[str, dict[str, Any]] = {
                 "peer_id": "b",
                 "memory_sha256": "a" * 64,
                 "peer_sha256": "b" * 64,
-                "suggestion_hash": "c" * 64,
             }
         ]
     },

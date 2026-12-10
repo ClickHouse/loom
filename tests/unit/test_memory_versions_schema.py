@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import re
 
-from server.core.paths import MIGRATIONS_DIR
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.memory.store import MEMORY_PERSISTED_COLS
 from tests.unit.schema_ddl import columns, ddl, engine, ttl, view_select
@@ -51,23 +50,6 @@ def test_view_selects_every_memory_column() -> None:
     # (value_preview / value_len); the view cannot carry it.
     memory = set(columns("memory", materialized=False))
     assert memory <= selected, f"view does not copy {sorted(memory - selected)}"
-
-
-def test_captured_restore_view_replacements_keep_retention_stamps() -> None:
-    paths = [
-        *MIGRATIONS_DIR.glob("*_captured_conflict_provenance.sql"),
-        *MIGRATIONS_DIR.glob("*_namespace_restore_progress.sql"),
-    ]
-    assert len(paths) == 2
-    for path in paths:
-        match = re.search(
-            r"MODIFY QUERY\s+SELECT(.*?)FROM loom\.memory;",
-            path.read_text(),
-            re.S,
-        )
-        assert match, path.name
-        selected = {item.strip() for item in match.group(1).split(",")}
-        assert set(STAMP_COLUMNS) <= selected, path.name
 
 
 def test_versions_sorting_key_ends_in_version_so_distinct_writes_never_collapse() -> None:

@@ -19,45 +19,6 @@ participants can remain live. ClickHouse-authority recovery uses the verified
 deployment's ClickHouse checks. Neither path treats an unknown authority as empty.
 See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline).
 
-## Captured memory and namespace restore
-
-### Captured-memory provenance
-
-Migration `182_captured_conflict_provenance.sql` adds captured provenance.
-
-A captured service-account token is issued only when every live replica advertises the
-resolver capability and its namespace uses `manual_review` as the general conflict
-policy. Captured writes check the live capability again, so a mixed rollout pauses them.
-The credential carries a signed format marker that N-1 rejects during JWT validation.
-N verifies the marker with the capture origin and grants only the token's ordinary roles.
-A descendant retains the format marker. Its signed descendant claim prevents it from
-asserting capture provenance. Once a captured credential has been issued, N requires
-`manual_review`, and its name and service-account record remain reserved after revocation
-or expiry. A replica can keep accepting a token until it refreshes its revocation snapshot.
-N-1 honors `manual_review` while that policy stays configured. Its namespace registration
-path can still change the policy after rollback. N serves captured updates through the
-separate captured policy. `tests/unit/test_provenance.py` covers credential validation and
-the live resolver gate.
-
-### Recoverable namespace restore
-
-Migration `183_namespace_restore_progress.sql` adds the restore journal and mutation marker.
-
-A restore checks the fleet for the batch protocol before preparing a target and
-before writing each batch. Builds without the protocol can still finish requests
-they already accepted, so prepare and retry after they have drained. The mutation
-marker on a memory version is internal. An older row builder does not write it,
-and a later version cannot serve as evidence of the restore's exact version.
-Keep the journal and authoritative revisions together when recovering a deployment.
-The snapshot ledger keeps counts. A captured snapshot carries its proof in the
-exported payload. Restore checks the original heads under the source and destination
-refusal fences. ClickHouse holds the Keeper fences through the admitted insert.
-PostgreSQL holds the advisory scope locks and the source heads on the destination
-transaction through commit. A captured revision that changed or was erased can no
-longer authorize a new restore batch. A PostgreSQL delivery can still publish a
-restore committed before source-only erasure, subject to the destination's refusal
-checks.
-
 ## The rules
 
 1. **Migrations are additive** and run at boot under the migration lock. N-1 keeps
@@ -3442,6 +3403,29 @@ checks.
      `tests/unit/test_read_receipts.py` and
      `tests/integration/test_read_receipts_passages.py` check N's side, and the
      mixed-version gate checks both (`passage_receipts_across`).
+182. **Captured provenance and the captured conflict policy** (migration 183:
+     `capture_origin` and `capture_sha256` on `loom.memory` and `loom.memory_versions`,
+     `captured_conflict_policy` and `captured_conflict_confidence` on `loom.namespaces`;
+     `capture_origin` on `me.service_accounts.create`; the op `conflicts.bulk_accept`).
+     N stamps a version with the integration a service-account token's signed
+     `capture_origin` claim names and with the content hash that origin holds for, and a
+     read takes the origin only while `capture_sha256` equals the row's `content_sha256`
+     (`rows.CAPTURE_ORIGIN_SQL`). N-1 ignores the claim and writes as the token's roles
+     allow. Its touch, status change or tombstone keeps both columns (rule 2) and the
+     value they hold for; its revision carries them onto a new `content_sha256`, so N
+     reads that version as caller-written. The captured policy only adds retirements:
+     under `resolver_update`, N's resolver also retires the older of two captured rows of
+     one agent and user that it judged an update at the configured confidence, where the
+     general policy would flag it or leave it. N-1 settles every pair by the general
+     policy alone, so while both serve the general policy's action is the same on each,
+     and only that extra retirement depends on the replica that judged the pair. N-1's `namespace.register` writes the row without the two settings,
+     which read back as `manual_review` and 0.98: re-set them after a rollback. A
+     snapshot, a restore and an instance import carry no provenance, so a restored row is
+     caller-written. N-1 does not serve `conflicts.bulk_accept`; a Review queue request
+     that reaches it fails as an unknown op and changes nothing. No gate holds the
+     rollout. `tests/unit/test_provenance.py`, `tests/unit/test_conflict_resolver.py`
+     and `tests/integration/test_conflict_resolver_ch.py` check N's side, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

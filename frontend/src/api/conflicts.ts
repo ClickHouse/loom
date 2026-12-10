@@ -6,7 +6,6 @@ export interface ResolverAcceptItem {
   peer_id: string;
   memory_sha256: string;
   peer_sha256: string;
-  suggestion_hash: string;
 }
 
 export interface ResolverAcceptResult {
@@ -16,7 +15,7 @@ export interface ResolverAcceptResult {
   reason?: string;
 }
 
-/** Accept a bounded batch of current resolver update suggestions. */
+/** Accept a bounded batch of reviewed decisions: each `memory_id` supersedes its `peer_id`. */
 export async function acceptResolverSuggestions(
   id: Pick<Identity, "org" | "namespace">,
   items: ResolverAcceptItem[],

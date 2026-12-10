@@ -325,23 +325,17 @@ one call to `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`). Per pair:
 
 The judge sees when each note's statement holds and which session it comes from.
 
-Captured writes carry a server-stamped `capture_origin` from a verified service-account token;
-request fields cannot set it. The supported origins are `claude-code` and `codex`. The
-namespace's `captured_conflict_policy` defaults to `manual_review`, and its
-`captured_conflict_confidence` defaults to 0.98. With `manual_review`, a captured update stays
-flagged even when the general namespace policy would retire it. Setting the captured policy to
-`resolver_update` lets the resolver retire a same-entity, same-attribute update only when both
-rows have trusted capture origins, the same agent and user, and the verdict meets the configured
-confidence. An anonymous user's cross-session update still waits for review. Rows without a
-trusted origin cannot use this policy. The [captured-conflict simulation](./captured-conflict-simulation.md)
-reports a deterministic workload model and its limits.
-
-Issuing a captured credential requires the namespace's `default_conflict_policy` to be
-`manual_review`. Once issued, that policy remains in place, including after credential
-revocation or expiry. Old replicas can retain a token until their revocation snapshot refreshes,
-and a rollback build does not read `capture_origin`; keeping the general policy at
-`manual_review` prevents its resolver and inline `newest_wins` path from retiring captured rows.
-The captured credential's name and service-account record stay reserved to preserve this fence.
+A write made with a captured credential (a service-account token issued with
+`capture_origin` `claude-code` or `codex`) is stamped with that origin and the content hash
+it holds for; no request field sets it, and a later revision by another writer, a restore
+or an import reads as caller-written. The namespace's `captured_conflict_policy` adds to
+the policy above and never holds back what it does. Under `manual_review` (the default) it
+adds nothing. Under `resolver_update` the resolver also retires the older of two captured
+rows of the same agent and user when it judged an update of the same entity and attribute
+at `captured_conflict_confidence` (0.98 by default) or more, where the general policy would
+flag the pair or leave it; the order and [standing](#standing) checks above still apply,
+and an update between two sessions of the anonymous user still changes nothing. Its record
+carries `applied_policy` and both rows' origins.
 
 It also re-checks pairs flagged before it judged them, so a false flag is cleared once (a
 definition's flags excepted: it is never judged, only its dead flags released).

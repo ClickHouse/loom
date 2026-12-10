@@ -11,8 +11,7 @@ import hashlib
 import json
 import secrets
 import time
-from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Mapping
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
@@ -20,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 from server.auth.context import caller_org
 from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import Delegated, ceiling_role, delegate
-from server.auth.jwt import AuthInfo
+from server.auth.jwt import CAPTURE_ORIGINS, AuthInfo
 from server.auth.public_url import own_origin
 from server.auth.self_signup import AGENT_NAME_PREFIX
 from server.auth.service_accounts import hand_down_lineage, revoked_row
@@ -142,29 +141,19 @@ async def _bound_trackers(org: str, subject: str, parent: AuthInfo, repos: list[
     return out
 
 
-@asynccontextmanager
-async def _no_async_claim() -> AsyncIterator[None]:
-    yield
-
-
-async def _name_holder(org: str, name: str) -> tuple[str, bool] | None:
-    """Who made a token that holds `name` in `org`; None when it is free.
-
-    Capture credential names stay reserved so replacing their service-account
-    row cannot remove the durable namespace rollback fence. Read under the
-    name's claim, as of every write.
-    """
+async def _name_holder(org: str, name: str) -> str | None:
+    """Who made the token, not yet revoked or expired, that holds `name` in
+    `org`; None when it is free. A new row would replace its row, leaving it
+    live and listed nowhere. Read under the name's claim, as of every write."""
     from server.core.ch import get_client
 
     row = await get_client().query_one(
-        "SELECT created_by, (revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())) "
-        "AS live FROM loom.service_accounts FINAL WHERE org = {org:String} "
-        "AND name = {name:String} AND ("
-        "(revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())) "
-        "OR client IN ('claude-code', 'codex')) LIMIT 1",
+        "SELECT created_by FROM loom.service_accounts FINAL WHERE org = {org:String} "
+        "AND name = {name:String} AND revoked_at IS NULL "
+        "AND (expires_at IS NULL OR expires_at > now()) LIMIT 1",
         params={"org": org, "name": name},
     )
-    return (str(row["created_by"]), bool(row["live"])) if row is not None else None
+    return str(row["created_by"]) if row is not None else None
 
 
 def token_name(raw: object, default: str = "") -> str:
@@ -183,17 +172,12 @@ def token_name(raw: object, default: str = "") -> str:
 
 
 async def refuse_taken_name(org: str, name: str, subject: str) -> None:
-    """409 when a live token or a reserved capture credential holds the name."""
+    """409 when a live token holds `name` in `org`. Called under the name's claim."""
     holder = await _name_holder(org, name)
     if holder is not None:
         # Names are one per org; whose token holds one is not the caller's to learn.
-        creator, live = holder
-        yours = await me_callers.made_by_caller(org, subject, creator)
-        taken = "that name is in use"
-        if yours:
-            taken = (
-                f"your token {name!r} is live" if live else f"your token name {name!r} is reserved"
-            )
+        yours = await me_callers.made_by_caller(org, subject, holder)
+        taken = f"your token {name!r} is live" if yours else "that name is in use"
         raise HTTPException(
             status_code=409,
             detail={"code": "TOKEN_NAME_TAKEN", "message": f"{taken}; choose another name"},
@@ -346,15 +330,17 @@ def _personal_session_required() -> HTTPException:
     )
 
 
-async def _capture_account_namespace(
+async def _check_capture_credential(
     origin: str, parent: AuthInfo, roles: Mapping[str, str | None], *, personal: bool
-) -> str | None:
+) -> None:
+    """A captured credential writes as one integration to one namespace: issued by an
+    admin of that namespace, as a writer, never from another captured credential."""
     if not origin:
-        return None
-    if origin not in {"claude-code", "codex"}:
+        return
+    if origin not in CAPTURE_ORIGINS:
         raise _invalid("capture_origin must be claude-code or codex")
-    if parent.capture_origin or parent.requires_capture_support:
-        raise _invalid("capture credential descendants cannot claim capture origin")
+    if parent.capture_origin:
+        raise _invalid("a captured credential cannot issue another")
     if personal or not settings.auth_actually_required() or "*" in roles or len(roles) != 1:
         raise _invalid("captured credentials require auth, one named namespace and the writer role")
     namespace, role = next(iter(roles.items()))
@@ -383,7 +369,6 @@ async def _capture_account_namespace(
                 "message": "only a namespace admin may issue a captured credential",
             },
         )
-    return namespace
 
 
 async def _create_token(
@@ -438,9 +423,7 @@ async def _create_token(
     name = token_name(payload.get("name"), default=generated_name(naive_utc_now_seconds()))
     requested_role = _requested_roles(payload)
     capture_origin = str(payload.get("capture_origin") or "").strip()
-    capture_namespace = await _capture_account_namespace(
-        capture_origin, parent, requested_role, personal=personal
-    )
+    await _check_capture_credential(capture_origin, parent, requested_role, personal=personal)
     ttl_seconds = parse_ttl_days(payload.get("ttl_days"))
     everything = "*" in requested_role
     asked = asked_saves_to(payload.get("saves_to"), everything=everything)
@@ -453,30 +436,9 @@ async def _create_token(
     for tracker in await _bound_trackers(org, subject, parent, named):
         requested_role.setdefault(tracker, None if everything else "viewer")
 
-    from server.auth.grant_claims import account_change, service_account_change
+    from server.auth.grant_claims import service_account_change
 
-    namespace_claim = (
-        account_change(org, capture_namespace)
-        if capture_namespace is not None
-        else _no_async_claim()
-    )
-    async with namespace_claim, service_account_change(org, name):
-        if capture_namespace is not None:
-            from server.core.ch import get_client
-            from server.identity.store import namespaces as namespaces_repo
-            from server.memory.app.provenance import require_capture_resolver_support
-
-            await require_capture_resolver_support()
-            ns_settings = await namespaces_repo.fetch_row(org, capture_namespace, ch=get_client())
-            ns_settings = ns_settings or {}
-            if (
-                str(ns_settings.get("default_conflict_policy") or "auto_reinforce")
-                != "manual_review"
-            ):
-                raise _invalid(
-                    "captured credentials require default_conflict_policy=manual_review so "
-                    "builds cannot automatically retire captured conflicts"
-                )
+    async with service_account_change(org, name):
         await refuse_taken_name(org, name, subject)
         delegated = await delegate(
             parent,
@@ -722,19 +684,8 @@ async def me_service_accounts_revoke(
                 },
             )
 
-        # Revoke the token before recording the account as revoked. The capture
-        # credential record and its namespace's rollback fence remain in place.
+        # Revoked already (a retry, a second click): its revocation stands as it was.
         now = row["revoked_at"] or naive_utc_now_seconds()
-        from server.auth.revocation import revoke
-
-        # Reapply on retries: a prior request may have persisted the account row
-        # while another replica still has a stale revocation snapshot.
-        await revoke(
-            str(row["sa_subject"]),
-            expires_at=row.get("expires_at"),
-            reason=f"service_account.revoke name={name}",
-            revoked_by=subject,
-        )
         if not row["revoked_at"]:
             with identity_write(org):
                 await ch.insert(
@@ -747,7 +698,16 @@ async def me_service_accounts_revoke(
                 )
 
     # The row keeps no jti, so revoke by `sub` (the sa_subject); its children
-    # die with it through `parent_subjects`.
+    # die with it through `parent_subjects`. Through `revoke`, so this replica
+    # holds it at once, whatever a refresh in flight reads.
+    from server.auth.revocation import revoke
+
+    await revoke(
+        str(row["sa_subject"]),
+        expires_at=row.get("expires_at"),
+        reason=f"service_account.revoke name={name}",
+        revoked_by=subject,
+    )
     # The token's own restricted grants die with it.
     grants_revoked = await token_grants.revoke_token_grants(org, str(row["sa_subject"]))
 

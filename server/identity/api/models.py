@@ -203,9 +203,11 @@ class NamespaceRegisterInput(BaseModel):
     # Empty ⇒ namespace-level defaults apply uniformly.
     tag_registry: list[NamespaceTypeConfig] = Field(default_factory=list)
     default_conflict_policy: ConflictPolicyStr | None = None  # fresh: auto_reinforce
-    # Captured integration conflicts stay human-reviewable unless the owner opts in.
+    # What settles a conflict between two captured rows beyond `default_conflict_policy`:
+    # `manual_review` adds nothing; `resolver_update` lets the resolver retire the older
+    # row of an update it judged at `captured_conflict_confidence` or above.
     captured_conflict_policy: Literal["manual_review", "resolver_update"] = "manual_review"
-    # Minimum resolver confidence for an opted-in captured-to-captured update.
+    # The least resolver confidence `resolver_update` retires at.
     captured_conflict_confidence: float = Field(default=0.98, ge=0.5, le=1.0)
 
     @field_validator("captured_conflict_policy", "captured_conflict_confidence", mode="before")
@@ -373,9 +375,11 @@ class NamespaceGetOutput(BaseModel):
     # How close writes are settled: `auto_reinforce` (the default when unset),
     # `manual_review`, `newest_wins` or `append_only`.
     default_conflict_policy: str | None = None
+    # What settles a conflict between two captured rows beyond the general policy:
+    # `manual_review` (the default) or `resolver_update`.
     captured_conflict_policy: str | None = None
+    # The least resolver confidence `resolver_update` retires at (0.98 when unset).
     captured_conflict_confidence: float | None = None
-    # How proposals (`memory.set proposed=true`) are decided; the manual default when unset.
     # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
     # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
     # (0 = never), and no policy accepts one; the manual default when unset.
@@ -674,7 +678,6 @@ class _SnapshotMemoryRow(BaseModel):
     locked_at: datetime | None = None
     on_expire: str = ""
     expire_reason: str = ""
-    capture_origin: str = ""
     files: list[str] = Field(default_factory=list)
     concepts: list[str] = Field(default_factory=list)
 
@@ -757,8 +760,6 @@ class NamespaceSnapshotOutput(BaseModel):
     audit_tail_count: int
     # Echoes the request; the payload carries no vectors either way.
     include_embeddings: bool
-    # Server proof of captured provenance, empty for snapshots with no captured memories.
-    capture_proof: str = Field(default="", pattern=r"^(?:[0-9a-f]{64})?$")
     # Every non-tombstoned memory row, oldest first, whatever its status.
     memories: list[_SnapshotMemoryRow]
     # The namespace's per-tag configuration rows.

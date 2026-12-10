@@ -2432,7 +2432,7 @@ def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
     assert "USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)" in sql
     assert "status = 'conflicted'" in sql and "GROUP BY judgement, provenance" in sql
     assert "m.capture_origin IN ('claude-code', 'codex')" in sql
-    assert "created_at, source_class, actor, capture_origin" in sql
+    assert "capture_sha256 = content_sha256" in sql
     assert "e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement'" in sql
     assert params == {"org": "org-x", "ns": "ns-y"}
 

@@ -910,9 +910,7 @@ def test_the_process_key_is_a_uuid_per_process(monkeypatch: pytest.MonkeyPatch) 
 
     key = usage_meter._process()
     assert uuid.UUID(key).version == 4
-    assert (
-        instances.instance_id() == instances.NAMESPACE_RESTORE_PROGRESS_MARKER + uuid.UUID(key).hex
-    )
+    assert key == str(uuid.UUID(instances.instance_id()))
     # Same hostname:pid after a container restart: a new uuid4 all the same.
     monkeypatch.setattr(instances, "_process", None)
     assert usage_meter._process() != key

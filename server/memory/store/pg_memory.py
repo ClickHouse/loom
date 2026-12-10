@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -345,9 +345,6 @@ class Admission:
     sources: Sequence[tuple[str, int]] = ()
     # The sources must still be their keys' live heads (a merge's), not old revisions.
     live_sources: bool = False
-    # Sources of authenticated copies, including sources in another namespace. Lock
-    # their refusal scopes and heads with the writes before rechecking the proof.
-    source_rows: Sequence[Mapping[str, Any]] = ()
 
 
 @dataclass
@@ -899,17 +896,11 @@ def _version_delivery_targets(
     ]
 
 
-def _admission_batch(
-    rows: list[dict[str, Any]], keys: list[IdentityKey], admission: Admission | None
-) -> tuple[Sequence[Mapping[str, Any]], list[IdentityKey]]:
-    if admission is None:
-        return rows, keys
-    return (
-        [*rows, *admission.source_rows],
-        sorted(
-            set(keys) | set(admission.head_keys) | {identity_key(r) for r in admission.source_rows}
-        ),
-    )
+def _checked_keys(keys: list[IdentityKey], admission: Admission | None) -> list[IdentityKey]:
+    """The written keys and the admission's guard heads, each head locked once."""
+    if admission is None or not admission.head_keys:
+        return keys
+    return sorted(set(keys) | set(admission.head_keys))
 
 
 async def commit_versions(
@@ -922,7 +913,6 @@ async def commit_versions(
     idempotency: tuple[str, str, int] | None = None,
     publisher_lease: bool = True,
     refuse_values: bool = False,
-    before_commit: Callable[[Any], Awaitable[None]] | None = None,
 ) -> Committed:
     """Commit `rows` (full loom.memory version rows): heads, revisions with
     `audits[i]` (row i's hash-only loom.audit_log row), deliveries (`targets`: one
@@ -942,7 +932,7 @@ async def commit_versions(
     sparse = [sparse_row(r) for r in stored]
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored)
-    guarded_rows, check_keys = _admission_batch(stored, keys, admission)
+    check_keys = _checked_keys(keys, admission)
     # Before the transaction: no row lock is held across the read of the suites. The
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
@@ -950,7 +940,7 @@ async def commit_versions(
         from server.memory.store import refusals
 
         # It also bounds this transaction's later lock waits.
-        await refusals.lock_postgres(conn, guarded_rows, forgetting=refuse_values)
+        await refusals.lock_postgres(conn, stored, forgetting=refuse_values)
         if admission is not None:
             await check_policy(
                 conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
@@ -958,7 +948,7 @@ async def commit_versions(
         # Before _BUMP, so the namespace's commits do not queue behind these reads; the
         # refusal locks taken above order them (storage-authority.md, "The write path").
         await _refuse_stale_rows(conn, stored, admission)
-        await refusals.check_postgres(conn, guarded_rows)
+        await refusals.check_postgres(conn, stored)
         bumped = await conn.fetch(
             _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
         )
@@ -984,8 +974,6 @@ async def commit_versions(
                 recheck(k, head)
             if k in heads and _replaces_vectors(stored[heads[k]], head):
                 per_row[heads[k]] |= OLD_VECTORS
-        if before_commit is not None:
-            await before_commit(conn)
         if refuse_values:
             await refusals.record_postgres(conn, stored)
         live_change = _live_change(stored, heads, keys, current)
