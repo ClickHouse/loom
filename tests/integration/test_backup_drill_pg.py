@@ -1,10 +1,11 @@
 """scripts/ops/backup_drill.sh --postgres against a real Postgres, with the real psql,
 pg_dump and pg_restore: it restores every table of a migrated database (`_pg_database`)
-at its snapshot count, also on a cell-prepared schema with the org triggers present,
-and leaves no scratch database behind, also after a TERM during pg_restore. It refuses
-a target another session is connected to, whether that session is the drill's own role
-or another role, and a role without the privileges of pg_read_all_stats. The ClickHouse
-stages run against the unit test's fakes (`tests/_backup_drill_fakes.py`)."""
+at its snapshot count, also on a cell-prepared schema with the org triggers present and
+as a role holding only the grants the docs name, and leaves no scratch database behind,
+also after a TERM during pg_restore. It refuses a target another session is connected
+to, whether that session is the drill's own role or another role, and a role without the
+privileges of pg_read_all_stats. The ClickHouse stages run against the unit test's fakes
+(`tests/_backup_drill_fakes.py`)."""
 
 from __future__ import annotations
 
@@ -238,41 +239,65 @@ async def test_a_second_session_on_the_target_is_refused(clients: None, tmp_path
         assert not await _scratch_exists(f"{name}_drill")
 
 
+async def _on(dsn: str, *statements: str) -> None:
+    conn = await _connect(dsn)
+    try:
+        for statement in statements:
+            await conn.execute(statement)
+    finally:
+        await conn.close()
+
+
 @contextlib.asynccontextmanager
 async def _roles(dsn: str) -> AsyncIterator[tuple[str, str, str]]:
-    """A drill role (LOGIN CREATEDB, reads schema loom) and an app role, each with a
-    password; their sessions, grants and roles are removed afterwards."""
+    """A drill role (LOGIN CREATEDB, with the grants the docs name on schema loom) and
+    an app role, each with a password; their sessions, grants and roles are removed
+    afterwards. No connection of the test's own stays open on the target."""
     suffix = secrets.token_hex(4)
     drill, app, password = f"it_drill_{suffix}", f"it_app_{suffix}", secrets.token_hex(8)
-    admin = await _connect(_admin_dsn())
-    target = await _connect(dsn)
+    await _on(
+        _admin_dsn(),
+        f"CREATE ROLE {drill} LOGIN CREATEDB PASSWORD '{password}'",
+        f"CREATE ROLE {app} LOGIN PASSWORD '{password}'",
+    )
     try:
-        await admin.execute(f"CREATE ROLE {drill} LOGIN CREATEDB PASSWORD '{password}'")
-        await admin.execute(f"CREATE ROLE {app} LOGIN PASSWORD '{password}'")
-        await target.execute(f"GRANT USAGE ON SCHEMA loom TO {drill}")
-        await target.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA loom TO {drill}")
+        await _on(
+            dsn,
+            f"GRANT USAGE ON SCHEMA loom TO {drill}",
+            f"GRANT SELECT ON ALL TABLES IN SCHEMA loom TO {drill}",
+            f"GRANT SELECT ON ALL SEQUENCES IN SCHEMA loom TO {drill}",
+        )
         yield drill, app, password
     finally:
-        await admin.execute(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = ANY($1)",
-            [drill, app],
+        await _on(
+            _admin_dsn(),
+            f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            f"WHERE usename IN ('{drill}', '{app}')",
         )
-        await target.execute(f"DROP OWNED BY {drill}, {app}")
-        await target.close()
-        await admin.execute(f"DROP ROLE {drill}")
-        await admin.execute(f"DROP ROLE {app}")
-        await admin.close()
+        await _on(dsn, f"DROP OWNED BY {drill}, {app}")
+        await _on(_admin_dsn(), f"DROP ROLE {drill}", f"DROP ROLE {app}")
+
+
+async def test_a_drill_role_with_the_documented_grants_restores_every_table(
+    clients: None, tmp_path: Path
+) -> None:
+    """Not a superuser: CREATEDB, pg_read_all_stats and read access to schema loom,
+    its sequences included, which pg_dump reads."""
+    async with _target() as (dsn, name), _roles(dsn) as (drill, _app, password):
+        await _on(_admin_dsn(), f"GRANT pg_read_all_stats TO {drill}")
+        box = _box(tmp_path, _as_role(dsn, drill, password))
+        r = await asyncio.to_thread(run_drill, box, "--postgres")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert _restored(r.stdout) == await _counts(dsn)
+        assert "every restored Postgres table matches the snapshot" in r.stdout
+        assert not await _scratch_exists(f"{name}_drill")
 
 
 async def test_another_roles_session_is_refused_when_the_drill_role_sees_it(
     clients: None, tmp_path: Path
 ) -> None:
     async with _target() as (dsn, name), _roles(dsn) as (drill, app, password):
-        admin = await _connect(_admin_dsn())
-        try:
-            await admin.execute(f"GRANT pg_read_all_stats TO {drill}")
-        finally:
-            await admin.close()
+        await _on(_admin_dsn(), f"GRANT pg_read_all_stats TO {drill}")
         sleeper = await _connect(_as_role(dsn, app, password))
         sleep = asyncio.create_task(sleeper.execute("SELECT pg_sleep(60)"))
         try:

@@ -1245,7 +1245,9 @@ jobs:
           set -euo pipefail
           keys=/usr/share/postgresql-common/pgdg
           sudo install -d "$keys"
+          # The PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, pinned by hash.
           sudo curl -fsSL -o "$keys/apt.postgresql.org.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $keys/apt.postgresql.org.asc" | sha256sum -c -
           codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
           echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null

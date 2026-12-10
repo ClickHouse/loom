@@ -140,31 +140,41 @@ python dev/restore_loom.py --in-dir ./backups/<date> --into-live \
 ./scripts/ops/backup_drill.sh [--full-restore] [--postgres]   # round trip into scratch databases
 ```
 
-`scripts/ops/backup_drill.sh` dumps the live database to a temporary directory and
-checks the manifest against a row-count snapshot. With `--full-restore` it restores into
-a scratch database `<db>_drill`, compares every table's row count, and drops the scratch
-database on exit. A table that collapses rows of one key (`ReplacingMergeTree`,
-`AggregatingMergeTree`, ...) may merge in the scratch database right after its attach;
-fewer rows there is a warning once a merge has run, and a failure otherwise. It only reads the live database. Run the drill on a schedule.
+`scripts/ops/backup_drill.sh`, which needs bash 5 or later and `jq`, dumps the live
+database to a temporary directory and checks the manifest against a row-count snapshot.
+With `--full-restore` it restores into a scratch database `<db>_drill`, compares every
+table's row count, and drops the scratch database on exit. A table that collapses rows of
+one key (`ReplacingMergeTree`, `AggregatingMergeTree`, ...) may merge in the scratch
+database right after its attach; fewer rows there is a warning once a merge has run, and
+a failure otherwise. It only reads the live database. Run the drill on a schedule.
 
 The dump is per table, not a snapshot across tables. Use it to move data between
 clusters, not for disaster recovery.
 
 With `--postgres` the drill also times a dump and restore of a cell's Postgres. It runs
 against a restored copy or point-in-time clone of that Postgres named by
-`LOOM_PG_DRILL_DSN`, never the serving database: a dump holds a lock on every table and
-one snapshot until it ends, which fails a rollout's migrations and holds back vacuum. In
-one repeatable-read snapshot it counts every table of schema `loom`, dumps that snapshot
-with `pg_dump --schema=loom`, restores it with the cell's tenancy marker into
-`<dbname>_drill` on the copy's server (the logical restore of
-[restoring one store](#restoring-one-store)), compares every count and drops the scratch
-database on exit. It refuses a `LOOM_PG_DRILL_DSN` with the host, port and database of
-`LOOM_PG_DSN`, and a database another session is connected to. Its role needs
-`CREATEDB`, read access to schema `loom` and the privileges of `pg_read_all_stats`
-(`GRANT pg_read_all_stats TO <role>`, or `pg_monitor`), without which other roles'
-sessions are hidden from it. `psql`, `pg_dump` and `pg_restore` at least as new as the
-server must be on `PATH`; `PG_JOBS` sets their parallel jobs (default 4). The drill ends
-with one line per stage giving its time.
+`LOOM_PG_DRILL_DSN`, never the serving database: a dump holds a lock on every table and one
+snapshot until it ends, which fails a rollout's migrations and holds back vacuum. In one
+repeatable-read snapshot it counts every table of schema `loom`, dumps that snapshot with
+`pg_dump --schema=loom`, restores it with the cell's tenancy marker into `<dbname>_drill` on
+the copy's server (the logical restore of [restoring one store](#restoring-one-store)),
+compares every count and drops the scratch database on exit. It refuses a
+`LOOM_PG_DRILL_DSN` with the host, port and database of `LOOM_PG_DSN` (of any of its hosts),
+and a database another session is connected to. Its role needs `CREATEDB`, the privileges of
+`pg_read_all_stats` (`GRANT pg_read_all_stats TO <role>`, or `pg_monitor`), without which
+other roles' sessions are hidden from it, and read access to schema `loom`, its sequences
+included, which `pg_dump` reads:
+
+```sql
+GRANT USAGE ON SCHEMA loom TO <role>;
+GRANT SELECT ON ALL TABLES IN SCHEMA loom TO <role>;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA loom TO <role>;
+```
+
+`psql`, `pg_dump` and `pg_restore` at least as new as the server must be on `PATH`;
+`PG_JOBS` sets their parallel jobs (default 4). The ClickHouse dump is removed before
+`pg_dump` starts, so the temporary directory (`TMPDIR`) needs room for the larger of the
+two dumps, not both. The drill ends with one line per stage giving its time.
 
 ## Connected-account authority after a restore
 

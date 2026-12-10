@@ -22,9 +22,9 @@
 # LOOM_PG_DRILL_DSN names a restored copy or point-in-time clone of the cell's
 # Postgres that nothing serves from, never LOOM_PG_DSN: a dump of a serving
 # primary holds locks and a snapshot that fail a rollout's migrations. The
-# drill refuses it when it equals LOOM_PG_DSN's host, port and database, when
-# its role lacks the privileges of pg_read_all_stats (other roles' sessions
-# would be hidden), or when another client is connected to it.
+# drill refuses it when its host, port and database are those of any host in
+# LOOM_PG_DSN, when its role lacks the privileges of pg_read_all_stats (other
+# roles' sessions would be hidden), or when another client is connected to it.
 #
 # The temporary directory (dumps, logs, the libpq service file) is removed on
 # exit; a failing stage prints the tail of its log first. No password or DSN
@@ -37,8 +37,9 @@
 # Env: .env at the repository root (LOOM_CH_HOST, LOOM_CH_PORT, LOOM_CH_USER,
 # LOOM_CH_PASSWORD, LOOM_CH_DATABASE; LOOM_CH_SECURE=true or port 8443 for
 # HTTPS; LOOM_PG_DRILL_DSN for --postgres); PYTHON (default .venv/bin/python);
-# PG_JOBS (parallel pg_dump and pg_restore jobs, default 4). --postgres needs
-# psql, pg_dump and pg_restore on PATH, at least as new as the server.
+# PG_JOBS (parallel pg_dump and pg_restore jobs, default 4). Needs bash 5 or
+# later (EPOCHREALTIME) and jq; --postgres needs psql, pg_dump and pg_restore on
+# PATH, at least as new as the server.
 
 set -euo pipefail
 
@@ -52,6 +53,7 @@ fail() {
   printf "  \033[1;31m✗\033[0m %s\n" "$*" >&2
   exit 1
 }
+[[ -n ${EPOCHREALTIME:-} ]] || fail "bash 5 or later is required"
 
 FULL_RESTORE=0
 POSTGRES=0
@@ -99,7 +101,8 @@ SUMMARY=()
 
 # Microseconds since the epoch, whatever the locale's decimal separator.
 now_us() { echo "${EPOCHREALTIME/[^0-9]/}"; }
-seconds_since() { awk -v us=$(($(now_us) - $1)) 'BEGIN { printf "%.1f", us / 1e6 }'; }
+seconds() { awk -v us="$1" 'BEGIN { printf "%.1f", us / 1e6 }'; }
+seconds_since() { seconds "$(($(now_us) - $1))"; }
 dir_bytes() {
   "$PYTHON" -I -c 'import os, sys; print(sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(sys.argv[1]) for f in fs))' "$1"
 }
@@ -147,9 +150,24 @@ def address(info):
     return info.get("host", ""), info.get("port", "5432"), info.get("dbname", "")
 
 
+def serving_addresses(dsn):
+    """(host, port, database) of every host in the serving DSN, read loosely: the
+    drill never connects to it, and a multi-host DSN or an odd port must not block it."""
+    url = urlsplit(dsn)
+    if url.scheme not in ("postgres", "postgresql"):
+        sys.exit("LOOM_PG_DSN is not a postgres:// or postgresql:// URI; fix it or unset it for the drill")
+    db = unquote(url.path.lstrip("/"))
+    for part in url.netloc.rpartition("@")[2].split(","):
+        host, port = part, ""
+        if ":" in part and not part.endswith("]"):  # not [ipv6] without a port
+            host, _, port = part.rpartition(":")
+        yield unquote(host).strip("[]").lower(), port or "5432", db
+
+
 drill = conninfo("LOOM_PG_DRILL_DSN")
 db = drill.get("dbname") or sys.exit("LOOM_PG_DRILL_DSN names no database")
-if os.environ.get("LOOM_PG_DSN") and address(drill) == address(conninfo("LOOM_PG_DSN")):
+serving = os.environ.get("LOOM_PG_DSN")
+if serving and address(drill) in serving_addresses(serving):
     sys.exit("LOOM_PG_DRILL_DSN names the host, port and database of LOOM_PG_DSN, the serving cell")
 scratch = f"{db}_drill"
 # Postgres cuts a longer name to 63 bytes, which can make it the copy's own name.
@@ -224,7 +242,7 @@ fail_with_log() {
 # Every refusal runs before the first dump, so a refused target is only read.
 if [[ $POSTGRES -eq 1 ]]; then
   log "Postgres target"
-  target=$(pg_service_file "$SCRATCH/pg_service.conf") || fail "LOOM_PG_DRILL_DSN refused"
+  target=$(pg_service_file "$SCRATCH/pg_service.conf") || fail "the Postgres target is refused"
   {
     read -r PG_HOST
     read -r PG_PORT
@@ -346,6 +364,9 @@ if [[ $FULL_RESTORE -eq 1 ]]; then
 fi
 
 if [[ $POSTGRES -eq 1 ]]; then
+  # The ClickHouse stages are done: free their dump before pg_dump writes beside it.
+  for t in "${TABLES[@]}"; do rm -f "$SCRATCH/$t.jsonl"; done
+  rm -f "$MANIFEST"
   log "Snapshotting Postgres row counts"
   # One repeatable-read transaction exports the snapshot pg_dump reads and
   # stays open until the dump ends, so every count is exactly what is dumped.
@@ -403,8 +424,8 @@ if [[ $POSTGRES -eq 1 ]]; then
     --dbname="$PG_DRILL_DB" "$SCRATCH/pg" >"$SCRATCH/pg_restore.log" 2>&1 || rc=$?
   [[ $rc -eq 0 ]] || fail_with_log "pg_restore failed (exit $rc)" "$SCRATCH/pg_restore.log"
   us=$(($(now_us) - start))
-  rate=$(awk -v b="$PG_BYTES" -v us="$us" 'BEGIN { printf "%.1f", (us > 0 ? b / us : 0) }')
-  SUMMARY+=("postgres restore: $PG_BYTES bytes in $(awk -v us="$us" 'BEGIN { printf "%.1f", us / 1e6 }') s ($rate MB/s)")
+  rate=$(awk -v b="$PG_BYTES" -v us="$us" 'BEGIN { printf "%.1f", b / us }')
+  SUMMARY+=("postgres restore: $PG_BYTES bytes in $(seconds "$us") s ($rate MB/s)")
   ok "pg_restore completed into $PG_DRILL_DB"
 
   restored=$(pg_sql drill_restore "SELECT table_name FROM information_schema.tables WHERE table_schema = 'loom' AND table_type = 'BASE TABLE'") \

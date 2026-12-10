@@ -50,6 +50,8 @@ service = E("PGSERVICEFILE")
 if service and os.path.exists(service):
     entry["service_file"] = open(service).read()
     entry["mode"] = os.stat(service).st_mode & 0o777
+    if tool == "pg_dump":  # what the scratch directory holds when the dump starts
+        entry["scratch"] = sorted(os.listdir(os.path.dirname(service)))
 with open(E("DRILL_PG_LOG"), "a") as f:
     f.write(json.dumps(entry) + "\\n")
 tables = E("DRILL_PG_TABLES").split()
@@ -234,6 +236,9 @@ def test_a_postgres_run_restores_one_snapshot_into_the_scratch_database(sandbox:
     assert len(dumps) == 1
     assert f"--snapshot={SNAPSHOT}" in dumps[0]["argv"] and "--schema=loom" in dumps[0]["argv"]
     assert "--format=directory" in dumps[0]["argv"] and dumps[0]["PGSERVICE"] == "drill"
+    # The ClickHouse dump is gone before pg_dump writes beside it.
+    assert not [f for f in dumps[0]["scratch"] if f.endswith(".jsonl") or f == "manifest.json"]
+    assert "backup.log" in dumps[0]["scratch"]
     (restore,) = [c for c in _pg_calls(sandbox) if c["tool"] == "pg_restore"]
     assert restore["PGSERVICE"] == "drill_restore"
     assert [a for a in restore["argv"] if a.startswith("--dbname")] == ["--dbname=cell_drill"]
@@ -318,6 +323,43 @@ def test_a_refused_target_runs_no_postgres_statement(
     assert _pg_calls(sandbox) == [] and not (sandbox / "argv").exists()
 
 
+@pytest.mark.parametrize(
+    "serving",
+    [
+        "postgres://app:pw@db.example:5432,copy.example:6432/cell?target_session_attrs=read-write",
+        "postgres://app:pw@[::1]:5432,COPY.example:6432/cell",
+    ],
+)
+def test_any_host_of_a_multi_host_serving_dsn_is_refused(sandbox: Path, serving: str) -> None:
+    r = _drill(sandbox, "--postgres", LOOM_PG_DSN=serving)
+    assert r.returncode == 1
+    assert "names the host, port and database of LOOM_PG_DSN" in r.stderr
+    assert _pg_calls(sandbox) == []
+
+
+@pytest.mark.parametrize(
+    "serving",
+    [
+        "postgres://app:pw@a.example:5432,b.example:5432/cell?target_session_attrs=read-write",
+        "postgres://app:pw@db.example:port/cell",
+        "postgres://app:pw@copy.example:6432/other",
+    ],
+)
+def test_a_serving_dsn_the_strict_parser_refuses_does_not_block_the_drill(
+    sandbox: Path, serving: str
+) -> None:
+    r = _drill(sandbox, "--postgres", LOOM_PG_DSN=serving)
+    assert r.returncode == 0, r.stderr
+    assert "every restored Postgres table matches the snapshot" in r.stdout
+
+
+def test_a_serving_dsn_that_is_not_a_uri_is_named(sandbox: Path) -> None:
+    r = _drill(sandbox, "--postgres", LOOM_PG_DSN="host=db.example dbname=cell")
+    assert r.returncode == 1
+    assert "LOOM_PG_DSN is not a postgres:// or postgresql:// URI" in r.stderr
+    assert "LOOM_PG_DRILL_DSN" not in r.stderr and _pg_calls(sandbox) == []
+
+
 def test_a_role_that_cannot_see_other_roles_sessions_is_refused(sandbox: Path) -> None:
     r = _drill(sandbox, "--postgres", DRILL_PG_STATS="f")
     assert r.returncode == 1
@@ -347,31 +389,45 @@ def test_a_missing_postgres_tool_is_named(tmp_path: Path, sandbox: Path, missing
 
 
 @pytest.mark.parametrize(
-    ("env", "message"),
+    ("env", "messages", "drops_scratch"),
     [
-        ({"DRILL_PG_DUMP_RC": "1"}, "pg_dump failed (exit 1)"),
-        ({"DRILL_PG_RESTORE_RC": "1"}, "pg_restore failed (exit 1)"),
-        ({"DRILL_PG_SHORT": "tenancy"}, "1 Postgres tables restored a row count other"),
-        ({"DRILL_PG_LOST": "scope_generations"}, "1 Postgres tables restored a row count other"),
-        ({"DRILL_PG_CREATE_FAILS": "1"}, "the drill's role needs CREATEDB on the copy"),
+        (
+            {"DRILL_PG_DUMP_RC": "1"},
+            ["pg_dump failed (exit 1)", "pg_dump: error: dump failed"],
+            False,
+        ),
+        (
+            {"DRILL_PG_RESTORE_RC": "1"},
+            ["pg_restore failed (exit 1)", "pg_restore: error: restore failed"],
+            True,
+        ),
+        (
+            {"DRILL_PG_SHORT": "tenancy"},
+            ["1 Postgres tables restored a row count other", "tenancy", "restored=2 snapshot=3"],
+            True,
+        ),
+        (
+            {"DRILL_PG_LOST": "scope_generations"},
+            [
+                "1 Postgres tables restored a row count other",
+                "scope_generations",
+                "restored=missing snapshot=3",
+            ],
+            True,
+        ),
+        ({"DRILL_PG_CREATE_FAILS": "1"}, ["the drill's role needs CREATEDB on the copy"], True),
     ],
 )
 def test_a_failed_postgres_stage_is_named_and_the_scratch_database_dropped(
-    sandbox: Path, env: dict[str, str], message: str
+    sandbox: Path, env: dict[str, str], messages: list[str], drops_scratch: bool
 ) -> None:
+    """A failed pg_dump stops before the scratch database exists, so nothing is dropped."""
     r = _drill(sandbox, "--postgres", **env)
-    assert r.returncode == 1 and message in r.stderr, r.stderr
-    if "DRILL_PG_DUMP_RC" in env:
-        assert "pg_dump: error: dump failed" in r.stderr
-        assert "pg_restore" not in _tools(sandbox) and _ran(sandbox, "DROP") == []
-    else:
-        assert 'DROP DATABASE IF EXISTS "cell_drill" WITH (FORCE)' in _sql(_pg_calls(sandbox)[-1])
-    if "DRILL_PG_RESTORE_RC" in env:
-        assert "pg_restore: error: restore failed" in r.stderr
-    if "DRILL_PG_SHORT" in env:
-        assert "tenancy" in r.stderr and "restored=2 snapshot=3" in r.stderr
-    if "DRILL_PG_LOST" in env:
-        assert "scope_generations" in r.stderr and "restored=missing snapshot=3" in r.stderr
+    assert r.returncode == 1
+    assert [m for m in messages if m not in r.stderr] == [], r.stderr
+    assert bool(_ran(sandbox, "DROP")) == drops_scratch
+    last = _sql(_pg_calls(sandbox)[-1])
+    assert (last == 'DROP DATABASE IF EXISTS "cell_drill" WITH (FORCE)') == drops_scratch
 
 
 @pytest.mark.parametrize(
