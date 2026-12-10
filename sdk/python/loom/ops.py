@@ -7394,7 +7394,9 @@ class GuidanceLifecycle(TypedDict, total=False):
 
 
 class GuidanceFreshness(TypedDict, total=False):
-    source: Required[Literal["unchanged", "changed", "missing", "not_applicable", "unknown"]]
+    source: Required[
+        Literal["unchanged", "changed", "missing", "not_syncing", "not_applicable", "unknown"]
+    ]
     code: Required[
         Literal["fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"]
     ]

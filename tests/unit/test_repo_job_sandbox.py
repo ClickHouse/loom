@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
 import signal
 import struct
 import subprocess
@@ -324,6 +325,96 @@ def test_the_probe_retries_without_disable_userns_when_the_sysctl_is_refused(
 def test_the_probe_says_no_without_prlimit(monkeypatch) -> None:
     monkeypatch.setattr(sandbox.shutil, "which", lambda name: None if name == "prlimit" else name)
     assert sandbox._probe() is False
+
+
+CHOOM = ["/usr/bin/choom", "-n", "1000", "--"]
+
+
+def _spawns(monkeypatch: pytest.MonkeyPatch, *, run: bool) -> list[list[str]]:
+    """The argv of each job started; with `run` the job runs, else its start fails."""
+    real = asyncio.create_subprocess_exec
+    seen: list[list[str]] = []
+
+    async def spawn(*argv, **kw):
+        seen.append(list(argv))
+        if not run:
+            raise OSError("not started")
+        return await real(*argv, **kw)
+
+    monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", spawn)
+    return seen
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the sandbox is Linux-only")
+async def test_choom_starts_a_sandboxed_job_in_front_of_prlimit(monkeypatch, tmp_path) -> None:
+    """The score is set before the job's first instruction, so every process it
+    forks inherits it: no write after the spawn, which would race that fork."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_sandbox_cpu_seconds", 60)
+    monkeypatch.setattr(sandbox, "_available", True)
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
+    seen = _spawns(monkeypatch, run=False)
+    with pytest.raises(OSError, match="not started"):
+        await sandbox.run_sandboxed(
+            ["true"], env={"PATH": "/usr/bin:/bin"}, timeout_s=5, cwd=tmp_path
+        )
+    assert seen[0][:6] == [*CHOOM, "/usr/bin/prlimit", "--cpu=60:60"]
+
+
+@pytest.mark.parametrize(("linux", "prefix"), [(True, CHOOM), (False, [])])
+async def test_without_the_sandbox_choom_starts_the_job_on_linux(
+    monkeypatch, linux: bool, prefix: list[str]
+) -> None:
+    monkeypatch.setattr(sandbox, "_LINUX", linux)
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
+    seen = _spawns(monkeypatch, run=False)
+    with pytest.raises(OSError, match="not started"):
+        await sandbox.run_job(["true"], env={"PATH": "/usr/bin:/bin"}, timeout_s=5)
+    assert seen == [[*prefix, "true"]]
+
+
+async def test_without_choom_jobs_run_at_the_servers_score_after_one_warning(
+    monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr(sandbox, "_LINUX", True)
+    monkeypatch.setattr(sandbox.shutil, "which", lambda _name: None)
+    seen = _spawns(monkeypatch, run=True)
+    for _ in range(2):
+        done = await sandbox.run_job(["true"], env={"PATH": "/usr/bin:/bin"}, timeout_s=10)
+        assert done.returncode == 0
+    assert seen == [["true"], ["true"]]
+    warned = [r for r in caplog.records if "choom not on PATH" in r.getMessage()]
+    assert len(warned) == 1 and warned[0].levelname == "WARNING"
+
+
+def test_the_probe_needs_no_choom(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sandbox.shutil, "which", lambda name: None if name == "choom" else f"/usr/bin/{name}"
+    )
+    monkeypatch.setattr(sandbox.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        sandbox.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="")
+    )
+    monkeypatch.setattr(sandbox, "_probe_job", lambda: subprocess.CompletedProcess([], 0, b"", b""))
+    monkeypatch.setattr(sandbox, "_disable_userns", False)
+    assert sandbox._probe() is True
+
+
+def _own_score() -> str:
+    return Path("/proc/self/oom_score_adj").read_text()
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not shutil.which("choom"), reason="choom sets the score on Linux"
+)
+async def test_a_plain_job_and_what_it_forks_start_at_oom_score_1000(monkeypatch) -> None:
+    monkeypatch.setattr(sandbox, "_available", False)
+    own = _own_score()
+    script = "cat /proc/self/oom_score_adj; sh -c 'cat /proc/self/oom_score_adj'"
+    done = await sandbox.run_job(["sh", "-c", script], env={"PATH": "/usr/bin:/bin"}, timeout_s=10)
+    assert (done.returncode, done.stdout) == (0, b"1000\n1000\n")
+    assert _own_score() == own
 
 
 def test_a_relative_or_home_holding_path_entry_mounts_nothing(tmp_path: Path, monkeypatch) -> None:
@@ -844,8 +935,9 @@ def test_a_required_sandbox_is_an_error_whatever_else_is_set(monkeypatch) -> Non
 
 
 def test_the_tier_switches_are_those_of_the_workers_that_run_a_compiler_tier() -> None:
-    """A new tier worker joins the list, or its jobs would run behind an `info`. A tier
-    worker is one whose module runs the compiler-tier pass."""
+    """A new tier worker joins the list, or its jobs would run behind an `info` and on
+    the chart's web pods (`scripts/gates/helm_compiler_tiers.py`). A tier worker is one
+    whose module runs the compiler-tier pass."""
     from importlib.util import find_spec
 
     from server.observability.problems import COMPILER_TIER_SWITCHES

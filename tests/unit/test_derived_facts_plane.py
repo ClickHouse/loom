@@ -180,21 +180,35 @@ def test_predicate_class_unrelated_verb_expands_to_nothing() -> None:
 
 @pytest.mark.asyncio
 async def test_aggregate_predicate_in_list_includes_class_verbs() -> None:
-    """With LLM synonym expansion off, the IN-list must still carry the
+    """With no synonym set given, the IN-list must still carry the
     full predicate class, so a 'spend' query matches 'acquir' rows."""
     from server.memory.domain.search_text import canonicalize_verb
 
     ch = _GrabCH([[{"cnt": 0}]])
-    out = await ms.fetch_derived_aggregate(
-        ch, org="dev", namespace="ns", predicate="spent", expand_synonyms=False
-    )
+    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", predicate="spent")
     assert out is None
     sql, params = ch.calls[0]
     assert "predicate IN {verbs:Array(String)}" in sql
+    assert set(params["verbs"]) == {canonicalize_verb("spend")} | expand_predicate_class(
+        canonicalize_verb("spend")
+    )
     verbs = set(params["verbs"])
-    assert canonicalize_verb("spend") in verbs
     assert canonicalize_verb("acquire") in verbs
     assert canonicalize_verb("buy") in verbs
+
+
+@pytest.mark.asyncio
+async def test_aggregate_predicate_in_list_is_the_given_verbs_and_the_class() -> None:
+    """The caller's synonym set is bound with the predicate class beside it."""
+    from server.memory.domain.search_text import canonicalize_verb
+
+    spend = canonicalize_verb("spend")
+    ch = _GrabCH([[{"cnt": 0}]])
+    await ms.fetch_derived_aggregate(
+        ch, org="dev", namespace="ns", predicate="spent", verbs=[spend, "splurg"]
+    )
+    _sql, params = ch.calls[0]
+    assert set(params["verbs"]) == {spend, "splurg"} | expand_predicate_class(spend)
 
 
 # ----------------------------------------------------------------------

@@ -399,7 +399,6 @@ server/memory/app/pending_disclosure.py::_MAX_KEYS
 server/memory/app/procedure_evolve.py::MAX_AGENTS_TRACKED
 server/memory/app/procedure_evolve.py::MAX_REJECTED_KEPT
 server/memory/app/procedure_evolve.py::MAX_REVISIONS_KEPT
-server/memory/app/recent_writes.py::_RECENT_WRITES_MAX
 server/memory/app/runs_manifest.py::_MAX_FILES
 server/memory/app/search/query_spelling.py::_BACKOFF_AFTER
 server/memory/app/search/query_spelling.py::_CACHE_HIT_GRACE_S

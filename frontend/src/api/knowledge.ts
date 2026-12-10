@@ -440,6 +440,10 @@ export interface KnowledgeHit {
   namespace?: string;
   /** Set for a passage of an imported copy; a server older than the field sends none. */
   synced_from?: SyncedFrom | null;
+  /** How the passage may be used. `freshness.source` is `not_syncing` for a copy whose
+   *  source needs a person, failed its last turn or was verified by nobody for over a
+   *  day; a server older than the field sends none. */
+  use_guidance?: { next_step: string; reasons: string[]; freshness?: { source?: string } } | null;
   // The passage's document; a server older than these fields sends none.
   /** Its title; "" when it has none. */
   title?: string;

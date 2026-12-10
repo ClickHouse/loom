@@ -810,9 +810,10 @@ class ClickHouseSettings(BaseModel):
     # update_by_id, delete) re-reads once with select_sequential_consistency=1.
     # Costs only on a miss; a no-op on single-node MergeTree.
     ch_read_your_writes: bool = True
-    # memory.search on a namespace this process wrote within this many seconds
-    # reads with select_sequential_consistency from the start. 0 = off (the
-    # empty-pool retry remains the backstop).
+    # Seconds a namespace counts as just written: its reads at the search barrier and
+    # facts.traverse use select_sequential_consistency
+    # (docs/architecture/clickhouse.md#read-your-writes). 0 = off (the empty-pool retry
+    # remains the backstop).
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
     # client-side bound that frees the pool slot. 0 = no general read bound.
@@ -6277,6 +6278,12 @@ class StorageSettings(BaseModel):
     # Document ids an erasure reads from ClickHouse per statement, and keeps as deletion
     # evidence per insert: what one page of a large scope holds in memory.
     pg_erasure_evidence_page_rows: int = Field(default=10_000, ge=1)
+    # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
+    # holds the scope's refusal locks, and a user erasure the organization's, so a page
+    # should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a
+    # migration's ALTER waits. A memory with more revisions is a page of its own, and a
+    # user page also scans the consolidated heads of the namespaces it removes rows from.
+    pg_erasure_page_rows: Annotated[int, LIVE] = Field(default=2000, ge=1)
 
     # ---- timeouts, budgets and caches ----
     # Longest wait, in seconds, between retries of a failed dashboard-asset publish (the
