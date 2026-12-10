@@ -1,10 +1,12 @@
 """The sign-in state section of docs/operations/sso.md states the key limit the
 migration sets, its half, the count to read and the 30 days a session's key
-lasts, so a change to any of them fails here until the others follow."""
+lasts, refreshed or ended, and the ClickHouse-only known limit states the same
+bound, so a change to any of them fails here until the others follow."""
 
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 from server.auth import oauth
@@ -12,6 +14,7 @@ from server.auth import oauth
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "migrations" / "040_oauth_signin_state.sql"
 SSO = ROOT / "docs" / "operations" / "sso.md"
+LIMITS = ROOT / "docs" / "architecture" / "failure-and-recovery.md"
 HEADING = "## Sign-in state in ClickHouse Keeper"
 
 
@@ -41,4 +44,17 @@ def test_the_section_states_the_limit_and_when_to_act() -> None:
 def test_the_section_states_how_long_a_session_holds_its_key() -> None:
     days = oauth._REFRESH_TTL // 86400
     assert oauth._REFRESH_TTL == days * 86400
+    # An ended session's key outlives the refresh window by less than a day.
+    assert (oauth._ended_key_until() - int(time.time())) // 86400 == days
     assert f"{days} days after its last refresh or its end" in " ".join(_section().split())
+
+
+def test_the_clickhouse_only_known_limit_states_the_bound() -> None:
+    limits = " ".join(LIMITS.read_text().split())
+    bullet = limits.split("**Sign-in state in a ClickHouse-only deployment**", 1)
+    assert len(bullet) == 2, f"{LIMITS.name} lists no ClickHouse-only sign-in state limit"
+    days = oauth._REFRESH_TTL // 86400
+    assert (
+        f"about {_key_limit():,} sessions signed in, refreshed or ended within {days} days"
+        in (bullet[1].split(" - **", 1)[0])
+    )
