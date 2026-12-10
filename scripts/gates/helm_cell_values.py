@@ -133,10 +133,8 @@ def check_no_cell_only_settings(overlays: tuple[str, ...], what: str) -> None:
     """Without the cell overlay no render sets the vector layout, the hold, payload
     clearing or the ledgers' retention."""
     settings = yaml.safe_load(cell_settings_file(overlays, bucket=""))["settings"] or {}
-    assert not set(settings) & set(VECTOR_SETTINGS | CLEARING_SETTINGS | RETENTION_SETTINGS), (
-        what,
-        settings,
-    )
+    cell_only = VECTOR_SETTINGS | CLEARING_SETTINGS | RETENTION_SETTINGS
+    assert not set(settings) & set(cell_only), (what, settings)
 
 
 def check_clearing_stops_on_every_pod() -> None:
