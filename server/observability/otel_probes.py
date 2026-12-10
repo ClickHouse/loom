@@ -57,6 +57,15 @@ def _probe_state() -> dict[str, Any]:
             (SELECT if(count() = 0, 0,
                        greatest(dateDiff('hour', max(window_end), now()), 0))
              FROM loom.audit_checkpoints) AS audit_checkpoint_lag_windows,
+            -- The start (epoch seconds) of the oldest audit window the verifier has yet
+            -- to verify, from its newest progress row: the least of its watermark, its
+            -- first pending window and its span in progress. 0 with no progress row.
+            (SELECT arrayMin(arrayFilter(x -> x > 0, [JSONExtractInt(subject, 'through'),
+                                                     JSONExtractInt(subject, 'pending', 1),
+                                                     JSONExtractInt(subject, 'span', 1)]))
+             FROM (SELECT subject FROM loom.audit_log
+                   WHERE org = '-' AND namespace = '-' AND event_type = 'audit.verify_progress'
+                   ORDER BY ts DESC LIMIT 1)) AS audit_verify_open_since,
             -- The HNSW index, as seen by usearch on THIS replica.
             -- `system.events` is per server, so the two counters are
             -- one replica's cumulative totals; a flat searches line beside a
@@ -90,6 +99,7 @@ def _probe_state() -> dict[str, Any]:
         vectors_total,
         memory_embeddings_patch_parts,
         audit_checkpoint_lag_windows,
+        audit_verify_open_since,
         usearch_searches_total,
         usearch_adds_total,
         vector_reads_indexed_ratio,
@@ -98,6 +108,7 @@ def _probe_state() -> dict[str, Any]:
         "vectors_total": int(vectors_total),
         "memory_embeddings_patch_parts": int(memory_embeddings_patch_parts or 0),
         "audit_checkpoint_lag_windows": int(audit_checkpoint_lag_windows or 0),
+        "audit_verify_open_since": int(audit_verify_open_since or 0),
         "usearch_searches_total": int(usearch_searches_total or 0),
         "usearch_adds_total": int(usearch_adds_total or 0),
         "vector_reads_indexed_ratio": float(vector_reads_indexed_ratio or 0.0),

@@ -275,6 +275,7 @@ deployment, since it depends on the embedder.
 | `loom.memory.code_link_lag_seconds`                           | above 900 for 10 minutes                                          | a repository's memory links are not following its index: reads serve an older commit's link states        | `loom.worker.partial_failures{worker="memory_code_links"}` and the worker's last passes: a failed leg names the repository, `skipped` one whose mirror the worker's host lacks, and a pass cut at its deadline needs a longer `LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS`           |
 | `clickhouse_parts` in `ops.health`, or error 252              | `fail`                                                            | merges failing                                                                                            | [troubleshooting](./troubleshooting.md#writes-fail-with-too_many_parts-or-merges-are-failing)                                                                                                                                                                                     |
 | `loom.audit.checkpoint_lag_windows`                           | growing                                                           | the audit checkpoint chain is behind                                                                      | the `audit_verifier` worker's passes                                                                                                                                                                                                                                              |
+| `loom.audit.verify_lag_seconds`                               | above 14400 for 30 minutes (`LoomAuditVerifyBehind`)              | closed audit windows wait to be verified                                                                  | [below](#audit-verifier-behind)                                                                                                                                                                                                                                                   |
 | `loom.auth.agents_provisioned{outcome=made}` per `loom.trust` | above the control plane's normal rate (start at 50 in 10 minutes) | a trust names new agents faster than its fleet grows: a leaked issuer key or a runaway control plane      | compare the trust's `auth.agent_provisioned` audit rows (`audit.list`) with the agents its control plane started; if they differ, `loom bot disable --name <trust>` and rotate the issuer's key                                                                                   |
 | `loom.auth.trust_agents_used_ratio`                           | above 0.8                                                         | the trust nears `--max-agents`, counted over its live agents (a released one gives its place back)        | if `outcome=made` also rose faster than the fleet grows, follow the `outcome=made` row (disable the trust, rotate the key); otherwise raise it: `loom bot create --replace` with the trust's flags and a larger `--max-agents` (it ends the agents' tokens; each exchanges again) |
 | `loom.auth.agents_provisioned{outcome=at_cap}`                | increase above 0 over 10 minutes                                  | new agents of the trust are refused                                                                       | if `outcome=made` also rose faster than the fleet grows, follow the `outcome=made` row (disable the trust, rotate the key); otherwise raise it: `loom bot create --replace` with the trust's flags and a larger `--max-agents` (it ends the agents' tokens; each exchanges again) |
@@ -284,6 +285,29 @@ value inside the healthy range rather than no rows.
 
 Signals that say what to scale (web replicas, provider quota, workers container, or
 ClickHouse) are in [failure and recovery](../architecture/failure-and-recovery.md).
+
+### Audit verifier behind
+
+`loom.audit.verify_lag_seconds` counts from the start of the oldest audit window the
+verifier has yet to verify, read from its progress row, so every process reports it. A
+healthy deployment stays below the window, its grace and an interval (2 hours 10 minutes
+by default). Above four hours:
+
+1. In `/v1/admin/workers.status`, `audit_verifier`'s last pass. No recent pass: the
+   worker is off, failing or not holding the lease
+   ([troubleshooting](./troubleshooting.md#a-worker-fails-every-pass)). A partial pass
+   names its failed step: `audit hold read` (Postgres); `audit progress read`,
+   `audit progress write` or `audit tamper write` (ClickHouse); `audit progress decode`
+   (the progress row does not decode, and the walk started again at the last closed
+   window); `checkpoints` (the checkpoint leg, which never stops the walk).
+2. `pending_windows` and `lag_seconds` on the pass, which only a pass that wrote its
+   progress reports: a pass that verifies
+   `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` rows and reports `behind` is catching up, a
+   pass a minute; raise the setting if it never closes the gap.
+3. Under the Postgres authority, a lag that stays at one row's age is a delivery or an
+   outbox row Postgres still owes: `loom.pg.*` backlog gauges and `parked_deliveries` in
+   `/v1/health?include=postgres` name it. The verifier waits for that row; once it is
+   published or parked, the lag falls.
 
 ### Server-fault SLO
 

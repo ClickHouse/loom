@@ -1568,34 +1568,72 @@ async def clear_payloads(horizon_s: float, held: Sequence[Clearable]) -> int:
 
 
 async def parked_audits_count() -> int:
-    """Outbox audit rows past LOOM_PG_DELIVERY_MAX_ATTEMPTS (`fail_outbox`); an operator
-    reads `last_error`."""
+    """Outbox audit rows parked past LOOM_PG_DELIVERY_MAX_ATTEMPTS (`claim_outbox`); an
+    operator reads `last_error`."""
     return int(
         await pg.fetchval("SELECT count(*) FROM loom.audit_outbox WHERE due_at = 'infinity'")
     )
 
 
-async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], float]:
+async def oldest_owed_audit_ts() -> datetime | None:
+    """The oldest `ts` of an audit row Postgres owes ClickHouse and will publish, or
+    None: those waiting in the outbox, and those of a delivery owing AUDIT_ROW that is
+    leased, held by `loom reconcile` or parked while its last send may still land (the
+    insert bound). One statement, so a row `defer_audits` moves from a delivery to the
+    outbox is read in one place or the other. A migrated revision's audit has no `ts`
+    and is no row."""
+    value = await pg.fetchval(
+        "SELECT min((audit->>'ts')::timestamptz) FROM ("
+        "  SELECT o.audit FROM loom.audit_outbox o WHERE o.due_at < 'infinity' AND o.audit ? 'ts' "
+        "  UNION ALL "
+        "  SELECT r.audit FROM loom.memory_deliveries d "
+        "  JOIN loom.memory_revisions r USING (org, namespace, seq) "
+        f"  WHERE NOT d.settled AND d.targets & {AUDIT_ROW} <> 0 AND r.audit ? 'ts' "
+        "    AND (d.lease_until < 'infinity' OR d.last_error = $1 "
+        "      OR d.fenced_until > now() - make_interval(secs => $2))) owed",
+        pg_lease.HELD_BY_RECONCILE,
+        pg.insert_bound_s(),
+    )
+    return value if isinstance(value, datetime) else None
+
+
+async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], int, float]:
     """Take up to `limit` audit rows of the outbox past their `due_at`, of the namespace
     whose unclaimed row is due first, each pushed out by the claim's bound: its dedup read, then
-    an insert that lands within the insert bound. Returns them with the monotonic time
-    their read and insert must start by, so no later claimer finds them unpublished."""
+    an insert that lands within the insert bound. Returns them, how many rows it parked
+    (below), and the monotonic time their read and insert must start by, so no later
+    claimer finds them unpublished. A row refused LOOM_PG_DELIVERY_MAX_ATTEMPTS times is
+    parked here (`due_at` infinity) instead, once its last claim's bound passed: until
+    then its last send may still land, and the audit verifier waits for it."""
     started = time.monotonic()
     # 0 is no bound on a read: the claim allows it the insert bound.
     read_s = float(settings.ch_timeout_read_s) or pg.insert_bound_s()
     rows = await pg.fetch(
         "WITH first AS (SELECT org, namespace FROM loom.audit_outbox "
         "  WHERE due_at <= now() ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED), "
-        "due AS (SELECT o.org, o.namespace, o.row_hash FROM loom.audit_outbox o "
+        "due AS (SELECT o.org, o.namespace, o.row_hash, o.attempts >= $3 AS parks "
+        "  FROM loom.audit_outbox o "
         "  JOIN first USING (org, namespace) WHERE o.due_at <= now() "
         "  ORDER BY o.due_at LIMIT $1 FOR UPDATE OF o SKIP LOCKED) "
-        "UPDATE loom.audit_outbox o SET due_at = now() + make_interval(secs => $2) FROM due "
+        "UPDATE loom.audit_outbox o SET due_at = CASE WHEN due.parks "
+        "  THEN 'infinity'::timestamptz ELSE now() + make_interval(secs => $2) END FROM due "
         "WHERE (o.org, o.namespace, o.row_hash) = (due.org, due.namespace, due.row_hash) "
-        "RETURNING o.audit",
+        "RETURNING o.audit, due.parks",
         limit,
         read_s + pg.insert_bound_s(),
+        settings.pg_delivery_max_attempts,
     )
-    return [decode_audit(r["audit"]) for r in rows], started + read_s
+    for r in rows:
+        if r["parks"]:
+            audit = decode_audit(r["audit"])
+            log.error(
+                "pg_delivery: audit outbox row %s/%s parked after %s attempts",
+                audit.get("org"),
+                audit.get("namespace"),
+                settings.pg_delivery_max_attempts,
+            )
+    claimed = [decode_audit(r["audit"]) for r in rows if not r["parks"]]
+    return claimed, len(rows) - len(claimed), started + read_s
 
 
 def _outbox_keys(audits: Sequence[Mapping[str, Any]]) -> list[list[str]]:
@@ -1618,15 +1656,15 @@ async def drop_outbox(audits: Sequence[Mapping[str, Any]]) -> None:
 
 async def fail_outbox(audits: Sequence[Mapping[str, Any]], error: BaseException) -> None:
     """Count a refused publish on these outbox rows, stored as the error's type and code
-    (`error_summary`); one out of LOOM_PG_DELIVERY_MAX_ATTEMPTS is parked."""
+    (`error_summary`). Each keeps its claim's `due_at`, past which no send of the claim
+    can land: one out of LOOM_PG_DELIVERY_MAX_ATTEMPTS is parked by the claim after it
+    (`claim_outbox`)."""
     await pg.execute(
-        "UPDATE loom.audit_outbox o SET attempts = o.attempts + 1, last_error = $4, "
-        "due_at = CASE WHEN o.attempts + 1 >= $5 THEN 'infinity'::timestamptz ELSE o.due_at END "
+        "UPDATE loom.audit_outbox o SET attempts = o.attempts + 1, last_error = $4 "
         "FROM unnest($1::text[], $2::text[], $3::text[]) AS k(org, namespace, row_hash) "
         "WHERE (o.org, o.namespace, o.row_hash) = (k.org, k.namespace, k.row_hash)",
         *_outbox_keys(audits),
         error_summary(error),
-        settings.pg_delivery_max_attempts,
     )
 
 
