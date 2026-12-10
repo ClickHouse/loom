@@ -202,7 +202,7 @@ async def test_sql_reduction_agrees_with_function(store_client, ch_client) -> No
         assert not any(r.head_differs for r in got), f"seed {seed}"
 
 
-async def test_scope_too_large_refused_before_reading(
+async def test_scope_too_large_refused_on_the_count(
     store_client, ch_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A scope that holds more rows than one request may read is refused on ClickHouse's

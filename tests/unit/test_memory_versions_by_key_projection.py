@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.journal import split_statements
 from server.memory.store import past_time as store
+from server.storage import retention_overrides, retention_state
 from tests.unit.schema_ddl import ddl
 
 _KEY_COLUMNS = "org, namespace, memory_key, agent, user_id, session_id"
@@ -63,3 +66,18 @@ def test_the_ladder_takes_only_identities_from_the_projection() -> None:
     assert rest.startswith("org = {org:String} AND namespace = {ns:String} AND memory_key IN")
     # Both reads are bounded to the caller's read scope.
     assert sql.count(store._SCOPE) == 2
+
+
+def test_no_restamp_reaches_the_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ClickHouse answers no read of a table from a projection while the table holds a
+    # patch part, and the retention restamp sends the one lightweight update. Fails
+    # when a restamp reaches the version history: under the Postgres authority its
+    # clause reads no stamp, whichever tables hold the warm volume, and a
+    # ClickHouse-only deployment runs no restamp.
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    warm = frozenset({"loom.memory_versions"})
+    assert retention_overrides.stamp_targets("loom.memory_versions", warm) == frozenset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert not retention_state.stamped_clauses()

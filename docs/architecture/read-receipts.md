@@ -744,10 +744,11 @@ was served nothing.
   with the same error, on the same count of the rows it would read, after the
   statement read its first block (`tests/integration/test_past_time_sql_twin.py`).
   ClickHouse answers no read of a table from a projection while the table holds a
-  patch part, in any partition. A retention change written onto the table's rows by a
-  lightweight update (`retention_restamp`) leaves one until a merge or the worker's
-  fold applies it: until then the read by key goes through the skip index on the key,
-  with the same answer and more rows read.
+  patch part, in any partition. No statement leaves one on `loom.memory_versions`: the
+  retention restamp writes lightweight updates only to tables whose clause reads the
+  stamps, and a namespace's retention does not reach the version history under the
+  Postgres authority (`retention_overrides.stamp_targets`); a ClickHouse-only
+  deployment runs no restamp.
 - **`match` says how the history names a memory revision**, by the first that holds:
   `hash`, a version with the content hash the read held; `version`, the version the
   receipt names, or, when the memory history holds no version there, the namespace's
