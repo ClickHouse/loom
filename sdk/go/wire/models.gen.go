@@ -14155,15 +14155,34 @@ type RunRetractCreditOutput struct {
 	DryRun            *bool              `json:"dry_run,omitempty"`
 }
 
+// RunRevisionRunsFlag is a model used by Loom operations.
+type RunRevisionRunsFlag struct {
+	Code  string `json:"code"`
+	Title string `json:"title"`
+}
+
 // RunRevisionRunsInput is the request to run.revision_runs.
 type RunRevisionRunsInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Kind      *string          `json:"kind,omitempty"`
-	Key       string           `json:"key"`
-	Since     Optional[string] `json:"since,omitempty"`
-	Until     Optional[string] `json:"until,omitempty"`
-	Limit     *int64           `json:"limit,omitempty"`
+	Org           string           `json:"org"`
+	Namespace     string           `json:"namespace"`
+	Kind          *string          `json:"kind,omitempty"`
+	Key           string           `json:"key"`
+	Since         Optional[string] `json:"since,omitempty"`
+	Until         Optional[string] `json:"until,omitempty"`
+	Limit         *int64           `json:"limit,omitempty"`
+	RunNamespaces *[]string        `json:"run_namespaces,omitempty"`
+}
+
+// RunRevisionRunsListedRun is a model used by Loom operations.
+type RunRevisionRunsListedRun struct {
+	Namespace   string         `json:"namespace"`
+	RunID       string         `json:"run_id"`
+	Status      string         `json:"status"`
+	Grade       string         `json:"grade"`
+	GradeSource string         `json:"grade_source"`
+	GradedAt    string         `json:"graded_at"`
+	DurationMs  int64          `json:"duration_ms"`
+	Reported    Optional[bool] `json:"reported,omitempty"`
 }
 
 // RunRevisionRunsOutput is the response from run.revision_runs.
@@ -14185,18 +14204,27 @@ type RunRevisionRunsOutput struct {
 
 // RunRevisionRunsRevision is a model used by Loom operations.
 type RunRevisionRunsRevision struct {
-	Versions           *[]string        `json:"versions,omitempty"`
-	WrittenAt          Optional[string] `json:"written_at,omitempty"`
-	Comparable         bool             `json:"comparable"`
-	RevisionRecorded   bool             `json:"revision_recorded"`
-	FirstServedAt      string           `json:"first_served_at"`
-	LastServedAt       string           `json:"last_served_at"`
-	Receipts           int64            `json:"receipts"`
-	UnlabelledReceipts int64            `json:"unlabelled_receipts"`
-	Runs               int64            `json:"runs"`
-	SessionRuns        int64            `json:"session_runs"`
-	Readers            int64            `json:"readers"`
-	Statement          string           `json:"statement"`
+	Versions           *[]string                   `json:"versions,omitempty"`
+	WrittenAt          Optional[string]            `json:"written_at,omitempty"`
+	Comparable         bool                        `json:"comparable"`
+	RevisionRecorded   bool                        `json:"revision_recorded"`
+	FirstServedAt      string                      `json:"first_served_at"`
+	LastServedAt       string                      `json:"last_served_at"`
+	Receipts           int64                       `json:"receipts"`
+	UnlabelledReceipts int64                       `json:"unlabelled_receipts"`
+	Runs               int64                       `json:"runs"`
+	RunsReadable       *int64                      `json:"runs_readable,omitempty"`
+	Grades             *map[string]int64           `json:"grades,omitempty"`
+	Reported           Optional[int64]             `json:"reported,omitempty"`
+	RetrievedOnly      Optional[int64]             `json:"retrieved_only,omitempty"`
+	RelianceUnknown    Optional[int64]             `json:"reliance_unknown,omitempty"`
+	RunsElsewhere      *int64                      `json:"runs_elsewhere,omitempty"`
+	RunsAmbiguous      *int64                      `json:"runs_ambiguous,omitempty"`
+	Flags              *[]RunRevisionRunsFlag      `json:"flags,omitempty"`
+	RunsListed         *[]RunRevisionRunsListedRun `json:"runs_listed,omitempty"`
+	SessionRuns        int64                       `json:"session_runs"`
+	Readers            int64                       `json:"readers"`
+	Statement          string                      `json:"statement"`
 }
 
 // RunRow is a model used by Loom operations.

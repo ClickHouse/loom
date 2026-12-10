@@ -1256,14 +1256,20 @@ async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """run.revision_runs's two reads of one item's served receipts. Its handler stops at
-    an item with no pair, so the count of each revision is driven here."""
+    """run.revision_runs's reads of one item's served receipts and of the runs that read
+    it. Its handler stops at an item with no pair, so the count of each revision, the
+    tally of its runs and the read of the listed runs' rows are driven here."""
     from server.memory.store import receipt_reads
+    from server.tasks.store import runs
 
     item = (ORG, NS, "memory", "k1")
     await receipt_reads.revision_pairs(ch, *item, since=_DT, until=_DT, limit=513)
     groups = [[(1, "a" * 64), (2, "a" * 64)], [(3, "")], [(0, "")]]
     await receipt_reads.revision_counts(ch, *item, since=_DT, until=_DT, groups=groups)
+    await receipt_reads.run_tally(
+        ch, *item, since=_DT, until=_DT, groups=groups, run_namespaces=[NS, "team"], listed=50
+    )
+    await runs.runs_by_id(ch, ORG, [NS, "team"], ["r1", "r2"], key="k1")
     # The pin section's count of the readers of every memory key of a namespace.
     await receipt_reads.broad_readers(
         ORG,
