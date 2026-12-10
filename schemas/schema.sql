@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, agent, ts)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1, merge_with_ttl_timeout = 86400;
 
 -- loom.agent_events_private
 CREATE TABLE IF NOT EXISTS loom.agent_events_private
@@ -165,7 +165,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, agent, ts)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1, merge_with_ttl_timeout = 86400;
 
 -- loom.agent_run_claims
 CREATE TABLE IF NOT EXISTS loom.agent_run_claims
@@ -3564,7 +3564,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_events
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, memory_id, ts)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, merge_with_ttl_timeout = 86400, ttl_only_drop_parts = 1, materialize_ttl_recalculate_only = 1;
 
 -- loom.memory_usage_totals
 CREATE TABLE IF NOT EXISTS loom.memory_usage_totals
