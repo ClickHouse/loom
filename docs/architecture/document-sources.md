@@ -862,7 +862,9 @@ Three bounds decide how an org with thousands of assigned sources behaves:
   for each listing page of up to 500 documents, and in the turn that ends a full
   listing of a `listed` source one more for each 500 copies it holds, draw
   `source.worker.poll`: 200 at once and 40 a second. A
-  fleet that sends under those rates is never refused by the org. Every read of an
+  fleet that is the org's only active trust domain and sends under those rates is never
+  refused by the org; beside other active domains it sends under its equal part of them
+  (below). Every read of an
   agent's `claim` names its caller's home namespace; it still reads the whole index
   granule those rows are in, which the org's other sources share. The `claim` of a
   subject that is no agent's reads the org's registry rows once and draws the
