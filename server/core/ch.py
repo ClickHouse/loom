@@ -689,7 +689,7 @@ def stops_when_cut() -> Iterator[None]:
     statement runs on to its class deadline after its slot was released. For a read a
     caller cuts at a deadline of its own. A statement of a coordination session or of the
     analyst carries no such setting, and neither does shared work started in the block
-    (`shared_work()`, `shared_context()`): no cut of this caller's ends it."""
+    (`shared_work()`, `shared_context()`): its answer is every request's."""
     token = _stops_when_cut_var.set(True)
     try:
         yield

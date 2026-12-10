@@ -9,11 +9,11 @@ request's `log_comment`, request id and auth context.
 
 `detached_task` is `create_task` with a fresh `contextvars.Context()`, so a task started
 this way belongs to the process, not to the request that happened to start it. A deferred
-task keeps the request's context but not its ClickHouse `best_effort()` or `bulk_share()`
-block (`server.core.ch.shared_context`): it outlives the block, so it takes neither the
-block's slots nor a `best_effort()` block's deadline. Nor does it wait for Postgres as the
-request does (`server.core.pg.leave_request`): it runs after the response, where a short
-wait would only fail work nobody retries.
+task keeps the request's context but not its ClickHouse `best_effort()`, `bulk_share()` or
+`stops_when_cut()` block (`server.core.ch.shared_context`): it outlives the block, so it
+takes neither the block's slots nor a `best_effort()` block's deadline. Nor does it wait for
+Postgres as the request does (`server.core.pg.leave_request`): it runs after the response,
+where a short wait would only fail work nobody retries.
 
 The event loop keeps only a weak reference to a task, so a fire-and-forget
 task nobody holds can be collected mid-flight. `TaskSet.spawn` holds each task

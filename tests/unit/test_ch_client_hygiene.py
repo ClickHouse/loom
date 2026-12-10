@@ -453,13 +453,33 @@ def test_a_read_in_a_stops_when_cut_block_is_sent_read_only() -> None:
 
 def test_shared_work_started_in_a_stops_when_cut_block_is_sent_as_any_read() -> None:
     """Fails when a cache fill or a task other requests join, started inside the block,
-    carries the block's `readonly = 2`: no cut of this caller's ends that work, and a
+    carries the block's `readonly = 2`: that work's answer is every request's, so a
     profile that refuses the setting would fail a read every request shares."""
     with ch_mod.stops_when_cut():
         with ch_mod.shared_work():
             assert "readonly" not in ch_mod.statement_settings("SELECT 1")
         assert "readonly" not in ch_mod.shared_context().run(ch_mod.statement_settings, "SELECT 1")
         assert ch_mod.statement_settings("SELECT 1")["readonly"] == 2
+
+
+async def test_the_fact_legs_shared_probes_are_not_sent_as_a_cut_callers_read() -> None:
+    """Fails when the key-axis probe or the patch-part probe, awaited inside a
+    `stops_when_cut()` block, carries the block's `readonly = 2`: each keeps a refused
+    read as every search's reading."""
+    from server.core.vectors import patch_parts
+    from server.memory.app.retrieval import key_axis
+
+    sent: list[bool] = []
+
+    class _Probe:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append("readonly" in ch_mod.statement_settings("SELECT 1"))
+            return []
+
+    with ch_mod.stops_when_cut():
+        await key_axis.key_axis_auto("org", "ns-read-when-cut", ch=_Probe())
+        await patch_parts.probe_patch_parts(_Probe())
+    assert sent == [False, False]
 
 
 async def test_best_effort_work_holds_its_kinds_slots_and_never_waits(
