@@ -403,14 +403,3 @@ def test_the_worker_is_switched_and_paced_by_its_own_settings(
     assert settings.pg_payload_clear_enabled is False
     monkeypatch.setattr(settings, "pg_payload_clear_interval_seconds", 90)
     assert registry.worker_meta()["pg_payload_clear"]["interval_seconds"] == 90
-
-
-async def test_a_pass_under_the_clickhouse_authority_is_idle(
-    clearing: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A ClickHouse-only cell takes the overlay's switch too: with no journal, its pass
-    reads nothing and is idle."""
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    clearing["found"] = [_revision(1)]
-    result = await pg_payload_clear.run_pass()
-    assert (result.cleared, clearing["after"], clearing["idle"]) == (0, [], 1)

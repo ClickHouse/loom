@@ -551,7 +551,7 @@ def test_batch_rows_and_interval_change_the_run_and_its_spec(
         settings, "pg_delivery_interval_seconds", settings.pg_delivery_interval_seconds
     )
     drain.apply_overrides(_args("--batch-rows", "250", "--interval", "0"))
-    spec = next(s for s in registry.enabled_workers() if s.name == "pg_delivery")
+    spec = registry.worker_spec("pg_delivery")
     assert spec.interval_seconds == 0
     recorded = drain.delivery_settings()
     assert recorded["pg_delivery_batch_rows"] == 250

@@ -350,13 +350,16 @@ def test_a_table_a_dry_run_has_not_made_yet_is_skipped() -> None:
 
 # --- the sql_v1_* views (schemas/migrations, schemas/schema.sql) ---------------------
 
-VIEWS = (
+# The views the store-names migration replaces; a view made after it carries
+# both forms from its own migration.
+REPLACED_VIEWS = (
     "sql_v1_memories",
     "sql_v1_memory_history",
     "sql_v1_conversations",
     "sql_v1_agent_events",
     "sql_v1_usage_daily",
 )
+VIEWS = (*REPLACED_VIEWS, "sql_v1_runs")
 _MIRROR_ONLY_TERM = "'^acl-[0-9a-f]{24}$'"
 _RESERVED_TERM = "'^(acl|crs)-[0-9a-f]{24}$'"
 
@@ -375,7 +378,7 @@ def _view_statements(sql: str) -> dict[str, str]:
 def test_the_migration_replaces_every_view_with_both_forms_left_out() -> None:
     [path] = MIGRATIONS_DIR.glob("*_store_names_reserved.sql")
     views = _view_statements(path.read_text())
-    assert set(views) == set(VIEWS)
+    assert set(views) == set(REPLACED_VIEWS)
     for name, body in views.items():
         assert _RESERVED_TERM in body, name
         assert _MIRROR_ONLY_TERM not in body, name
@@ -384,7 +387,7 @@ def test_the_migration_replaces_every_view_with_both_forms_left_out() -> None:
 def test_the_schema_every_view_leaves_out_both_forms() -> None:
     schema = (MIGRATIONS_DIR.parent / "schema.sql").read_text()
     views = _view_statements(schema)
-    assert set(VIEWS) <= set(views)
+    assert set(VIEWS) == set(views)
     for name in VIEWS:
         assert "(acl|crs)-[0-9a-f]{24}" in views[name], name
         assert "'^acl-[0-9a-f]{24}$'" not in views[name], name

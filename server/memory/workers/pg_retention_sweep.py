@@ -3,8 +3,8 @@ retention, erased memories' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, and settled
 deliveries past the insert bound (`pg_memory.complete`), in keyset batches from the
 cursor its last pass left, until each is caught up or half the pass deadline has gone
 (`server.workers.pg_sweep`). Each pass first reads the swept tables' vacuum statistics
-and the database's transaction id ages and xmin horizon for the gauges. Runs whatever
-LOOM_PG_DELIVERY_ENABLED says; idle under the ClickHouse authority.
+and the database's transaction id ages and xmin horizon for the gauges. Runs only under
+the Postgres authority, whatever LOOM_PG_DELIVERY_ENABLED says.
 """
 
 from __future__ import annotations
