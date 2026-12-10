@@ -214,11 +214,11 @@ async def test_a_create_names_a_dns_label_before_it_calls_the_router(
 
 
 def test_the_request_hash_covers_each_field_apart() -> None:
-    one = orgs.request_hash("acme", "Acme", "admin")
-    assert one == orgs.request_hash("acme", "Acme", "admin")
+    one = org_names.request_hash("acme", "Acme", "admin")
+    assert one == org_names.request_hash("acme", "Acme", "admin")
     # Length-prefixed: moving a character between fields changes the hash.
-    assert one != orgs.request_hash("acm", "eAcme", "admin")
-    assert one != orgs.request_hash("acme", "Acme Inc", "admin")
+    assert one != org_names.request_hash("acm", "eAcme", "admin")
+    assert one != org_names.request_hash("acme", "Acme Inc", "admin")
 
 
 def test_org_not_found_names_org_create() -> None:
@@ -240,6 +240,11 @@ def _row(org: str, version: int, state: str = "active", shown: str = "") -> dict
         "created_at": at,
         "updated_at": at,
         "cell": "eu-1",
+        "request_hash": None,
+        "owner_claim_sha256": None,
+        "owner_claim_expires_at": None,
+        "owner_claim_version": 0,
+        "claimed_at": None,
     }
 
 

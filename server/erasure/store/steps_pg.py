@@ -756,8 +756,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.orgs": (
         "the cell's replica of each org's row in the router's org directory (state, display "
-        "name, origin, version); no memory content; only the cell's org directory sync "
-        "worker writes it. Move class: fenced."
+        "name, origin, version, the owner claim's hash and times); no memory content; only "
+        "the cell's org directory sync worker writes it. Move class: fenced."
+    ),
+    "loom.org_admins": (
+        "auth plane: the account subjects a redeemed owner claim made org admins of an org, "
+        "and when each was granted or revoked; no memory content. A revoked row is kept, as "
+        "a revoked grant is; the org's deletion removes its rows. Move class: fenced."
     ),
     "loom.org_sync_state": (
         "the org directory sync worker's place in the router's feed; no tenant data. Move "

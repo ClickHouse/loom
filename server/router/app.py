@@ -1919,6 +1919,7 @@ def build_app(router: Router | None = None) -> Starlette:
             Route(f"{orgs_at}/backfill", org_routes.backfill, methods=["POST"]),
             Route(f"{orgs_at}/reconciled", org_routes.reconciled, methods=["POST"]),
             Route(f"{orgs_at}/carry", org_routes.carry, methods=["POST"]),
+            Route(f"{orgs_at}/claimed", org_routes.claimed, methods=["POST"]),
             Route(
                 "/cells/v1/cells/{cell}/administration",
                 router.administration_identity,

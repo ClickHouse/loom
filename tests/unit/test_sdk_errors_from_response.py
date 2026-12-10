@@ -182,6 +182,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     # The org directory's refusals, with no SDK class of their own: mapped by status.
     "ORG_EXISTS": PreconditionFailed,
     "CELL_FULL": PreconditionFailed,
+    "OWNER_CLAIM_SPENT": PreconditionFailed,
     "DIRECTORY_RECONCILING": PreconditionFailed,  # its Retry-After says when to ask again
     "ORG_REGISTRY_UNAVAILABLE": BackendUnavailable,  # no directory here: never retried
     "TENANCY_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried

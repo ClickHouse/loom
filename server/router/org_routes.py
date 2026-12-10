@@ -5,6 +5,7 @@ credential:
   and `GET .../orgs?after=&limit=&state=&cell=&origin=`: the platform's org
   administration, for the first cell only;
 - `GET .../orgs/changes?after=`: the feed of the calling cell's own orgs;
+- `POST .../orgs/claimed`: a cell spends the owner claim of an org placed on it;
 - `POST .../orgs/backfill`, `.../orgs/reconciled` and `.../orgs/carry`: a cell registers
   the orgs placed on it with no row, records that it read its feed to the end, and posts
   back a row a directory restore rewound.
@@ -16,6 +17,7 @@ code is a router of an earlier build, which the cell answers as 503.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, get_args
 
 from starlette.requests import Request
@@ -28,9 +30,15 @@ from server.router import directory, orgs
 if TYPE_CHECKING:
     from server.router.app import Router
 
-# What a cell may name: a platform admin's create is origin `admin`.
-_CREATE_ORIGINS = ("admin",)
+# What a cell may name: a platform admin's create is origin `admin`, a verified sign-up's
+# `self_service`.
+_CREATE_ORIGINS = ("admin", "self_service")
 _ACTOR_MAX = 512  # not a setting: an audit row's actor is a subject, not a document
+_NONCE_MAX = 64  # not a setting: a sign-up link's nonce is 32 random bytes in base64
+_CLAIM_TTL_MAX_S = 30 * 86400  # not a setting: org_owner_claim_ttl_hours' upper bound
+# A create of the build before owner claims names only the first four.
+_CREATE_KEYS = {"name", "display_name", "origin", "actor"}
+_CLAIM_KEYS = {"nonce", "owner_claim_sha256", "owner_claim_ttl_s"}
 
 
 def _refused(status: int, reason: str, *, code: str = "", retry_after_s: int = 0) -> JSONResponse:
@@ -43,6 +51,27 @@ def _int(value: str | None, default: int) -> int | None:
     if value is None:
         return default
     return int(value) if value.isascii() and value.isdigit() and len(value) < 19 else None
+
+
+def _sha256(value: Any) -> bytes | None:
+    """A SHA-256 sent in hex, or None when `value` is not one."""
+    if not isinstance(value, str) or len(value) != 64:
+        return None
+    try:
+        return bytes.fromhex(value)
+    except ValueError:
+        return None
+
+
+def _claim(body: dict[str, Any]) -> tuple[bytes, int] | None:
+    """A create's or reissue's owner claim, (hash, lifetime in seconds), or None when it
+    sends none; ValueError when it is malformed."""
+    if body.get("owner_claim_sha256") is None:
+        return None
+    digest, ttl = _sha256(body["owner_claim_sha256"]), body.get("owner_claim_ttl_s")
+    if digest is None or type(ttl) is not int or not 0 < ttl <= _CLAIM_TTL_MAX_S:
+        raise ValueError("an owner claim is a SHA-256 in hex and a lifetime in seconds")
+    return digest, ttl
 
 
 def _text(body: dict[str, Any], key: str, limit: int) -> str | None:
@@ -84,13 +113,18 @@ class OrgRoutes:
 
     async def create(self, request: Request) -> JSONResponse:
         body = await self._body(request)
-        if body is None or set(body) != {"name", "display_name", "origin", "actor"}:
+        if body is None or not _CREATE_KEYS <= set(body) <= _CREATE_KEYS | _CLAIM_KEYS:
             return _refused(400, "a create names name, display_name, origin and actor")
         name = cell_state.named_org(body["name"])
         shown = _text(body, "display_name", org_names.DISPLAY_NAME_MAX_BYTES)
         actor = _text(body, "actor", _ACTOR_MAX)
+        nonce = _text({"nonce": body.get("nonce") or ""}, "nonce", _NONCE_MAX)
         origin = body["origin"]
-        if name is None or shown is None or actor is None:
+        try:
+            claim = _claim(body)
+        except ValueError as e:
+            return _refused(400, str(e))
+        if name is None or shown is None or actor is None or nonce is None:
             return _refused(400, "a create's name, display_name and actor are text")
         if origin not in _CREATE_ORIGINS:
             return _refused(400, f"a create's origin is {' or '.join(_CREATE_ORIGINS)}")
@@ -107,27 +141,69 @@ class OrgRoutes:
                 origin=origin,
                 actor=actor,
                 refusal=self._placement_refusal,
+                nonce=nonce,
+                claim=claim,
             )
 
         return await self._call(request, work)
 
     async def update(self, request: Request) -> JSONResponse:
         body = await self._body(request)
-        if body is None or set(body) != {"name", "version", "display_name", "actor"}:
-            return _refused(400, "an update names name, version, display_name and actor")
+        keys = {"name", "version", "actor"}
+        extra = {"display_name", "owner_claim_sha256", "owner_claim_version", "owner_claim_ttl_s"}
+        if body is None or not keys <= set(body) <= keys | extra:
+            return _refused(400, "an update names name, version and actor")
         name, version = cell_state.named_org(body["name"]), body["version"]
         shown = _text(body, "display_name", org_names.DISPLAY_NAME_MAX_BYTES)
         actor = _text(body, "actor", _ACTOR_MAX)
-        if name is None or shown is None or actor is None:
-            return _refused(400, "an update's name, display_name and actor are text")
+        claim_version = body.get("owner_claim_version")
+        try:
+            claim = _claim(body)
+        except ValueError as e:
+            return _refused(400, str(e))
+        if name is None or actor is None:
+            return _refused(400, "an update's name and actor are text")
         if type(version) is not int or version < 1:
             return _refused(400, "an update's version is a positive integer")
-        if reason := org_names.display_name_refusal(shown):
-            return _refused(400, reason, code="VALIDATION_FAILED")
+        if claim is not None and (type(claim_version) is not int or claim_version < 1):
+            return _refused(400, "a reissued claim names its claim version")
+        if body.get("display_name") is not None and (
+            shown is None or org_names.display_name_refusal(shown)
+        ):
+            return _refused(
+                400, org_names.display_name_refusal(shown or ""), code="VALIDATION_FAILED"
+            )
+        reissued = None
+        if claim is not None and type(claim_version) is int:
+            reissued = (claim[0], claim_version, claim[1])
 
         async def work(cell: str, presented: str) -> Any:
             return await orgs.update(
-                cell, presented, name=name, version=version, display_name=shown, actor=actor
+                cell,
+                presented,
+                name=name,
+                version=version,
+                actor=actor,
+                display_name=shown if body.get("display_name") is not None else None,
+                claim=reissued,
+            )
+
+        return await self._call(request, work)
+
+    async def claimed(self, request: Request) -> JSONResponse:
+        body = await self._body(request)
+        if body is None or set(body) != {"org", "owner_claim_version", "owner_claim_sha256"}:
+            return _refused(
+                400, "a claimed post names org, owner_claim_version, owner_claim_sha256"
+            )
+        name, claim_version = cell_state.named_org(body["org"]), body["owner_claim_version"]
+        digest = _sha256(body["owner_claim_sha256"])
+        if name is None or digest is None or type(claim_version) is not int:
+            return _refused(400, "a claimed post names an org, a claim version and a hash")
+
+        async def work(cell: str, presented: str) -> Any:
+            return await orgs.claimed(
+                cell, presented, name=name, claim_version=claim_version, claim_hash=digest
             )
 
         return await self._call(request, work)
@@ -145,6 +221,13 @@ class OrgRoutes:
         if limit is None or limit < 1 or "\x00" in after:
             return _refused(400, "a list's limit is a positive integer")
         filters = {k: q.get(k) or None for k in ("state", "cell", "origin")}
+        try:
+            before = q.get("unclaimed_before")
+            unclaimed_before = datetime.fromisoformat(before) if before else None
+        except ValueError:
+            return _refused(400, "?unclaimed_before= is an ISO 8601 time")
+        if unclaimed_before is not None and unclaimed_before.tzinfo is None:
+            return _refused(400, "?unclaimed_before= names its time zone")
 
         async def work(cell: str, presented: str) -> Any:
             rows = await orgs.list_orgs(
@@ -155,6 +238,7 @@ class OrgRoutes:
                 state=filters["state"],
                 cell=filters["cell"],
                 origin=filters["origin"],
+                unclaimed_before=unclaimed_before,
             )
             return {"orgs": rows}
 
@@ -185,7 +269,7 @@ class OrgRoutes:
     async def carry(self, request: Request) -> JSONResponse:
         row = _carried(await self._body(request))
         if row is None:
-            return _refused(400, "a carry posts org, version, display_name, legacy_name, origin")
+            return _refused(400, "a carry posts org, version and the row's carried fields")
         org = row.pop("org")
         return await self._call(
             request, lambda cell, presented: orgs.carry(cell, presented, org, row)
@@ -203,5 +287,14 @@ def _carried(body: dict[str, Any] | None) -> dict[str, Any] | None:
     if shown is None or type(body["legacy_name"]) is not bool:
         return None
     if body["origin"] not in get_args(org_names.OrgOrigin):
+        return None
+    digest, claim_version = body["owner_claim_sha256"], body["owner_claim_version"]
+    if (digest is not None and _sha256(digest) is None) or type(claim_version) is not int:
+        return None
+    try:
+        for k in ("owner_claim_expires_at", "claimed_at"):
+            if body[k] is not None:
+                datetime.fromisoformat(body[k])
+    except (TypeError, ValueError):
         return None
     return {**body, "org": org}

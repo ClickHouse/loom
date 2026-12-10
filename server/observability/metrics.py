@@ -75,6 +75,7 @@ _worker_passes: Any = None
 _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _agents_provisioned: Any = None
+_orgs_signed_up: Any = None
 
 _initialized = False
 
@@ -366,7 +367,7 @@ def _init_worker_instruments(meter: Any) -> None:
 
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
-    global _auth_refusals, _agents_provisioned, _process_refusals
+    global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -412,6 +413,13 @@ def _init_auth_instruments(meter: Any) -> None:
             " outcome: made (its namespace was made) or at_cap (refused, the trust had"
             " made --max-agents)"
         ),
+        unit="1",
+    )
+    # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
+    # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
+    _orgs_signed_up = meter.create_counter(
+        name="loom.signup.orgs_created",
+        description="Orgs a verified self-service sign-up created",
         unit="1",
     )
 
@@ -489,6 +497,17 @@ def record_agent_provisioned(org: str, trust: str, *, outcome: str) -> None:
         _agents_provisioned.add(
             1, attributes={"loom.org": org, "loom.trust": trust, "outcome": outcome}
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_org_signup() -> None:
+    """One tick of `loom.signup.orgs_created`. Never raises."""
+    if _orgs_signed_up is None:
+        return
+    try:
+        _orgs_signed_up.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

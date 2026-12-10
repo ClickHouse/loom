@@ -513,6 +513,15 @@ class CellFullError(LoomServerError):
         super().__init__(message, cell=cell)
 
 
+class OwnerClaimSpentError(LoomServerError):
+    """409 — an org's owner claim was redeemed, expired or reissued before this redeem spent
+    it (docs/architecture/cells.md, "Owner claims"). Nothing was written; a platform admin
+    reissues the claim with `org.update`."""
+
+    code = "OWNER_CLAIM_SPENT"
+    status_code = 409
+
+
 class DirectoryReconcilingError(LoomServerError):
     """409 — the cell an org is placed on has not read the router's org directory to its end
     since its last control claim or a directory restore, so the directory writes no row of

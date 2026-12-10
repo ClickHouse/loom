@@ -937,6 +937,30 @@ settings:
   # Default org for self-signed tokens. [restart]
   # self_signup_org: "dev"
 
+  # Self-service org sign-up on the first cell (POST /v1/auth/org-signup): a person
+  # names an org and an email, and the verified link creates the org with an owner
+  # claim. Off: its routes answer 404 ORG_SIGNUP_DISABLED. Needs LOOM_CELL and mail
+  # (LOOM_SMTP_URL). [live]
+  # self_signup_new_org: false
+
+  # Orgs one mailbox may sign up for in 24 hours, at most 1,000; 0 = no limit. A mailbox
+  # is the address without a +tag, and without dots where its provider ignores them.
+  # [live]
+  # self_signup_orgs_per_identity: 5
+
+  # Orgs one mail domain may sign up for in 24 hours, at most 10,000; 0 = no limit. Not
+  # applied to LOOM_SELF_SIGNUP_SHARED_EMAIL_DOMAINS, whose mailboxes are counted apart.
+  # [live]
+  # self_signup_orgs_per_domain: 20
+
+  # Comma-separated mail domains many unrelated people share, which the per-domain org
+  # sign-up limit does not count. [live]
+  # self_signup_shared_email_domains: "gmail.com,googlemail.com,outlook.com,hotmail.com,live.com,yahoo.com,icloud.com,me.com,aol.com,proton.me,protonmail.com,gmx.com,mail.com,yandex.com,zoho.com"
+
+  # Hours an org's owner claim stays redeemable, from 1 to 720 (30 days); a platform
+  # admin reissues an expired one (org.update reissue_owner_claim). [live]
+  # org_owner_claim_ttl_hours: 72
+
   # The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address
   # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
   # [restart]

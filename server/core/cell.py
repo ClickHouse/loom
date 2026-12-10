@@ -701,6 +701,11 @@ def settings_problem() -> str:
             "LOOM_ORG_REGISTRY_REQUIRED needs the router's org directory: LOOM_CELL set, "
             "with LOOM_STORAGE_AUTHORITY=postgres (a single-cell router is enough)"
         )
+    if settings.self_signup_new_org and not name:
+        return (
+            "LOOM_SELF_SIGNUP_NEW_ORG needs the router's org directory: LOOM_CELL set, "
+            "with LOOM_STORAGE_AUTHORITY=postgres (a single-cell router is enough)"
+        )
     if not name:
         return ""
     if not NAME.fullmatch(name):
