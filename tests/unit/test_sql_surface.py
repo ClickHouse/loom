@@ -520,6 +520,50 @@ def test_a_failed_revoke_leaves_the_scope_rows_unchanged() -> None:
     assert not ch.inserted("sql_access") and not ch.statements("GRANT ", kind="execute")
 
 
+class _RefusedRunsCH(_RefusedCH):
+    refuses = "GRANT SELECT ON loom.`sql_v1_runs`"
+
+
+def test_a_grant_that_fails_leaves_only_views_and_namespaces_it_named() -> None:
+    """A view the user keeps is read over the scope the command named from the
+    scope write on, as when the command succeeds. A grant refused after that write
+    leaves no view and no namespace the command did not name."""
+    from server.insights.app.sql_access import AccessRefused
+
+    before = [{"org": "o", "namespace": "old", "granted": True, "updated_at": NOW}]
+    ch = _fake(exists=True, held=before, views=("sql_v1_memories",), cls=_RefusedRunsCH)
+    with pytest.raises(AccessRefused, match="sql_v1_runs could not be granted"):
+        _grant(ch, lambda user, password: "", views=("memories", "runs"))
+    rows = {(r["org"], r["namespace"]): r["granted"] for r in ch.inserted("sql_access")}
+    assert rows == {("o", "a"): True, ("o", "old"): False}
+    assert _changes(ch, "GRANT") == ["sql_v1_memories"]
+    assert set(_changes(ch, "REVOKE")) == set(surface.VIEWS) - {"sql_v1_memories", "sql_v1_runs"}
+
+
+def test_the_documented_adoption_query_leaves_out_every_run_id_the_server_keeps() -> None:
+    """A run id only the server writes is no run an agent began: the query the
+    reference page prints must leave each such shape out and keep a caller's id."""
+    from server.tasks.domain import session_runs
+
+    page = MIGRATIONS_DIR.parents[1] / "docs" / "reference" / "sql-surface.md"
+    blocks = re.findall(r"```sql\n(.*?)```", page.read_text(encoding="utf-8"), re.S)
+    (query,) = [block for block in blocks if "countIf(grade = 'pass')" in block]
+    patterns = re.findall(r"NOT match\(run_id, '([^']+)'\)", query)
+
+    def counted(run_id: str) -> bool:
+        return not any(re.search(pattern, run_id) for pattern in patterns)
+
+    kept_by_the_server = [
+        session_runs.session_run_id("o", "subject", "session"),
+        session_runs.pass_run_id(1_700_000_000),
+        session_runs.request_run_id(1_700_000_000),
+    ]
+    assert [run_id for run_id in kept_by_the_server if counted(run_id)] == []
+    # A caller's id that only resembles a reserved shape is a run an agent began.
+    for run_id in ("r1", "cur-17", "curq-x", "mcp-short", "0f8fad5b-d9cb-469f-a165-70867728950e"):
+        assert counted(run_id), run_id
+
+
 def test_a_scope_write_that_fails_after_the_revoke_leaves_fewer_views() -> None:
     ch = _fake(exists=True, cls=_FailingInsertCH)
     with pytest.raises(RuntimeError, match="insert refused"):

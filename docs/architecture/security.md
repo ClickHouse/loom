@@ -2097,7 +2097,8 @@ its isolation lives in ClickHouse:
   reported: no goal, request, response, metadata, memory key or grade reason. The command
   takes away the views a user is not to read before it writes the scope rows, grants last,
   and reads an existing user's views back, so a step that fails leaves fewer views or a
-  narrower scope, never more. A grant that names no view gives a new user the five views
+  narrower scope than the command named, never a view or a namespace it did not name. A
+  grant that names no view gives a new user the five views
   other than the runs view and leaves an existing user's views as they are; it refuses a
   user whose views it cannot read.
 - The user holds `SELECT` on those views and nothing else, under a `readonly = 1` profile:

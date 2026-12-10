@@ -104,15 +104,17 @@ ledger at query time:
 It has no goal, request, expected outcome, response or metadata of a run, no memory key,
 and no grade reason or grade reference.
 
-The view shows every run row. Two kinds of row are not runs an agent began:
-[an MCP session's own run](../features/runs.md#mcp-sessions), whose `run_id` is `mcp-` and
-40 hex digits, and a curator pass, whose `run_id` is `cur-` and 10 decimal digits. A count
-of the runs each namespace's agents made, with how many passed, leaves both out:
+The view shows every run row. Three kinds of row are written by the server and are not
+runs an agent began: [an MCP session's own run](../features/runs.md#mcp-sessions), whose
+`run_id` is `mcp-` and 40 hex digits; a curator pass, whose `run_id` is `cur-` and 10
+decimal digits; and a request for the curator's opinions, whose `run_id` is `curq-` and 10
+decimal digits. A count of the runs each namespace's agents made, with how many passed,
+leaves all three out:
 
 ```sql
 SELECT namespace, count() AS runs, countIf(grade = 'pass') AS passed
 FROM loom.sql_v1_runs
-WHERE NOT match(run_id, '^mcp-[0-9a-f]{40}$') AND NOT match(run_id, '^cur-[0-9]{10}$')
+WHERE NOT match(run_id, '^mcp-[0-9a-f]{40}$') AND NOT match(run_id, '^curq?-[0-9]{10}$')
 GROUP BY namespace
 ```
 
@@ -279,7 +281,9 @@ loom sql-access revoke --user acme_bi
   profiles, creates the user on `loom_sql_surface_views` or puts an existing user on that
   profile alone, takes from an existing user each view it is not to read, writes the scope
   rows, grants the views, and reads an existing user's views back. A step that fails leaves
-  fewer views or a narrower scope, never more. When the views read back are not the ones
+  fewer views or a narrower scope than the command named, never a view or a namespace it
+  did not name. A view the user keeps is read over the new scope from the scope write on,
+  as it is when the command succeeds. When the views read back are not the ones
   named, because another `grant` of the same user ran meanwhile, the command exits 2: run
   it again. When a step after a new password fails, `grant` says so; run it again with
   `--rotate --views` and the names it prints.

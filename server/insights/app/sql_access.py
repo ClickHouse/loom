@@ -7,7 +7,8 @@ Order keeps every step fail-closed: a new user exists, with no grant, before
 its scope rows are written, and gets its grants last; a rescope takes away
 the views the user no longer reads, then writes the rows that stay and go in
 one insert, then grants; a revocation takes the rows away before the user
-goes. A step that fails leaves fewer views or a narrower scope, never more.
+goes. A step that fails leaves fewer views or a narrower scope than the command
+named, never a view or a namespace it did not name.
 """
 
 from __future__ import annotations

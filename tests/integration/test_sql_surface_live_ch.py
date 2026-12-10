@@ -405,6 +405,7 @@ async def test_a_runs_grantee_counts_runs_and_passes_in_two_namespaces(ch: Any) 
     raw = ch_client_from_env()
     org, user = unique_org("sqlruns"), _name("lead")
     session, curator = "mcp-" + uuid.uuid4().hex + "0" * 8, "cur-1700000000"
+    request = "curq-1700000001"
     raw.insert(
         "loom.agent_runs",
         [
@@ -415,6 +416,7 @@ async def test_a_runs_grantee_counts_runs_and_passes_in_two_namespaces(ch: Any) 
             _run(org, "bob-home", "r1", "pass"),
             _run(org, "bob-home", "r2"),
             _run(org, "bob-home", curator, "pass"),  # a curator pass
+            _run(org, "bob-home", request, "pass"),  # a request for the curator's opinions
             _run(org, "team", "r1", "pass"),  # a namespace the grant does not name
         ],
         column_names=_RUN,
@@ -422,10 +424,10 @@ async def test_a_runs_grantee_counts_runs_and_passes_in_two_namespaces(ch: Any) 
     try:
         reader = await _lead(ch, user, Scope(org, ("alice-home", "bob-home")))
         assert _rows(reader, _adoption_query()) == [("alice-home", 3, 2), ("bob-home", 2, 1)]
-        # The view itself shows every run row of the grant, both reserved shapes included.
+        # The view itself shows every run row of the grant, the server's own included.
         assert _rows(reader, _RUNS) == sorted(
             [("alice-home", r) for r in ("r1", "r2", "r3", session)]
-            + [("bob-home", r) for r in ("r1", "r2", curator)]
+            + [("bob-home", r) for r in ("r1", "r2", curator, request)]
         )
         one = "SELECT org, agent, user_id, session_id, status, grade, memories_reported, "
         one += "completed_at FROM loom.sql_v1_runs WHERE namespace = 'bob-home' AND run_id = 'r2'"
