@@ -23,6 +23,14 @@ The journal, numbering, runner directives and the rules for writing a migration 
   is: `Finish the provider rebuild before applying schema migrations`. The files then
   apply under the migration lock alone. A reconfiguration started meanwhile waits until
   the booting process acknowledges it, so a rebuild never runs beside a migration.
+- **A failed model change** counts as unfinished until it is retried to the end or
+  discarded, so settle it before upgrading. On a build without Discard change, read the
+  step it stopped at in Admin › Models. One that stopped at publish or later is retried
+  to the end on that build first: after the files, a retry would publish against its
+  frozen recipe, which predates them, and Discard refuses it once publication replaced
+  a table, which that build cannot show. One that stopped earlier can stay pending:
+  apply the files with `loom migrate`, start the new build and discard the change,
+  never retry it.
 - **A container killed while it migrates or reconfigures** blocks the others only for a
   while. The migration lock is taken over once its holder stops renewing it (`ttl_s`).
   The provider lock (TTL 60 s, renewed every 20 s) is taken over once it expired and its
@@ -818,8 +826,9 @@ index takes the same step before a rollback to a build without it: set
 cannot read a local embedder saved in Admin › Models, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
-reset, and a failed one is retried (Retry rebuild in Admin › Models, or
-`POST /v1/admin/models/retry`) until it commits. The reset compares the saved model with
+reset. A failed one is retried (Retry rebuild in Admin › Models, or
+`POST /v1/admin/models/retry`) until it commits, or discarded when it never switched
+stored vectors (Discard change, or `POST /v1/admin/models/discard`). The reset compares the saved model with
 the environment each process started with, not an edited `.env` file. Where that
 environment already names the saved local model and its width (the standalone stack's
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild
