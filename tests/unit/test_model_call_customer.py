@@ -634,7 +634,9 @@ def test_the_llm_reranker_lets_a_refusal_through_and_records_no_outage(
     monkeypatch.setattr("server.llm.client.get_llm_client", lambda: _Metered())
     provider_health.reset()
     candidates = [rerank_mod.RerankCandidate("k", "ns", "v", "fact", 1.0)]
-    with pytest.raises(error):
+    # A stale switch is the client's answer to a named org; no org is refused before it.
+    named = customer.for_org("acme") if held == "stale" else contextlib.nullcontext()
+    with named, pytest.raises(error):
         asyncio.run(rerank_mod._rerank_with_builtin_openai("builtin:openai", "q", candidates))
     assert not provider_health.status()["providers"].get("rerank:openai", {}).get("failing")
 
