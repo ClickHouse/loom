@@ -208,6 +208,27 @@ def test_the_namespace_tier_draws_the_share_only_with_the_org_tier(limiter: Limi
     assert bucket.tokens == limiter._org_buckets[(ORG, WRITES)].tokens == ORG_WRITES.capacity
 
 
+def test_a_domain_in_a_carved_out_class_takes_no_part_of_productions_limit(
+    limiter: Limiter,
+) -> None:
+    """Fails when a trust domain whose calls draw the `bench` buckets is counted among
+    the domains that divide the production limit, or the other way round."""
+    assert _write(limiter, "busy").allowed
+    bench = limiter.check(
+        "late-a0", PUT, org=ORG, actor="sa:late:a0", traffic_class="bench", group="late"
+    )
+    assert bench.allowed
+    early = limiter.check_caller(ORG, "sa:late:a0", PUT, traffic_class="bench", group="late")
+    assert early is not None and early.allowed
+    assert _write(limiter, "busy").allowed
+    assert _share(limiter, "busy") == ORG_WRITES
+    carved = limiter._group_buckets[(ORG, "late", WRITES, "bench")]
+    alone = limiter._org_limit_for(ORG, WRITES, "bench")
+    assert (carved.capacity, carved.rate) == (alone.capacity, alone.rate)
+    limiter.refund(ORG, PUT, traffic_class="bench", group="late")
+    assert carved.tokens == alone.capacity - 1
+
+
 def test_the_share_follows_an_org_override(limiter: Limiter) -> None:
     limiter.set_org_limit(ORG, WRITES, Limit(capacity=10, rate=1))
     assert _write(limiter, "busy").allowed
@@ -330,3 +351,33 @@ def test_the_transport_gate_and_the_claim_pass_the_trust_domain(
     finally:
         current_auth_var.reset(token)
     assert seen.groups == [(CLAIM, "fleet")]
+
+
+def test_a_wildcard_org_token_is_no_worker_and_draws_no_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the claim of a token of every org, whatever its subject, is answered
+    a turn or draws a bucket in its handler: such a token is no worker of the org, so
+    no trust domain's share is its to draw."""
+    seen = _Recorder()
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda: seen)
+    wide = AuthInfo(
+        subject="sa:fleet:a0",
+        org="*",
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+    )
+    token = current_auth_var.set(wide)
+    try:
+        answer = asyncio.run(
+            turns.handle_knowledge_source_worker_claim(
+                KnowledgeSourceWorkerClaimInput(
+                    org=ORG, readers=["pages"], profile_digests=["ab" * 32]
+                )
+            )
+        )
+    finally:
+        current_auth_var.reset(token)
+    assert (answer.status, answer.claim) == ("none", "")
+    assert seen.groups == []

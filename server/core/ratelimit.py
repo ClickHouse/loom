@@ -511,10 +511,10 @@ class Limiter:
         self._subject_buckets: dict[tuple[str, ...], TokenBucket] = {}
         # (org, group, op_class): a trust domain's share of its org's bucket.
         self._group_buckets: dict[tuple[str, ...], TokenBucket] = {}
-        # (org, op_class) -> group -> when the group last made an attempt, on the
-        # limiter's clock. This process's own record under both backends, rebuilt from
-        # traffic: it sizes a share and admits nothing by itself.
-        self._group_seen: dict[tuple[str, str], dict[str, float]] = {}
+        # (org, op_class), keyed as the buckets are -> group -> when the group last made
+        # an attempt, on the limiter's clock. This process's own record under both
+        # backends, rebuilt from traffic: it sizes a share and admits nothing by itself.
+        self._group_seen: dict[tuple[str, ...], dict[str, float]] = {}
         # Unusable override rows already warned about, said once per row.
         self._unusable_warned: set[tuple[str, tuple[str, ...], str]] = set()
         # Host-shared table. Resolved lazily from settings on
@@ -747,12 +747,13 @@ class Limiter:
             functools.partial(self._subject_limit_for, org, op_class, traffic_class),
         )
 
-    def _group_active(self, org: str, group: str, op_class: str) -> int:
+    def _group_active(self, org: str, group: str, op_class: str, traffic_class: str = "") -> int:
         """Record an attempt of `group` in `op_class`, before it is judged, and count
         the groups of `org` that made one in the last GROUP_ACTIVE_SECONDS, this one
-        included."""
+        included. A carved-out traffic class is counted apart, as its buckets are
+        apart: its domains divide its own limit and take no part of production's."""
         now = self._clock()
-        key = (org, op_class)
+        key = self._key(org, op_class, traffic_class=traffic_class)
         seen = self._group_seen.pop(key, None)
         if seen is None:
             if len(self._group_seen) >= MAX_BUCKETS:
@@ -779,7 +780,7 @@ class Limiter:
         active domains moves, so the share is set at every check, the fill kept and
         capped at the new size."""
         share = self._group_limit(
-            org, op_class, traffic_class, self._group_active(org, group, op_class)
+            org, op_class, traffic_class, self._group_active(org, group, op_class, traffic_class)
         )
         key = self._key(org, group, op_class, traffic_class=traffic_class)
         bucket = _lru_get(self._group_buckets, key)
@@ -794,7 +795,8 @@ class Limiter:
     def _group_entry(self, org: str, group: str, op_class: str, cls: str) -> tuple[str, Limit]:
         """The trust domain's bucket in the host-shared table, at its share as this
         process counts the active domains."""
-        share = self._group_limit(org, op_class, cls, self._group_active(org, group, op_class))
+        active = self._group_active(org, group, op_class, cls)
+        share = self._group_limit(org, op_class, cls, active)
         return _shared_key("group", org, group, op_class, cls=cls), share
 
     def check(
@@ -919,7 +921,8 @@ class Limiter:
             store.refund(key, lim.capacity, lim.rate)
             if grouped:
                 # The share as it was last counted: a refund is no attempt.
-                active = len(self._group_seen.get((org, op_class), ()))
+                seen = self._group_seen.get(self._key(org, op_class, traffic_class=cls), ())
+                active = len(seen)
                 share = self._group_limit(org, op_class, cls, active)
                 store.refund(
                     _shared_key("group", org, group, op_class, cls=cls), share.capacity, share.rate

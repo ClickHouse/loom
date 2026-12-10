@@ -920,7 +920,9 @@ admits it; a domain silent in a class for a minute is no longer counted there, a
 counted again at its next attempt, before that attempt is judged. The split is not
 weighted by sources or agents, and it has no setting and no override: an operator still
 raises the org's limit, which every share follows at its next check. A worker subject
-that is no agent's draws no share.
+that is no agent's draws no share. Calls in the carved-out `bench` traffic class are
+counted apart, as their buckets are apart: a benchmark's domains divide the `bench`
+limit and take no part of the limit production draws.
 
 Each process counts the domains whose requests it served, in its own memory: the count
 is derived from traffic, is never the authority for anything else, and starts again
