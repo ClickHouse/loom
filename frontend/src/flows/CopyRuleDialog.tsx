@@ -157,6 +157,10 @@ export function CopyRuleDialog({
       : readers !== "" &&
         !(within(readers, LIMITS.readers) && within(servedDays, LIMITS.servedDays)) &&
         `Enter 1 to ${fmtInt(LIMITS.readers)} readers and 1 to ${fmtInt(LIMITS.servedDays)} days.`;
+  // The second number is missing until it is typed, so that is said from the first Save
+  // on; a number out of range is said as it is typed.
+  const servedHalf = (readers === "") !== (servedDays === "");
+  const servedShown = servedHalf ? checked && servedError : servedError;
   const groupError = !selects(conditions)
     ? "Choose at least one of type, key, tags, pinned or verified."
     : Math.max(form.tagsAll.length, form.tagsAny.length) > LIMITS.tags
@@ -348,7 +352,7 @@ export function CopyRuleDialog({
               min={1}
               max={LIMITS.readers}
               step={1}
-              {...fieldError(`${id}served-error`, servedError || refused("served"))}
+              {...fieldError(`${id}served-error`, servedShown || refused("served"))}
             />
             <NumberField
               id={`${id}served-days`}
@@ -361,8 +365,8 @@ export function CopyRuleDialog({
               min={1}
               max={LIMITS.servedDays}
               step={1}
-              aria-invalid={servedError || refused("served") ? true : undefined}
-              aria-describedby={servedError || refused("served") ? `${id}served-error` : undefined}
+              aria-invalid={servedShown || refused("served") ? true : undefined}
+              aria-describedby={servedShown || refused("served") ? `${id}served-error` : undefined}
             />
           </div>
           {checked && groupError && <Alert role="alert" state="danger" text={groupError} />}

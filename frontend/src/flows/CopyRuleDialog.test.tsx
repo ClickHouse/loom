@@ -377,6 +377,9 @@ describe("CopyRuleDialog", () => {
     const readers = screen.getByLabelText("Served to at least (readers)");
     const days = screen.getByLabelText("in the last (days)");
     await user.type(readers, "3");
+    // The other number is still to be typed: nothing is said before the first Save.
+    expect(readers).not.toHaveAttribute("aria-invalid");
+    expect(days).not.toHaveAttribute("aria-invalid");
     await save(user);
     expect(readers).toHaveAccessibleDescription("Give both numbers, or leave both empty.");
     expect(days).toHaveAttribute("aria-invalid", "true");
