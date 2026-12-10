@@ -368,6 +368,35 @@ do, takes a line the session holds out and adds no block that holds nothing new.
 row, a decision and a constraint are marked `binding`, and the reader leaves those in
 under every file. The MCP result leaves `printed` out, since `rendered` holds the lines.
 
+With `include_taken_up: true` the lookup also reads the memory namespaces the caller
+[took up](../features/namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces),
+beyond `namespace` and `extra_namespaces`: the server resolves them for each request, so
+the request names none. It reads the first three, in one statement bounded at 0.5 s, for
+the accepted rows whose `files` name the path, and keeps at most two of each. A row
+tagged `repo:<id>` is read only for a request that carries that tag; a row with no
+`repo:` tag is read by its path. These rows follow every other row in `hits`, on top of
+`top_k`, and each prints on one line after the other rows' lines:
+
+```text
+- Team rule (namespace "team-pay", by lee, 3 days ago) [constraint]: Payments code never logs card data. [id: rules/no-card-data]
+```
+
+The line names the namespace and the author, and its value is cut at 220 characters, a
+decision or constraint included: `memory.get` with the namespace and the id on the line
+reads the row whole. The lines are outside `token_budget` and never left out, so they
+add at most six lines, and the other rows print exactly the lines they print without the
+flag. A taken-up row is read by its `files` alone, so its line shows no code state. The
+taken-up namespaces after the third are named in `namespaces_skipped`. The removal
+footer's call names the namespace to delete in: `namespace="<namespace>"` for the rows
+of an extra namespace alone, `namespace=<the namespace its line names>` when every team
+row is a taken-up one, and `namespace=<the namespace its line names, else
+"<namespace>">` when the block holds both. A token narrowed to one user or session is
+served no taken-up row. When the read of what the caller took up fails, `degraded` names
+`taken_up_unread`; when the read of the namespaces fails or passes its bound, it names
+`taken_up_dropped`; the other rows are served either way. The coding plugins send the
+flag with every lookup; from a shell it is
+`loom call memory.for_file path=src/payments/charge.py include_taken_up:=true`.
+
 A [fix record](../features/memory/extraction.md#the-fix-record) states its cause first,
 in the present tense, and what was changed after it, in its "Fixed in" clause. When the
 cut at 220 characters falls before the end of that clause, the line opens with a lead and

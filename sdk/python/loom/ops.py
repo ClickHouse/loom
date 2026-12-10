@@ -19152,6 +19152,7 @@ class MemoryForFileInput(TypedDict, total=False):
     token_budget: NotRequired[int]
     include_conflicted: NotRequired[bool]
     extra_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
 
 
 class MemoryForFileBody(TypedDict, total=False):
@@ -19163,6 +19164,7 @@ class MemoryForFileBody(TypedDict, total=False):
     token_budget: NotRequired[int]
     include_conflicted: NotRequired[bool]
     extra_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
 
 
 class MemoryForFileOutput(TypedDict, total=False):
@@ -19174,6 +19176,7 @@ class MemoryForFileOutput(TypedDict, total=False):
     truncated: NotRequired[bool]
     printed: NotRequired[list["MemoryForFilePrintedRow"]]
     stale_dropped: NotRequired[int]
+    namespaces_skipped: NotRequired[list[str]]
 
 
 class MemoryForFileHit(TypedDict, total=False):

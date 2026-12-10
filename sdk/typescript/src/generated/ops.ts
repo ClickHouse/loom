@@ -8837,6 +8837,7 @@ export interface MemoryForFileInput {
   token_budget?: number;
   include_conflicted?: boolean;
   extra_namespaces?: string[];
+  include_taken_up?: boolean;
 }
 
 export interface MemoryForFileHit {
@@ -8879,6 +8880,7 @@ export interface MemoryForFileOutput {
   truncated?: boolean;
   printed?: MemoryForFilePrintedRow[];
   stale_dropped?: number;
+  namespaces_skipped?: string[];
 }
 
 export interface MemoryGetInput {
