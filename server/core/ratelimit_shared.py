@@ -50,7 +50,7 @@ PROBE_WINDOW = 64
 MIN_SLOTS = 64
 # The per-process memo's bound, the in-process limiter's MAX_BUCKETS: a large table costs
 # no more Python memory per process than per-process buckets do.
-MAX_MEMO = 10_000
+MAX_MEMO = 10_000  # not a setting: a cache's memory bound; no caller's limit depends on it
 
 
 def key_hash(key: str) -> int:
