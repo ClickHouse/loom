@@ -3493,8 +3493,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 ## What checks them
 
-`scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
-once with a Keeper and once without) boots the base build on an empty ClickHouse, then
+`scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
+boots the base build on an empty ClickHouse, then
 this build, which applies its migrations, then the base again on the newer schema, and a
 third process of this build with a changed dashboard bundle and one no-op migration more
 (N+1). It checks:
@@ -3520,7 +3520,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a `context.pack` with documents and a `memory.ask` that this build serves under a run
   leave a receipt for the document passage each shows, which `run.reliance` lists on
   either build; the same reads served by a base build that writes no passage receipt
-  list the run's memory and no document (`passage_receipts_across`, rule 181);
+  list the run's memory and no document (`passage_receipts_across`, rule 181). Beside a
+  base build without the receipt table this build writes no receipt, so both builds
+  serve the two reads and what a run lists is skipped;
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);
@@ -3556,6 +3558,20 @@ It does not check new enum values (rule 3), wire formats (rule 4), signing keys 
 than `default` (rule 5), new revocation keys (rule 18), an `/assistant` history entry
 (rule 46), or a process killed mid-migration. It skips with exit 0 where docker is
 unreachable; CI passes `--require`, which fails there instead.
+
+The CI job runs the gate twice, each on its own empty ClickHouse:
+
+- The first run takes `HEAD~1` as the base build and boots in the order above. It also
+  checks that the base build creates its schema on an empty ClickHouse and restarts on
+  this build's schema.
+- The second run takes a published release as the base build and passes
+  `--schema-from-head`: this build boots first on the empty ClickHouse and applies its
+  migrations, and the published build starts once, on that schema. It checks that the
+  published build serves beside this build on this build's schema. It does not check
+  that the published build creates its schema on an empty ClickHouse, or that this
+  build's migrations apply to a schema the published build created: the migrations of a
+  published build are fixed, and the ClickHouse release under test can refuse a
+  statement of theirs.
 
 ### Analyst event storage cutover
 

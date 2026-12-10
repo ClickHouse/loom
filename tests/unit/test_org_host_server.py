@@ -304,6 +304,48 @@ def test_an_org_wide_token_draws_the_host_orgs_bucket_on_a_call_naming_no_namesp
     assert drawn == ["acme"]
 
 
+def test_an_org_wide_token_on_an_org_host_draws_the_host_orgs_bucket_whatever_the_target_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `*` token's org bucket is the host org's, never a target org alone; off an org
+    host it is the target's."""
+    from server.core import ratelimit
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    drawn: list[str | None] = []
+
+    class Recorder:
+        def check_caller(self, org: str | None, *_a: Any, **_k: Any) -> None:
+            drawn.append(org)
+
+        def check(self, *_a: Any, org: str | None = None, **_k: Any) -> None:
+            drawn.append(org)
+
+    monkeypatch.setattr(ratelimit, "get_limiter", Recorder)
+    op = OPERATIONS_BY_NAME["task.list"]
+    wide = AuthInfo(
+        subject="ops", org="*", namespaces=("*",), roles=(Role.WRITER,), is_service_account=True
+    )
+    targets = [
+        gates.Target(org="beta", namespace=None, named_namespace=None, register_namespace=None),
+        gates.Target(org="beta", namespace="ns", named_namespace="ns", register_namespace="ns"),
+    ]
+
+    def draw() -> list[str | None]:
+        drawn.clear()
+        for target in targets:
+            gates.rate_limit(op, wide, target, "interactive")
+        return list(drawn)
+
+    bound = org_host.bind("acme")
+    try:
+        assert draw() == ["acme", "acme"]
+    finally:
+        org_host.unbind(bound)
+    assert draw() == ["beta", "beta"]
+
+
 def test_a_platform_admin_wields_org_admin_on_an_org_host() -> None:
     info = AuthInfo(
         subject="root",

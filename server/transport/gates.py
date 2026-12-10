@@ -1,11 +1,11 @@
 """The admission sequence both transports run for a registry op.
 
 authn → early rate charge (`charge_call`) and one of the org's in-flight slots
-(`tenant_slot`) → authz target → authz → traffic class → namespace rate tier →
-what an admitted call leaves (`admitted`) → read scope → history policy →
-dispatch. HTTP and MCP each verify the token and render refusals in their own
-protocol (a status + detail, an `isError` tool result); the decisions in
-between are made here, once:
+(`tenant_slot`; a call whose token names no org takes its slot once authorized)
+→ authz target → authz → traffic class → namespace rate tier → what an admitted
+call leaves (`admitted`) → read scope → history policy → dispatch. HTTP and MCP
+each verify the token and render refusals in their own protocol (a status +
+detail, an `isError` tool result); the decisions in between are made here, once:
 
 - `charge_call`: the org and credential buckets, drawn from the verified token
   before any gate reads or writes, so a caller over its rate costs nothing but
@@ -733,8 +733,9 @@ def code_names_rate_limit(auth: AuthInfo | None, org: str) -> bool:
 def tenant_slot(auth: AuthInfo | None, target: Target | None) -> Iterator[None]:
     """Hold one of the org's in-flight slots, and start the request's vector-scan count
     (`server.core.tenant_slots`). The org is the verified token's, else the target's, as
-    for the rate limiter. The transports take it right after the early charge, or for a
-    wildcard-org token once the target is authorized."""
+    for the rate limiter. The transports take it right after the early charge, or, for a
+    call whose token names no org (a wildcard-org token's, or one with no token), once the
+    target is authorized."""
     from server.core import tenant_slots
 
     org = _rate_limit_org(auth, target) if target is not None else _token_org(auth)
