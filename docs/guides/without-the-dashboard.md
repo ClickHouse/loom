@@ -451,6 +451,8 @@ $ loom call curator.opinions_request namespace=support memory_ids:='["<memory_id
 $ loom call curator.opinions_request namespace=support memory_ids:='["<memory_id>"]' dry_run:=false
 ```
 
+To file no more than the plan listed, send the ids it answered under `asked`.
+
 The curator's worker serves the request at its next check, within 5 minutes, and
 `loom curator status --json` then reports it under `opinions.request` beside the
 opinions ([filing a request](../architecture/curator.md#filing-a-request)).

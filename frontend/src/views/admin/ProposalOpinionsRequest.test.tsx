@@ -117,11 +117,16 @@ describe("The Get opinions dialog", () => {
   it("a request that files nothing reads the plan of every selected row again", async () => {
     // Fails when the dialog closes over a request that was not filed, or shows the plan of
     // the asked rows alone.
+    const opined = PLAN.asked.map((p) => ({
+      ...p,
+      code: "has_opinion",
+      title: "Has an opinion on this text and guide",
+    }));
     const none = { ...PLAN, asked: [], estimate: { calls: 0, usd: 0, priced: true } };
     vi.mocked(curatorOpinionsRequest)
       .mockResolvedValueOnce(PLAN)
-      .mockResolvedValueOnce({ ...none, dry_run: false, passed_over: [], state: "nothing_to_ask" })
-      .mockResolvedValueOnce(none);
+      .mockResolvedValueOnce({ ...none, dry_run: false, passed_over: opined, state: "nothing_to_ask" })
+      .mockResolvedValueOnce({ ...none, passed_over: [...opined, ...PLAN.passed_over] });
     const { dialog, onSent, onClose } = await open();
     await userEvent.click(within(dialog).getByRole("button", { name: "Ask the model" }));
     await waitFor(() => expect(curatorOpinionsRequest).toHaveBeenCalledTimes(3));
@@ -129,6 +134,10 @@ describe("The Get opinions dialog", () => {
     await waitFor(() =>
       expect(within(dialog).getByRole("button", { name: "Ask the model" })).toHaveAttribute("aria-disabled", "true"),
     );
+    // Every selected row is listed, the one the first plan passed over among them.
+    expect(
+      within(within(dialog).getByRole("list", { name: "Proposals passed over" })).getAllByRole("listitem"),
+    ).toHaveLength(4);
     expect(onSent).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });

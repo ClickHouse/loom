@@ -103,7 +103,8 @@ export function ProposalOpinionsRequest({
       const asked = plan.asked.map((p) => p.memory_id);
       const answer = await curatorOpinionsRequest(scope, { memoryIds: asked, dryRun: false });
       if (answer.state !== "queued") {
-        // Decided or given an opinion since the plan: the plan of every selected row is read again.
+        // Nothing left to ask about: the plan of every selected row is read again.
+        setPlan(null);
         setRead((n) => n + 1);
         return;
       }
