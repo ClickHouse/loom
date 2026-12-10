@@ -212,7 +212,6 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/instance.py::_cache": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_failure_streaks": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,
-    "server/observability/pg_pipeline.py::_readings": _CODE_KEYED,
     "server/observability/provider_health.py::_state": _CODE_KEYED,
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,
     "server/storage/frontend_assets.py::_CACHE": "code-keyed: dashboard bundle paths, bounded by _CACHE_MAX_BYTES",
