@@ -85,11 +85,16 @@ async def select() -> dict[str, int]:
     if refused is None:
         return {}
     min_rows = settings.memory_vector_index_min_rows
-    sizes = list(org_registry.taken(await repo.sizes(min_rows=min_rows), refused, lambda s: s.org))
+    all_sizes = await repo.sizes(min_rows=min_rows)
     with own_write_reads():
         states = await index_state.build_states(MEMORY_INDEX)
-    live = org_registry.taken(states, refused, lambda s: s.org)
-    indexed = {(s.org, s.namespace) for s in live if s.method == vi.HNSW}
+    # Each org is admitted once, after both reads: a suspension applied between them
+    # must not leave an org's sizes without its states, which would reset or drop its
+    # built indexes.
+    orgs = {s.org for s in all_sizes} | {s.org for s in states}
+    admitted = {org for org in orgs if org_registry.takes_work(org, refused)}
+    sizes = [s for s in all_sizes if s.org in admitted]
+    indexed = {(s.org, s.namespace) for s in states if s.method == vi.HNSW and s.org in admitted}
     chosen = memory_index.select(sizes, indexed=indexed, cap=MEMORY_INDEX.cap(), min_rows=min_rows)
     actor = MEMORY_INDEX.actor
     outcome = {"hnsw": 0, "brute_force": 0, "size": 0}
