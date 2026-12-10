@@ -125,7 +125,7 @@ BASELINE = {
     "server/memory/app/search/pg_validation.py": 1,
     "server/memory/app/sensitivity_sweep.py": 1,
     "server/memory/app/session_outcomes.py": 2,
-    "server/memory/app/trajectory_notes.py": 5,
+    "server/memory/app/trajectory_notes.py": 2,
     "server/memory/domain/record_constraints.py": 1,
     "server/memory/workers/code_links.py": 1,
     "server/memory/workers/conflict_resolver.py": 3,

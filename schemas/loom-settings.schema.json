@@ -6268,17 +6268,12 @@
         "observe_extract_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Deferred-extraction worker for the observe plane: distills READY rows (observe.record/crystallize) into durable memories through the memory.set_from_messages pipeline. Off by default (makes LLM calls)."
+          "description": "Deferred-extraction worker for the observe plane: distills READY rows (observe.record/crystallize) into durable memories through the memory.set_from_messages pipeline, and retires the stored transition event rows. Off by default (makes LLM calls)."
         },
         "observe_extract_interval_seconds": {
           "default": 300,
           "type": "integer",
           "description": "Seconds between observe-extraction worker passes."
-        },
-        "observe_extract_max_events_per_session": {
-          "default": 12,
-          "type": "integer",
-          "description": "Most transition events written per distilled session."
         },
         "observe_extract_max_pass_seconds": {
           "default": 900.0,
@@ -6289,7 +6284,7 @@
         "observe_extract_notes_min_observations": {
           "default": 15,
           "type": "integer",
-          "description": "A session's procedure and hint (observe notes) are mined only once the session holds this many non-trivial observations. 0 = any."
+          "description": "A session's hint (observe notes) is mined only once the session holds this many non-trivial observations. 0 = any."
         },
         "observe_skip_tools": {
           "default": "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree",

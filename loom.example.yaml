@@ -2935,13 +2935,14 @@ settings:
   # per-namespace value wins. [live]
   # observe_extract_buffer_min_observations: 8
 
-  # A session's procedure and hint (observe notes) are mined only once the session holds
-  # this many non-trivial observations. 0 = any. [live]
+  # A session's hint (observe notes) is mined only once the session holds this many
+  # non-trivial observations. 0 = any. [live]
   # observe_extract_notes_min_observations: 15
 
   # Deferred-extraction worker for the observe plane: distills READY rows
   # (observe.record/crystallize) into durable memories through the
-  # memory.set_from_messages pipeline. Off by default (makes LLM calls). [restart]
+  # memory.set_from_messages pipeline, and retires the stored transition event rows. Off
+  # by default (makes LLM calls). [restart]
   # observe_extract_enabled: false
 
   # Seconds between observe-extraction worker passes. [restart]
@@ -2949,9 +2950,6 @@ settings:
 
   # Seconds an observe-extract pass may run before the supervisor abandons it. [restart]
   # observe_extract_max_pass_seconds: 900.0
-
-  # Most transition events written per distilled session. [live]
-  # observe_extract_max_events_per_session: 12
 
   # Tool names (case-insensitive globs, comma-separated) whose observations are stored
   # content-less and already distilled: loom's own MCP tools (observing one copies a

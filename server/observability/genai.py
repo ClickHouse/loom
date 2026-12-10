@@ -165,7 +165,6 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "decision_support",
         # tracker.duplicate_check judge over the uncertain band
         "dupcheck_judge",
-        "observe_extract.event",
         "observe_extract.notes",
         "period_digest",
         "other",

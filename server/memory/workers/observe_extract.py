@@ -13,22 +13,27 @@ Off by default (`LOOM_OBSERVE_EXTRACT_ENABLED`); requires LLM credentials.
 
 from __future__ import annotations
 
+import itertools
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from operator import itemgetter
 from types import SimpleNamespace
 from typing import Any
 
 from server.core import org_registry
+from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.llm import customer
 from server.memory.app.observe_replay import _extract_replay, replay_messages
+from server.memory.domain.lock import refuses_retirement
 from server.memory.domain.observation_tags import (
     CRYSTALLIZE_DONE_TAG,
     CRYSTALLIZE_READY_TAG,
     OBSERVATION_TAG,
 )
 from server.memory.domain.sensitivity import value_reads_high
+from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE, EVENT_TAG, FROM_OBSERVATION_TAG
 from server.memory.domain.trust import subject_of
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import MemoryRow, identity_key, next_version, version_over
@@ -51,6 +56,8 @@ class ObserveExtractConfig:
     # Buffer threshold: None = server setting; 0 disables.
     buffer_chars: int | None = None
     buffer_min_observations: int | None = None
+    # Max transition event rows retired per pass.
+    max_events_retired_per_pass: int = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +69,6 @@ class DistilledSession:
     session_id: str
     observations: int
     written: int
-    events: int
     notes: int
     extra_failures: tuple[str, ...]
 
@@ -73,8 +79,7 @@ class ObserveExtractResult:
     written_memories: int = 0
     observations_consumed: int = 0
     failures: list[str] = field(default_factory=list)
-    # The event and note pools written next to the facts.
-    events_written: int = 0
+    events_retired: int = 0
 
     @property
     def distilled_count(self) -> int:
@@ -269,14 +274,14 @@ async def _distill_session(
             observation_date = va.date().isoformat()
 
     written = await _extract_replay(session, msgs, observation_date)
-    # The transition events and the two session notes, from the same observations,
-    # before they are marked DONE. Fail-open: the facts are already written, and a
-    # failed note is a count, not a lost pass.
+    # The session's hint note, from the same observations, before they are marked
+    # DONE. Fail-open: the facts are already written, and a failed note is a count,
+    # not a lost pass.
     # A call the switch holds (`customer.HOLDS`: switched off since the session was
     # picked, or a copy too old to read) propagates instead: the sources stay
     # un-DONE and the whole session is distilled again once the org is back on.
-    # Its events and hints are keyed by the session and its facts deduplicated by
-    # hash, so the rerun replaces them rather than adding copies.
+    # Its hint is keyed by the session and its facts deduplicated by hash, so the
+    # rerun replaces it rather than adding a copy.
     context = await _load_session_context(session, ch=get_client_for_context())
     extras = await _distill_extras(session, readable, context=context)
 
@@ -319,8 +324,7 @@ async def _distill_session(
         session_id=str(session["session_id"]),
         observations=len(version_rows),
         written=written,
-        events=int(extras.events_written),
-        notes=int(extras.procedure_written) + int(extras.hint_written),
+        notes=int(extras.hint_written),
         extra_failures=tuple(extras.failures),
     )
 
@@ -404,25 +408,20 @@ def _sendable(sensitivity: str, value: Any) -> bool:
 async def _distill_extras(
     session: dict[str, Any], observations: list[Any], *, context: list[Any] | None = None
 ) -> Any:
-    """Events + notes for one session; a missing model or any error leaves an
+    """The note for one session; a missing model or any error leaves an
     empty result, except a call the switch holds (`customer.HOLDS`), which
-    propagates so the session is not marked done. With `context` the events
-    are numbered over, and the notes written from, the WHOLE session so far;
-    only this pass's observations get new events."""
+    propagates so the session is not marked done. With `context` the note is
+    written from the WHOLE session so far."""
     from server.memory.app import trajectory_notes as tn
-    from server.settings import settings
 
     res = tn.ExtrasResult()
     obs = [tn.observation_from_row(o) for o in observations]
     if all(o.trivial for o in obs):
         return res  # tool names only: nothing to learn from
-    new_keys = {o.memory_key for o in obs}
-    only_after: set[str] | None = None
     if context:
         known = {o.memory_key for o in context}
         # this pass's rows may not be visible to the context read yet
         obs = list(context) + [o for o in obs if o.memory_key not in known]
-        only_after = new_keys
     try:
         from server.llm.client import get_llm_client
 
@@ -430,16 +429,91 @@ async def _distill_extras(
     except Exception as e:  # noqa: BLE001 — recorded as this session's failure, never raised
         res.failures.append(f"llm: {type(e).__name__}: {e}")
         return res
-    await tn.distill_events(
-        session,
-        obs,
-        llm=llm,
-        max_events=int(settings.observe_extract_max_events_per_session),
-        res=res,
-        only_after=only_after,
-    )
     await tn.distill_notes(session, obs, llm=llm, res=res)
     return res
+
+
+EVENT_RETIRED_REASON = "transition event retired: context.pack leaves it out as a transcript row"
+
+# Scopes whose last listing came back short of its cap with every row retired. This build
+# writes no event, so their passes skip the scan until the process restarts.
+_drained_scopes: set[tuple[str | None, str | None]] = set()
+
+
+def _not_a_plain_event(head: MemoryRow) -> bool:
+    """Whether a head is no longer an event row nobody holds: rewritten, pinned or
+    locked since it was listed."""
+    return (
+        EVENT_TAG not in (head.tags or [])
+        or not (head.source_trace or "").startswith(EVENT_SOURCE_TRACE)
+        or bool(head.pinned)
+        or refuses_retirement(head)
+    )
+
+
+async def _retire_events(cfg: ObserveExtractConfig, ch: Any, result: ObserveExtractResult) -> None:
+    """Tombstone up to `cfg.max_events_retired_per_pass` stored transition event rows, the
+    reason on each, and tell the webhooks of their namespaces. A namespace that fails is a
+    failure of the pass, and the next namespace still runs."""
+    import server.memory.store as memory_repo
+    from server.memory.app import webhooks
+
+    scope_key = (cfg.org_filter, cfg.namespace_filter)
+    if scope_key in _drained_scopes:
+        return
+    scope = ""
+    params: dict[str, Any] = {
+        "trace": EVENT_SOURCE_TRACE,
+        "event": EVENT_TAG,
+        "obs": FROM_OBSERVATION_TAG,
+        "lim": cfg.max_events_retired_per_pass,
+    }
+    if cfg.org_filter is not None:
+        scope += " AND org = {org_f:String}"
+        params["org_f"] = cfg.org_filter
+    if cfg.namespace_filter is not None:
+        scope += " AND namespace = {ns_f:String}"
+        params["ns_f"] = cfg.namespace_filter
+    rows = await ch.query_all(
+        f"""
+        SELECT org, namespace, toString(memory_id) AS memory_id
+        FROM loom.memory FINAL
+        WHERE memory_type = 'semantic'
+          AND startsWith(source_trace, {{trace:String}})
+          AND has(tags, {{event:String}}) AND has(tags, {{obs:String}})
+          AND pinned = 0 AND lock_mode = ''
+          AND tombstoned_at IS NULL
+          {scope}
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+    when = naive_utc_now()
+    failed = False
+    for (org, namespace), group in itertools.groupby(
+        sorted(rows, key=itemgetter("org", "namespace")), key=itemgetter("org", "namespace")
+    ):
+        try:
+            done = await memory_repo.tombstone_cascade_by_ids(
+                org,
+                [str(r["memory_id"]) for r in group],
+                when=when,
+                update=lambda _head: {"expire_reason": EVENT_RETIRED_REASON},
+                ch=ch,
+                namespace=namespace,
+                skip=_not_a_plain_event,
+            )
+        except Exception as e:  # noqa: BLE001 — the next pass lists this namespace's rows again
+            log.warning(
+                "observe_extract: events in %s/%s not retired: %s", org, namespace, error_summary(e)
+            )
+            result.failures.append(f"events: {error_summary(e)}")
+            failed = True
+            continue
+        await webhooks.announce([("memory.tombstoned", change) for change in done])
+        result.events_retired += len(done)
+    if len(rows) < cfg.max_events_retired_per_pass and not failed:
+        _drained_scopes.add(scope_key)
 
 
 async def run_pass(
@@ -475,7 +549,6 @@ async def run_pass(
                 result.distilled_sessions.append(distilled)
                 result.written_memories += distilled.written
                 result.observations_consumed += distilled.observations
-                result.events_written += distilled.events
                 result.failures.extend(distilled.extra_failures)
             except Exception as e:
                 log.exception(
@@ -486,19 +559,26 @@ async def run_pass(
                 )
                 result.failures.append(f"{type(e).__name__}: {e}")
                 # Keep going — one bad session shouldn't stop the pass.
+        try:
+            await _retire_events(cfg, ch, result)
+        except Exception as e:  # noqa: BLE001 — a failed listing is retried by the next pass
+            result.failures.append(f"events: {error_summary(e)}")
         rec.outcome = {
             "distilled_sessions": result.distilled_count,
             "written_memories": result.written_memories,
             "observations_consumed": result.observations_consumed,
+            "events_retired": result.events_retired,
             "failed": len(result.failures),
         }
 
-    if result.distilled_count or result.failures:
+    if result.distilled_count or result.events_retired or result.failures:
         log.info(
-            "observe_extract: distilled=%d sessions, %d memories, %d observations done, %d failed",
+            "observe_extract: distilled=%d sessions, %d memories, %d observations done, "
+            "%d events retired, %d failed",
             result.distilled_count,
             result.written_memories,
             result.observations_consumed,
+            result.events_retired,
             len(result.failures),
         )
     return result

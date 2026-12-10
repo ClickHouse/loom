@@ -56,10 +56,9 @@ _TRACE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
     # extracted from conversations before a reviewer approved it.
     ("learning:", "extracted"),
     ("observe.record", "observed"),
-    # The observe-extract worker's step events and session
-    # hints (`observe.extract:event:…`, `observe.extract:hint`) summarise tool
-    # observations; written through memory.set by a worker they would otherwise
-    # be stamped `asserted`.
+    # The observe-extract worker's session hints (`observe.extract:hint`) and the step
+    # events it retires (`observe.extract:event:…`) summarise tool observations; written
+    # through memory.set by a worker they would otherwise be stamped `asserted`.
     ("observe.extract:", "observed"),
     # A session-outcome contrast reflection (`contrast:<neg><<pos>`) is an
     # inference over two sessions, not a statement.

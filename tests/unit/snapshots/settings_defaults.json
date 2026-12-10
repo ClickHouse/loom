@@ -1094,7 +1094,6 @@
  "observe_extract_buffer_min_observations": 8,
  "observe_extract_enabled": false,
  "observe_extract_interval_seconds": 300,
- "observe_extract_max_events_per_session": 12,
  "observe_extract_max_pass_seconds": 900.0,
  "observe_extract_notes_min_observations": 15,
  "observe_skip_tools": "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree",

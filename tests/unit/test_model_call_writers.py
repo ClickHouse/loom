@@ -151,12 +151,16 @@ def test_observe_extract_calls_for_the_agent_that_recorded_the_session(
 
     async def distill(session: Any, observations: Any) -> Any:
         seen.append(await _sent())
-        return SimpleNamespace(written=1, observations=1, events=0, extra_failures=[])
+        return SimpleNamespace(written=1, observations=1, extra_failures=[])
+
+    async def no_events(cfg: Any, ch: Any, result: Any) -> None:
+        return None
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
     monkeypatch.setattr(observe_extract, "find_ready_sessions", sessions)
     monkeypatch.setattr(observe_extract, "_load_session_observations", observations)
     monkeypatch.setattr(observe_extract, "_distill_session", distill)
+    monkeypatch.setattr(observe_extract, "_retire_events", no_events)
     asyncio.run(observe_extract.run_pass())
     assert seen == [AS_AGENT_8]
 

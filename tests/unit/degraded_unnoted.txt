@@ -473,13 +473,8 @@ server/memory/app/set_commit.py::count_attribute_tags::1                        
 server/memory/app/set_commit.py::count_write::1                                        telemetry
 server/memory/app/standing.py::as_successor::1                                         write
 server/memory/app/standing.py::behind.one::1                                           write
-server/memory/app/trajectory_notes.py::distill_events::1                               logged_only_nonanswer
-server/memory/app/trajectory_notes.py::distill_events::2                               logged_only_nonanswer
 server/memory/app/trajectory_notes.py::distill_notes::1                                logged_only_nonanswer
 server/memory/app/trajectory_notes.py::distill_notes::2                                logged_only_nonanswer
-server/memory/app/trajectory_notes.py::distill_notes::3                                logged_only_nonanswer
-server/memory/app/trajectory_notes.py::supersede_session_procedures::1                 logged_only_nonanswer
-server/memory/app/trajectory_notes.py::supersede_session_procedures::2                 logged_only_nonanswer
 server/memory/app/triple_projections.py::_close_planned::1                             write
 server/memory/app/triple_projections.py::_close_planned::2                             write
 server/memory/app/triple_projections.py::_write_stated_relations::1                    write

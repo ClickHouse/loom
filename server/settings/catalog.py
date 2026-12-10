@@ -2460,19 +2460,18 @@ class ExtractionSettings(BaseModel):
     # Observations a session needs before the buffer threshold can fire (at least 1);
     # a per-namespace value wins.
     observe_extract_buffer_min_observations: Annotated[int, LIVE] = Field(default=8, ge=1)
-    # A session's procedure and hint (observe notes) are mined
-    # only once the session holds this many non-trivial observations. 0 = any.
+    # A session's hint (observe notes) is mined only once the session holds this many
+    # non-trivial observations. 0 = any.
     observe_extract_notes_min_observations: Annotated[int, LIVE] = 15
     # Deferred-extraction worker for the observe plane: distills READY rows
     # (observe.record/crystallize) into durable memories through the
-    # memory.set_from_messages pipeline. Off by default (makes LLM calls).
+    # memory.set_from_messages pipeline, and retires the stored transition event rows.
+    # Off by default (makes LLM calls).
     observe_extract_enabled: bool = False
     # Seconds between observe-extraction worker passes.
     observe_extract_interval_seconds: int = 300
     # Seconds an observe-extract pass may run before the supervisor abandons it.
     observe_extract_max_pass_seconds: float = Field(default=900.0, gt=0)
-    # Most transition events written per distilled session.
-    observe_extract_max_events_per_session: Annotated[int, LIVE] = 12
     # Tool names (case-insensitive globs, comma-separated) whose
     # observations are stored content-less and already distilled: loom's own MCP tools
     # (observing one copies a memory outside the key the user can delete) and the
@@ -7821,9 +7820,7 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "hyde": 128,
     # knowledge.synthesize with datasets: the knowledge.query plan proposed as JSON.
     "knowledge_synthesize_plan": 1200,
-    # observe: one transition pair's semantic memory.
-    "observe_extract.event": 300,
-    # observe: one session's procedure and hint.
+    # observe: one session's hint.
     "observe_extract.notes": 900,
     # the period digest: one period's summary.
     "period_digest": 420,

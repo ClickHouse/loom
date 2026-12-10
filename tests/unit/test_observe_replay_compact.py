@@ -168,7 +168,7 @@ async def test_done_is_built_from_the_head_as_it_is_after_the_replay(
         return 0
 
     async def _extras(*_a: Any, **_k: Any) -> Any:
-        return SimpleNamespace(events_written=0, procedure_written=0, hint_written=0, failures=[])
+        return SimpleNamespace(hint_written=0, failures=[])
 
     async def _context(*_a: Any, **_k: Any) -> list[Any]:
         return []
@@ -222,7 +222,7 @@ async def test_a_head_moved_before_the_done_mark_marks_again_without_a_replay(
         return 0
 
     async def _extras(*_a: Any, **_k: Any) -> Any:
-        return SimpleNamespace(events_written=0, procedure_written=0, hint_written=0, failures=[])
+        return SimpleNamespace(hint_written=0, failures=[])
 
     async def _context(*_a: Any, **_k: Any) -> list[Any]:
         return []
@@ -269,7 +269,7 @@ async def test_a_high_observation_is_never_sent_to_the_model(
 
     async def _extras(_s: Any, obs: list[Any], **_k: Any) -> Any:
         seen["summarised"] = obs
-        return SimpleNamespace(events_written=0, procedure_written=0, hint_written=0, failures=[])
+        return SimpleNamespace(hint_written=0, failures=[])
 
     async def _context(*_a: Any, **_k: Any) -> list[Any]:
         return []

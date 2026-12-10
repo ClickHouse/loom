@@ -146,7 +146,7 @@ default is `off`) are not listed here.
 | `LOOM_MEMORY_QUERY_NODES_ENABLED` | Past queries as nodes: one loom.query_nodes row per memory.search (normalised text, embedding, returned keys), gated on the namespace's capture consent; the erasure saga deletes the table. |
 | `LOOM_MEMORY_WEBHOOK_ALLOW_HTTP` | True lets a memory webhook use plain http (a local receiver in development); false: https only. |
 | `LOOM_OAUTH_ENABLED` | MCP one-click connect: dynamic client registration and /oauth/authorize on top of the sign-in routes (device grant, token, revoke) every auth-on deployment serves. |
-| `LOOM_OBSERVE_EXTRACT_ENABLED` | Deferred-extraction worker for the observe plane: distills READY rows (observe.record/crystallize) into durable memories through the memory.set_from_messages pipeline. |
+| `LOOM_OBSERVE_EXTRACT_ENABLED` | Deferred-extraction worker for the observe plane: distills READY rows (observe.record/crystallize) into durable memories through the memory.set_from_messages pipeline, and retires the stored… |
 | `LOOM_OIDC_JIT_PROVISION` | JIT provisioning: a first OIDC sign-in with no account creates a personal namespace in oidc_jit_org instead of being rejected. |
 | `LOOM_ORG_REGISTRY_REQUIRED` | Make this cell's org registry required: once every live process runs its gate and the router's org directory holds every org placed here, an org with no registry row answers 404 ORG_NOT_FOUND. |
 | `LOOM_OTEL_METRICS_DELTA_TEMPORALITY` | Delta temporality for counters and histograms (an idle synchronous series writes no row). |

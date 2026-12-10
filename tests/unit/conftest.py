@@ -1329,9 +1329,13 @@ def _worker_cursors_left_empty() -> Iterator[None]:
     """A worker's next page must not depend on a previous test's pass."""
     if module := sys.modules.get("server.memory.workers.projection_repair"):
         module._after = None
+    if module := sys.modules.get("server.memory.workers.observe_extract"):
+        module._drained_scopes.clear()
     yield
     if module := sys.modules.get("server.memory.workers.projection_repair"):
         module._after = None
+    if module := sys.modules.get("server.memory.workers.observe_extract"):
+        module._drained_scopes.clear()
 
 
 @pytest.fixture(autouse=True)

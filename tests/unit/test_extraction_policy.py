@@ -231,9 +231,7 @@ async def test_the_session_digest_uses_committed_policy_filtered_facts_only(
     assert ch.insert.call_args.args[1][0]["summary_text"] == "Lives in Lisbon."
 
 
-async def test_trajectory_events_and_notes_end_with_the_policy(
-    monkeypatch, settings_override
-) -> None:
+async def test_trajectory_notes_end_with_the_policy(monkeypatch, settings_override) -> None:
     from datetime import UTC, datetime, timedelta
 
     from server.memory.app import trajectory_notes as tn
@@ -250,12 +248,8 @@ async def test_trajectory_events_and_notes_end_with_the_policy(
     )
     llm = _Provider(text="{}")
     session = {"org": "o", "namespace": "n", "session_id": "s"}
-    await tn.distill_events(session, observations, llm=llm, max_events=2)
     await tn.distill_notes(session, observations, llm=llm)
-    assert llm.systems == [
-        with_policy(tn._EVENT_SYSTEM, _POLICY),
-        with_policy(tn._NOTES_SYSTEM, _POLICY),
-    ]
+    assert llm.systems == [with_policy(tn._NOTES_SYSTEM, _POLICY)]
 
 
 def test_under_a_policy_a_forget_request_keeps_no_words_the_model_did_not_write() -> None:
@@ -978,7 +972,7 @@ async def test_unreadable_titler_holds_the_thread_and_titles_it_once_read(
     assert [r["title"] for r in inserted] == ["Login bug"]
 
 
-async def test_unreadable_trajectory_events_and_notes_hold_without_a_model_call(
+async def test_unreadable_trajectory_notes_hold_without_a_model_call(
     unreadable, settings_override
 ) -> None:
     from datetime import UTC, datetime, timedelta
@@ -997,8 +991,6 @@ async def test_unreadable_trajectory_events_and_notes_hold_without_a_model_call(
     llm = _System("{}")
     session = {"org": "acme", "namespace": "n", "session_id": "s"}
     with pytest.raises(customer.SwitchUnread):
-        await tn.distill_events(session, observations, llm=llm, max_events=2)
-    with pytest.raises(customer.SwitchUnread):
         await tn.distill_notes(session, observations, llm=llm)
     assert llm.systems == []
 
@@ -1006,7 +998,7 @@ async def test_unreadable_trajectory_events_and_notes_hold_without_a_model_call(
 async def test_unreadable_policy_leaves_an_observe_session_undistilled(
     unreadable, monkeypatch, settings_override
 ) -> None:
-    """Through the worker: the session's facts and its events are held, the
+    """Through the worker: the session's facts and its note are held, the
     model is never called, and no source is marked DONE, so the session is
     distilled once the policy is read."""
     from types import SimpleNamespace
@@ -1076,52 +1068,6 @@ async def test_under_a_policy_code_facets_come_from_the_fact_alone(provider) -> 
     assert all(f.files == [] for f in ruled.facts)
 
 
-async def test_under_a_policy_an_event_stores_no_action_or_path_from_the_raw_call(
-    monkeypatch, settings_override
-) -> None:
-    """The event's action prefix and file-path entities come from the raw tool
-    call, not the model: under a policy neither is written."""
-    from datetime import UTC, datetime, timedelta
-
-    import server.memory.app.write as write
-    from server.memory.app import trajectory_notes as tn
-
-    written: list[Any] = []
-
-    async def memory_set(input: Any) -> None:
-        written.append(input)
-
-    monkeypatch.setattr(write, "handle_memory_set", memory_set)
-    now = datetime.now(UTC).replace(tzinfo=None)
-    observations = [
-        tn.Observation("k0", "command_run", "Bash", "output: line 0", "", ("a.py",), now, now),
-        tn.Observation(
-            "k1",
-            "command_run",
-            "Bash",
-            "input: cat secrets.env\noutput: done",
-            "",
-            ("secrets.env",),
-            now + timedelta(seconds=1),
-            None,
-        ),
-    ]
-    llm = _System('{"title": "Read a file", "transition": "The file was shown."}')
-    session = {"org": "acme", "namespace": "n", "session_id": "s"}
-    policies_read_now({})
-    await tn.distill_events(session, observations, llm=llm, max_events=2)
-    policies_read_now({("acme", ""): _POLICY})
-    await tn.distill_events(session, observations, llm=llm, max_events=2)
-    plain, ruled = written
-    assert plain.entities == ["secrets.env"]
-    assert "`" in plain.value  # the action from the raw call
-    assert ruled.entities == []
-    assert "`" not in ruled.value
-    assert "cat secrets.env" in plain.value
-    assert "cat secrets.env" not in ruled.value
-    assert ruled.value.endswith("Read a file. The file was shown.")
-
-
 async def test_under_a_policy_a_hint_note_stores_no_path_from_the_raw_calls(
     monkeypatch, settings_override
 ) -> None:
@@ -1143,7 +1089,7 @@ async def test_under_a_policy_a_hint_note_stores_no_path_from_the_raw_calls(
             "k0", "file_edit", "Edit", "output: ok", "", ("src/billing/cards.py",), now, now
         )
     ]
-    llm = _System('{"procedure": null, "hint": {"title": "Billing", "content": "- tests pass"}}')
+    llm = _System('{"hint": {"title": "Billing", "content": "- tests pass"}}')
     session = {"org": "acme", "namespace": "n", "session_id": "s"}
     policies_read_now({})
     await tn.distill_notes(session, observations, llm=llm)

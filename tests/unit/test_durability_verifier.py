@@ -714,7 +714,7 @@ async def test_an_explicit_sweep_switch_still_wins(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.asyncio
-async def test_no_procedure_is_mined_from_a_short_session() -> None:
+async def test_no_hint_is_mined_from_a_short_session() -> None:
     from server.memory.app import trajectory_notes as tn
 
     class _NoCall:
@@ -737,4 +737,4 @@ async def test_no_procedure_is_mined_from_a_short_session() -> None:
     res = await tn.distill_notes(
         {"org": "o", "namespace": "n", "session_id": "s"}, obs, llm=_NoCall()
     )
-    assert not res.procedure_written and res.llm_calls == 0
+    assert not res.hint_written and res.llm_calls == 0
