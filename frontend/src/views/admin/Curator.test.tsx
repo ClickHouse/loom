@@ -614,7 +614,7 @@ describe("CuratorPanel's scheduled pass", () => {
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: assist, budget });
     expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
       "Model work of the last pass: the curator's share of the daily cost cap was spent; 3 calls, $0.1200. " +
-        "The curator spent $0.1200 of its $0.1000 share of the daily cost cap in the last 24 hours.",
+        "The curator spent $0.1200 of its $0.1000 share of the daily cost cap over the current hour and the 24 before it.",
     );
     again();
     // A code this build has no words for is shown as it is; no cap and an unread budget say so.
@@ -623,7 +623,7 @@ describe("CuratorPanel's scheduled pass", () => {
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: later, budget: uncapped });
     expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
       "Model work of the last pass: queued; 1 call, $0.0000. " +
-        "The curator spent $0.1200 in the last 24 hours. This namespace has no daily cost cap.",
+        "The curator spent $0.1200 over the current hour and the 24 before it. This namespace has no daily cost cap.",
     );
     again();
     const unread = { ...budget, unavailable: "unreadable" };

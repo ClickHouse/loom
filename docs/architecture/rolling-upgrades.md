@@ -2985,10 +2985,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      clock passes its `ts`; uncapped, that row would hide every org's later events from
      N-1. It misses the rows with a `ts` at or below the max that the 70 s
      `ingested_at` margin has not yet let a refresh fold, for at most the margin plus
-     one refresh. Budgets read the ledger and are unaffected. A rollback keeps N's query,
-     so N-1's `cost.summary` keeps that lag until N serves again; nothing else needs a
-     step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
-     new rollup, and the mixed-version gate does not check this rule.
+     one refresh. Budgets read `loom.agent_spend_hourly` and are unaffected. A rollback
+     keeps N's query, so N-1's `cost.summary` keeps that lag until N serves again; nothing
+     else needs a step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's
+     tail over the new rollup, and the mixed-version gate does not check this rule.
 
 161. **A consolidation preview that is applied** (`memory.consolidate_apply`, and
      `cluster_hash` and `members` on each `consolidated` entry of a `memory.consolidate`

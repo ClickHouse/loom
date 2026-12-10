@@ -430,7 +430,7 @@ server/memory/app/scan_ceiling.py::refresh::1                                   
 server/memory/app/search/anchor_pool.py::_stamp_row_owner::1                           full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::4                          full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::5                          telemetry
-server/memory/app/search/embed.py::_bounded_query_embed::timeout::1                    full_answer_fallback  # a timed-out attempt is retried; the last one raises EMBED_TIMEOUT
+server/memory/app/search/embed.py::_bounded_embed::timeout::1                          full_answer_fallback  # a timed-out attempt is retried; the last one raises EMBED_TIMEOUT
 server/memory/app/search/embed.py::_embed_text_and_window::1                           telemetry
 server/memory/app/search/evidence.py::_apply_min_similarity_floor::1                   full_answer_fallback
 server/memory/app/search/key_match.py::_key_match_rows._rows_for_ns::1                 full_answer_fallback
