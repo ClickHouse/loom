@@ -1431,7 +1431,7 @@ the public fallback. No reranking provider receives the provisional pools.
   - every session whose request runs a mirror leg is flagged, and a prompt-recall
     `context.pack` runs one, so while a namespace lists an active mirrored source every
     Loom hook of a session over it stops after its first recall, reads included, and a
-    dashboard view of a flagged answer sends no `ui.vitals`
+    browser that has shown a flagged answer in the dashboard sends no `ui.vitals`
     ([the session rule](#the-session-rule)).
 
   The assistant front end's token record of a marked answer is a spend row under
@@ -1447,11 +1447,23 @@ the public fallback. No reranking provider receives the provisional pools.
   its stream's first event or its response's first field) is marked and flagged, since
   its answer is model text written from tool results and need not carry the field the
   tools answered. A mirror leg answers nothing to a client that does not declare it
-  honours the flag. Loom's plugins and CLI declare it, and so do the dashboard, which
-  shows the document, and the assistant, whose answer token declares the flag only when
-  its caller's request did: a caller that does not declare gets no mirrored text through
-  the assistant, and the assistant writes nothing from that turn into anything it
-  shares. An SDK declares it only when the app built on it opts in.
+  honours the flag. The declaration is a promise that text of a private source reaches
+  nothing the client sends later on its own, so each client declares only where that
+  holds:
+  - The `loom` commands of the server package declare when standard output is a terminal
+    and the command does not run as a workload agent (`LOOM_CLIENT_ID` with a workload
+    token): a person reads the output and the process ends with nothing left to send. A
+    host that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output
+    piped too, and any other non-empty value does not, at a terminal too. Piped or
+    redirected output, standard error and standard input never declare. `ingest-transcript`,
+    `memory-search`, `import-recall` and `okf` send no declaration.
+  - The dashboard declares on every request. A browser profile that has shown a flagged
+    answer sends no `ui.vitals`, in any tab and for anyone who signs in, until its site
+    data is cleared.
+  - The SDKs and the plugins' hooks send no declaration.
+  - The assistant's answer token declares the flag only when its caller's request did: a
+    caller that does not declare gets no mirrored text through the assistant, and the
+    assistant writes nothing from that turn into anything it shares.
 - **The session rule** keeps a session that saw a mirrored answer from sending it on
   ([the session rule](#the-session-rule)).
 - **The sync and the workers write nothing outside the mirror.** The mirrored sync's
@@ -1641,8 +1653,9 @@ inherited marker in the environment and read it, and keep the flag in the sessio
 state beside what they keep for resume and fork. A worker an orchestrator starts outside
 that process tree (through `tmux`, `ssh` or a job queue) inherits nothing; what its own
 session records is the orchestrating agent's choice, out of scope ([threat
-model](#threat-model)). The CLI's `ingest-transcript` refuses a transcript that carries
-the flag, or whose session's state records it.
+model](#threat-model)). The CLI's `ingest-transcript` posts stored session text and
+sends no declaration, at a terminal too, so it is refused wherever mirrored sources are
+on.
 
 The refusal: from the first time `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until
 it is off again and the mirror-erase command has run, every session-content op refuses a

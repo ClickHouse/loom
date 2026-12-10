@@ -40,6 +40,9 @@ def posted(monkeypatch: pytest.MonkeyPatch) -> Server:
     server = Server()
     monkeypatch.setattr(cli, "resolve_token", lambda token: (token, "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    # A person's call at a terminal, which declares session protection: what an
+    # undeclared one adds to a refusal is `test_cli_session_protection.py`'s.
+    monkeypatch.setattr(cli, "declares", lambda: True)
 
     def _post(
         base: str, op: str, body: dict[str, Any], token: str, timeout: float | None = None
@@ -377,21 +380,29 @@ def test_a_selection_file_that_is_not_utf8_is_named(
     [
         "worker-profiles",
         "worker-approve",
+        "worker-accounts",
         "worker-enroll",
         "worker-preview",
         "worker-register",
         "worker-link",
         "worker-unlink",
+        "live",
     ],
 )
-def test_each_worker_command_says_in_its_own_help_that_it_is_refused(
+def test_each_worker_command_says_in_its_own_help_when_it_is_answered(
     name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when a command's help leaves out that its op answers only a call that
+    declares session protection, how a call declares, or still says it is refused."""
     with pytest.raises(SystemExit):
         _parse([name, "-h"])
-    assert "answered denied until the CLI declares session protection" in " ".join(
-        capsys.readouterr().out.split()
-    )
+    text = " ".join(capsys.readouterr().out.split())
+    op = "knowledge.source." + name.replace("-", "_")
+    assert (
+        f"({op}; experimental; answered only to a call that declares session protection: "
+        "a terminal, or LOOM_SESSION_PROTECTION=v1)"
+    ) in text
+    assert "answered denied" not in text
 
 
 @pytest.mark.parametrize(

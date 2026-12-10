@@ -539,7 +539,11 @@ cut at its bound (see above). `loom knowledge source list`, `add` and `update` c
 these ops on a running server as the token's principal, with repeatable `--link` and
 `--item-json` (and `--remove-link`, `--remove-item-json` for `update`); `add` reads the
 credential from a file (`--credential-file`). The `worker-*` commands call the source
-worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#command-line)).
+worker setup ops, and `loom knowledge source live --name <source> --resource <id>` reads
+one selected resource of a worker source through the caller's linked account and prints
+it, storing nothing. The server answers them only to a call that declares session
+protection, which a command does when its output is a terminal
+([command line](../architecture/mcp-source-worker-boundary.md#command-line)).
 
 On a source worker profile whose operator allows it, a member of the collection connects
 their own account in a browser. `knowledge.source.worker_accounts` marks such a profile
@@ -597,16 +601,18 @@ answered to the owner alone), then previews and registers the new selection with
 ```bash
 loom knowledge source worker-preview --namespace handbook --name wiki \
   --worker-id <worker> --profile-digest <digest> --connection-id <account> \
-  --mode snapshot --selection-file selection.json --replaces <source id> > preview.json
+  --mode snapshot --selection-file selection.json --replaces <source id> \
+  --save preview.json
 loom knowledge source worker-register --namespace handbook --name wiki \
   --worker-id <worker> --profile-digest <digest> --connection-id <account> \
   --mode snapshot --selection-file selection.json --replaces <source id> \
   --preview-file preview.json
 ```
 
-Each prints its answer as JSON on standard output and one or two sentences on standard
-error. The preview checks the new selection through the owner's account, writes nothing
-and says what the change does:
+The preview saves its answer to the new file `--save` names and prints a summary; the
+registration prints its answer as JSON on standard output. Each adds one or two sentences
+on standard error. The preview checks the new selection through the owner's account,
+writes nothing on the server and says what the change does:
 
 ```text
 Adds 2, removes 1, keeps 3; 1 stored copies will be removed.
@@ -626,10 +632,11 @@ profile, connection, mode, interval and team access must be the source's own."; 
 also what a source the caller does not own answers. `stale` means the source changed
 since the preview (it was paused, resumed or replaced again), so preview again.
 `name_taken` adds "The server that answered does not replace selections yet. Try
-again." The CLI declares no session protection, so the server answers both commands
-`denied` as it answers every worker setup command; a caller in a declared session sends
-the same fields to `knowledge.source.worker_preview` and
-`knowledge.source.worker_register`. The operations and their checks are in
+again." Both commands declare session protection at a terminal, so the preview's answer
+is saved with `--save` and never through a redirect, which does not declare and is
+answered `denied`. A caller in a declared session sends the same fields to
+`knowledge.source.worker_preview` and `knowledge.source.worker_register`. The operations
+and their checks are in
 [replacing a selection](../architecture/mcp-source-worker-boundary.md#replacing-a-selection).
 
 ### A source assigned to a worker subject

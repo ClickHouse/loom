@@ -5138,7 +5138,7 @@
             "worker-profiles": {
              "prog": "loom knowledge source worker-profiles",
              "usage": null,
-             "description": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental, answered denied until the CLI declares session protection).",
+             "description": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5279,7 +5279,7 @@
             "worker-approve": {
              "prog": "loom knowledge source worker-approve",
              "usage": null,
-             "description": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental, answered denied until the CLI declares session protection).",
+             "description": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5492,7 +5492,7 @@
             "worker-accounts": {
              "prog": "loom knowledge source worker-accounts",
              "usage": null,
-             "description": "List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental, answered denied until the CLI declares session protection).",
+             "description": "List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5633,7 +5633,7 @@
             "worker-enroll": {
              "prog": "loom knowledge source worker-enroll",
              "usage": null,
-             "description": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental, answered denied until the CLI declares session protection).",
+             "description": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5806,7 +5806,7 @@
             "worker-preview": {
              "prog": "loom knowledge source worker-preview",
              "usage": null,
-             "description": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental, answered denied until the CLI declares session protection).",
+             "description": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5836,12 +5836,22 @@
                 "mode",
                 "interval_seconds",
                 "team_access",
+                "resource",
                 "selection_file",
-                "replaces"
+                "replaces",
+                "save"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": true,
+               "dests": [
+                "resource",
+                "selection_file"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -6026,6 +6036,21 @@
               },
               {
                "option_strings": [
+                "--resource"
+               ],
+               "dest": "resource",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A resource to read, by its ID; repeatable, kept in the order given",
+               "metavar": "ID"
+              },
+              {
+               "option_strings": [
                 "--selection-file"
                ],
                "dest": "selection_file",
@@ -6035,7 +6060,7 @@
                "choices": null,
                "nargs": null,
                "type": null,
-               "required": true,
+               "required": false,
                "help": "A JSON list of the resources to read, such as [{\"type\": \"resource\", \"id\": \"...\"}]; - reads it from stdin",
                "metavar": null
               },
@@ -6053,13 +6078,28 @@
                "required": false,
                "help": "Replace the selection of your own source of this name and keep the source: its ID, worker.source_id in `loom knowledge source list`. Every other flag must be the source's own",
                "metavar": "SOURCE_ID"
+              },
+              {
+               "option_strings": [
+                "--save"
+               ],
+               "dest": "save",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Write the answer to a new file only you can read, for worker-register --preview-file, and print a summary; an existing file is never replaced",
+               "metavar": "FILE"
               }
              ]
             },
             "worker-register": {
              "prog": "loom knowledge source worker-register",
              "usage": null,
-             "description": "Register the worker source a preview showed (knowledge.source.worker_register; experimental, answered denied until the CLI declares session protection).",
+             "description": "Register the worker source a preview showed (knowledge.source.worker_register; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -6089,13 +6129,22 @@
                 "mode",
                 "interval_seconds",
                 "team_access",
+                "resource",
                 "selection_file",
                 "replaces",
                 "preview_file"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": true,
+               "dests": [
+                "resource",
+                "selection_file"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -6280,6 +6329,21 @@
               },
               {
                "option_strings": [
+                "--resource"
+               ],
+               "dest": "resource",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A resource to read, by its ID; repeatable, kept in the order given",
+               "metavar": "ID"
+              },
+              {
+               "option_strings": [
                 "--selection-file"
                ],
                "dest": "selection_file",
@@ -6289,7 +6353,7 @@
                "choices": null,
                "nargs": null,
                "type": null,
-               "required": true,
+               "required": false,
                "help": "A JSON list of the resources to read, such as [{\"type\": \"resource\", \"id\": \"...\"}]; - reads it from stdin",
                "metavar": null
               },
@@ -6320,7 +6384,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The file holding worker-preview's answer; - reads it from stdin",
+               "help": "The file worker-preview --save wrote; - reads the answer from stdin",
                "metavar": null
               }
              ]
@@ -6328,7 +6392,7 @@
             "worker-link": {
              "prog": "loom knowledge source worker-link",
              "usage": null,
-             "description": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental, answered denied until the CLI declares session protection).",
+             "description": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -6469,7 +6533,7 @@
             "worker-unlink": {
              "prog": "loom knowledge source worker-unlink",
              "usage": null,
-             "description": "Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental, answered denied until the CLI declares session protection).",
+             "description": "Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -6606,6 +6670,163 @@
                "metavar": null
               }
              ]
+            },
+            "live": {
+             "prog": "loom knowledge source live",
+             "usage": null,
+             "description": "Read one selected resource of a worker source now, through your linked account, and print it; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_live"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "name",
+                "resource",
+                "json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The collection (namespace)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The worker source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--resource"
+               ],
+               "dest": "resource",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The resource's ID",
+               "metavar": "ID"
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON",
+               "metavar": null
+              }
+             ]
             }
            },
            "aliases_of": {
@@ -6622,7 +6843,8 @@
             "worker-preview": "loom knowledge source worker-preview",
             "worker-register": "loom knowledge source worker-register",
             "worker-link": "loom knowledge source worker-link",
-            "worker-unlink": "loom knowledge source worker-unlink"
+            "worker-unlink": "loom knowledge source worker-unlink",
+            "live": "loom knowledge source live"
            },
            "choices_help": [
             {
@@ -6657,43 +6879,48 @@
             },
             {
              "dest": "worker-profiles",
-             "help": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental, answered denied until the CLI declares session protection).",
+             "help": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "metavar": "worker-profiles"
             },
             {
              "dest": "worker-approve",
-             "help": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental, answered denied until the CLI declares session protection).",
+             "help": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "metavar": "worker-approve"
             },
             {
              "dest": "worker-accounts",
-             "help": "List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental, answered denied until the CLI declares session protection).",
+             "help": "List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "metavar": "worker-accounts"
             },
             {
              "dest": "worker-enroll",
-             "help": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental, answered denied until the CLI declares session protection).",
+             "help": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "metavar": "worker-enroll"
             },
             {
              "dest": "worker-preview",
-             "help": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental, answered denied until the CLI declares session protection).",
+             "help": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "metavar": "worker-preview"
             },
             {
              "dest": "worker-register",
-             "help": "Register the worker source a preview showed (knowledge.source.worker_register; experimental, answered denied until the CLI declares session protection).",
+             "help": "Register the worker source a preview showed (knowledge.source.worker_register; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "metavar": "worker-register"
             },
             {
              "dest": "worker-link",
-             "help": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental, answered denied until the CLI declares session protection).",
+             "help": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "metavar": "worker-link"
             },
             {
              "dest": "worker-unlink",
-             "help": "Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental, answered denied until the CLI declares session protection).",
+             "help": "Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
              "metavar": "worker-unlink"
+            },
+            {
+             "dest": "live",
+             "help": "Read one selected resource of a worker source now, through your linked account, and print it; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "metavar": "live"
             }
            ]
           }
