@@ -1083,6 +1083,7 @@ async def _record_manual_pass(
 
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
     from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, _embed_rows
+    from server.core import org_registry
     from server.embedding.embedder import get_embedder
     from server.settings import settings
 
@@ -1145,6 +1146,11 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
 
         await connect_code_plane(get_client(), args)  # declares the org it now writes
     while rows:
+        # Read per page: an org suspended mid-run stops the command, as it stops a worker.
+        refused = await org_registry.work_refused()
+        if refused is None or not org_registry.takes_work(org, refused):
+            print(f"  {org} is not active on this cell — stopping", file=sys.stderr)
+            return await _finish(1)
         n = await _embed_rows(
             repo,
             "code_chunks",
@@ -1153,6 +1159,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             text_of=lambda r: str(r.get("context_text") or r.get("content") or ""),
             max_attempts=settings.code_embed_max_attempts,
             result=result,
+            refused=refused,
         )
         total += n
         print(

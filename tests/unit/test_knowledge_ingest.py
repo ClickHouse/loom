@@ -2411,7 +2411,9 @@ def test_under_postgres_the_two_queues_interleave_and_lead_in_turn(
     monkeypatch.setattr(ingest_jobs, "_passes", itertools.count())
 
     def ids() -> list[str]:
-        return [j["ingestion_id"] for j in asyncio.run(ingest_jobs.due(8, stale_after_s=1))]
+        return [
+            j["ingestion_id"] for j in asyncio.run(ingest_jobs.due(8, stale_after_s=1, refused=[]))
+        ]
 
     # ClickHouse's "b" is Postgres's too: offered once.
     assert ids() == ["a", "c", "b"]

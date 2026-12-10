@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.llm import customer
 from server.settings import settings
@@ -147,7 +148,9 @@ async def _run(
     state = state or cursor_state()
     make = source_factory or tracker_source
     emb = embedder or _embedder()
-    for ns, cfg in sorted(configured_namespaces().items()):
+    refused = await org_registry.work_refused()
+    namespaces = sorted(configured_namespaces().items())
+    for ns, cfg in org_registry.taken(namespaces, refused, lambda item: item[1].org):
         if await customer.switched_off(cfg.org):
             continue  # its cursor stays put: the pages wait until the org is back on
         # every configured namespace, restricted included: its own source, its
