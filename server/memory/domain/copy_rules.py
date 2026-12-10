@@ -37,6 +37,13 @@ MAX_PENDING = 25
 # Copies whose source stopped matching that one answer lists; all of them are counted.
 # not a setting: the list is a sample for the reader, the count is exact
 STOPPED_LISTED = 100
+# The most readers a `served_to` condition asks for: the count of a memory's readers is
+# kept to this many names.
+# not a setting: a team namespace's readers are counted in tens; the bound caps the count's state
+MAX_SERVED_READERS = 20
+# The longest window a `served_to` condition looks back over, in days.
+# not a setting: read receipts are kept longer than this, so a window never outlives them
+MAX_SERVED_DAYS = 90
 # Types whose rows are not copied one by one: a profile is one person's, and a
 # definition is published through its own review.
 UNCOPIED_TYPES = frozenset({"profile", "definition"})
@@ -85,13 +92,26 @@ def scoped_run_subject(subject: Mapping[str, Any]) -> dict[str, Any]:
 _Text = Annotated[str, Field(min_length=1, max_length=256)]
 
 
+class ServedTo(BaseModel):
+    """Memories whose current content was served to at least `readers` readers other
+    than the memory's writer within the last `within_days` days."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Distinct readers other than the writer, 1 to 20.
+    readers: int = Field(ge=1, le=MAX_SERVED_READERS)
+    # The window the reads fall in, in days before the evaluation, 1 to 90.
+    within_days: int = Field(ge=1, le=MAX_SERVED_DAYS)
+
+
 class CopyRuleConditions(BaseModel):
     """Predicates over the source namespace's live memories; every one given must hold.
 
     `memory_type`, `key_prefix`, `tags_all` and `tags_any` select as the same fields of
     a `memory.apply` filter do. `pinned` and `verified` select rows that are pinned or
-    verified. `updated_within_days` and `agent` only narrow: a rule needs one of the
-    other six, so it never selects a whole namespace or everything one agent wrote.
+    verified. `updated_within_days`, `agent` and `served_to` only narrow: a rule needs
+    one of the other six, so it never selects a whole namespace, everything one agent
+    wrote or everything that was read.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -112,6 +132,10 @@ class CopyRuleConditions(BaseModel):
     updated_within_days: int | None = Field(default=None, ge=1, le=3650)
     # Memories one agent label of the source namespace wrote; it only narrows a rule.
     agent: _Text | None = None
+    # Memories whose current content read receipts show was served to this many readers
+    # other than the writer within this many days; it only narrows a rule, and needs
+    # read receipts on.
+    served_to: ServedTo | None = None
 
     @model_validator(mode="after")
     def _selects(self) -> CopyRuleConditions:
@@ -253,6 +277,27 @@ def updated_since(conditions: CopyRuleConditions, now: datetime) -> datetime | N
     return to_naive_utc_second(now) - timedelta(days=conditions.updated_within_days)
 
 
+def served_since(conditions: CopyRuleConditions, now: datetime) -> datetime | None:
+    """The oldest receipt time that `served_to` counts, to the second as the column
+    holds it; None when the rule does not state the condition. `now` is naive UTC."""
+    if conditions.served_to is None:
+        return None
+    return to_naive_utc_second(now) - timedelta(days=conditions.served_to.within_days)
+
+
+def served_to_enough(conditions: CopyRuleConditions, row: Any, readers: frozenset[str]) -> bool:
+    """Whether `readers`, the readers the receipts name for the current content of
+    `row` in lower case, meet the rule's `served_to`: enough of them besides the row's
+    writer. A row's actor carries a kind and a receipt's reader does not, so the writer
+    is compared by subject; a pipeline's row has no writer to leave out. True for a rule
+    without the condition."""
+    if conditions.served_to is None:
+        return True
+    writer = trust.subject_of(row.actor or "").lower()
+    others = readers - {writer} if writer else readers
+    return len(others) >= conditions.served_to.readers
+
+
 def verified_by_another(row: Any) -> bool:
     """Whether a person other than the row's writer attested the row's current content:
     the one signal a writer cannot produce alone. A service account's attestation, the
@@ -266,9 +311,10 @@ def verified_by_another(row: Any) -> bool:
 
 
 def matches(conditions: CopyRuleConditions, row: Any, now: datetime) -> bool:
-    """Whether `row` meets every condition stated, as
+    """Whether `row` meets every condition stated on the row itself, as
     `server.memory.store.copy_rules.conditions_where` selects it in ClickHouse. `now`
-    is naive UTC."""
+    is naive UTC. `served_to` is judged from read receipts (`served_to_enough`), never
+    here."""
     c = conditions
     tags = set(row.tags or [])
     since = updated_since(c, now)

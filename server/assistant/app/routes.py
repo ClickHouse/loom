@@ -104,6 +104,12 @@ class _Row:
             capture_level="off",
         )
 
+    async def authorize(self, auth: AuthInfo, org: str, namespace: str) -> None:
+        await runtime.authorize(auth, org, namespace)
+        # Admitted as an op's gate admits (`gates.authorize`): the usage meter bills an
+        # answer that ends, once, under this org.
+        self.work.admitted = (org, namespace)
+
     def _write(self, error: BaseException | None) -> None:
         if self.written:
             return
@@ -267,7 +273,7 @@ async def chat_completions(request: Request) -> Any:
         row.bind_identity(auth, org, namespace)
         messages = runtime.admitted_messages(payload.get("messages"))
         await check_acted_for(auth, org)
-        await runtime.authorize(auth, org, namespace)
+        await row.authorize(auth, org, namespace)
         await _classify(auth, org, namespace, payload)
         # Drawn once the caller is authorized and before any cost check, as the op
         # transport draws them; the org's in-flight slot too, before a token is minted.

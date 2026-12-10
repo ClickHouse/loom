@@ -111,6 +111,23 @@ def _no_search_scope_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_usage_meter_state() -> Iterator[None]:
+    """A metered request or model call adds to this process's usage meter, which would
+    start a flush loop on the session's event loop and flush at exit to whatever
+    ClickHouse answers: no loop starts, and each test starts and ends with no totals.
+    (Not `monkeypatch`: an autouse fixture that takes it makes every test's monkeypatch
+    outlive the process-state check.)"""
+    from server.observability import usage_meter
+
+    start_loop = usage_meter._start_loop
+    usage_meter._start_loop = lambda: None  # type: ignore[assignment]
+    usage_meter.reset()
+    yield
+    usage_meter.reset()
+    usage_meter._start_loop = start_loop  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_vector_index_state() -> Iterator[None]:
     """A knowledge write asks which namespaces have a vector index, and the answer is
     kept per org for a cache period: without this a test would be served the state

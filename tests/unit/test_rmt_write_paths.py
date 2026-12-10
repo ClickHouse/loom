@@ -66,6 +66,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "frontend_assets": ("builder", "test_shared_state_writers.py"),
     "embedder_calibration": ("builder", "test_shared_state_writers.py"),
     "usage_acted_credits": ("builder", "test_shared_state_writers.py"),
+    "usage_meter": ("builder", "test_usage_meter.py"),
     "agent_runs": ("gap", "platform"),
     "agent_turn_usage": ("gap", "platform"),
     "blacklist": ("gap", "platform"),

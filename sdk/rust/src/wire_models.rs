@@ -43963,6 +43963,21 @@ impl<'de> Deserialize<'de> for CopyRuleConditionsVerified {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ServedTo {
+    pub readers: Integer,
+    pub within_days: Integer,
+}
+impl ServedTo {
+    pub fn new(readers: impl Into<Integer>, within_days: impl Into<Integer>) -> Self {
+        Self {
+            readers: readers.into(),
+            within_days: within_days.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CopyRuleConditions {
     #[serde(
         default,
@@ -44012,6 +44027,12 @@ pub struct CopyRuleConditions {
         deserialize_with = "present_nullable"
     )]
     pub agent: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub served_to: Option<Option<ServedTo>>,
 }
 impl Default for CopyRuleConditions {
     fn default() -> Self {
@@ -44029,6 +44050,7 @@ impl CopyRuleConditions {
             verified: None,
             updated_within_days: None,
             agent: None,
+            served_to: None,
         }
     }
     pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
@@ -44085,6 +44107,14 @@ impl CopyRuleConditions {
     }
     pub fn agent_null(mut self) -> Self {
         self.agent = Some(None);
+        self
+    }
+    pub fn served_to(mut self, served_to: ServedTo) -> Self {
+        self.served_to = Some(Some(served_to));
+        self
+    }
+    pub fn served_to_null(mut self) -> Self {
+        self.served_to = Some(None);
         self
     }
 }

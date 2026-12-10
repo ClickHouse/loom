@@ -1546,9 +1546,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     to a run). The gate covers the roll forward only: after a rollback the rules stay stored, nothing reads
     them, and a namespace erasure N-1 runs leaves the rules stored in the erased
     namespace or reading from it (names, typed conditions and the owner's subject, no
-    memory value) until the erasure is run again on N. A condition a later build adds
-    makes a rule unreadable on this build, never wider: `list` serves it with
-    `readable: false` and `run` answers 422 before it reads a memory
+    memory value) until the erasure is run again on N. A condition a later build adds,
+    such as `served_to`, makes a rule unreadable on this build, never wider: `list`
+    serves it with `readable: false` and `run` answers 422 before it reads a memory
     ([copy rules](copy-rules.md#rolling-upgrades)).
     `tests/unit/test_copy_rule_ops.py` checks N's side, and the mixed-version gate does
     not check this rule.
@@ -3147,14 +3147,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
      gate does not check this rule.
 
-171. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+171. **Each org's use is metered in `loom.usage_meter`** (migration 172, a new table, fed
+     by the ledger's and the cost accumulator's hooks): N-1 meters nothing, so while
+     both serve, the requests and the model spend that N-1 replicas serve are in no
+     meter row. A day is fully metered only when every process that served that day
+     ran migration 172 or later, which billing checks by reading every row of
+     `loom.instances` hourly ([billing](../operations/billing.md#rolling-upgrades)).
+     N-1 never reads the table, and its rows are counts with no content. A rollback
+     leaves the table and its rows; nothing writes to it until N serves again, and the
+     meter's metrics and alerts go silent with N's processes. No gate holds the rollout.
+     `tests/unit/test_usage_meter.py` checks N's side, and the mixed-version gate does
+     not check this rule.
+
+172. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
-     `172_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     `173_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
      instance indexes as their own (rule 152) and write the state the apply writes, and
      its answers do not say that a shipment is half applied. So while any live replica's
-     schema version is below 172, or no heartbeat has been read, N refuses
+     schema version is below 173, or no heartbeat has been read, N refuses
      `code.paths_ingest` with a 503 and a 30-second retry: no batch exists before the
      fleet is on N. The apply worker asks the same check before it takes a batch,
      because a replica of N-1 can join after a batch was staged, as in a rollback: a
@@ -3219,7 +3231,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 171);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 172);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

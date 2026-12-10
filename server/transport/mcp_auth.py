@@ -13,6 +13,7 @@ from fastapi import Request, Response
 
 from server.auth import authz
 from server.auth.authz import ActedForRefused, may_act_in_org
+from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
@@ -24,7 +25,6 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
-from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.transport.mcp_config import (

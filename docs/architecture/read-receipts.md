@@ -382,6 +382,15 @@ ORDER BY ts
 For a document, filter `kind = 'document'` with the source URI as `item_key`, and select
 `version AS revision, doc_version, chunk_idx`.
 
+A [copy rule](copy-rules.md#candidates) whose conditions hold `served_to` reads the table
+when it is evaluated: the receipts of kind `memory` in the rule's source namespace, by
+key and content hash, inside the rule's window. It counts distinct readers, where a
+reader is `lowerUTF8(if(user_id = '-', actor, user_id))`, the expression every count of
+readers uses. A receipt with no content hash is not counted. While
+`read_receipts_enabled` is off such a rule is refused when its conditions are saved and
+when it is previewed or run, and its unattended run is recorded `refused`,
+`usage_unavailable`: stored receipts alone would undercount.
+
 Which runs were served a revision, by its hash:
 
 ```sql

@@ -150,7 +150,8 @@ def test_the_named_claims_are_the_ones_the_gate_lets_the_token_read(kind: str) -
 
 @pytest.mark.parametrize("kind", list(TOKENS))
 def test_the_default_is_one_the_gate_lets_the_token_write(_default_inputs, kind: str) -> None:
-    from server.identity.app.caller_home import caller_org, default_and_readable
+    from server.auth.context import caller_org
+    from server.identity.app.caller_home import default_and_readable
 
     token = TOKENS[kind]
     org = caller_org(token) or ORG
