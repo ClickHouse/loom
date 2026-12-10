@@ -564,7 +564,7 @@ def _no_repo_job_sandbox() -> Iterator[None]:
 
     before = sandbox._available
     sandbox._available = False
-    sandbox._choom.cache_clear()  # a path found under a stubbed shutil.which stays here
+    sandbox._choom.cache_clear()  # _choom caches what a test's stubbed shutil.which returned
     yield
     sandbox._available = before
     sandbox._choom.cache_clear()

@@ -882,13 +882,20 @@ instead (_On macOS_ below). On Linux:
   hard total. The colours set `pids_limit: 8192` on each container as that backstop.
   Each job also has a wall-clock timeout that kills its whole tree; the job's pid namespace
   guarantees no process it started outlives it;
-- an OOM score: on Linux each repository job, with or without the sandbox, starts
-  through `choom` at `oom_score_adj` 1000, which every process it forks inherits, so
-  under memory pressure the kernel kills the largest job before the server. A killed job
-  moves no tier commit, and its tier retries on the next pass. Without `choom` on `PATH`
-  (the image has it) jobs start at the server's own score, and each server process logs
-  one warning. The score is a preference, not a bound: a job may lower it back to the
-  container's own;
+- an OOM score: on Linux each repository job, with or without the sandbox, and each
+  mirror or checkout `git gc` and repack, starts through `choom` at `oom_score_adj` 1000,
+  which every process it forks inherits. The kernel ranks a process by its memory plus
+  its score in thousandths of the memory the OOM applies to, so a job gets a head start
+  over the server of (1000 - the server's score)/1000 of that memory. In a Guaranteed
+  pod (the server at -997) that is more than all of it, so a job always goes first. In
+  the chart's default Burstable web pod the kubelet gives the server 1000 - 1000 x
+  request / node memory, about 875 for its 2Gi request on a 16 GiB node: the head start
+  is about an eighth, and a server larger than a job by more than that goes first. In a
+  BestEffort pod every process already runs at 1000, and the score changes nothing. A
+  killed job moves no tier commit, and its tier retries on the next pass. Without
+  `choom` on `PATH` (the image has it) jobs and gc start at the server's own score, and
+  each server process logs one warning. The score is a preference, not a bound: a job
+  may lower it back to the container's own;
 - bounded output in the server: a job's stderr, and the stdout of a build, install or
   clone, keep only their last 1 MiB; a command whose stdout Loom parses (`ls-remote`,
   fetch) may print up to 64 MiB, and past that the whole job is killed and fails. A file

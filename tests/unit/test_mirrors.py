@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import bootstrap, gitrepo, mirror_locks, mirrors, pass_fetch
+from server.code.app.index import bootstrap, gitrepo, mirror_locks, mirrors, pass_fetch, sandbox
 from server.settings import settings
 
 
@@ -992,3 +992,21 @@ def test_the_repack_without_room_is_skipped_like_the_gc(monkeypatch, tmp_path) -
 
     assert len(list((git_dir / "objects" / "pack").glob("*.pack"))) == 56
     assert (git_dir / mirrors._GC_MARK).stat().st_mtime == mark
+
+
+async def test_a_gc_or_repack_starts_at_oom_score_1000(monkeypatch) -> None:
+    """Housekeeping git can hold as much memory as a repository job, so it starts at
+    the job's OOM score."""
+    monkeypatch.setattr(sandbox, "_LINUX", True)
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
+    seen: list[list[str]] = []
+
+    async def spawn(*argv, **kw):
+        seen.append(list(argv))
+        raise OSError("not started")
+
+    monkeypatch.setattr(mirrors.asyncio, "create_subprocess_exec", spawn)
+    with pytest.raises(OSError, match="not started"):
+        await mirrors._low_priority_git("/m.git", "gc")
+    choom = ["/usr/bin/choom", "-n", "1000", "--"]
+    assert seen == [[*choom, "nice", "-n", "19", "git", "--git-dir", "/m.git", "gc"]]

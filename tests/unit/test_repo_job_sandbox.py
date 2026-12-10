@@ -328,11 +328,6 @@ def test_the_probe_says_no_without_prlimit(monkeypatch) -> None:
 
 
 CHOOM = ["/usr/bin/choom", "-n", "1000", "--"]
-# the job's score, then that of a process it forks
-SCORES = ["sh", "-c", "cat /proc/self/oom_score_adj; sh -c 'cat /proc/self/oom_score_adj'"]
-choom_here = pytest.mark.skipif(
-    sys.platform != "linux" or not shutil.which("choom"), reason="choom sets the score on Linux"
-)
 
 
 def _spawns(monkeypatch: pytest.MonkeyPatch, *, run: bool) -> list[list[str]]:
@@ -382,11 +377,8 @@ async def test_without_the_sandbox_choom_starts_the_job_on_linux(
 async def test_without_choom_jobs_run_at_the_servers_score_after_one_warning(
     monkeypatch, caplog
 ) -> None:
-    which = shutil.which
     monkeypatch.setattr(sandbox, "_LINUX", True)
-    monkeypatch.setattr(
-        sandbox.shutil, "which", lambda name, **kw: None if name == "choom" else which(name, **kw)
-    )
+    monkeypatch.setattr(sandbox.shutil, "which", lambda _name: None)
     seen = _spawns(monkeypatch, run=True)
     for _ in range(2):
         done = await sandbox.run_job(["true"], env={"PATH": "/usr/bin:/bin"}, timeout_s=10)
@@ -413,11 +405,14 @@ def _own_score() -> str:
     return Path("/proc/self/oom_score_adj").read_text()
 
 
-@choom_here
+@pytest.mark.skipif(
+    sys.platform != "linux" or not shutil.which("choom"), reason="choom sets the score on Linux"
+)
 async def test_a_plain_job_and_what_it_forks_start_at_oom_score_1000(monkeypatch) -> None:
     monkeypatch.setattr(sandbox, "_available", False)
     own = _own_score()
-    done = await sandbox.run_job(SCORES, env={"PATH": "/usr/bin:/bin"}, timeout_s=10)
+    script = "cat /proc/self/oom_score_adj; sh -c 'cat /proc/self/oom_score_adj'"
+    done = await sandbox.run_job(["sh", "-c", script], env={"PATH": "/usr/bin:/bin"}, timeout_s=10)
     assert (done.returncode, done.stdout) == (0, b"1000\n1000\n")
     assert _own_score() == own
 
