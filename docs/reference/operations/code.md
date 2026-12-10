@@ -990,7 +990,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `last_refresh_detail` | `str` | The caller of that request, as `agent=<agent> expected_head=<first 12 hex>`; a field the caller left empty is left out. |
 | `org_readable` | `bool` | Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when true every org principal reads this entry regardless of visibility. |
 | `path_prefixes` | `list[str]` | The path prefixes the entry indexes; `[""]` = the whole tree. |
-| `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer. |
+| `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer, and while an entry another Loom instance indexes has its first shipment half applied, when they are not known: the fields derived… |
 | `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}. |
 | `workers` | `dict[str, CodeWorkerStatus]` | Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer. |
 | `build_commit` | `str` | Capability catalogue: the build this server runs and every served code.* operation with the request fields its input model accepts, so a client checks for a route or a field instead of probing for a 404 or a 422. |

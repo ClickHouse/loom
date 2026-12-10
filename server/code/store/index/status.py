@@ -353,7 +353,8 @@ class StatusMixin(CodeRepoBase):
     ) -> dict[str, int]:
         """Live row counts per code table for one namespace. `keep` false: nothing is
         remembered or published (a shipment is half applied), and the shared row,
-        when there is one, answers.
+        when there is one, answers; with none no table is counted and the answer is
+        empty, the counts not known (an entry's first shipment).
 
         `shared_state`: the namespace's `table_counts`
         state entry when the caller already holds its state (`all_state_many`),
@@ -393,7 +394,9 @@ class StatusMixin(CodeRepoBase):
             if keep:
                 _COUNTS_CACHE[key] = (fingerprint, now, dict(shared))
             return dict(shared)
-        return await self.refresh_table_counts(org, ns, fingerprint=fingerprint, keep=keep)
+        if not keep:
+            return {}  # counted now, they would be counted again on every call
+        return await self.refresh_table_counts(org, ns, fingerprint=fingerprint)
 
     async def _shared_counts(self, org: str, ns: str) -> dict[str, int] | None:
         try:
@@ -429,14 +432,12 @@ class StatusMixin(CodeRepoBase):
         *,
         fingerprint: str | None = None,
         must_land: bool = False,
-        keep: bool = True,
     ) -> dict[str, int]:
         """Run the seven FINAL scans once and publish the answer as the shared
         `table_counts` row (value = JSON counts, detail = fingerprint) so
         every other process reads a point. Called by the ingest pass after
         it advanced a watermark, and by a reader that found no row.
-        `must_land` as in `refresh_coverage`; `keep` false publishes and remembers
-        nothing."""
+        `must_land` as in `refresh_coverage`."""
         if fingerprint is None:
             fingerprint = counts_fingerprint(await self.all_state(org, ns))
         out: dict[str, int] = {}
@@ -464,8 +465,6 @@ class StatusMixin(CodeRepoBase):
         out["code_chunks"] = chunks["n"]
         out["code_chunks_embedded"] = chunks["embedded"]
         out["code_chunks_embeddable"] = chunks["embeddable"]
-        if not keep:
-            return out
         try:
             await self.set_state(org, ns, "table_counts", json.dumps(out), detail=fingerprint)
         except Exception:  # the local answer is still good, unless it must land

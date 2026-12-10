@@ -366,12 +366,17 @@ def _shipped_lag(state: IndexState, git_head: str, clone_head: str) -> int:
         return -1
 
 
-async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeIndexStatusOutput:
+async def _repo_status(
+    cfg: Any, *, state: IndexState | None = None, candidates: list[str] | None = None
+) -> CodeIndexStatusOutput:
     """One repo entry's health: watermarks, lag vs the bare-clone tip, row counts, the
     CI-refresh breadcrumb, and this replica's code_* worker snapshot. Shared by
     code.index_status (one repo, full detail) and code.repos (every readable repo, summary).
     `state`: the namespace's state when the caller read every namespace's in one statement; the
-    shared counts row rides in it."""
+    shared counts row rides in it. `candidates`: the compiler candidates of the status kept
+    for the entry, when a call builds one from its own read; they come from the live
+    tree's root manifests and change only when one appears or goes, so they are not read
+    again. Such a status makes no statement beyond lookups that are themselves kept."""
     from server.code.domain.index.compiler_tiers import WATERMARK_KEYS, compiler_tiers
 
     org, ns = cfg.org, cfg.namespace
@@ -461,7 +466,12 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
 
     coverage = coverage_fields(counts)
     candidates, warnings = await _index_quality(
-        repo, cfg, state, git_head=git_head, fetch_overdue=fetch_overdue
+        repo,
+        cfg,
+        state,
+        git_head=git_head,
+        fetch_overdue=fetch_overdue,
+        candidates=candidates,
     )
 
     return CodeIndexStatusOutput(
@@ -513,30 +523,6 @@ def _shown_row(key: str, row: Any) -> dict[str, str]:
     }
 
 
-def _fresh_shipped_heads(st: CodeIndexStatusOutput, state: IndexState, cfg: Any) -> None:
-    """The heads, the last shipment's time, the fast tier's lag, the `state` map and the
-    tier health of an entry another Loom instance indexes, from this call's state read:
-    one answer of one read, not of a status cached before the last shipment. No git is
-    asked: such an entry's lag is the one its shipments carry (`published_lags`)."""
-    from server.code.app.common import fetch_freshness
-
-    _fresh_heads(st, state)
-    st.clone_fetched_at, st.fetch_overdue = fetch_freshness(
-        (state.get("clone_head") or {}).get("updated_at"),
-        indexed_at=(state.get("git_head") or {}).get("updated_at"),
-        external=True,
-    )
-    tip = published_clone_head(state, cfg.git_branch)
-    marks = {"git_head": st.git_head}
-    st.fast_tier_lag = published_lags(state, marks, tip, shipped=True)["git_head"]
-    # the whole map and the tier health too, as `_repo_status` builds them: an operator
-    # waits on `index_shipment_unfinished` before a rollback, and every row and head of
-    # the answer is of the one read
-    st.state = _shown_state(state)
-    lags = {t.watermark_key: t.lag for t in st.compiler_tiers}
-    st.tier_health = tier_health_rows(state, {**lags, "git_head": st.fast_tier_lag})
-
-
 async def _calibration_warnings(org: str, namespace: str) -> list[str]:
     from server.memory.app.embedder_calibration import get_namespace_calibration
 
@@ -574,12 +560,14 @@ async def _index_quality(
     *,
     git_head: str,
     fetch_overdue: bool,
+    candidates: list[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     from server.code.app.index.producer_inference import tree_producers, worker_owns
     from server.code.domain.index.compiler_tiers import TIERS
 
     try:
-        candidates = await tree_producers(repo, cfg.org, cfg.namespace)
+        if candidates is None:  # else the kept status's, read from the same tree
+            candidates = await tree_producers(repo, cfg.org, cfg.namespace)
     except Exception as e:  # noqa: BLE001 — diagnostics must not break status
         degradations.partial("code_index", "compiler_inference_unread", e)
         logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
@@ -763,6 +751,9 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     external = externally_indexed(entry)
     read = await _state_for_status(org, ns, external=external)
     state = read if read is not None else {}
+    if external and read is not None:
+        # the whole answer of this one read, not the kept status with fields replaced
+        st = await _repo_status(entry, state=read, candidates=st.compiler_candidates)
     st.symbol_stats_rows, st.symbol_stats_at = await symbol_stats_summary_cached(
         org, ns, published=state.get("symbol_stats_summary")
     )
@@ -770,9 +761,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         org, ns, published=state.get("unit_risk_summary")
     )
     unknown_lag = shipment_unfinished(state, external=external) or (external and read is None)
-    if external and read is not None:
-        _fresh_shipped_heads(st, read, entry)
-    elif external:  # unread: the kept shipment rows would pass for current ones
+    if external and read is None:  # unread: the kept shipment rows would pass for current ones
         drop = (SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY, SHIPMENT_CHAIN_KEY)
         st.state = {k: v for k, v in st.state.items() if k not in drop}
     if unknown_lag:

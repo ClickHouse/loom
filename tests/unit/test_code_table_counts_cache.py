@@ -177,11 +177,12 @@ def test_the_key_of_a_shipped_entry_holds_its_shipment_marks():
 
 def test_counts_read_while_a_shipment_is_half_applied_are_neither_kept_nor_published():
     """`keep` false: the shared row answers when there is one and is not remembered;
-    with none the scans run and nothing is published or remembered."""
+    with none no table is counted, nothing is published or remembered, and the answer
+    is empty: the counts are not known."""
     repo, ch = _repo(shared='{"code_files": 4}')
     out = asyncio.run(repo.table_counts("o", "ns", fingerprint="half", keep=False))
     assert out == {"code_files": 4} and code_status._COUNTS_CACHE == {}
     repo, ch = _repo()
     out = asyncio.run(repo.table_counts("o", "ns", fingerprint="half", keep=False))
-    assert len(out) == 9 and ch.calls == 7
+    assert out == {} and ch.calls == 0
     assert ch.written == [] and code_status._COUNTS_CACHE == {}

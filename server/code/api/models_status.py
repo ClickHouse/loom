@@ -213,7 +213,9 @@ class CodeIndexStatusOutput(BaseModel):
     # The path prefixes the entry indexes; `[""]` = the whole tree.
     path_prefixes: list[str] = Field(default_factory=list)
     # Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty
-    # in the brief answer.
+    # in the brief answer, and while an entry another Loom instance indexes has its first
+    # shipment half applied, when they are not known: the fields derived from them then
+    # read as for counts that do not carry them.
     counts: dict[str, int] = Field(default_factory=dict)
     # Every code_index_state row: {key: {value, detail, updated_at}}. For an entry another
     # Loom instance indexes whose state could not be read this call, the shipment rows

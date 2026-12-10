@@ -1110,6 +1110,151 @@ async def test_the_status_s_heads_and_lag_are_of_the_call_s_own_read(
         index_status.reset_repo_status_cache()
 
 
+async def test_the_status_of_a_shipped_entry_is_built_from_the_call_s_own_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`code.index_status` keeps a status for a while. For an entry another Loom instance
+    indexes whose state read succeeds, the answer is built from that one read, not from
+    the kept status with fields replaced. Over a status kept from before the first
+    shipment there is no warning that no index arrived. When the Python compiler
+    watermark then advances, the tier card, the tier health and the headline
+    (`scip_commit`, `scip_lag`, `fast_tier_lag`, the warnings) are all of the new read.
+    The kept status is left as it was, and each call makes one store read: the state."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app import index_status
+
+    tip, p1, p2 = "e" * 40, "1" * 40, "2" * 40
+
+    def shipped(py_commit: str, py_lag: int) -> dict[str, Any]:
+        snap = {
+            "git_head": HEAD,
+            "clone_head": tip,
+            "fast_tier_lag": 0,
+            "compiler_tiers": [
+                {"watermark_key": "scip_commit_py", "commit": py_commit, "lag": py_lag}
+            ],
+        }
+        row = {"commit": HEAD, "remote_head": tip, "ahead": 0, "complete": True}
+        return {
+            "git_head": {"value": HEAD, "detail": "snapshot", "updated_at": None},
+            "clone_head": {"value": tip, "detail": "main", "updated_at": None},
+            "index_shipment": {"value": "batch-1", "detail": json.dumps(row)},
+            "scip_commit_py": {"value": py_commit, "detail": "", "updated_at": None},
+            "status_snapshot": {"value": json.dumps(snap)},
+            "table_counts": {"value": json.dumps({"code_files": 4})},
+            "tier_health:python": {"value": '{"state": "failing"}'},
+        }
+
+    state: dict[str, Any] = {}  # before the first shipment
+    calls: list[str] = []
+
+    class Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            calls.append("all_state")
+            return dict(state)
+
+        async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
+            calls.append("table_counts")  # kept by its key, or the row in the state
+            return dict(json.loads((kw.get("shared_state") or {}).get("value") or "{}"))
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            calls.append("live_paths_present")
+            return {"pyproject.toml"}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            calls.append("live_paths_named")
+            return []
+
+    async def nothing(*args: Any, **kw: Any) -> Any:
+        return {}
+
+    async def calibrated(org: str, ns: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(index_status, "CodeRepo", Repo)
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
+    monkeypatch.setattr(index_status, "_calibration_warnings", calibrated)
+    asked = CodeIndexStatusInput(org=ORG, namespace=NS)
+    received = "No index of this entry has been received from its indexer yet."
+    index_status.reset_repo_status_cache()
+    try:
+        before = await index_status.handle_code_index_status(asked)
+        assert before.quality_warnings == [received] and before.git_head == ""
+        kept = await index_status._repo_status_cached(_entry())
+        kept_dump = kept.model_dump()
+
+        for py_commit, py_lag in ((p1, 3), (p2, 0)):
+            state = shipped(py_commit, py_lag)
+            calls.clear()
+            out = await index_status.handle_code_index_status(asked)
+            [card] = [t for t in out.compiler_tiers if t.producer == "python"]
+            [health] = [t for t in out.tier_health if t.tier == "python"]
+            assert (card.commit, card.lag, health.lag_commits) == (py_commit, py_lag, py_lag)
+            assert (out.scip_commit, out.scip_lag) == (py_commit, py_lag)  # the headline
+            assert (out.scip_commit_py, out.scip_py_lag) == (py_commit, py_lag)
+            assert (out.git_head, out.fast_tier_lag, out.quality_warnings) == (HEAD, 0, [])
+            assert out.state["scip_commit_py"]["value"] == py_commit
+            assert out.compiler_candidates == kept.compiler_candidates  # not read again
+            assert out.counts == {"code_files": 4}
+            # one statement: the state read; the counts are a kept lookup, the tree unread
+            assert calls == ["all_state", "table_counts"]
+        assert kept.model_dump() == kept_dump  # the kept status is not mutated
+    finally:
+        index_status.reset_repo_status_cache()
+
+
+async def test_the_status_of_a_first_shipment_half_applied_counts_no_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While an entry's first shipment is half applied no counts row is published yet,
+    and nothing counted then is kept: the status counts no table, its counts are empty
+    and the fields derived from them read as for counts that do not carry them."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app import index_status
+    from server.code.store.index import status as code_status
+
+    state: dict[str, Any] = {"index_shipment_unfinished": {"value": "batch-1"}}
+    scans: list[str] = []
+
+    class CH:
+        async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            scans.append(sql)
+            return {"n": 9}
+
+    class Repo(code_status.StatusMixin):
+        def __init__(self) -> None:
+            super().__init__(ch=CH())  # type: ignore[arg-type]
+
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            return dict(state)
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return set()
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def nothing(*args: Any, **kw: Any) -> Any:
+        return {}
+
+    async def calibrated(org: str, ns: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(index_status, "CodeRepo", Repo)
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
+    monkeypatch.setattr(index_status, "_calibration_warnings", calibrated)
+    code_status._COUNTS_CACHE.clear()
+    index_status.reset_repo_status_cache()
+    try:
+        out = await index_status.handle_code_index_status(
+            CodeIndexStatusInput(org=ORG, namespace=NS)
+        )
+        assert out.counts == {} and not [q for q in scans if "count()" in q]
+        assert (out.chunks_total, out.chunks_embedded, out.embedding_coverage) == (0, 0, 1.0)
+    finally:
+        index_status.reset_repo_status_cache()
+
+
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
