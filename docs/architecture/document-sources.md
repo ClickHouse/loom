@@ -466,22 +466,23 @@ when the turn is `full`, the source's selection is listed, and the commit says
 carries one is refused whole with 422 and writes nothing, so a listing that failed or
 came back empty retires no copy. A commit carries at most
 `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` observations and never more than 500,
-the bound of one bulk delete. A document the source holds no copy of is ignored. The
-copies are retired in one bulk delete under the turn's
+the bound of one bulk delete. A document the source holds no copy of is ignored; under
+the Postgres authority a copy whose newest commit still waits on its publication counts as
+held. The copies are retired in one bulk delete under the turn's
 lease, with one `knowledge.delete` audit row that carries the source id, the count and
 the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
 removal that was not applied. The answer's `retired` is the number of copies retired,
 and the source's `sync.removed` is the total its turn's commits retired.
 
 **Revoked access.** Under the namespace's source lease, a last commit with
-`error: access_revoked` queues a retirement entry with `reason` `revoked` and writes
-the status `revoked`. Outside that lease, so that no other write of the namespace's
-sources waits for it, it then retires the source's copies for at most 10 seconds under
-the turn's lease and releases the lease. A retry of that commit is answered and leaves
-the lease to the request that retires. The `knowledge_source_retire` worker retires
-what is left, as for a removal. `sync.removed` counts every copy the source held when
-the entry was queued. The row stays active and keeps its name; `reconnect_required`
-retires nothing.
+`error: access_revoked` queues a retirement entry with `reason` `revoked` and writes the
+status `revoked`. Outside that lease, so that no other write of the namespace's sources
+waits for it, it then retires the source's copies for at most 10 seconds under the
+turn's lease and releases the lease. A retry of that commit is answered and leaves the
+lease to the request that retires. The `knowledge_source_retire` worker retires what is
+left, as for a removal. `sync.removed` counts every copy the source held when the entry
+was queued, counted as `documents_pending` is. The row stays active and keeps its name;
+`reconnect_required` retires nothing.
 
 **Who a copy names.** A copy carries the sync worker's actor,
 `worker:knowledge-source-sync`, not the actor of the token that uploaded it. This is
@@ -580,9 +581,9 @@ the source's turn lease and retires the copies in pages of up to 500, the bound 
 Postgres authority the copies also include those a sync turn committed whose publication to
 ClickHouse is still owed or parked: each is retired from its newest commit, in pages after
 the ones ClickHouse lists. The answer's `documents_pending` is the number of copies still
-live. Under the Postgres authority it adds the owed copies left, up to 500, and it can count
-a copy too many, never too few: a copy whose tombstone is committed but not yet published
-still counts. A sync turn in flight holds the turn lease, so the request retires nothing and
+live. Under the Postgres authority it adds the owed copies left: it can count a copy twice
+or count one whose tombstone is not yet published, and past 500 owed copies it is a lower
+bound. A sync turn in flight holds the turn lease, so the request retires nothing and
 the worker finishes. A lease or a page that fails in the request is logged and the request
 still answers the count: the row is already inactive and the entry queued, so the removal
 stands and the worker finishes. The op's latency budget prices this request as its
@@ -590,13 +591,13 @@ stands and the worker finishes. The op's latency budget prices this request as i
 
 The `knowledge_source_retire` worker retires the rest the same way, under the turn lease and
 inside its pass bound. It clears the entry only when the entry is older than a sync turn's
-bound plus 60 seconds (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` + 60 s), so a turn that
-began before the removal cannot write a copy after the entry is gone, and a scan of the
-range finds no live copy. Under the Postgres authority it first reads that no newest commit
-of the range written by the sync still waits on its publication, a tombstone included, so an
-owed live version cannot land in ClickHouse after the entry is gone with nothing over it. A
-retirement's tombstone that stays parked keeps the entry pending until an operator publishes
-it ([knowledge documents](storage-authority.md#knowledge-documents)), as does one owed in an
+bound plus 60 seconds (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` + 60 s), so that a turn
+begun before the removal cannot write a copy after the entry is gone; when no sync-written
+head of the range, tombstone or live, still waits on its publication (Postgres authority
+only, read first), so that an owed live version cannot land in ClickHouse after the entry is
+gone with nothing over it; and when a scan of the range finds no live copy. A retirement's
+tombstone that stays parked keeps the entry pending until an operator publishes it
+([knowledge documents](storage-authority.md#knowledge-documents)), as does one owed in an
 org that is not active. While the entry is pending, a source of that name is refused with
 409 `SOURCE_RETIRING`, by `worker_assign`, `add` and the sealed registration alike. Once it
 is cleared the name is free. Retiring a namespace's sources queues the same entry for each

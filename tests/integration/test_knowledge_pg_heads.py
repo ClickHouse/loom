@@ -274,6 +274,10 @@ async def test_owed_heads_names_only_the_sources_own_heads(
         assert await owed(p, tombstones=True) == [p + "x", p + "y"]
         assert await owed(p, p + "x") == []
         assert await owed(q) == [q + "p"]
+        # At named addresses: live heads the sync wrote, whatever their source.
+        asked = [p + name for name in "xyzv"] + [q + "p", p + "\x00"]
+        at = await pg_documents.owed_heads_at(org, ns, asked, sync)
+        assert at == sorted([p + "x", q + "p"])
 
         # One range of the deliveries' primary key.
         sent: list[Any] = []

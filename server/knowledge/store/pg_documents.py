@@ -632,6 +632,17 @@ async def owed_ending(org: str, namespace: str, suffix: str) -> Literal["parked"
     return "parked" if row["parked"] else "owed" if row["owed"] else ""
 
 
+# The newest commits `actor` ($3) wrote whose own delivery is owed or parked. The head
+# decides, so an older delivery under a newer head is not named. Each match reads its
+# head's whole row for the actor, so a caller's bound also bounds the text read.
+_OWED_HEADS = (
+    "SELECT d.source_uri FROM loom.knowledge_deliveries d "
+    "JOIN loom.knowledge_heads h ON h.org = d.org AND h.namespace = d.namespace "
+    "AND h.source_uri = d.source_uri AND h.version = d.version "
+    "WHERE d.org = $1 AND d.namespace = $2 AND NOT d.settled AND h.row->>'actor' = $3 "
+)
+
+
 async def owed_heads(
     org: str,
     namespace: str,
@@ -644,9 +655,7 @@ async def owed_heads(
 ) -> list[str]:
     """The addresses under `prefix` and past `after`, in order and at most `limit`, whose
     head `actor` wrote and whose head's own delivery is owed or parked: live heads only,
-    or tombstones too. The head decides, so an older delivery under a newer head is not
-    named. One range of the deliveries' primary key; each match reads its head's whole
-    row for the actor, so `limit` also bounds the document text read."""
+    or tombstones too. One range of the deliveries' primary key."""
     if pg.unstorable([org, namespace, prefix, after]):
         return []  # no delivery holds what Postgres cannot store
     # The columns compare bytewise (COLLATE "C"), so the prefix's range ends where its
@@ -654,19 +663,34 @@ async def owed_heads(
     end = prefix[:-1] + chr(ord(prefix[-1]) + 1)
     live = "" if tombstones else "AND NOT h.deleted "
     rows = await pg.fetch(
-        "SELECT d.source_uri FROM loom.knowledge_deliveries d "
-        "JOIN loom.knowledge_heads h ON h.org = d.org AND h.namespace = d.namespace "
-        "AND h.source_uri = d.source_uri AND h.version = d.version "
-        "WHERE d.org = $1 AND d.namespace = $2 AND d.source_uri >= $3 AND d.source_uri < $4 "
-        f"AND d.source_uri > $5 AND NOT d.settled {live}AND h.row->>'actor' = $6 "
-        "ORDER BY d.source_uri LIMIT $7",
+        f"{_OWED_HEADS}AND d.source_uri >= $4 AND d.source_uri < $5 AND d.source_uri > $6 "
+        f"{live}ORDER BY d.source_uri LIMIT $7",
         org,
         namespace,
+        actor,
         prefix,
         end,
         after,
-        actor,
         limit,
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
+async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
+    """Which of `uris`, in order, have a live head `actor` wrote whose own delivery is
+    owed or parked (`owed_heads`). One primary-key lookup per address."""
+    if pg.unstorable([org, namespace]):
+        return []
+    # No delivery holds an address Postgres cannot store.
+    uris = sorted({uri for uri in uris if not pg.unstorable(uri)})
+    if not uris:
+        return []
+    rows = await pg.fetch(
+        f"{_OWED_HEADS}AND d.source_uri = ANY($4::text[]) AND NOT h.deleted ORDER BY d.source_uri",
+        org,
+        namespace,
+        actor,
+        uris,
     )
     return [str(r["source_uri"]) for r in rows]
 

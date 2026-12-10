@@ -25,7 +25,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 from server.code.app.index.pass_budget import PassBudget
-from server.core import leases
+from server.core import leases, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.pg_lease import PublicationPending
@@ -342,7 +342,13 @@ async def retire_copies(item: queue.Retirement, spent: Callable[[], bool]) -> bo
 
     # ClickHouse first: a copy it lists whose newest commit is also owed is tombstoned
     # over that commit, so the read of what is owed no longer names it.
-    return await _retire_pages(item, published, spent) and await _retire_pages(item, owed, spent)
+    if not await _retire_pages(item, published, spent):
+        return False
+    if not pg.enabled():
+        return True  # ClickHouse holds every copy
+    if spent():  # the ClickHouse pass can end on a short page past the bound
+        return False
+    return await _retire_pages(item, owed, spent)
 
 
 async def _retire_pages(
@@ -408,14 +414,9 @@ async def retire_listed(item: queue.Retirement, uris: list[str]) -> None:
 async def retire_removed(src: KnowledgeSource) -> int:
     """What a removal does for an assigned source once its row is inactive and its entry
     queued: retire its copies for at most REQUEST_SECONDS under its turn lease, as the
-    worker does, and answer how many are still live. A held lease (a sync turn, or the
-    worker already retiring) is no error, and neither is a lease or a page that fails:
-    the worker finishes from the entry.
-
-    Under the Postgres authority the answer adds the copies whose newest commit has not
-    reached ClickHouse yet, up to ASSIGNED_PAGE of them. It can count too many, never
-    too few: a copy published between the two ClickHouse reads counts twice, and a copy
-    whose tombstone is committed but not yet published still counts."""
+    worker does, and answer how many are still live (`copies_left`). A held lease (a
+    sync turn, or the worker already retiring) is no error, and neither is a lease or a
+    page that fails: the worker finishes from the entry."""
     item = queue.Retirement(
         src.org, src.namespace, src.name, src.source_id, src.kind, src.namespace
     )
@@ -429,15 +430,36 @@ async def retire_removed(src: KnowledgeSource) -> int:
         pass
     except Exception as e:  # noqa: BLE001 — the removal is committed; the worker retires the rest
         log.warning("knowledge.source.remove: retiring %s stopped: %s", src.source_id, e)
+    return await copies_left(item)
+
+
+async def copies_left(item: queue.Retirement) -> int:
+    """How many live copies the assigned source `item` names holds. Under the Postgres
+    authority the count adds the copies whose newest commit has not reached ClickHouse
+    yet. It can count a copy twice (one published between the two ClickHouse reads) or
+    count one whose tombstone is not yet published; past ASSIGNED_PAGE owed copies it is
+    a lower bound."""
     with sequential_reads():
         # Postgres first: once it names nothing owed, every copy that was owed is in
         # ClickHouse, so the count sees it.
         owed = set(await _owed(item, "", ASSIGNED_PAGE))
         if owed:
-            held = await store.assigned_held(src.org, src.namespace, src.source_id, sorted(owed))
-            owed -= set(held)
-        live = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+            owed -= set(
+                await store.assigned_held(item.org, item.namespace, item.source_id, sorted(owed))
+            )
+        live = await store.count_assigned_copies(item.org, item.namespace, item.source_id)
     return live + len(owed)
+
+
+async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:
+    """Which of `uris`, each an address of the assigned source `item` names, are its live
+    copies, in address order: those ClickHouse holds and, under the Postgres authority,
+    those whose newest commit has not reached ClickHouse yet."""
+    # Postgres first: a copy it no longer names as owed is in ClickHouse by then.
+    owed = await documents.copies_owed_at(item.org, item.namespace, uris, SYNC_WORKER_ACTOR)
+    with sequential_reads():  # a replica behind an upload would say not held
+        held = await store.assigned_held(item.org, item.namespace, item.source_id, uris)
+    return sorted({*owed, *held})
 
 
 def _aged(item: queue.Retirement) -> bool:
