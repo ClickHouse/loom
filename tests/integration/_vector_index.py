@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from server.core import instances
 from server.core.ch import get_client
+from server.core.vectors.index import build as engine
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_build as build
-from server.knowledge.domain import vector_index as vi
-from server.knowledge.store import vector_index as repo
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
 _SET_METHOD = (
     "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, actor, written_at) "
@@ -38,22 +40,24 @@ async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.Index
     older state, so neither the drop nor the catch-up waits."""
     ch = get_client()
     await ch.connect()
-    whole_after_ms, build.whole_after_ms = build.whole_after_ms, lambda: 0
-    unread_after_ms, build.unread_after_ms = build.unread_after_ms, lambda: 0
+    whole_after_ms, engine.whole_after_ms = engine.whole_after_ms, lambda: 0
+    unread_after_ms, engine.unread_after_ms = engine.unread_after_ms, lambda: 0
     try:
         outcomes: list[str] = []
         while vi.READY not in outcomes[-1:] and len(outcomes) < 8:
-            below_age_ms, below_live = await instances.read_below(ch, vi.VECTOR_INDEX_MIGRATION)
-            env = build.Pass(
+            below_age_ms, below_live = await instances.read_below(ch, DOCUMENT_INDEX.migration)
+            env = engine.Pass(
+                plane=build.DOCUMENTS,
                 model=model,
-                width=await repo.declared_width(),
+                width=await index_state.declared_width(DOCUMENT_INDEX),
                 below_age_ms=below_age_ms,
                 below_live=below_live,
             )
-            outcomes.append(await build.advance(await repo.build_state(org, namespace), env))
+            state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+            outcomes.append(await engine.advance(state, env))
         assert outcomes[-1] == vi.READY, outcomes
-        return await repo.build_state(org, namespace)
+        return await index_state.build_state(DOCUMENT_INDEX, org, namespace)
     finally:
-        build.whole_after_ms = whole_after_ms
-        build.unread_after_ms = unread_after_ms
+        engine.whole_after_ms = whole_after_ms
+        engine.unread_after_ms = unread_after_ms
         await ch.disconnect()

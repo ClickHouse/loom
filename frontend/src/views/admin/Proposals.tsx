@@ -17,7 +17,7 @@ import {
   type ProposalOrder,
   type Scope,
 } from "../../api";
-import { curatorStatus, type CuratorOpinion } from "../../api/curator";
+import { curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
@@ -41,6 +41,9 @@ import { TableSkeleton } from "../../components/Skeleton";
 import type { SuiteResults } from "../../api/suiteResults";
 import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
+import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
+import { ProposalSameText } from "./ProposalSameText";
+import { ProposalSourceRow } from "./ProposalSource";
 
 const HEADERS = [
   { label: "Fact" },
@@ -83,6 +86,8 @@ interface Read {
 /** The proposal under review and its read. */
 interface Review extends Read {
   proposal: MemoryProposal;
+  /** The proposal's own citation check, read by key; absent until that read answers. */
+  citations?: CitationRead;
 }
 
 /** A decision on the selected rows, as the list held them when its plan opened. */
@@ -155,17 +160,26 @@ export function ProposalsPanel() {
   // decision, or with no row behind it (the address opened it), the panel takes it.
   const focusPanel = useRef(false);
 
+  // Counts the reviews opened. A read lands only on the review of its own opening: a row
+  // closed and opened again is the same object, so the proposal does not tell them apart.
+  const openings = useRef(0);
   const openReview = async (proposal: MemoryProposal, fromAddress = false) => {
+    const opening = ++openings.current;
+    const land = (read: Partial<Review>) =>
+      setReview((current) => (current && openings.current === opening ? { ...current, ...read } : current));
     focusPanel.current = fromAddress;
     setNotice(null);
     setReason("");
     // What the review before this one read holds no accept here: this review's own panel
     // reports again when it is drawn.
     setChecksRead(null);
-    setReview({ proposal });
+    // The read by key that found a proposal for the address answered its own check.
+    setReview({ proposal, citations: fromAddress ? proposal.citation_check : undefined });
     setViewParam("key", proposal.memory_key);
-    const read = await readProposal(scope, proposal);
-    setReview((current) => (current?.proposal === proposal ? { proposal, ...read } : current));
+    // A list row's check is its page's, so a row that cites reads its own beside its text.
+    if (!fromAddress && proposal.citation_check)
+      void readCitations(scope, proposal).then((citations) => land({ citations }));
+    land(await readProposal(scope, proposal));
   };
   const closeReview = () => {
     setReview(null);
@@ -214,13 +228,13 @@ export function ProposalsPanel() {
   // no call, and a read that fails leaves the rows without the line. The lines on screen
   // stay until the read answers, so a row changes height once when the list is read again.
   const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
-  const [opinions, setOpinions] = useState<Map<string, CuratorOpinion>>(new Map());
+  const [opinions, setOpinions] = useState<Map<string, OpinionOnProposal>>(new Map());
   useAbortableEffect(
     (signal, live) => {
       const ids = (rows ?? []).map((p) => p.memory_id);
       if (!readsOpinions || ids.length === 0) return void setOpinions(new Map());
       curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
-        .then((r) => live() && setOpinions(new Map((r.opinions?.items ?? []).map((o) => [o.memory_id, o]))))
+        .then((r) => live() && setOpinions(opinionsByProposal(r)))
         .catch(() => live() && setOpinions(new Map()));
     },
     [rows, readsOpinions],
@@ -397,6 +411,12 @@ export function ProposalsPanel() {
             proposal={review.proposal}
             reader={whoami?.subject ?? ""}
             opinion={opinions.get(review.proposal.memory_id)}
+            citations={review.citations}
+            // The read by key opens that proposal's review, or says why it opens none.
+            onOpen={(key) => {
+              setViewParam("key", key);
+              setLinked({ key });
+            }}
           />
         )}
         {review?.error ? (
@@ -583,6 +603,7 @@ export function ProposalsPanel() {
                             <div className="text-sm line-clamp-2">{p.value_preview}</div>
                           )}
                           {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
+                          <ProposalCitations check={p.citation_check} />
                           {canDecide && !inBatch.has(p.memory_id) && (
                             <div className="mt-1 text-xs text-text-muted">{aloneReason(p, perKey)}</div>
                           )}
@@ -633,13 +654,15 @@ function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal
 }
 
 /** The model's opinion on a row, on a line of its own under the advice: the server's words
- *  for the verdict. A row without an opinion draws nothing. */
-function ProposalOpinion({ opinion }: { opinion: CuratorOpinion | undefined }) {
+ *  for the verdict, or for why the stored opinion is withheld. A row with neither draws
+ *  nothing. */
+function ProposalOpinion({ opinion }: { opinion: OpinionOnProposal | undefined }) {
   if (!opinion) return null;
   return (
     <div className="mt-1 text-xs text-text-muted" data-testid="proposal-opinion">
-      Model opinion: {opinion.verdict.title}
-      {opinion.earlier_guide && ". Given under an earlier guide."}
+      {"served" in opinion
+        ? `Model opinion: ${opinion.served.verdict.title}`
+        : `Needs a new opinion: ${opinion.withheld.title}`}
     </div>
   );
 }
@@ -656,16 +679,21 @@ function copySource(proposal: MemoryProposal): string | null {
 
 /** What the reviewer weighs before the text: the key a decision names, the namespace and
  *  the copy rule a rule-made copy came from, who proposed it, through which agent, since
- *  when, how the graded runs that used its key went, the advice on it and, for an
- *  administrator, the model's opinion. */
+ *  when, how the graded runs that used its key went, the advice on it, its citations as
+ *  the read by key counted them (`citations`) and, for an administrator, the model's
+ *  opinion. `onOpen` opens the proposal under another key that holds the same text. */
 function ProposalFacts({
   proposal,
   reader,
   opinion,
+  citations,
+  onOpen,
 }: {
   proposal: MemoryProposal;
   reader: string;
-  opinion?: CuratorOpinion;
+  opinion?: OpinionOnProposal;
+  citations?: CitationRead;
+  onOpen: (key: string) => void;
 }) {
   const actor = proposal.actor ?? "";
   const graded = proposal.graded_passes + proposal.graded_fails > 0;
@@ -676,6 +704,8 @@ function ProposalFacts({
         {proposal.memory_key}
       </MetaRow>
       {source && <MetaRow label="Copied from">{source}</MetaRow>}
+      <ProposalSourceRow proposal={proposal} />
+      <ProposalSameText proposal={proposal} onOpen={onOpen} />
       {actor && (
         <MetaRow label="Proposed by">
           <Proposer actor={actor} reader={reader} />
@@ -702,12 +732,17 @@ function ProposalFacts({
           <ProposalAdvice proposal={proposal} />
         </MetaRow>
       )}
+      <ReviewCitations listed={proposal.citation_check} read={citations} />
       {opinion && (
         <MetaRow label="Model opinion">
-          {opinion.verdict.title}. {opinion.reason.title}.
-          <span className="block text-text-muted">
-            {opinion.earlier_guide && "Given under an earlier guide. "}An opinion is not evidence.
-          </span>
+          {"served" in opinion ? (
+            <>
+              {opinion.served.verdict.title}. {opinion.served.reason.title}.
+              <span className="block text-text-muted">An opinion is not evidence.</span>
+            </>
+          ) : (
+            `Needs a new opinion. ${opinion.withheld.title}.`
+          )}
         </MetaRow>
       )}
     </MetaList>

@@ -11,7 +11,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { ListRow } from "../../components/ui/ListRow";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { useStarterPrefs } from "./cards/prefs";
-import { chatOff, useDock } from "../../lib/assistantDock";
+import { chatOff, settingUp, useDock } from "../../lib/assistantDock";
 import { STARTERS_WAIT } from "./startersWait";
 import { claimReason } from "../../lib/assistantClaims";
 import { SHORT_REASON, setDockReason, useDockMode, type AssistantReason } from "../../lib/assistantLayout";
@@ -47,7 +47,8 @@ const Starters = lazy(() => import("./cards/Starters").then((m) => ({ default: m
 /** The reason while this deployment's chat is off (lib/assistantDock.ts chatOff). */
 const NOT_CONFIGURED: AssistantReason = { kind: "not_configured" };
 
-/** How often the panel reads readiness again while the assistant configuration is failing. */
+/** How often the panel reads readiness again while the assistant configuration is failing
+ *  or its token state is out of date. */
 export const READINESS_POLL_MS = 10_000;
 
 type ModelCallsState = "loading" | "admin" | "locked" | "just_on" | "unknown";
@@ -192,7 +193,7 @@ export function DockBody() {
   }, []);
 
   // Readiness: read when the panel opens, and every READINESS_POLL_MS while it reports the
-  // assistant configuration failing and the panel is open.
+  // assistant configuration failing or its token state out of date, and the panel is open.
   const [readTick, setReadTick] = useState(0);
   useEffect(() => {
     // With the chat off (the server serves no assistant) there is nothing to get ready.
@@ -203,17 +204,16 @@ export function DockBody() {
     const ctl = new AbortController();
     void readReadiness(ctl.signal).then((r) => {
       if (ctl.signal.aborted) return;
-      // A route's refusal that said configuration failing is what readiness now says (as
-      // Try again does): readiness reports the setup from here on.
-      const h = useChat.getState().hint;
-      const stale = h?.kind === "failing";
+      // A route's refusal that said configuration failing or token state out of date is what
+      // readiness now says (as Try again does): readiness reports the setup from here on.
+      const stale = settingUp(useChat.getState().hint?.kind);
       useChat.setState({ readiness: r, ...(stale ? { hint: null } : {}) });
       setChecking(false);
     });
     return () => ctl.abort();
   }, [open, readTick, off]);
-  // The assistant configuration is failing by readiness or by the route's refusal: read again.
-  const settingUp = (k?: string) => k === "failing";
+  // Readiness or the route's refusal says the configuration failing or the token state out
+  // of date: read again.
   const polling = open && (settingUp(readiness?.kind) || settingUp(hint?.kind));
   useEffect(() => {
     if (!polling) return;
@@ -273,8 +273,9 @@ export function DockBody() {
     ask(question, c.namespace ?? header, asked, null, { ...again, fromField: draft === question });
   };
 
-  // A refused question keeps its draft controls while configuration is repaired.
-  const setupDown = reason?.kind === "not_configured" || (reason?.kind === "failing" && !refused);
+  // A refused question keeps its draft controls while the setup fails or the token state is
+  // out of date.
+  const setupDown = reason?.kind === "not_configured" || (settingUp(reason?.kind) && !refused);
   const memory = isMemoryNamespace(namespace, mine);
   const mismatch = turns.length > 0 && convNamespace !== null && convNamespace !== namespace;
   const blocked = blockedBy({ reason, checking, memory, mismatch });
@@ -628,9 +629,10 @@ function ReasonBody({
       Admin › Guardrails
     </Link>
   );
-  // Chat not set up, or its setup failing: one empty state, Loom's own reads under it.
-  if (reason.kind === "not_configured" || reason.kind === "failing")
-    return <SetupState failing={reason.kind === "failing"} starters={starters} onTryAgain={onTryAgain} />;
+  // Chat not set up, its setup failing, or its token state out of date: one empty state,
+  // Loom's own reads under it.
+  if (reason.kind === "not_configured" || settingUp(reason.kind))
+    return <SetupState kind={reason.kind} starters={starters} onTryAgain={onTryAgain} />;
   let text: ReactNode;
   switch (reason.kind) {
     case "org_wide":
@@ -670,17 +672,18 @@ function ReasonBody({
 /** Where the docs say how an operator configures the assistant. */
 export const SETUP_DOCS_URL = docsUrl("operations/assistant.md", "configuration");
 
-/** Chat not set up (`failing`: its setup failing): the icon, a title and a line, then the
- *  docs on configuring the assistant, or Try again while it fails, with Admin ›
- *  Health for someone who can open it (a platform or namespace admin) and who fixes it for
- *  anyone but a platform admin. The line about Loom's own reads shows only while the
- *  starters, which need no model, show under it. */
+/** Chat not set up (`failing`: its setup failing; `token_state`: the server has not read
+ *  its token state recently): the icon, a title and a line, then the docs on configuring the
+ *  assistant, or Try again while it fails, with Admin › Health for someone who can open it
+ *  (a platform or namespace admin) and, for a failing setup, who fixes it for anyone but a
+ *  platform admin. The line about Loom's own reads shows only while the starters, which
+ *  need no model, show under it. */
 function SetupState({
-  failing,
+  kind,
   starters,
   onTryAgain,
 }: {
-  failing: boolean;
+  kind: Extract<AssistantReason["kind"], "not_configured" | "failing" | "token_state">;
   starters: boolean;
   onTryAgain: () => void;
 }) {
@@ -689,18 +692,21 @@ function SetupState({
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const platform = hasPlatformAdminClaim(whoami);
   const seesHealth = platform || isNamespaceAdmin(whoami, mine, namespace);
-  // Only a platform admin fixes the deployment's setup; a namespace admin sees why it
-  // fails.
+  const cannotAnswer = settingUp(kind);
+  // Only a platform admin fixes the deployment's setup; a namespace admin sees why it fails.
   const why = seesHealth
     ? "Check the assistant configuration in Admin › Health."
     : "The assistant configuration needs attention.";
-  const first = failing
-    ? platform
-      ? why
-      : `${why} An admin of this deployment fixes it.`
-    : "An operator configures the assistant provider and model for this deployment.";
+  const first =
+    kind === "token_state"
+      ? "This server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does."
+      : cannotAnswer
+        ? platform
+          ? why
+          : `${why} An admin of this deployment fixes it.`
+        : "An operator configures the assistant provider and model for this deployment.";
   const reads = starters
-    ? failing
+    ? cannotAnswer
       ? " Until it works, Loom can still answer these from its own reads."
       : " Until then, Loom can still answer these from its own reads."
     : "";
@@ -708,19 +714,23 @@ function SetupState({
     <div
       className="flex flex-col items-center gap-2 py-4 text-center"
       data-testid="assistant-unavailable"
-      data-reason={failing ? "failing" : "not_configured"}
+      data-reason={kind}
     >
       <div className="grid h-10 w-10 place-items-center rounded-sm bg-surface-2 text-text-muted">
-        <Icon name={failing ? "warning" : "sparkle"} size="md" aria-hidden="true" />
+        <Icon name={cannotAnswer ? "warning" : "sparkle"} size="md" aria-hidden="true" />
       </div>
       <Title type="h3" size="sm">
-        {failing ? "Chat configuration needs attention" : "Chat isn't set up"}
+        {kind === "token_state"
+          ? "Chat can't answer yet"
+          : cannotAnswer
+            ? "Chat configuration needs attention"
+            : "Chat isn't set up"}
       </Title>
       <p className="max-w-sm text-sm text-text-muted">
         {first}
         {reads}
       </p>
-      {failing ? (
+      {cannotAnswer ? (
         <div className="flex flex-wrap items-center justify-center gap-3">
           <Button type="secondary" htmlType="button" onClick={onTryAgain}>
             Try again

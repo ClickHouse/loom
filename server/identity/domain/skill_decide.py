@@ -36,8 +36,13 @@ _PUBLISHABLE = (DRAFT, REJECTED, WITHDRAWN)
 # The keys of a row's `origin` this build knows. A step that stores another key adds it
 # here with the check a publish makes of it, in the same change. A publish makes no
 # check of `forked_from`: it records the skill a fork copied, and
-# `skill_state.lineage_of` is its one reader.
-ORIGIN_KEYS = frozenset({"source", FORKED_FROM})
+# `skill_state.lineage_of` is its one reader. Of `evidence` it checks that every row
+# named still exists.
+EVIDENCE = "evidence"
+ORIGIN_KEYS = frozenset({"source", FORKED_FROM, EVIDENCE})
+
+# One row a revision was built from: its kind, its namespace and its id.
+Entry = tuple[str, str, str]
 
 
 class Missing(Exception):
@@ -126,6 +131,25 @@ def unknown_origin_keys(origin: str) -> list[str]:
     publish past it."""
     stored = json.loads(origin or "{}")
     return sorted(key for key in stored if key not in ORIGIN_KEYS)
+
+
+def evidence_of(origin: str) -> list[Entry]:
+    """The rows a revision names as its evidence, in the order stored; empty for a row
+    without the key."""
+    stored = json.loads(origin or "{}").get(EVIDENCE) or []
+    return [(str(e["kind"]), str(e["namespace"]), str(e["id"])) for e in stored]
+
+
+def names_other_evidence(state: SkillState, entries: Iterable[Entry]) -> bool:
+    """Whether a save of the latest revision's files with `entries` is a new revision:
+    that revision can still be published, and it names other rows. The order of the
+    entries decides nothing."""
+    latest = state.revisions.get(state.latest_revision)
+    return (
+        latest is not None
+        and latest.state in _PUBLISHABLE
+        and set(evidence_of(str(latest.row["origin"]))) != set(entries)
+    )
 
 
 def matching(reviewers: set[str], contributors: Iterable[str]) -> list[str]:

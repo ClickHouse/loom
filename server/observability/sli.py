@@ -8,6 +8,11 @@ the rows up per minute for SLO dashboards and alert rules to read.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from server.observability.events import AgentEvent
+
 # Ops that rank results against a query (most embed it), build a recall
 # bundle from such a ranking, or answer with the LLM over what they retrieved
 # or were named (memory.ask, knowledge.synthesize) carry the search SLO: an
@@ -55,6 +60,21 @@ CLIENT_CODES = frozenset(
         "UNKNOWN_OP",
     }
 )
+
+
+def counts_toward_sli(event: AgentEvent) -> bool:
+    """Whether `sli_minute` counts the row: a request of a registered op, not a marked
+    one, and not in a mirror's or a code store's namespace. The view's WHERE
+    (schemas/migrations/106) applies every condition but the code store's name; the
+    emitter stores no row of either reserved form."""
+    from server.core.naming import is_reserved_name
+
+    return (
+        event.kind == "request"
+        and event.slo_class != ""
+        and not event.mirror_marked
+        and not is_reserved_name(event.namespace)
+    )
 
 
 def slo_class(name: str, *, writes: bool, admin: bool) -> str:

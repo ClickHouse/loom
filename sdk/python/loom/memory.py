@@ -459,6 +459,9 @@ class MemorySearchHit:
     # True on a governed definition, served first because the query names its term or
     # an alias; the server sends the key only when set.
     governed: bool = field(default=False, kw_only=True)
+    # On a hit of `taken_up_results`: the recorded writer of the row the hit came
+    # from, "" when the row names none. None on every other hit.
+    author: str | None = field(default=None, kw_only=True)
     # Date metadata from the row; empty when the row had no date dimension.
     temporal_anchor: str = ""
     # How precisely the source pinned temporal_anchor (0..1; 0 = unscored).
@@ -586,12 +589,17 @@ class MemorySearchResult(list[MemorySearchHit]):
         time read, the one namespace searched, ``complete``, the ``gaps`` and
         what is today's (the ranking, the vectors, the access check). None on
         a search with no time field.
+      • ``taken_up_results`` — ``namespace_scope="taken_up"`` only: up to three
+        hits of the namespaces the caller took up, highest similarity first,
+        each with its ``namespace`` and ``author``. They are apart from the
+        list itself, which holds the addressed namespace's hits. Empty otherwise.
     """
 
     def __init__(
         self,
         hits: list[MemorySearchHit],
         *,
+        taken_up_results: tuple[MemorySearchHit, ...] = (),
         abstain: bool = False,
         abstain_reason: str = "",
         abstain_code: str = "",
@@ -604,6 +612,7 @@ class MemorySearchResult(list[MemorySearchHit]):
         coverage: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(hits)
+        self.taken_up_results = taken_up_results
         self.coverage = coverage
         self.abstain = abstain
         self.abstain_reason = abstain_reason
@@ -711,6 +720,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         rank_score=float(r.get("rank_score") or 0.0),
         below_threshold=bool(r.get("below_threshold") or False),
         governed=bool(r.get("governed") or False),
+        author=_opt_str(r.get("author")),
         temporal_anchor=str(r.get("temporal_anchor") or ""),
         temporal_confidence=float(r.get("temporal_confidence") or 0.0),
         valid_at=str(r.get("valid_at") or ""),
@@ -766,6 +776,9 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
 def _search_result(result: dict[str, Any]) -> MemorySearchResult:
     return MemorySearchResult(
         [_parse_search_hit(r) for r in result.get("results", [])],
+        taken_up_results=tuple(
+            _parse_search_hit(r) for r in (result.get("taken_up_results") or ())
+        ),
         abstain=bool(result.get("abstain", False)),
         abstain_reason=str(result.get("abstain_reason") or ""),
         abstain_code=str(result.get("abstain_code") or ""),
@@ -2646,7 +2659,9 @@ class MemoryClient:
             "bm25_hybrid", "related", "graph", "temporal".
           • `namespace_scope=None` — the deployment default (`this`).
             "all_mine" also reads the caller's own namespaces, up to the
-            fan-out cap; "this" pins the addressed one.
+            fan-out cap; "this" pins the addressed one; "taken_up" reads the
+            addressed one as "this" does and answers up to three hits of the
+            namespaces the caller took up in `taken_up_results`.
 
         Every other knob rides only when set, so the server's default governs
         an unset one; `loom.ops.MemorySearchInput` documents each field, and a
@@ -2677,8 +2692,9 @@ class MemoryClient:
         stated no date. The result then carries `coverage`, and each hit
         `matched_on` (`vector` or `words`), `recorded_at` and `since`. The
         ranking is one fusion of the stored vectors and the words; nothing is
-        touched or credited; `namespace_scope="all_mine"` and the options only
-        today's state answers are refused (422 PAST_TIME_UNSUPPORTED).
+        touched or credited; `namespace_scope="all_mine"` or `"taken_up"` and
+        the options only today's state answers are refused (422
+        PAST_TIME_UNSUPPORTED).
 
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or

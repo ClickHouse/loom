@@ -112,4 +112,10 @@ async def _write(input: WorkerRegisterInput, plan: WorkerSetupPlan, created_at: 
         config=plan.config,
         selection=plan.selection,
     )
+    # A registration starts on no sync state, never on the one a removed source of this
+    # name left, which its list entry would answer as its own; reset before the row goes
+    # active.
+    await source_store.write_state(
+        plan.caller.org, plan.namespace, input.name, state_value="", detail={}
+    )
     await source_store.insert_worker_registration(dataclasses.replace(row, created_at=created_at))

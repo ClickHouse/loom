@@ -464,6 +464,7 @@ async def copy_revision(
     to_namespace: str,
     to_version: int,
     to_revision: int,
+    stamp: tuple[int, int, int],
     ch: _CHClient | None = None,
 ) -> bool:
     """Copy the live chunks of the source's `revision`, of any version up to
@@ -481,16 +482,21 @@ async def copy_revision(
         "to_ns": to_namespace,
         "to_v": to_version,
         "to_rev": to_revision,
+        "rd": stamp[0],
+        "ord": stamp[1],
+        "wd": stamp[2],
     }
     picked = f"namespace = {{ns:String}} AND {SERVED_SQL}"
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
-    # against for a later move of them.
+    # against for a later move of them. `stamp` is the target's retention stamps
+    # (`retention_days`, `org_retention_days`, `warm_days`), never the source's.
     await ch.execute(
         "INSERT INTO loom.chunks SELECT * REPLACE ({to_ns:String} AS namespace,"
         f" {{to_v:UInt64}} AS doc_version, {_WITH_REVISION_SQL} AS chunk_metadata,"
-        " now() AS created_at)"
+        " now() AS created_at, {rd:UInt16} AS retention_days,"
+        " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days)"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
         f" AND source_uri = {{uri:String}} AND {picked})",
         params=params,

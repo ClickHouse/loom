@@ -16,8 +16,11 @@ class _CH:
         self.owners = owners
         self.used: set[str] = set()
         self.inserts: list[str] = []
+        self.grant_reads: list[list[str]] = []
 
     async def query_one(self, sql: str, params: Any = None) -> Any:
+        if "namespace_grants" in sql and "subs" in params:
+            self.grant_reads.append(params["subs"])
         if "AS in_use" in sql:
             return {"in_use": 1} if params["ns"] in self.used else None
         if "namespace_grants" in sql:
@@ -65,10 +68,28 @@ def _ensure(subject: str) -> None:
 def test_a_full_cache_still_provisions_new_subjects(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(pn, "_MAX_CACHE", 3)
+    monkeypatch.setattr(pn._seen, "maxsize", 3)
     for i in range(5):
         _ensure(f"user{i}@x.io")
     assert ch.inserts == [f"personal-user{i}" for i in range(5)]
+
+
+def test_past_its_cap_the_least_recently_seen_person_reads_again(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full cache drops one pair, not all: a person seen again stays without a read."""
+    monkeypatch.setattr(pn._seen, "maxsize", 2)
+    ch.owners |= {"a@x.io", "b@x.io", "c@x.io"}
+    _ensure("a@x.io")
+    _ensure("b@x.io")
+    _ensure("a@x.io")  # a hit: a is now the most recent
+    _ensure("c@x.io")  # drops b
+    reads = len(ch.grant_reads)
+    _ensure("a@x.io")
+    _ensure("c@x.io")
+    assert len(ch.grant_reads) == reads
+    _ensure("b@x.io")
+    assert ch.grant_reads[-1] == ["b@x.io"]
 
 
 def test_a_grant_under_the_persons_email_counts_as_owned(ch: _CH) -> None:
@@ -229,7 +250,7 @@ def test_a_delegated_answer_token_predicts_no_personal_namespace(ch: _CH, no_gra
     assert asyncio.run(caller_home._provisioned(descendant, "o")) == ""
 
 
-def test_an_end_user_token_predicts_no_personal_namespace(
+def test_an_end_user_is_predicted_and_given_no_personal_namespace(
     ch: _CH, no_grants: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the gate counts an admin grant on a personal namespace for an end user
@@ -248,9 +269,9 @@ def test_an_end_user_token_predicts_no_personal_namespace(
     async def _admit(*_a: Any, **_k: Any) -> None:
         return None
 
+    # The tenancy and role checks are stubbed: only first-contact provisioning is under test.
     monkeypatch.setattr("server.auth.tenancy.acted_for_and_held", _admit)
     monkeypatch.setattr(member_writes, "authorize_op", _admit)
-    monkeypatch.setattr(gates, "_admitted", _admit)
     end_user = AuthInfo(
         subject="user:42", org="o", namespaces=(), roles=(), is_service_account=False
     )

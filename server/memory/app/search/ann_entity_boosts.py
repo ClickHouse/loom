@@ -8,6 +8,7 @@ from typing import Any
 from server.core.ch import get_client
 from server.core.vectors.private_first import each
 from server.core.vectors.search_settings import vector_search_settings
+from server.memory.app.search.embed import _bounded_embed
 from server.observability import degradations
 from server.observability.otel import traced
 
@@ -22,6 +23,7 @@ async def _ann_entity_boosts(
     user_id: str | None,
     query_entities: list[str],
     embedder: Any,
+    actual_work: dict[str, Any] | None = None,
 ) -> dict[tuple[str, str], float]:
     """Compute per-(namespace, memory_key) entity-boost via ANN over entity_vectors.
 
@@ -43,7 +45,6 @@ async def _ann_entity_boosts(
     max_pairs = int(_s.memory_search_entity_boost_max_pairs)
 
     async def _one_entity(entity: str) -> list[tuple[str, str, float]]:
-        emb = await embedder.embed(entity)
         # Two stages, because `loom.entity_vectors` stores one row per
         # (entity_text, memory_key) EDGE with the entity's vector copied onto
         # every edge. A flat `ORDER BY distance LIMIT 20` therefore returns 20
@@ -93,6 +94,7 @@ async def _ann_entity_boosts(
         # The boost runs as a task beside the vector legs, so it is charged to no `stage_ms`
         # stage; this span is the only place its wall is attributable.
         try:
+            emb = await _bounded_embed(embedder, entity, actual_work)
             with traced(
                 "ch.query.entity_vectors",
                 op="entity_boost",
@@ -111,7 +113,7 @@ async def _ann_entity_boosts(
                 )
         except Exception as e:  # noqa: BLE001 — entity boost is optional; search runs without it
             degradations.partial("memory.search", "entity_boost_dropped", e)
-            log.warning("entity_vectors lookup failed for %r: %s", entity, e)
+            log.warning("entity boost failed for %r: %s", entity, e)
             return []
         return [
             (str(r["namespace"]), str(r["memory_key"]), sim)

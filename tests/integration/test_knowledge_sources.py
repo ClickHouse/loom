@@ -199,7 +199,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     answer = asked.json()
     starts = datetime.fromisoformat(answer.pop("starts_after"))
     assert abs(starts - datetime.now(UTC)) < timedelta(minutes=2)
-    assert answer == {"name": name, "enabled": False}
+    assert answer == {"name": name, "enabled": False, "copies": ""}
     [state] = _query(
         ch_client,
         "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -250,7 +250,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     body = {"org": org, "namespace": ns, "name": name, "confirm": name, "delete_documents": True}
     removed = _post(control_plane_url, "knowledge.source.remove", body)
     assert removed.status_code == 200, removed.text
-    assert removed.json() == {"name": name, "documents_pending": 0}
+    assert removed.json() == {"name": name, "documents_pending": 0, "copies": ""}
     rows = _query(
         ch_client,
         "SELECT kind, config_json, credential_enc, created_by, active FROM loom.knowledge_sources FINAL "

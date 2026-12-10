@@ -518,15 +518,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
 
     _check_not_revoked(decoded)
 
-    capture_origin = _capture_origin_claim(decoded.get("capture_origin"))
-    capture_descendant = _bool_claim(decoded, "requires_capture_support")
-    requires_capture_support = bool(capture_origin) or capture_descendant
-    if "capture_origin" in decoded and not capture_origin:
-        raise TokenError("invalid capture credential")
-    # A newly approved integration credential can carry an administrator's
-    # revocation ancestry. The signed descendant claim identifies capture ancestry.
-    if capture_descendant and (capture_origin or not _str_list(decoded, "parents")):
-        raise TokenError("invalid capture credential")
+    capture_origin, requires_capture_support = _capture_credential_claims(decoded)
     roles = _roles_claim(decoded, requires_capture_support=requires_capture_support)
 
     ns_roles_claim, org = _identity_claims(decoded)
@@ -891,6 +883,18 @@ def _consumer_claim(raw: Any) -> str:
     from server.observability.consumer import claim_consumer
 
     return claim_consumer(raw)
+
+
+def _capture_credential_claims(decoded: dict[str, Any]) -> tuple[str, bool]:
+    capture_origin = _capture_origin_claim(decoded.get("capture_origin"))
+    capture_descendant = _bool_claim(decoded, "requires_capture_support")
+    if "capture_origin" in decoded and not capture_origin:
+        raise TokenError("invalid capture credential")
+    # A new capture credential may carry an administrator's revocation ancestry.
+    # The signed descendant claim identifies ancestry from another capture credential.
+    if capture_descendant and (capture_origin or not _str_list(decoded, "parents")):
+        raise TokenError("invalid capture credential")
+    return capture_origin, bool(capture_origin) or capture_descendant
 
 
 def _capture_origin_claim(raw: Any) -> str:

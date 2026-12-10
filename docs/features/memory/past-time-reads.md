@@ -369,7 +369,10 @@ The search reads the version history of the addressed namespace and nothing else
    with no time field does ([paging](./search-and-ask.md#paging)). The cap reads the
    candidates the rule kept, before any text is read, so about a world time the newest
    row is the one valid then. `candidates_total` counts those candidates, plus the
-   fused candidates the guards did not judge.
+   fused candidates the guards did not judge. A row of the block that the guards
+   turn down once its text is read (the erasure fence hides it, or its version has left
+   the history) takes none of the `top_k` places: the next kept candidates are served
+   in its place, from one further read of at most `top_k` of them.
 
 Each hit carries, beside the fields of a hit of today's search:
 
@@ -389,22 +392,83 @@ to a search:
 - `todays` is `["ranking", "vectors", "access"]`: the order is computed with today's
   vectors and embedding model, and the caller's grants are checked as of now. Naming
   them leaves `complete` as it is.
-- `kinds` names every kind the op returns with no time field and does not read at
-  another time, at level `none` with its reason: shared copies on `memory.search` and
-  `memory.ask`, and documents, conversations and tracker records on `search.query`.
-  The sentence says that only this namespace was searched.
+- `kinds` names `shared` at level `exact`, with `retained_from` where the history of
+  the namespace's shared copies starts, and every kind the op returns with no time
+  field and does not read at another time at level `none`, with the reason
+  `this search does not read this kind at a past time`: documents, conversations and
+  tracker records on `search.query`. A read of the kind itself may answer at another
+  level. The coverage sentence says that only this namespace was searched.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
-  (`degraded` names the provider).
+  (`degraded` names the provider). It is listed for the kind whose candidates may be
+  missing: `memory` for the private rows, `shared` for the shared copies. The two kinds
+  are judged apart, so `cut` is also listed for a kind when one of its candidates the
+  search did not judge ranks at or above the last hit, and when a leg returned as many
+  candidates of the kind as it may and a candidate it ranked after them could score,
+  from that leg alone, what the last hit scores. A candidate that only the vector leg
+  returned is scored by its vector rank alone, and one that only the words leg returned
+  by its words rank alone, although the leg that left it out may rank it just past its
+  limit. The gap does not answer for what a candidate's vector rank and words rank
+  together would place among the hits, whether one leg returned it or neither did.
 
 **One namespace.** `namespace_scope: "all_mine"` is refused beside a time field.
 `search.query` with a time field and no `namespace_scope` reads the addressed namespace
 only; over MCP, `loom_search` with a time field does the same.
 
+**Shared copies.** A search at a record time also returns the copies the namespace
+shared then, as a search with no time field adds today's, and `scope: "shared"` returns
+those copies alone. A shared hit carries the agent `_shared`, the version that was
+current at the time asked, who promoted it as `actor`, and `since`: `current` while that
+version is still the shared copy, `changed` when the key was promoted again since
+(`superseded_at` says when), `deleted` when the copy was demoted since. A demote records
+no request to remove content, so the copy of then is served. With `as_of` and no
+`known_as_of` the record time is now, and the copies are today's: a shared copy has no
+validity columns.
+
+The text comes from `loom.shared_versions`, which keeps every row written to
+`loom.shared` once the table exists; `retained_from` on the `shared` kind is the time of
+its first row in the namespace. Two gaps name what that history cannot answer for:
+
+- `before_retained_history` with no count when the time asked is before that first row,
+  and no copy is served; with a count, the number of live copies that were shared at the
+  time asked and have no row in the history, because they were promoted before it began
+  and not since.
+- `pending` with a count: the copies whose current row has not reached the history. A
+  key that was demoted at the time asked is counted too while its current row is live
+  and above the history's newest row of it, and the history holds no row of it after
+  that time: the rows missing may hold a promote at or before that time. A copy stays
+  counted, and unserved, after an erasure removed a later version of its key: the
+  erased version's current row stays above the history's newest row of the key, as a
+  demote the history has not received does, and a read does not tell the two apart. The
+  answer then reads incomplete although the copy of the time asked could be served.
+
+A copy counted in a gap is not served: its text at the time asked cannot be proved. A
+copy promoted before the history began and promoted again after the time asked is
+neither served nor counted, since no row held shows that it was shared then.
+
+The guards of a read of the past apply. A copy whose text matches a refusal is a hit
+with no text (`withheld: "refused"`), and so is a copy whose record of the rows it was
+promoted from names no user Loom can check a refusal for. A copy a redaction scrubbed is
+no hit and takes none of the `top_k` places: the next ranked copy is served.
+`candidates_total` counts the ranked copies, less each one read that the history no
+longer serves. A copy that is not served does not reduce the number of private rows the
+search judges.
+While an erasure that may reach the namespace is unfinished no shared copy is served,
+whoever it was promoted from, and the answer states the shared copies as for a
+namespace that shares nothing: no gap of theirs and none of them in
+`candidates_total`. The private hits keep the `rank_score` of the ranking the copies
+took part in. A request that filters by tag, run, user or session returns no shared
+copy: a copy lies under no user and carries no tag. A read by key (`memory.get`,
+`memory.get_by_id`, `memory.bulk_get`, `memory.list`) returns no shared copy with a time
+field, as without one, and names `shared` at level `none` with the reason
+`this op reads no shared copy`. `loom history search --shared` searches the copies
+alone and marks each `(shared)` after its key; the dashboard's Recall page labels a
+shared hit **Shared copy**.
+
 **One ranking.** The options that shape today's ranking (recipes, rerankers, boosts,
 the graph and summary legs, paging) are not read. An option the search cannot honour
 exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
-`scope: "shared"`, `page`, `legs` with `sessions`, `bodies` `unit` or `source`,
+`page`, `legs` with `sessions`, `bodies` `unit` or `source`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
 `min_body_chars` and `source_span_chars`. `memory.search_trace` refuses a time field:
 it scores today's vectors.
@@ -596,6 +660,73 @@ A read at a time leaves the receipt today's read leaves and writes nothing else.
 `loom history document` and `loom history search --documents` print these answers with
 the coverage sentence last.
 
+## Typed records and definitions
+
+`memory.record.query` takes both time fields and reads the records' version history, not
+the current records. With `known_as_of` it returns the records the query with no time
+field returned at that record time. With `as_of` it returns, for each logical key, the
+record that applied at that world time: among the records that had started by then
+(`valid_at`, or the time the record was first written when it states none), the one
+first written last decides the key. It is served while it holds: its status is `active`
+or `superseded`, and its `valid_to` is empty or after the time asked. A time equal to
+`valid_to` is outside the record. A `rejected` or tombstoned record that decides a key
+serves nothing, and no older record of the key comes back. A record written with no key
+is its own logical key. Filters and predicates select as they do with no time field.
+
+Each row is the version row chosen and carries `version`, `recorded_at`, `since`
+(`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its
+`valid_basis` (`stated` or `first_write`). The coverage block names the memory kind at
+`exact`, lists `before_retained_history` for a record time before the namespace's first
+record version and `pending` inside the settle window, and under `as_of` counts the rows
+that state no date under `date_not_stated`. An answer that holds a record is never before
+the retained history, so by default the read asks where the record history starts only
+for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every read asks and reports
+it as `retained_from` ([coverage](#coverage)). A record an erasure removed is not
+returned at any time: the erasure deletes its version history, a read that runs during
+the erasure drops the records it may reach, and a record whose current row is gone or
+was tombstoned in place is dropped. A redaction of a decision deletes its record, and no
+other record stands in for it.
+
+`memory.definitions.list` takes `known_as_of`. It lists the definitions the namespace
+shared at that record time, from the history of shared copies, and grades each against
+its source as the memory history held it then, with the rules that grade today's list.
+A source labelled `high` in any version is `high` at every record time, as for every
+read of the past, so a definition whose source was labelled `high` after the time asked
+reads `lapsed` at that time too, with `sensitive` when no other reason lapses it first.
+The coverage block names shared copies and memory at `exact`; a time before the first
+shared version of a definition lists nothing and names `before_retained_history`. A copy
+an erasure
+removed or a redaction scrubbed is not listed or counted, nothing is listed while an
+erasure that may reach the namespace is unfinished, and a copy whose text its writer
+deleted since is listed by its key with no term and no verdict.
+
+`loom history list --records <schema> --namespace <ns>` with `--known-as-of` or
+`--as-of` prints one line a record, and `--filter FIELD=VALUE` keeps the records whose
+field holds that text. `loom history list --definitions --namespace <ns> --known-as-of
+<time>` prints one line a definition and their count against the ceiling. Both print the
+coverage sentence last, and exit 3 with `--fail-incomplete` when the answer is not
+complete.
+
+## Reads that filter today's state by a date
+
+Four graph reads and one tracker read take `as_of` and keep no history. Each answers
+from today's state and says so in the block it returns when the field is sent.
+
+- `facts.list`, `facts.related`, `facts.traverse` and `facts.path` filter today's graph
+  to the edges valid at `as_of`. The block names the graph at `today_only`, lists the gap
+  `todays`, and is never complete.
+- `tracker.duplicate_check` takes only items created before `as_of` as candidates, each
+  with its open or closed state then. The block names the tracker at `identified` and
+  lists `ranking`, `vectors`, `access` and `title` as today's. An empty `as_of` is now
+  and returns no block.
+
+None of the five has `known_as_of`: sending it is refused with `PAST_TIME_UNSUPPORTED`.
+
+Every operation whose request has a time field returns the coverage block when the field
+is sent, with two exceptions. `namespace.rollback` is a write whose `as_of` is the time
+it restores to, and `memory.search_trace` refuses every time field. Every other operation
+refuses the three field names.
+
 ## What can be answered
 
 `namespace.history_coverage` (viewer) says what a read of a namespace at another time
@@ -626,7 +757,7 @@ Each kind is answered at one level:
 | Kind            | Level        | Why the level is not exact                              |
 | --------------- | ------------ | ------------------------------------------------------- |
 | `memory`        | `exact`      |                                                         |
-| `shared`        | `none`       | this kind is not read at a past time                    |
+| `shared`        | `exact`      |                                                         |
 | `documents`     | `identified` | the passages recorded then, with today's title and tags |
 | `skills`        | `exact`      |                                                         |
 | `guides`        | `exact`      |                                                         |
@@ -745,8 +876,9 @@ Every SDK raises when a request with a time field gets an answer without `covera
 Go, Java and .NET. A server that does not read the time fields, such as an older build
 during a rolling upgrade, serves today's row and names the field in `ignored_args`; the
 check keeps that row from being read as the answer for the time asked. The error is
-retryable. An op whose answer has no `coverage` block, such as `memory.search` with
-`as_of`, is not checked. The Java and .NET clients take the two time fields on their
+retryable. `namespace.rollback` and `memory.search_trace`, whose answers have no
+`coverage` block, are not checked, and neither is `tracker.duplicate_check`, whose `as_of`
+is a string that is empty for now. The Java and .NET clients take the two time fields on their
 typed `get` and reach every other op through their generic call.
 
 Search over another time is described in
@@ -755,4 +887,7 @@ one key is in [history and provenance](./history-and-provenance.md#versions-memo
 
 In the dashboard, the Memories page lists the namespace at another time and the
 **History** section of a memory reads the key at another time: see the Memories row of
-[the pages](../dashboard.md#the-pages).
+[the pages](../dashboard.md#the-pages). The records of a schema, under **Structure**
+in Settings, take the two times and mark each record with what happened to it since. The
+graph explorer shows, under its date, that the graph is today's filtered by that date,
+with the coverage sentence of the walk or path shown.

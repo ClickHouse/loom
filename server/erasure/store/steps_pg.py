@@ -2,20 +2,27 @@
 the replay answers, the first step of a saga so nothing is published again from
 what it removes.
 
-The step deletes inside one transaction. It first takes the scope's refusal locks
-exclusively, and a user's erasure the organization's too (`refusals.lock_postgres`),
-which orders it against commits and their erasure and refusal checks. A commit that has
-not taken its refusal locks yet waits, then refuses a write of a memory the erasure
-removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict links one
-(`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and the
-erasure removes what that commit wrote in the erased scope. It then advances the scope's
-generation rows, so an admission that captured the old generation checks the gap again.
-A user's scope also takes the consolidated rows the user's memories fed in their own
-namespace. Then it waits out every publisher that may still be sending what it deleted:
-a publisher stops sending when its lease is about to end, an insert it sent before then
-starts within the transit allowance of the lease's end (`pg_lease.leased`), and it runs
-for at most the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps
-that follow then find every copy that arrives within that bound.
+The step deletes in pages: transactions of at most `pg_erasure_page_rows` heads and
+revisions, each cut from what the scope still holds, so a page's hold grows with the
+page, not the scope, but for one read: a user page tests the tags of every consolidated
+head in its namespaces for its dependents (`_DEPENDENTS`). Each page first takes the
+scope's refusal locks exclusively, and a user's erasure the organization's too
+(`refusals.lock_postgres`), which orders it against commits and their erasure and
+refusal checks. A commit that has not taken its refusal locks yet answers 503 at once
+(`refusals.RefusalLocked`); its retry after the erasure refuses a write of a memory the
+erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict
+links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and
+the erasure removes what that commit wrote in the erased scope. Between pages the open
+ledger row of the erasure refuses every commit into its scope. A page then advances the
+generations of the namespaces it removes rows from, so an admission that captured the
+old one checks the gap again. A user's scope also takes the consolidated rows the user's
+memories fed in their own namespace, in the same page as the rows that fed them, so a
+crash leaves both or neither. Only the last page marks the saga's step. Then the step
+waits out every publisher that may still be sending what any page deleted: a publisher
+stops sending when its lease is about to end, an insert it sent before then starts
+within the transit allowance of the lease's end (`pg_lease.leased`), and it runs for at
+most the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that
+follow then find every copy that arrives within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
@@ -27,30 +34,46 @@ publishers.
 
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
+from uuid import UUID
 
 from server.core import pg
 from server.settings import settings
 
-# The consolidated rows a user's memories fed, under another identity: tagged
-# `consolidated` and `src:<key>` with a key the user wrote in the row's own namespace
-# (`predicates.CONSOLIDATED_IN`). A row of another namespace built from a key of the same
-# name is not the user's.
-_CONSOLIDATED_IDS = """
-WITH mine AS (
-    SELECT namespace, 'src:' || k AS tag FROM (
-        SELECT namespace, memory_key AS k FROM loom.memory_current WHERE org = $1 AND user_id = $2
-        UNION SELECT namespace, coalesce(memory_key, row->>'memory_key') FROM loom.memory_revisions
-        WHERE org = $1 AND user_id = $2) AS keys),
-hits AS (
-    SELECT DISTINCT c.namespace, c.memory_id FROM loom.memory_current c
+log = logging.getLogger(__name__)
+
+# The consolidated heads a page's user rows fed, under any identity, with their revision
+# counts: tagged `consolidated` and `src:<key>` with a key the user ($4) holds in the
+# page's cut ($2, $3), in the head's own namespace (`predicates.CONSOLIDATED_IN`), the
+# cut's own ids aside. A row of another namespace built from a key of the same name is
+# not the user's, so each tag is matched with its namespace. `tagged` is materialized so
+# each consolidated head's tags are expanded once per page. It reads every consolidated
+# head of the cut's namespaces, so its cost grows with those namespaces until the tags
+# have an index.
+_DEPENDENTS = """
+WITH cut AS (SELECT * FROM unnest($2::text[], $3::uuid[]) AS p(namespace, memory_id)),
+mine AS (
+    SELECT DISTINCT namespace, 'src:' || k AS tag FROM (
+        SELECT c.namespace, c.memory_key AS k FROM loom.memory_current c JOIN cut
+        USING (namespace, memory_id)
+        WHERE c.org = $1 AND c.memory_id = ANY($3::uuid[]) AND c.user_id = $4
+        UNION SELECT r.namespace, coalesce(r.memory_key, r.row->>'memory_key')
+        FROM loom.memory_revisions r JOIN cut USING (namespace, memory_id)
+        WHERE r.org = $1 AND r.memory_id = ANY($3::uuid[]) AND r.user_id = $4) AS keys),
+tagged AS MATERIALIZED (
+    SELECT c.namespace, c.memory_id, t.tag FROM loom.memory_current c
     CROSS JOIN LATERAL jsonb_array_elements_text(c.row->'tags') AS t(tag)
-    JOIN mine ON (mine.namespace, mine.tag) = (c.namespace, t.tag)
-    WHERE c.org = $1 AND c.consolidated AND c.namespace IN (SELECT namespace FROM mine))
-SELECT coalesce(array_agg(namespace), '{}') AS namespaces,
-       coalesce(array_agg(memory_id), '{}') AS ids
-FROM hits
+    WHERE c.org = $1 AND c.consolidated AND c.namespace IN (SELECT namespace FROM mine)),
+hits AS (
+    SELECT DISTINCT h.namespace, h.memory_id FROM tagged h
+    JOIN mine ON (mine.namespace, mine.tag) = (h.namespace, h.tag)
+    WHERE (h.namespace, h.memory_id) NOT IN (SELECT namespace, memory_id FROM cut))
+SELECT h.namespace, h.memory_id, (SELECT count(*) FROM loom.memory_revisions r
+    WHERE r.org = $1 AND r.memory_id = h.memory_id AND r.namespace = h.namespace) AS n
+FROM hits h
 """
 
 
@@ -122,41 +145,104 @@ async def _earlier_run(
 async def _erase_once(
     org: str, namespaces: list[str] | None, user_id: str | None
 ) -> tuple[int, list[float]]:
+    """One run of the step without its wait: the rows it removed and the leases of their
+    publishers, over every page."""
+    limit = settings.pg_erasure_page_rows
+    names = sorted(set(namespaces or []))
+    removed = 0
+    leases: list[float] = []
+    took_ms: list[int] = []
     # A large scope takes longer than a request's statement budget, on the client's
-    # timeout as on the server's: its own connection, with neither. The scope's writes wait.
-    async with pg.dedicated() as conn, conn.transaction():
-        from server.erasure.store.consent import current_policy
+    # timeout as on the server's: its own connection, with neither. Each page commits
+    # before the next begins, so nothing is held between them.
+    async with pg.dedicated(session_class="long") as conn:
+        last = False
+        while not last:
+            started = time.monotonic()
+            n, page_leases, last = await _erase_page(conn, org, names, user_id, limit)
+            took_ms.append(int((time.monotonic() - started) * 1000))
+            if not n and not last:
+                # Every page but the last removes a row; anything else would spin.
+                raise RuntimeError("an erasure page removed nothing before its last page")
+            removed += n
+            leases += page_leases
+    log.info(
+        "erasure pg step: %d pages, first %d ms, longest %d ms",
+        len(took_ms),
+        took_ms[0],
+        max(took_ms),
+    )
+    return removed, leases
 
-        refusals = current_policy()
 
-        for value in sorted(set(namespaces or [])) if user_id is None else [user_id]:
+def _within[T](rows: Sequence[tuple[T, int]], limit: int) -> list[T]:
+    """The longest prefix of `rows`, each an id and its revision count, whose heads and
+    revisions stay within `limit`, and never less than one id: a memory with more
+    revisions is a page of its own."""
+    taken: list[T] = []
+    size = 0
+    for item, revisions in rows:
+        size += 1 + revisions
+        if taken and size > limit:
+            break
+        taken.append(item)
+    return taken
+
+
+def _page[T](
+    dependents: Sequence[tuple[T, int]], cut: Sequence[tuple[T, int]], limit: int
+) -> tuple[list[T], list[T]]:
+    """A user page within `limit`: the dependents first, then the cut. Removing a
+    dependent before the rows that fed it is always safe, as it is in the scope either
+    way; a user row removed without its dependents would leave them unfound, since a
+    later page finds a dependent only through the keys the user still holds."""
+    taken = _within([*dependents, *cut], limit)
+    return taken[: len(dependents)], taken[len(dependents) :]
+
+
+async def _erase_page(
+    conn: Any, org: str, names: list[str], user_id: str | None, limit: int
+) -> tuple[int, list[float], bool]:
+    """One page of the step in its own transaction, committed on return: the rows it
+    removed, the leases of their publishers, and whether it was the last page, which
+    marks the step."""
+    from server.erasure.store.consent import current_policy
+
+    refusals = current_policy()
+    async with conn.transaction():
+        for value in names if user_id is None else [user_id]:
             await refusals.lock_postgres(
                 conn, [], erasure=("namespace" if user_id is None else "user_id", org, value)
             )
+        # Read before this page deletes anything; a user's scope reads the org's evidence.
+        earlier = await _earlier_run(conn, org, names if user_id is None else None)
+        candidates, read_all = await _candidates(conn, org, names, user_id, limit)
+        cut = _within(candidates, limit)
+        dependents: list[tuple[str, UUID]] = []
+        if user_id is not None and cut:
+            found = await conn.fetch(
+                _DEPENDENTS, org, [ns for ns, _ in cut], [i for _, i in cut], user_id
+            )
+            counted = [((d["namespace"], d["memory_id"]), int(d["n"])) for d in found]
+            counts = dict(candidates)
+            dependents, cut = _page(counted, [(p, counts[p]) for p in cut], limit)
+        last = read_all and len(cut) == len(candidates)
+        pairs = [*dependents, *cut]
+        args: list[Any] = [org, [ns for ns, _ in pairs], [i for _, i in pairs]]
+        where_c, where_r = _page_where(""), _page_where("r.")
+        if user_id is not None:
+            # A user's own rows, or a dependent: never another identity's row of a pair.
+            args += [user_id, [ns for ns, _ in dependents], [i for _, i in dependents]]
+            listed = "(SELECT * FROM unnest($5::text[], $6::uuid[]))"
+            where_c += f" AND (user_id = $4 OR (namespace, memory_id) IN {listed})"
+            where_r += f" AND (r.user_id = $4 OR (r.namespace, r.memory_id) IN {listed})"
         # Advancing each generation makes an admission that captured the old one check its
-        # gap again, and a redaction (which takes only this row) waits.
-        scoped: list[str] | None = None  # a user's scope reads the org's evidence
-        if user_id is None:
-            args: list[Any] = [org, sorted(set(namespaces or []))]
-            scoped = args[1]
-            where_r = "r.org = $1 AND r.namespace = ANY($2::text[])"
-            where_c = "org = $1 AND namespace = ANY($2::text[])"
-            await conn.execute(_BUMP_SCOPES, org, args[1])
-        else:
-            # A dependent by (namespace, id): a restored namespace keeps the ids. The id arm
-            # comes first so each statement reads the (org, memory_id) index.
-            pair = "IN (SELECT * FROM unnest($3::text[], $4::uuid[]))"
-            where_r = (
-                "r.org = $1 AND (r.user_id = $2 OR (r.memory_id = ANY($4::uuid[]) "
-                f"AND (r.namespace, r.memory_id) {pair}))"
-            )
-            where_c = (
-                "org = $1 AND (user_id = $2 OR (memory_id = ANY($4::uuid[]) "
-                f"AND (namespace, memory_id) {pair}))"
-            )
-            args = await _lock_user_scope(conn, org, user_id, where_c, where_r)
+        # gap again, and a redaction (which takes only this row) waits. A dependent is in
+        # the namespace of the row that fed it.
+        bumped = names if user_id is None else sorted({ns for ns, _ in pairs})
+        await conn.execute(_BUMP_SCOPES, org, bumped)
         # Locks in a commit's order: generations, then heads by key (`_KEY_ORDER`), then
-        # the scope's deliveries by seq, locked before their leases are read so a claim
+        # the page's deliveries by seq, locked before their leases are read so a claim
         # cannot take one between the read and the delete (`claim_due` skips locked rows).
         await conn.execute(
             f"SELECT 1 FROM loom.memory_current WHERE {where_c} {_KEY_ORDER} FOR UPDATE",
@@ -179,23 +265,15 @@ async def _erase_once(
             "coalesce((SELECT now() + make_interval(secs => max(left_s) + "
             f"{bound}) FROM held HAVING count(*) > 0), now())"
         )
-        earlier = await _earlier_run(conn, org, scoped)
-        # The scope's counter rows go with its memory ids, locked in key order as the usage
+        # The page's counter rows go with its memory ids, locked in key order as the usage
         # fold locks them (`pg_memory.fold_usage`); a racing fold's row goes with the id's
         # evidence (`pg_memory.sweep_erasure_evidence`).
-        if user_id is None:
-            scope_counters = f"FROM loom.memory_usage_counters u WHERE {where_c}"
-        else:
-            scope_counters = (
-                "FROM loom.memory_usage_counters u WHERE EXISTS (SELECT 1 "
-                "FROM loom.memory_revisions r WHERE r.org = u.org AND r.namespace = u.namespace "
-                f"AND r.memory_id = u.memory_id AND {where_r})"
-            )
         await conn.execute(
             "DELETE FROM loom.memory_usage_counters WHERE (org, namespace, memory_id) IN ("
-            f"SELECT u.org, u.namespace, u.memory_id {scope_counters} "
-            "ORDER BY u.org, u.namespace, u.memory_id FOR UPDATE OF u)",
-            *args,
+            "SELECT u.org, u.namespace, u.memory_id FROM loom.memory_usage_counters u "
+            f"WHERE {_page_where('u.')} ORDER BY u.org, u.namespace, u.memory_id "
+            "FOR UPDATE OF u)",
+            *args[:3],
         )
         removed = await conn.fetchrow(
             f"WITH gone AS (DELETE FROM loom.memory_revisions r WHERE {where_r} "
@@ -212,14 +290,77 @@ async def _erase_once(
             *args,
             pg.insert_bound_s(),
         )
-        revisions, leases = removed["n"], [*removed["left_s"], *earlier]
         heads = await conn.fetchval(
             f"WITH gone AS (DELETE FROM loom.memory_current WHERE {where_c} "
             f"RETURNING org, namespace, memory_id), {_evidence()} SELECT count(*) FROM gone",
             *args,
         )
-        await _mark_step(conn, org)
-    return int(revisions or 0) + int(heads or 0), [float(x) for x in leases]
+        if last:
+            await _mark_step(conn, org)
+    leases = [float(x) for x in [*removed["left_s"], *earlier]]
+    return int(removed["n"] or 0) + int(heads or 0), leases, last
+
+
+def _page_where(alias: str) -> str:
+    """A statement's rows of the page's (namespace, memory_id) pairs ($2, $3). The id arm
+    comes first so it reads the (org, memory_id) index; a restored namespace keeps the
+    ids, so the pair decides."""
+    return (
+        f"{alias}org = $1 AND {alias}memory_id = ANY($3::uuid[]) AND "
+        f"({alias}namespace, {alias}memory_id) IN (SELECT * FROM unnest($2::text[], $3::uuid[]))"
+    )
+
+
+async def _candidates(
+    conn: Any, org: str, names: list[str], user_id: str | None, limit: int
+) -> tuple[list[tuple[tuple[str, UUID], int]], bool]:
+    """Up to `limit` of the scope's own memories, each a (namespace, memory_id) pair with
+    its revision count: heads, then, if fewer, memories whose head is gone. Read from
+    what the scope still holds, never from a cursor, so a rerun or another build resumes
+    where any run stopped. True with them when the reads found every memory left."""
+    if user_id is None:
+        scope_args: list[Any] = [names]
+        scope_c = "namespace = ANY($2::text[])"
+        scope_r = "r.namespace = ANY($2::text[])"
+        no_head = ""
+    else:
+        scope_args = [user_id]
+        scope_c, scope_r = "user_id = $2", "r.user_id = $2"
+        no_head = " AND c.user_id = r.user_id"
+    found = await conn.fetch(
+        f"SELECT namespace, memory_id FROM loom.memory_current WHERE org = $1 AND {scope_c} "
+        "LIMIT $3",
+        org,
+        *scope_args,
+        limit,
+    )
+    pairs = [(f["namespace"], f["memory_id"]) for f in found]
+    read_all = len(found) < limit
+    if read_all:
+        # Rows, not distinct pairs, so the read stops at `limit` however the memories'
+        # revisions spread.
+        found = await conn.fetch(
+            f"SELECT r.namespace, r.memory_id FROM loom.memory_revisions r "
+            f"WHERE r.org = $1 AND {scope_r} AND NOT EXISTS (SELECT 1 FROM "
+            "loom.memory_current c WHERE c.org = r.org AND c.memory_id = r.memory_id "
+            f"AND c.namespace = r.namespace{no_head}) LIMIT $3",
+            org,
+            *scope_args,
+            limit,
+        )
+        read_all = len(found) < limit
+        # Each memory once, in the order read.
+        pairs += list(dict.fromkeys((f["namespace"], f["memory_id"]) for f in found))
+    counts = await conn.fetch(
+        "SELECT (SELECT count(*) FROM loom.memory_revisions r WHERE r.org = $1 "
+        "AND r.memory_id = p.memory_id AND r.namespace = p.namespace) AS n "
+        "FROM unnest($2::text[], $3::uuid[]) WITH ORDINALITY AS p(namespace, memory_id, i) "
+        "ORDER BY p.i",
+        org,
+        [ns for ns, _ in pairs],
+        [i for _, i in pairs],
+    )
+    return [(p, int(c["n"])) for p, c in zip(pairs, counts, strict=True)], read_all
 
 
 async def _capture_history(
@@ -276,23 +417,6 @@ async def _mark_step(conn: Any, org: str) -> None:
         await pg_ledger.mark_step(conn, org, saga, step)
 
 
-async def _lock_user_scope(
-    conn: Any, org: str, user_id: str, where_c: str, where_r: str
-) -> list[Any]:
-    """Advance the generation of every namespace a user's scope reaches. Read once: the
-    organization's refusal lock, held exclusively, keeps every commit out until this
-    transaction ends. Returns the statements' arguments."""
-    dependents = await conn.fetchrow(_CONSOLIDATED_IDS, org, user_id)
-    args = [org, user_id, list(dependents["namespaces"]), list(dependents["ids"])]
-    scoped = await conn.fetch(
-        f"SELECT namespace FROM loom.memory_current WHERE {where_c} "
-        f"UNION SELECT namespace FROM loom.memory_revisions r WHERE {where_r}",
-        *args,
-    )
-    await conn.execute(_BUMP_SCOPES, org, sorted(r["namespace"] for r in scoped))
-    return args
-
-
 async def delete_pg_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     # A name Postgres cannot store holds no row there.
     names = [
@@ -338,7 +462,7 @@ async def _erase_knowledge_once(
     org: str, namespaces: list[str] | None, user_id: str | None
 ) -> tuple[int, list[float]]:
     # A large scope outlasts a request's statement budget: its own connection, with none.
-    async with pg.dedicated() as conn, conn.transaction():
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
         # Idle in this transaction while each ClickHouse evidence read runs.
         await conn.execute(
             f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
@@ -574,7 +698,7 @@ async def delete_pg_idempotency(org: str) -> int:
             org,
         )
     # Its own connection, with no statement timeout: an org keeps a day of keys.
-    async with pg.dedicated() as conn:
+    async with pg.dedicated(session_class="long") as conn:
         n = await conn.fetchval(
             "WITH gone AS (DELETE FROM loom.idempotency WHERE org = $1 AND state <> 'running' "
             "AND created_at <= $2 RETURNING 1) SELECT count(*) FROM gone",
@@ -631,15 +755,27 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "issuers, org patterns, store ids); no tenant data."
     ),
     "loom.orgs": (
-        "the cell's replica of each org's registry row (its state); no memory content, "
-        "and no process of this cell writes it."
+        "the cell's replica of each org's row in the router's org directory (state, display "
+        "name, origin, version); no memory content; only the cell's org directory sync "
+        "worker writes it. Move class: fenced."
     ),
-    "loom.org_registry_state": "when this cell's org registry became required; no tenant data.",
+    "loom.org_sync_state": (
+        "the org directory sync worker's place in the router's feed; no tenant data. Move "
+        "class: the cell's."
+    ),
+    "loom.org_registry_state": (
+        "when this cell's org registry became required and was backfilled; no tenant data. "
+        "Move class: the cell's."
+    ),
     "loom.cell_readers": (
         "each process's last read of the cell state and the org change it had applied; "
         "no tenant data; swept a day after the process stops reading."
     ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
+    "loom.namespace_write_stamps": (
+        "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
+        "content; erasure raises and deletes none."
+    ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "
@@ -722,7 +858,7 @@ async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]
     # namespace is refused (`pg_memory.MemoryErased`), so the scope's own rows are the
     # residue.
     census = pg_census(scope_type)
-    async with pg.dedicated() as conn:
+    async with pg.dedicated(session_class="long") as conn:
         for table in PG_IN_USE_TABLES:
             if "pg:" + table not in census:
                 continue

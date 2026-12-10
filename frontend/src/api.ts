@@ -214,6 +214,9 @@ export interface WhoAmI {
   /** The roles the server's checks count; absent from an older replica (`wieldedRoles`). */
   wielded_roles?: string[];
   is_service_account?: boolean;
+  /** The token carries a `creator` and acts within that account's live grants; absent from
+   *  an older replica. */
+  delegated?: boolean;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -554,8 +557,17 @@ async function readJson<T>(r: Response): Promise<T> {
   }
 }
 
-export async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  return readJson(await request("POST", path, body, signal));
+/** POST an op's JSON body and parse the answer. `idempotencyKey` goes as the
+ *  `Idempotency-Key` header: a call sent again with the same key and body answers what the
+ *  first one did, so a retry after a lost answer writes nothing twice. */
+export async function post<T>(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+  opts: { idempotencyKey?: string } = {},
+): Promise<T> {
+  const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
+  return readJson(await request("POST", path, body, signal, headers));
 }
 
 /** POST JSON and answer the ok Response unread, for a body that streams (the assistant's
@@ -1107,10 +1119,10 @@ export interface MemoryProvenanceLink {
 export interface MemoryProvenance {
   found: boolean;
   source_trace: string;
-  source_kind: string; // conversation | extracted | observed | consolidated | app | manual | other
+  source_kind: string; // conversation | learning | run | contrast | document | extracted | observed | consolidated | app | manual | other
   source_label: string;
   thread_id: string;
-  thread_exists: boolean; // is the source conversation transcript still retained?
+  thread_exists: boolean; // is the source transcript retained where the caller's read scope reads it?
   thread_title: string;
   agent: string;
   session_id: string;

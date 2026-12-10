@@ -36,7 +36,9 @@ from server.erasure.domain.ledger_sql import (
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -136,11 +138,14 @@ _HEADS_LEG_SQL = """
         """
 
 # The namespace's directory row, which sets the retention window, in the columns of the
-# bounds leg: `newest` is its `retention_days` and `first_write` its `created_at`. The
-# row is read by its whole sort key. The LIMIT is this leg's alone.
+# bounds leg: `newest` is its `retention_days`, else its org's default, and `first_write`
+# its `created_at`. The row is read by its whole sort key. The LIMIT is this leg's alone.
 _DIRECTORY_LEG_SQL = """
         SELECT 2 AS head, '' AS agent, '' AS user_id, '' AS session_id, '' AS memory_key,
-               retention_days AS newest, 0 AS last_delete, 0 AS next_above, 0 AS high,
+               if(retention_days > 0, retention_days,
+                  (SELECT any(retention_days) FROM loom.org_retention FINAL
+                   WHERE org = {org:String})) AS newest,
+               0 AS last_delete, 0 AS next_above, 0 AS high,
                0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', '') AS newest_state, NULL AS head_tombstoned_at, NULL AS head_expires_at
         FROM loom.namespaces FINAL
@@ -1096,3 +1101,195 @@ async def change_counts(
         f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind", params
     )
     return {str(r["kind"]): int(r["n"]) for r in rows}
+
+
+# -- shared copies ------------------------------------------------------------------
+# `loom.shared` holds one current row a key; `loom.shared_versions` keeps every row
+# committed to it (`loom.shared_versions_mv`). A read at a record bound takes the text of
+# a shared copy from the history alone, and the head only to decide whether the copy may
+# still be served.
+
+_SHARED_KEYS_SQL = """
+        SELECT memory_key,
+               maxIf(version, version <= {k:UInt64}) AS at_k,
+               argMaxIf(tombstoned_at IS NOT NULL, version, version <= {k:UInt64})
+                   AS retired_at_k,
+               max(version) AS newest,
+               argMax(tombstoned_at IS NOT NULL, version) AS retired_now,
+               minIf(version, version > {k:UInt64}) AS next_after,
+               min(version) AS first
+        FROM loom.shared_versions
+        WHERE org = {org:String} AND namespace = {ns:String}/*prefix*/
+        GROUP BY memory_key
+        """
+
+_SHARED_HEADS_SQL = """
+        SELECT memory_key, version, tombstoned_at IS NOT NULL AS retired
+        FROM loom.shared FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}/*prefix*/
+        """
+
+# Where the two statements above take a key prefix, which is a prefix of the sort key of
+# both tables.
+_SHARED_PREFIX = "/*prefix*/"
+
+
+def _under_prefix(sql: str, prefix: str, params: dict[str, Any]) -> str:
+    """`sql` narrowed to the shared keys that start with `prefix`, bound into `params`;
+    every key of the namespace for an empty one."""
+    if not prefix:
+        return sql.replace(_SHARED_PREFIX, "")
+    params["prefix"] = prefix
+    return sql.replace(_SHARED_PREFIX, " AND startsWith(memory_key, {prefix:String})")
+
+
+# Every column of a shared row, as `loom.shared` and its history hold them.
+_SHARED_COLUMNS = (
+    "org, namespace, memory_key, value, memory_type, confidence, promoted_from, "
+    "promotion_event, promoted_from_candidate_id, promoted_by, rationale, promoted_at, "
+    "reversible_until, superseded_by, tombstoned_at, version"
+)
+
+# The first `limit` of `pairs`, in their order, that a read may serve: a pair the history
+# no longer holds, and one whose value a redaction scrubbed, takes no place.
+_SHARED_ROWS_SQL = f"""
+        SELECT {_SHARED_COLUMNS}
+        FROM loom.shared_versions FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
+          AND value != {{redacted:String}}
+        ORDER BY indexOf({{pairs:Array(Tuple(String, UInt64))}}, (memory_key, version))
+        LIMIT {{limit:UInt32}}
+        """
+
+
+@dataclass(frozen=True, slots=True)
+class SharedKey:
+    """One key of the history of shared copies, against a record bound. A version of 0
+    is none."""
+
+    memory_key: str
+    # The newest version at or below the bound, and whether it is a demote's row.
+    at_k: int
+    retired_at_k: bool
+    # The newest version held, and whether it is a demote's row.
+    newest: int
+    retired_now: bool
+    # The lowest version above the bound.
+    next_after: int
+    # The oldest version held.
+    first: int
+
+
+async def shared_keys(
+    org: str, namespace: str, record_ns: int, prefix: str = "", *, ch: _CHClient | None = None
+) -> list[SharedKey]:
+    """Every key under `prefix` that the namespace's history of shared copies holds,
+    against `record_ns`. One aggregate statement over that range of the history; no text
+    is read."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "k": int(record_ns)}
+    rows = await ch.query_all(_under_prefix(_SHARED_KEYS_SQL, prefix, params), params)
+    return [
+        SharedKey(
+            str(r["memory_key"]),
+            int(r["at_k"]),
+            bool(r["retired_at_k"]),
+            int(r["newest"]),
+            bool(r["retired_now"]),
+            int(r["next_after"]),
+            int(r["first"]),
+        )
+        for r in rows
+    ]
+
+
+async def shared_heads(
+    org: str, namespace: str, prefix: str = "", *, ch: _CHClient | None = None
+) -> dict[str, tuple[int, bool]]:
+    """The current row of each shared key of the namespace under `prefix`: its version,
+    and whether it is retired (a demote's row, or one an erasure stamped in place). No
+    text is read."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    rows = await ch.query_all(_under_prefix(_SHARED_HEADS_SQL, prefix, params), params)
+    return {str(r["memory_key"]): (int(r["version"]), bool(r["retired"])) for r in rows}
+
+
+async def shared_rows(
+    org: str,
+    namespace: str,
+    pairs: Sequence[tuple[str, int]],
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, int], dict[str, Any]]:
+    """The first `limit` of `pairs`, each a shared key and a version of it, that the
+    history of shared copies holds with a value no redaction scrubbed: whole and with
+    its text, in the order of `pairs`. The statement skips a pair the history no longer
+    holds and a scrubbed one, so the pair after it takes its place. The pairs are bound
+    a slice at a time, in order, until `limit` rows are read."""
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "redacted": REDACTED_VALUE}
+    rows: list[dict[str, Any]] = []
+    for part in chunks([(key, int(version)) for key, version in pairs]):
+        if len(rows) >= limit:
+            break
+        rows += await ch.query_all(
+            _SHARED_ROWS_SQL, params | {"pairs": part, "limit": limit - len(rows)}
+        )
+    return {(str(r["memory_key"]), int(r["version"])): dict(r) for r in rows}
+
+
+# The shared definitions among `pairs`, as `store.shared.definition_rows` lists the
+# current ones: the most recently promoted first, the count of them all, at most twice
+# `ceiling`, the value '' past the first `ceiling`. A pair the history no longer holds,
+# and one whose value a redaction scrubbed, is not listed and not counted.
+_DEFINITIONS_AT_SQL = f"""
+        SELECT memory_key, version, if(rn <= {{ceiling:UInt32}}, value, '') AS value,
+               promoted_from, promoted_at, promotion_event, total
+        FROM (
+            SELECT {_SHARED_COLUMNS},
+                   row_number() OVER (
+                       ORDER BY promoted_at DESC, toString(promotion_event) DESC
+                   ) AS rn,
+                   count() OVER () AS total
+            FROM loom.shared_versions FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
+              AND memory_type = {{type:String}} AND value != {{redacted:String}}
+        )
+        ORDER BY rn
+        LIMIT {{lim:UInt32}}
+        """
+
+
+async def definition_rows_at(
+    org: str,
+    namespace: str,
+    pairs: Sequence[tuple[str, int]],
+    ceiling: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The shared definitions among `pairs`, each a shared key and the version of it a
+    read at a record bound serves, read from the history of shared copies in the order
+    and with the count `store.shared.definition_rows` gives the current ones. The pairs
+    are bound whole: the order and the count are of them all, so a list too long for
+    one parameter is refused by ClickHouse and nothing is listed."""
+    if not pairs:
+        return []
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        _DEFINITIONS_AT_SQL,
+        {
+            "org": org,
+            "ns": namespace,
+            "pairs": [(key, int(version)) for key, version in pairs],
+            "type": DEFINITION,
+            "redacted": REDACTED_VALUE,
+            "ceiling": ceiling,
+            "lim": 2 * ceiling,
+        },
+    )
+    return [dict(r) for r in rows]

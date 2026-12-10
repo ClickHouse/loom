@@ -358,8 +358,9 @@ class NamespaceAuditSummary(BaseModel):
     # row still being retried, or whose model call was held or unbilled, is index_backlog).
     unembedded_rows: int = 0
     # Ledger counts over `window_seconds`. `gets` leaves out the reads of a repository's test
-    # cost row (key `repo:<id>/test-cost/pytest`) and command conventions row (key
-    # `repo:<id>/command-flags/shell`), which a coding-agent plugin's prompt hook sends in a
+    # cost row (key `repo:<id>/test-cost/pytest`), command conventions row (key
+    # `repo:<id>/command-flags/shell`) and command cost row (key
+    # `repo:<id>/command-cost/shell`), which a coding-agent plugin's prompt hook sends in a
     # session whatever its agent does.
     gets: int = 0
     searches: int = 0

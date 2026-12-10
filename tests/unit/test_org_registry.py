@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -30,6 +31,7 @@ from server.core.schema import journal, migrate
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.pg_pool_fake import FakePool
 
 _read_row = org_registry._read_row  # conftest stubs it for every other test
 
@@ -616,8 +618,8 @@ def held_cell(orgs: _Orgs, router: _Router, monkeypatch: pytest.MonkeyPatch) -> 
     placement read."""
     orgs.held = {"acme", "off", "home", "gone"}
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
-    monkeypatch.setattr(tenancy, "_absent", {})
+    tenancy._elsewhere.clear()
+    tenancy._absent.clear()
     monkeypatch.setattr(tenancy, "_place_once", AsyncMock(return_value=("eu-1", "dep-a")))
     monkeypatch.setattr(pg, "execute", AsyncMock(return_value="INSERT 0 1"))
     monkeypatch.setattr(cell, "_deployment_id", "dep-a")
@@ -665,6 +667,12 @@ async def test_an_org_created_inside_the_early_read_window_serves(held_cell: _Or
     assert held_cell.cell_reads == 3
 
 
+def _pass_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Move `time.monotonic` LOOM_TENANCY_MODE_CACHE_S on: an org noted absent is due."""
+    real_now = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: real_now() + settings.tenancy_mode_cache_s)
+
+
 @pytest.mark.asyncio
 async def test_an_org_an_early_read_found_absent_costs_one_read_a_window(
     held_cell: _Orgs, monkeypatch: pytest.MonkeyPatch
@@ -677,7 +685,7 @@ async def test_an_org_an_early_read_found_absent_costs_one_read_a_window(
         with pytest.raises(OrgNotFoundError):
             await tenancy.ensure_held("gone", _auth("gone"))
     assert held_cell.cell_reads == 2  # the first, and one early read
-    tenancy._absent["gone"] -= settings.tenancy_mode_cache_s  # the window has passed
+    _pass_the_window(monkeypatch)
     with pytest.raises(OrgNotFoundError):
         await tenancy.ensure_held("gone", _auth("gone"))
     assert held_cell.cell_reads == 3
@@ -699,6 +707,50 @@ async def test_a_failed_early_read_answers_503_not_org_not_found(
     with pytest.raises(BackendUnavailableError, match="org registry") as refused:
         await tenancy.ensure_held("gone", _auth("gone"))
     assert refused.value.extra["operation"] == "org_registry"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_request_on_a_full_pool_stops_waiting_for_the_early_read(
+    held_cell: _Orgs, monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock
+) -> None:
+    """The early read waits for connections as background work does. Fails when a request
+    waits with it, a statement timeout per connection, instead of answering 503 within its
+    own bound."""
+    held_cell.required = True
+    assert await cell.refresh()
+    monkeypatch.setattr(settings, "pg_pool_max_size", 2)
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5_000)
+    pool = FakePool()
+    real_transaction = pg.transaction
+
+    @contextlib.asynccontextmanager
+    async def _pooled() -> AsyncIterator[_Orgs]:
+        async with pg._acquire(pool), real_transaction() as conn:
+            yield conn
+
+    monkeypatch.setattr(pg, "transaction", _pooled)
+    leave = asyncio.Event()
+
+    async def _hold() -> None:
+        async with pg.transaction():
+            await leave.wait()
+
+    holders = [asyncio.create_task(_hold()) for _ in range(2)]
+    await asyncio.sleep(0)
+
+    async def _call() -> None:
+        pg.answer_request()
+        await tenancy.ensure_held("new", _auth("new"))
+
+    started = pg_clock()
+    with pytest.raises(BackendUnavailableError, match="org registry"):
+        await asyncio.create_task(_call())
+    assert pg_clock() - started == pytest.approx(cell.EARLY_READ_EVERY_S + 3 * 0.25)
+    [early] = [t for t in asyncio.all_tasks() if t.get_name() == "cell-early-read"]
+    leave.set()
+    await asyncio.gather(*holders)
+    assert await early  # the read went on, and lands once a connection frees
 
 
 @pytest.mark.asyncio
@@ -741,7 +793,7 @@ async def test_requests_for_one_unregistered_org_share_one_placement_read(
 
 @pytest.mark.asyncio
 async def test_calls_one_after_another_for_an_unregistered_org_read_its_placement_once(
-    held_cell: _Orgs, router: _Router
+    held_cell: _Orgs, router: _Router, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when only concurrent calls share the placement read: a client retrying one
     call at a time would spend the router's placement reads for the cell."""
@@ -751,7 +803,7 @@ async def test_calls_one_after_another_for_an_unregistered_org_read_its_placemen
         with pytest.raises(OrgNotFoundError):
             await tenancy.ensure_held("nobody", _auth("nobody"))
     assert len(router.calls) == 1 and held_cell.holds_reads == 1
-    tenancy._absent["nobody"] -= settings.tenancy_mode_cache_s  # the window has passed
+    _pass_the_window(monkeypatch)
     with pytest.raises(OrgNotFoundError):
         await tenancy.ensure_held("nobody", _auth("nobody"))
     assert len(router.calls) == 2
@@ -904,8 +956,8 @@ async def test_a_cli_declaring_an_org_the_registry_refuses_is_refused_and_places
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
     monkeypatch.setattr(cell, "mode", lambda: "recording")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
-    monkeypatch.setattr(tenancy, "_absent", {})
+    tenancy._elsewhere.clear()
+    tenancy._absent.clear()
     monkeypatch.setattr(tenancy, "_place_once", AsyncMock(side_effect=AssertionError("placed")))
     monkeypatch.setattr(org_registry, "_read_row", AsyncMock(return_value=answer))
     reads: list[str] = []

@@ -159,7 +159,8 @@ built from it is right.
   **already exists**; seeds nothing. Recall@k, MRR, rank@1 and
   `best_cos_rank`; `--min-recall` / `--min-mrr` gate; `--param KEY=VALUE`
   overrides any `memory.search` field. Request failures are excluded from the
-  ratios, never counted as misses.
+  ratios, never counted as misses. `served_status_fixture.py` seeds the committed
+  corpus it replays a ranking-neutral change over (`bench/fixtures/served_status/`).
 - **`relied_on_set.py`** / **`relied_on_sweep.py`** — a relevance set labelled
   by what agents actually relied on (search traces joined to usage events),
   and every ranking arm swept against it on the paired bootstrap bound.
@@ -306,6 +307,10 @@ Access patterns where vector-only memory falls down.
 - Ingest: `code_search_stage_latency.py`.
 - `code_ask_cache_threshold/` — re-measures the `code.ask` answer-cache
   threshold for the served embedder.
+- **`stale_recall_loom.py`** — exposure adapter for stale-recall-bench. Stores each
+  note with `memory.set` and prints it while any code link is not `missing`. No model
+  call. The dose, the score and the command are in
+  [stale recall](../docs/benchmarks/running.md#stale-recall-of-code-linked-notes).
 
 ## Design rationale
 
@@ -365,14 +370,16 @@ Latency, throughput and storage at scale.
   round's database is created from). Three pairs of the base against itself come
   first; the rig is valid when their spread is at most 5% for p50 and 10% for
   p95. Then six interleaved pairs: the median ratio of a hot path may reach 1.03
-  for p50 and 1.05 for p95, of `memory.promote`, `memory.demote` and
-  `knowledge.restore` 1.25, and an
-  op whose ratio from `system.query_log` disagrees by more than 0.02 is
-  `inconclusive`. A change that is `over` on a hot path does not ship on by
-  default: the work it adds goes behind one boolean setting that is off by
-  default, and the bar is not waived; `memory.promote`, `memory.demote` and
-  `knowledge.restore` are held to 1.25 and take no setting. Free with the fake providers; it starts and
-  removes its own ClickHouse and Postgres containers (docker).
+  for p50 and 1.05 for p95, of `memory.promote`, `memory.demote`,
+  `memory.redact` and `knowledge.restore` 1.25, and an op whose ratio from
+  `system.query_log` disagrees by more than 0.02 is `inconclusive`. A change that
+  is `over` on a hot path does not ship on by default: the work it adds goes
+  behind one boolean setting that is off by default, and the bar is not waived;
+  `memory.promote`, `memory.demote`, `memory.redact` and `knowledge.restore` are
+  held to 1.25 and take no setting. `memory.redact` of a promoted version takes
+  no ratio bar: the p99 of the working tree's calls must be inside the op's
+  declared latency budget. Free with the fake providers; it starts and removes
+  its own ClickHouse and Postgres containers (docker).
   `make write-parity [BASE=<rev>] [AUTHORITY=clickhouse|postgres] [OUT=<file>]`
   (each authority in turn without `AUTHORITY`); `--noise-only`, `--keys`,
   `--versions-per-key` and `--calls-divisor` make a smaller run.
@@ -382,9 +389,11 @@ Latency, throughput and storage at scale.
   Zipf-sized over many orgs, then measures the memory ops through a server under either
   authority, the parts and the vector leg's read, `OPTIMIZE`, erasure by user and by
   org, Postgres sizes, vacuum and a one-org dump, `memory.set` at fixed rates over
-  several servers, and flush-sized inserts into the memory tables from several loops,
-  with no server. Free with the fake providers; point it only at a private ClickHouse
-  and Postgres ([results](../docs/benchmarks/results.md#memory-at-scale)).
+  several servers, flush-sized inserts into the memory tables from several loops,
+  with no server, and the delivery worker's drain rate over a staged backlog (`drain`,
+  in its own process; `scale_drain.py`). Free with the fake providers; point it only
+  at a private ClickHouse and Postgres
+  ([results](../docs/benchmarks/results.md#memory-at-scale)).
 - **`documents_scale.py`** — documents at scale: loads a synthetic document corpus
   straight into ClickHouse (`loom.chunks`, `loom.documents`,
   `loom.chunk_supersessions`) in one of two sizes, merges it, then sends each

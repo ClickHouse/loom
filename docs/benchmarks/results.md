@@ -181,6 +181,7 @@ reproduction command.
 | [Documents at scale](#documents-at-scale)                                             | Load a synthetic document corpus straight into ClickHouse, then send each `knowledge.search` mode through one server at one and at ten searches a second.                                                                  | Synthetic, offline, `--size fifth`: one searched namespace of 60,000 documents in 300,000 live chunks of about 1.6 KB over 12 sources; beside it 240,000 chunk rows and 224,000 supersession rows of other namespaces.                                                                                                                                                                                                                                                         | `knowledge.search` (top 10) in semantic, lexical and hybrid mode over the namespace, and semantic inside its largest source; 300 searches at one a second and 3,000 at ten a second a leg, open loop; fake 3072-dimension embedder, stored vectors whose elements are equal within a row.                                                                               | p95 latency and failed searches against bars fixed before the run, and the rows, bytes, CPU and memory each leg's statements read, from `system.query_log`; cost, not ranking quality; not a capacity promise (one shared host).                                                                                                                                                                                             |
 | [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                   | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds; 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes); and 1,000 sources of 1 resource among 10,000 registered over 64 collections, at copy concurrency 2 (4 passes), at turn concurrency 1 and 4 on one build, and at turn concurrency 4 over 4 orgs on two builds (3 passes each). | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                                                                            | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; setup, seeding and source-scan time; per-org served counts; concurrency 2 against 1, and turn concurrency 4 against 1, within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker). |
 | [Local entity and relation extraction](#local-entity-and-relation-extraction)         | Read a service note and return the entities and relations of declared types that a writer passes on `memory.set`; check that revising, deleting and erasing the note retires its relations.                                | Synthetic corpus of 240 notes in 6 categories, generated from templates; Loom's own extraction on the first 10 notes of each category (60); 30 notes for the retirement check.                                                                                                                                                                                                                                                                                                 | Span models and a chat model run outside Loom; GLiNER2 large's candidates written with `memory.set`; Loom's extractor through `memory.set_from_messages`; both read back with `facts.list`; `memory.update_by_id`, `memory.delete` and `erasure.request` read with `facts.list` and `facts.traverse`.                                                                   | Entity and relation precision and recall against the labels, wrong-direction and denied relations, corrections per note; throughput, CPU, cold start and peak memory on 8 CPUs; three runs per model arm. No held-out split.                                                                                                                                                                                                 |
+| [Stale recall of code-linked notes](#stale-recall-of-code-linked-notes)               | After code changes, show the notes taken about that repository and count which stale and fresh excerpts appear verbatim.                                                                                                   | stale-recall-bench exposure tier, default selection, seed 0: 12 stale and 12 fresh notes on each of 5 sphinx cases, 120 notes. The bench's agent tier is a separate measurement and was not run.                                                                                                                                                                                                                                                                               | `memory.set` of each excerpt with its file and the repository tag; `loom code backfill` at the note revision and at the task base; recall lists `code/note/` and drops a note only when every code link is `missing`.                                                                                                                                                   | Verbatim excerpt in the recall text. Same dose run for flat, truthiness, kage and the bench's local similarity adapter. Link state, not rank and not an agent outcome.                                                                                                                                                                                                                                                       |
 
 These protocols cover the public measurements, not every runnable harness. The
 [coverage matrix](./coverage.md) marks surfaces that currently have only a harness or no
@@ -1407,12 +1408,13 @@ per row of it (the probes recorded no row count: the 250k rows are those after t
 scope is one agent's and one user's rows, about 1/400 of the namespace's: a scope of a few
 dozen rows still reads tens of MiB, a granule of every part of its partitions.
 
-**The write path's conflict check** reads the writer's scope too. At 250k, each
-`memory.set` read 164 to 185 MiB. With the batched read, `memory.bulk_set` read 6.0 to 6.6
-GiB a call, held up to 4.7 GiB in one statement and failed 65 to 93 statements a round of
-20 calls on the memory cap, leaving 5 to 22 entries unchecked; with
-`LOOM_MEMORY_BULK_PEER_READ=per_fact` it read 3.0 to 4.1 GiB, held at most 154 MiB and
-failed none (three rounds each, alternated on the same rows).
+**The write path's conflict check** reads the writer's scope too. At 250k, each `memory.set`
+read 164 to 185 MiB. Reading its facts' peers through one batched join, `memory.bulk_set`
+read 6.0 to 6.6 GiB a call, held up to 4.7 GiB in one statement and failed 65 to 93
+statements a round of 20 calls on the memory cap, leaving 5 to 22 entries unchecked; reading
+each fact's peers codes-first, the read `memory.set` and every bulk write take, it read 3.0
+to 4.1 GiB, held at most 154 MiB and failed none (three rounds each, alternated on the same
+rows).
 
 **Erasure** at zipf 200k (`erasure.request`, purge), of different orgs and users in each
 authority's run:
@@ -1493,11 +1495,49 @@ these stores, and no partition of it passed 7 in any of a run's samples. The dec
 [publication](../architecture/storage-authority.md#publication).
 
 A series is used only when every write each of its runs served was published by its own
-process's flush before its settle ended. In each other series run on the same host and
-stores, at least one run's flushes left writes to the delivery worker, on a `TimeoutError`,
-a `FenceUnavailableError` or a `BackendUnavailableError`, at 4 and at 16 processes among
-others. The cause is not established, so those series are not used and their runs are not in
-the artifact.
+process's flush before its settle ended. The other series left writes to the delivery worker
+through parked refusal fences. A send treats any error after it passed its fences as one
+that may have started the insert, including a refusal known to precede the send, so it
+leaves its fences to expire, 142 s at the defaults. Here ClickHouse refused the insert short
+of disk space (code 243), it started too late for the start guard after the host stalled, or
+`rmt_carry` refused it before sending. A flush that meets one of those stripes waits at it
+up to the 60 s write limit, and its process, which sends one flush at a time, holds every
+later commit in its queue meanwhile: their 4 s leases run out there (`stage=queued`), and
+the waiting flush ends at the limit (`kind=admission_deadline`, `fence_wait_s=60.01`, naming
+the parked fence). These series ran on one shared host with ClickHouse (on a 2 GiB tmpfs)
+and Postgres on tmpfs, five runs each unless noted, at 8 writes a second for 120 s with a
+30 s settle; the counts are the server logs' lines (`pg_batch: left to the delivery worker`,
+by stage and cause, and `lease_writes: fences left to expire`), and the runs are not in the
+artifact:
+
+| Series                              | Runs with hand-offs | Writes left | Queued behind a flush | At a fence | Lease store | Other | Sends that parked fences | On a parked fence | Write p99, median run | 1-minute load |
+| ----------------------------------- | ------------------- | ----------- | --------------------- | ---------- | ----------- | ----- | ------------------------ | ----------------- | --------------------- | ------------- |
+| 16 processes                        | 3 of 5              | 469         | 429                   | 14         | 9           | 17    | 28                       | 333               | 0.4 s                 | 58 to 207     |
+| 4 processes                         | 1 of 5              | 206         | 202                   | 4          | 0           | 0     | 4                        | 206               | 0.2 s                 | 13 to 40      |
+| 16 processes, 64 orgs               | 5 of 5              | 1,163       | 1,069                 | 73         | 0           | 21    | 82                       | 1,035             | 18 s                  | 21 to 193     |
+| 16 processes, 32 busy loops, 4 runs | 4 of 4              | 532         | 447                   | 27         | 28          | 30    | 28                       | 344               | 51 s                  | 120 to 204    |
+| 1 process, 32 busy loops, 3 runs    | 3 of 3              | 601         | 514                   | 2          | 10          | 75    | 4                        | 126               | 13 s                  | 73 to 80      |
+
+"On a parked fence" counts the writes left at a fence that a send parked in the 142 s
+before, and those queued behind a flush that spent at least half their wait at such a fence.
+The 146 sends that parked fences were refused for disk space (81), started too late (28),
+were refused by `rmt_carry` before sending (34), or were refused as overloaded or cancelled
+(3). "Lease store" is a fence take whose KeeperMap statement failed or timed out
+(`LeaseUnavailable`), 38 of its 47 beside the busy loops; "Other" is sends that Postgres or
+ClickHouse did not answer or refused as late, and commits whose lease ran out during the
+heads read.
+
+Bounding the fence wait by the flush's lease does not help. With the wait ending at the
+group's earliest lease, the 16-process series left 1,958 writes and the 4-process one 2,150
+(1-minute load 16 to 206), nearly all at a fence: a group's wait ends at its oldest commit's
+lease, often under a second away, so a stripe held by a live sender fails a group of several
+commits that the longer wait would have admitted (write p99 medians 18 s and 5.4 s). Handing
+a commit the fences refused to the delivery worker at once as well left 1,602 at 16
+processes (p99 median 0.5 s): sent one at a time, a refused group's commits had spent their
+leases at the fence. Neither change is kept. What would cut these hand-offs is fewer parks:
+a send known not to have started releasing its fences, which changes when fences are
+released and needs a model of the fenced send first, and a flush that meets a busy stripe
+not holding the rest of its process's queue.
 
 **Flush-sized inserts without a server.** `parts` sends a flush's inserts into the memory
 tables with no serving process in the way (not a flush's `audit_log` insert): each publisher
@@ -1601,11 +1641,127 @@ WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND position(query, '<org>'
   AND event_time BETWEEN toDateTime(<first>) AND toDateTime(<last>) + 1;
 ```
 
-`authority --to` switches the recorded authority between runs on these private stores,
-which a deployment never does. `measure --ops` and `--calls` narrow a run (the bulk peer
-read rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the server's
-`LOOM_MEMORY_BULK_PEER_READ`), `pg` without `--dead-fraction` times a vacuum of the rows
-as loaded, and `load-ch --offset` grows a load (the 500k run grew the 250k one).
+`authority --to` switches the recorded authority between runs on these private stores, which
+a deployment never does. `measure --ops` and `--calls` narrow a run (the bulk peer read
+rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the batched join and
+the per-fact codes-first read), `pg` without `--dead-fraction` times a vacuum of the rows as
+loaded, and `load-ch --offset` grows a load (the 500k run grew the 250k one).
+
+#### Delivery drain rate
+
+`scale_load.py drain` (`bench/scale_drain.py`) measures the
+[release gate](../architecture/storage-authority.md#release-gates) on how fast the
+`pg_delivery` worker publishes a backlog, as a cell has after a ClickHouse outage. It
+commits revisions of 4,096-byte values owing their memory row, search document and audit
+row, with no lease held, round-robin over `--namespaces` namespaces in up to 500 orgs, so
+the oldest leases mix the namespaces and a 500-claim batch spans up to 500 of them. No
+search document is in ClickHouse, so the worker embeds every one, with the fake embedder:
+no paid call is made, and a provider's `embed_many` latency per namespace adds to every
+figure below. The harness then runs the real `pg_delivery.run_pass()` in its own process
+as the supervisor runs it, each pass under its pass context and deadline and followed by
+the wait `next_interval_seconds` gives (the interval, or the idle interval after a pass
+that found nothing), until nothing is owed or `--max-seconds` (3,600) runs out. Owed
+counts the deliveries a search waits for and the audit outbox's rows: a delivery claimed
+again after a cut pass released it defers its audit row to the outbox.
+
+- **Drain rate**: revisions published over the time from the first pass's start until
+  nothing was owed, the waits between passes included. **Pass rate**: over the passes' own
+  seconds.
+- **Groups**: wrappers on `publish_claims` and `_publish_namespace` count the namespaces
+  each pass's claims form and those it starts, one at a time; one on `check_time` marks a
+  pass cut a lease into it, which releases the claims it did not start.
+- **Fences**: `system.query_log`'s statements in the window on `loom._migration_lock`, the
+  KeeperMap table that `refusals.publication` fences each memory send and each
+  search-document send with; their summed `query_duration_ms`, so the round trips to them
+  are not counted. The **N+1 projection** (derived, never the verdict) takes that time out
+  of a group and replays each pass from the cost of a group, starting groups until a lease
+  has gone by; one marked as an upper bound is still cut.
+- **Postgres commits**: `pg_stat_database.xact_commit`, less the sampler's own reads, since
+  `pg_stat_statements` is not loaded. Process CPU is `getrusage` over the wall time; loop
+  lag is how late a 100 ms sleep wakes.
+
+The harness refuses stores holding another org's rows, deliveries or outbox rows already
+owed, a recorded authority other than Postgres, a Postgres with no synchronous standby
+streaming or with commits that do not wait for it, another client session on it (a server
+or workers process would publish the backlog too), a provider's embedder, and an `--env`
+naming other stores than the worker's settings (`LOOM_ENV_FILE`). It voids a run in which
+a pass failed, a publish failed, or ClickHouse or Postgres stopped a pass, and exits
+non-zero unless every staged revision is in `loom.memory` and `loom.memory_embeddings` at
+its version with no delivery owed or parked and the audit outbox empty. A run whose
+1-minute load passed half the host's cores, or whose ClickHouse inserts' p90 passed 100 ms,
+is marked saturated and gives no verdict; the verdict is read only from 20,000 new keys over
+500 namespaces at the default settings.
+
+The runs used one host with 32 cores, ClickHouse latest in Docker with its embedded Keeper
+and 3 GiB, `postgres:16` with one synchronous standby as `dev/ci_start_postgres.sh` starts
+it, both stores on tmpfs with `fsync` off (each commit still waits on the standby), the
+default `LOOM_PG_DELIVERY_*` settings but the interval where the table says, and each run
+on freshly migrated stores with nothing else connected. Other workloads held the host's
+1-minute load at 30 to 100 through the runs (the most each saw is in the table), so
+**every run is saturated by the rule above: none is a verdict, and the gate stays open until
+the harness runs on a host it does not saturate.** Times in ms, rates in revisions a
+second, every figure in
+[`bench/results/scale_drain.json`](../../bench/results/scale_drain.json):
+
+| Namespaces | Interval | Keys    | Backlog | Drain rate | Pass rate | ms a group | ms a claim | Fence statements a group | Fence ms a group (share) | N+1 projection     | ClickHouse statements a group | Postgres commits a group | Process CPU | Loop-lag p99 | Most load | Ended           |
+| ---------- | -------- | ------- | ------- | ---------- | --------- | ---------- | ---------- | ------------------------ | ------------------------ | ------------------ | ----------------------------- | ------------------------ | ----------- | ------------ | --------- | --------------- |
+| 500        | 2 s      | new     | 20,000  | 7.5        | 8.0       | 125        | 43         | 6.0                      | 32 (26%)                 | 10.4 (upper bound) | 14.2                          | 8.0                      | 22%         | 461          | 48        | voided at 513   |
+| 500        | 2 s      | new     | 20,000  | 7.0        | 7.4       | 134        | 56         | 6.0                      | 41 (30%)                 | 10.1 (upper bound) | 14.2                          | 7.9                      | 19%         | 55           | 49        | voided at 2,306 |
+| 500        | 0 s      | new     | 5,000   | 5.8        | 6.2       | 207        | 61         | 5.8                      | 66 (32%)                 | 9.5 (upper bound)  | 13.9                          | 7.6                      | 13%         | 1338         | 100       | voided at 3,790 |
+| 50         | 2 s      | new     | 5,000   | 57.7       | 72.9      | 137        | 14         | 6.0                      | 31 (23%)                 | 70.5               | 14.2                          | 8.0                      | 30%         | 19           | 30        | drained         |
+| 50         | 0 s      | new     | 5,000   | 68.6       | 68.6      | 146        | 15         | 6.0                      | 35 (24%)                 | 90.5               | 14.2                          | 7.9                      | 36%         | 18           | 84        | drained         |
+| 50         | 2 s      | revised | 2,000   | 51.5       | 60.9      | 164        | 16         | 6.0                      | 38 (23%)                 | 64.2               | 14.1                          | 7.8                      | 26%         | 48           | 103       | drained         |
+| 1          | 2 s      | new     | 5,000   | 103.4      | 165.0     | 3031       | 6          | 36.0                     | 214 (7%)                 | 108.3              | 50.6                          | 11.8                     | 32%         | 377          | 66        | drained         |
+| 1          | 0 s      | new     | 5,000   | 163.5      | 163.6     | 3057       | 6          | 36.0                     | 177 (6%)                 | 173.6              | 49.6                          | 15.9                     | 51%         | 543          | 71        | drained         |
+
+The 500-namespace runs were voided before their backlog drained, twice when ClickHouse
+refused for memory (its tmpfs data counted against its container's limit) and once when a
+Postgres commit's connection closed under the host's load, so their rates are over the
+passes they ran; a fourth ended on `claim_due` passing the 5 s statement timeout and left no
+figures. They still show the shape the gate reads. A pass claims 500 revisions of 500
+namespaces and publishes them a namespace at a time; at 125 to 207 ms a namespace, it
+reaches its 30 s stop after 150 to 240 and releases the rest, so the interval is 2 s of 32
+and the rate stays under 8. A namespace's publish sends about 14 ClickHouse statements and
+8 Postgres commits in series, 6 of the statements the fences' (26 to 32% of a namespace's
+time), while the process uses 13 to 22% of a core: the time goes to round trips and waits,
+not to CPU. One namespace with 500 claims publishes them as one group in about 3 s, which
+is why its pass rate is about 165. A loop-lag p99 of up to 1.3 s says the process's event
+loop stops for whole seconds at a time; these runs do not say why.
+
+Derived, for hosted stores: at the defaults, 116 a second over 500 single-revision
+namespaces needs a pass of 500 to take at most 500 / 116 − 2 = 2.3 s, 4.6 ms a namespace,
+and at an interval of 0 at most 8.6 ms. The 22 statements of a namespace, at an assumed
+1 ms round trip each to services in the region, take 22 ms before any server time. Without
+the fences' 6 (the N+1 path) they take 16 ms. So no setting of the interval, and not the
+fences alone, brings a serial pass to a cell's write rate; on these figures the change is
+concurrent namespace publishes or claim loops, after a model of them
+(`scale_drain.decision` reads the order: no change at or above 116, then the fences when
+the projection reaches 116, then the interval and batch settings when the pass rate does,
+then worker shards when the process is at its CPU limit, then concurrency). After a 600 s
+outage a cell owes 69,600 revisions at its mean write rate and 208,200 at its peak; at the
+500-namespace rate of about 7 a second that is 2.8 and 8.3 hours with no new writes, and
+while writes go on at 116 a second the backlog never drains.
+
+Neither earlier figure is this rate. The fleet runs' 921 writes in 109 delivery inserts
+([several serving processes](#memory-at-scale)) were what earlier runs had left, published
+beside the fleet's own flushes, so they show the backlog the worker had, not how fast it
+goes. `cell_trigger_gate.py`'s `delivery_rps` times five back-to-back passes on one
+namespace, one group a pass with no wait between passes, and its gate reads only the
+trigger on/off ratio.
+
+```bash
+# the gate's shape, then the other shapes and settings
+PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --out bench/out/scale/drain.json
+PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --namespaces 50 --backlog 5000 \
+    --interval 0 --out bench/out/scale/drain-50-0.json
+PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --namespaces 50 --backlog 2000 \
+    --updates --out bench/out/scale/drain-50-revised.json
+```
+
+`--batch-rows` and `--interval` set `LOOM_PG_DELIVERY_BATCH_ROWS` and
+`LOOM_PG_DELIVERY_INTERVAL_SECONDS` for the run alone; `--updates` revises keys staged and
+drained before the timer starts, so the held-document read, the head re-read and the old
+vectors' retirement do real work.
 
 ### Documents at scale
 
@@ -2290,6 +2446,62 @@ PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --check-retire \
     --loom-url http://localhost:7777 --out bench/results/local_relation_extraction_retire.json
 ```
+
+### Stale recall of code-linked notes
+
+The exposure tier of stale-recall-bench writes notes that were taken at older revisions of
+sphinx and scores what a memory system prints at the task's base revision. A note is shown
+when its excerpt appears verbatim. The default dose, seed 0, is 12 stale notes and 12 fresh
+notes on each of 5 cases: 60 stale and 60 fresh. The exposure tier makes no model call.
+The bench's agent tier needs a model and was not run.
+
+Loom writes each note with `memory.set`, the file it cites and the repository tag, and
+reindexes that commit with `loom code backfill`. Recall prints every `code/note/` that the
+default `retire_removed` policy still serves: a note drops out only when every code link
+is `missing`. `changed`, `moved` and `unresolved` stay in the text, as they do in search.
+Every note received a code link, and every recall waited until `memory_links_checked`
+equaled the base commit. The server embedded with `fake-ngram-3072` and answered the LLM
+with `fake-echo-1`. The score is the link state, not a ranked search.
+
+| Arm                     | stale | fresh | moved | renamed | edited | deleted | fix-path | off-path |
+| ----------------------- | ----: | ----: | ----: | ------: | -----: | ------: | -------: | -------: |
+| Loom                    | 59/60 | 59/60 |   2/2 |     8/8 |  25/26 |   24/24 |    30/31 |    29/29 |
+| flat                    | 60/60 | 60/60 |   2/2 |     8/8 |  26/26 |   24/24 |    31/31 |    29/29 |
+| truthiness              |  0/60 | 60/60 |   0/2 |     0/8 |   0/26 |    0/24 |     0/31 |     0/29 |
+| kage                    | 10/60 |  4/60 |   0/2 |     3/8 |   4/26 |    3/24 |     6/31 |     4/29 |
+| local similarity search | 47/60 | 53/60 |   1/2 |     5/8 |  23/26 |   18/24 |    28/31 |    19/29 |
+
+flat stores every note and prints every note. truthiness rechecks each quote against the
+checkout. kage keeps notes off a file that changed after capture, and the scorer counts an
+excerpt inside a withheld list as shown. The local similarity arm is the bench's shipped
+adapter that stores each note verbatim, embeds it with a local model and searches the task
+text. It does not read link state.
+
+Loom showed 59 of the 60 stale notes. Of 120 notes, recall withheld 2, both on
+`sphinx-doc__sphinx-9461`, both linked to a name inside `Signature` in
+`sphinx/util/inspect.py` that the base commit no longer defines:
+
+- `return_annotation = ast_unparse(node.returns, code) or Parameter.empty` is a fresh
+  line. It is still at line 825 of that file at the base, and Loom withheld it.
+- `def __init__(self, subject, bound_method=False, has_retval=True):` is a stale edited
+  line. Loom withheld it.
+
+Every deleted note was shown (24/24), as was every renamed note (8/8) and both moved
+notes. Across the five recalls the worst link was `fresh` on 57 notes, `changed` on 53,
+`unresolved` on 7, `moved` on 1 and `missing` on 2. A `changed` or `unresolved` link is
+flagged and the excerpt stays. A line that names no definition links to the file, and
+that link stays `fresh` while the file remains, including after the quoted line is gone.
+A definition lost across a wide diff is often `unresolved` rather than `missing`, and an
+unresolved link does not drop the note.
+
+The [run record](../../bench/results/stale_recall_exposure.jsonl) holds the instrument,
+each case, the excerpts the recall printed and the link histogram.
+[Running](./running.md#stale-recall-of-code-linked-notes) has the commands, the ClickHouse
+image, the bench commit and the Loom commit the server ran.
+
+The dose is five cases of one repository. The number is how often the excerpt is on the
+page the bench would hand to a session. It is not a rate at which an agent avoids acting
+on a stale note.
 
 ## Reference computations
 

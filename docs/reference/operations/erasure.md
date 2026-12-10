@@ -116,5 +116,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld; a flat platform admin retains marked evidence. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
 | `purge` | `bool` | The scope's delete-or-tombstone mode (a single namespace's is tombstone whatever was asked); a scope that holds a mirror is deleted whatever this says. |
+| `sources_without_reader` | `list[SourceWithoutReader] \| None` | For a `user_id` erasure, the org's active sources (at most 100) in collections no person, group, agent or everyone grant reads now; `[]` for none or another scope, `None` when it could not be read. |
+| `sources_without_reader_truncated` | `bool` | True when the list is not whole: the org's collections hold more than the 1000 sources examined, or more than 100 of those have no reader. |
 
 <!-- prettier-ignore-end -->

@@ -14,6 +14,8 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from clickhouse_connect.driver.exceptions import ClickHouseError
+
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change
@@ -22,7 +24,7 @@ from server.core import grant_cache
 from server.core.ch import CHClient, get_client
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
 from server.core.naming import (
     RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
@@ -30,6 +32,7 @@ from server.core.naming import (
     reserved_for_sso,
 )
 from server.core.principals import COLLECTION_PREFIX
+from server.core.retention_stamps import EPOCH
 from server.identity.api.models import (
     NamespaceBrowseInput,
     NamespaceBrowseOutput,
@@ -44,12 +47,13 @@ from server.identity.api.models import (
     _BrowseEntry,
     _NamespaceEntry,
 )
-from server.identity.app import registration
+from server.identity.app import registration, retention_stamp
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespace_guides
 from server.identity.store import namespaces as namespaces_repo
+from server.identity.store import retention as retention_repo
 from server.knowledge.app.sources import (
     deactivate_namespace_sources,
     is_personal_namespace,
@@ -130,6 +134,8 @@ def registry_row(
     input: NamespaceRegisterInput,
     existing: dict[str, Any] | None,
     now: datetime,
+    *,
+    retention_lowered: bool = False,
 ) -> dict[str, Any]:
     """The loom.namespaces row `namespace.register` writes for `input`.
 
@@ -232,6 +238,7 @@ def registry_row(
         "conflict_threshold": _sent_or_stored(input, existing, "conflict_threshold"),
         "retention_days": _set_or_stored(input.retention_days, existing, "retention_days", 0),
         "warm_days": _set_or_stored(input.warm_days, existing, "warm_days", 0),
+        **_retention_change(input, existing, now, retention_lowered),
         "requires_approval": _set_or_stored(
             input.requires_approval, existing, "requires_approval", False
         ),
@@ -277,6 +284,31 @@ def registry_row(
         "created_at": (existing or {}).get("created_at") or now,
         "updated_at": now,
     }
+
+
+def _retention_change(
+    input: NamespaceRegisterInput,
+    existing: dict[str, Any] | None,
+    now: datetime,
+    retention_lowered: bool,
+) -> dict[str, Any]:
+    """When the namespace's own retention or tiering last changed, and when a change last
+    shortened what its rows keep (`retention_lowered`, which the caller judges): the
+    `retention_recalc` worker follows a lowering. Carried forward when the call changes
+    neither."""
+    old = existing or {}
+    before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
+    after = (
+        before[0] if input.retention_days is None else int(input.retention_days),
+        before[1] if input.warm_days is None else int(input.warm_days),
+    )
+    changed = old.get("retention_changed_at") or EPOCH
+    lowered_at = old.get("retention_lowered_at") or EPOCH
+    if after != before:
+        changed = now
+        if retention_lowered:
+            lowered_at = now
+    return {"retention_changed_at": changed, "retention_lowered_at": lowered_at}
 
 
 def _set_or_stored(value: Any, existing: dict[str, Any] | None, column: str, fresh: Any) -> Any:
@@ -439,6 +471,59 @@ async def _refuse_foreign_inboxes(input: NamespaceRegisterInput) -> None:
             )
 
 
+async def _refuse_warm_days_without_a_volume(input: NamespaceRegisterInput, ch: Any) -> None:
+    """A `warm_days` no table could apply is refused, not stored: no managed table's
+    storage policy has the warm volume, as on ClickHouse Cloud, which has none."""
+    if not input.warm_days:
+        return
+    from server.settings import settings
+    from server.storage.retention_overrides import warm_volume_tables
+
+    try:
+        tables = await warm_volume_tables(ch, settings)
+    except (ClickHouseError, OSError) as e:
+        raise BackendUnavailableError("the storage policies could not be read") from e
+    if not tables:
+        raise ValidationError(
+            f"warm_days needs the warm volume {settings.tiering_warm_volume_name!r} in a "
+            "managed table's storage policy; none has it"
+        )
+
+
+async def _shortens_retention(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
+) -> bool:
+    """Whether the call's `retention_days` shortens what the namespace's rows keep on
+    some table, which depends on its org's default."""
+    old_days = int((existing or {}).get("retention_days") or 0)
+    if input.retention_days in (None, old_days):
+        return False
+    from server.settings import settings
+    from server.storage.retention_overrides import lowers_retention
+
+    org_days = (await retention_repo.org_days([input.org], ch=ch)).get(input.org, 0)
+    return lowers_retention(settings, old_days, int(input.retention_days), org_days)
+
+
+async def _refuse_capture_policy_change(input: NamespaceRegisterInput, ch: Any) -> None:
+    from server.identity.store import service_accounts as service_accounts_repo
+    from server.memory.app.snapshot_rows import captured_publication_pending
+
+    # Check queued revisions first. One that lands while the current heads
+    # are read will either be visible there or have been superseded there.
+    has_rows = await captured_publication_pending(
+        input.org, input.namespace
+    ) or await namespaces_repo.has_live_captured_rows(input.org, input.namespace, ch=ch)
+    has_credentials = await service_accounts_repo.has_captured_credentials(
+        input.org, input.namespace, ch=ch
+    )
+    if has_rows or has_credentials:
+        raise ValidationError(
+            "default_conflict_policy must remain manual_review after captured rows or "
+            "capture credentials exist"
+        )
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -474,28 +559,16 @@ async def handle_namespace_register(
                 raise await registration.not_admin_error(input.org, input.namespace, caller)
 
         await _refuse_foreign_inboxes(input)
+        await _refuse_warm_days_without_a_volume(input, ch)
         now = naive_utc_now_seconds()
-        row = registry_row(input, existing, now)
+        shortens = await _shortens_retention(input, existing, ch)
+        row = registry_row(input, existing, now, retention_lowered=shortens)
         if row["default_conflict_policy"] != "manual_review":
-            from server.identity.store import service_accounts as service_accounts_repo
-            from server.memory.app.snapshot_rows import captured_publication_pending
-
-            # Check queued revisions first. One that lands while the current heads
-            # are read will either be visible there or have been superseded there.
-            has_rows = await captured_publication_pending(
-                input.org, input.namespace
-            ) or await namespaces_repo.has_live_captured_rows(input.org, input.namespace, ch=ch)
-            has_credentials = await service_accounts_repo.has_captured_credentials(
-                input.org, input.namespace, ch=ch
-            )
-            if has_rows or has_credentials:
-                raise ValidationError(
-                    "default_conflict_policy must remain manual_review after captured rows or "
-                    "capture credentials exist"
-                )
+            await _refuse_capture_policy_change(input, ch)
         refuse_curator_mode(row)
-        with identity_write():
+        with identity_write(input.org):
             await ch.insert("loom.namespaces", [row])
+    retention_stamp.forget(input.org, input.namespace)
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)
     # The class this row implies is what the next request in this process runs as — no
@@ -664,7 +737,9 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                code_change_policy,
                curator_mode,
                toString(classification) AS classification,
-               created_at, updated_at
+               created_at, updated_at,
+               (SELECT any(retention_days) FROM loom.org_retention FINAL
+                WHERE org = {org:String}) AS org_retention_days
         FROM loom.namespaces FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
         LIMIT 1
@@ -680,8 +755,12 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
     from server.settings import settings
 
     ns_retention = int(row.get("retention_days") or 0)
-    conv_retention = max(0, settings.retention_conversations_days)
-    effective_conv_retention = ns_retention if ns_retention > 0 else conv_retention
+    # The namespace's own value, else its org's default, else the deployment's.
+    effective_conv_retention = (
+        ns_retention
+        or int(row.get("org_retention_days") or 0)
+        or max(0, settings.retention_conversations_days)
+    )
 
     tag_registry, guides = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
@@ -801,7 +880,7 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             row["active"] = False
             # Never behind the row it replaces: on a tie the row inserted last wins.
             row["updated_at"] = max(now, existing["updated_at"])
-            with identity_write():
+            with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
         if existing.get("kind") == "collection":
             # The tree last, and on every delete: only it decides access, so a
@@ -891,14 +970,14 @@ async def handle_namespace_browse(
     index is joined, not inherited, so it must be findable even where an operator left the
     row private). A `closed` row is listed only with `include_closed`, and then only to a
     caller with a grant or request there (a delegated token's creator), a flat admin or a
-    caller with auth off, as `code.repos` lists one; a restricted namespace (by its
-    directory row or its repository config) is not listed (its existence is part of what
-    is kept), except a restricted repository (a `code` directory row) whose rule resolves
-    to approval, which a person may find and ask for. Each row carries the resolved join
-    policy and the caller's standing on it (a delegated token's creator's), so a client can
-    render Join / Request / Pending without a second call. Member counts come from a LEFT
-    JOIN against `namespace_grants FINAL`, so an empty namespace shows `0` rather than
-    omitting the row.
+    caller with auth off, as `code.repos` lists one by the creator's rows; a restricted
+    namespace (by its directory row or its repository config) is not listed (its existence
+    is part of what is kept), except a restricted repository (a `code` directory row) whose
+    rule resolves to approval, which a person may find and ask for. Each row carries the
+    resolved join policy and the caller's standing on it (a delegated token's creator's), so
+    a client can render Join / Request / Pending without a second call. Member counts come
+    from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
+    rather than omitting the row.
     """
     where = [
         "n.org = {org:String}",
@@ -926,8 +1005,9 @@ async def handle_namespace_browse(
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
     auth = current_auth()
-    # A member under any spelling, and a delegated token as its creator, as the join and
-    # `code.repos` count one.
+    # A member under any spelling, and a delegated token as its creator. `code.repos` also
+    # reads a delegated token's own rows, for its standing and to list an entry by them;
+    # this does not.
     who = (auth.creator if auth is not None else "") or resolve_subject(None)
     mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, who) if who else {}
     # To a caller with no grant or request there, `namespace.join` answers a closed row as

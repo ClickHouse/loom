@@ -32,11 +32,13 @@ the text of a version, and what this module scrubs:
     value of the key (a superseded or deleted row, or one the worker has not
     relinked yet) may hold `suggestion`, a rewrite of that value's text; it is
     blanked. The links made from the live head's value keep theirs.
-  loom.shared, a copy promoted from the key: every version whose `value` is the
-    redacted text is scrubbed and the key's search rows (scope 'shared') below the
-    next shared version after the copy, or all of them for the newest, are deleted,
-    unless the live head holds the text too (`shared_copies`,
-    `scrub_shared_copies`). A copy an earlier redact scrubbed is reached again. Writes
+  loom.shared and loom.shared_versions, a copy promoted from the key: every version
+    whose `value` is the redacted text is scrubbed in both tables and the key's search
+    rows (scope 'shared') below the next shared version after the copy, or all of them
+    for the newest, are deleted, unless the live head holds the text too
+    (`shared_copies`, `scrub_shared_copies`). A version a merge of loom.shared folded
+    away is found in loom.shared_versions. A copy an earlier redact scrubbed is reached
+    again. Writes
     racing the redaction are listed on docs/features/memory/history-and-provenance.md.
   loom.memory_records, loom.memory_record_versions, loom.memory_record_fields and
     loom.memory_record_conflicts, a decision's typed record: `decision.record` writes
@@ -81,6 +83,7 @@ from uuid import UUID
 from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -91,6 +94,7 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import pg_memory
 from server.memory.store.rows import IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
@@ -106,6 +110,7 @@ _VERSIONS_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
 # way (a lightweight DELETE writes only the row mask; the bytes leave at the
 # part's next merge).
 _EMBEDDINGS_PURGE = "DELETE FROM loom.memory_embeddings"
+_PURGE_ACTOR = "process:memory-redact"
 _CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
 # A decision's record is deleted whole, as the version's other derived rows are: the
 # redacted version row is the marker that a version existed.
@@ -121,6 +126,9 @@ _DECISION_KEY = (
 )
 _LINKS_SCRUB = "ALTER TABLE loom.memory_code_links UPDATE suggestion = '', judged_hash = ''"
 _SHARED_SCRUB = """ALTER TABLE loom.shared UPDATE value = '"[REDACTED]"'"""
+# The history of shared copies holds each version too: `loom.shared_versions_mv` copies
+# an insert, never a mutation.
+_SHARED_VERSIONS_SCRUB = """ALTER TABLE loom.shared_versions UPDATE value = '"[REDACTED]"'"""
 _MARK_REDACTED = ", redacted_at = {ts:DateTime}, redaction_reason = {rb:String}"
 # The user's profile versions whose trace names the memory among those they were
 # built from (`profile.fold:<label>:<id>,<id>,...`). Redacted versions count too:
@@ -165,7 +173,10 @@ async def run_scrubs(
     scrubs: list[Scrub], *, apply: bool, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """Rows holding text per table; with `apply`, rewrite them (a table whose
-    count is 0 is not rewritten)."""
+    count is 0 is not rewritten). A delete of search documents is followed by a purge
+    request for their namespace: the memory vector index holds copies of their
+    vectors, which its next audit drops with a rebuild. Until then no search serves
+    one, since a search takes its rows from `loom.memory_embeddings`."""
     ch = ch or _default_client()
     counts: dict[str, int] = {}
     for s in scrubs:
@@ -174,6 +185,10 @@ async def run_scrubs(
         counts[s.table] = counts.get(s.table, 0) + n
         if apply and n:
             await ch.execute(s.update_sql(), params=s.params)
+            if s.update == _EMBEDDINGS_PURGE:
+                await index_state.request_purge(
+                    MEMORY_INDEX, s.params["org"], s.params["ns"], actor=_PURGE_ACTOR, ch=ch
+                )
     return counts
 
 
@@ -660,9 +675,12 @@ class SharedCopy(NamedTuple):
 async def shared_copies(
     org: str, namespace: str, source: str, *, ch: _CHClient | None = None
 ) -> list[SharedCopy]:
-    """Every loom.shared version promoted from `source` (a `promotion_source`), live,
-    demoted or superseded. Read sequentially: a promotion another replica just wrote must
-    be seen."""
+    """Every shared version promoted from `source` (a `promotion_source`), live, demoted
+    or superseded, from loom.shared and from the history of shared copies
+    (loom.shared_versions), which keeps a version a merge of loom.shared has folded
+    away. One row a (key, version): where the two tables differ, the value that is not
+    the scrubbed one, so a copy scrubbed in one table alone is still matched by its
+    text. Read sequentially: a promotion another replica just wrote must be seen."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
@@ -675,22 +693,34 @@ async def shared_copies(
             FROM (
                 -- one row per version: a duplicate insert would make the lead the row's
                 -- own version
-                SELECT memory_key, version, any(value) AS value,
+                SELECT memory_key, version,
+                       argMax(value, value != {redacted:String}) AS value,
                        any(promoted_from) AS promoted_from
-                FROM loom.shared
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND memory_key IN (
-                      SELECT memory_key FROM loom.shared
-                      WHERE org = {org:String} AND namespace = {ns:String}
-                        AND has(promoted_from, {src:String})
-                  )
+                FROM (
+                    SELECT memory_key, version, value, promoted_from
+                    FROM loom.shared
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                    UNION ALL
+                    SELECT memory_key, version, value, promoted_from
+                    FROM loom.shared_versions
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                )
+                WHERE memory_key IN (
+                    SELECT memory_key FROM loom.shared
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND has(promoted_from, {src:String})
+                    UNION ALL
+                    SELECT memory_key FROM loom.shared_versions
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND has(promoted_from, {src:String})
+                )
                 GROUP BY memory_key, version
             )
         )
         WHERE has(promoted_from, {src:String})
         """
         + _SEQUENTIAL,
-        params={"org": org, "ns": namespace, "src": source},
+        params={"org": org, "ns": namespace, "src": source, "redacted": REDACTED_VALUE},
     )
     return [
         SharedCopy(r["memory_key"], int(r["version"]), int(r["next_shared_version"]), r["value"])
@@ -716,6 +746,18 @@ async def scrub_shared_copies(
     # Each key's last copy decides its bound.
     bounds = {c.memory_key: c.next_shared_version for c in sorted(copies, key=lambda c: c.version)}
     ns_params = {"org": org, "ns": namespace}
+    copies_where = (
+        "org = {org:String} AND namespace = {ns:String} "
+        "AND has(promoted_from, {src:String}) "
+        "AND (memory_key, version) IN {pairs:Array(Tuple(String, UInt64))} "
+        "AND value != {redacted:String}"
+    )
+    copies_params = {
+        **ns_params,
+        "src": source,
+        "pairs": sorted({(c.memory_key, c.version) for c in copies}),
+        "redacted": REDACTED_VALUE,
+    }
     scrubs = [
         Scrub(
             "loom.memory_embeddings",
@@ -732,20 +774,8 @@ async def scrub_shared_copies(
                 "bounds": sorted(bounds.items()),
             },
         ),
-        Scrub(
-            "loom.shared",
-            _SHARED_SCRUB,
-            "org = {org:String} AND namespace = {ns:String} "
-            "AND has(promoted_from, {src:String}) "
-            "AND (memory_key, version) IN {pairs:Array(Tuple(String, UInt64))} "
-            "AND value != {redacted:String}",
-            {
-                **ns_params,
-                "src": source,
-                "pairs": sorted({(c.memory_key, c.version) for c in copies}),
-                "redacted": REDACTED_VALUE,
-            },
-        ),
+        Scrub("loom.shared", _SHARED_SCRUB, copies_where, copies_params),
+        Scrub("loom.shared_versions", _SHARED_VERSIONS_SCRUB, copies_where, copies_params),
     ]
     with sequential_reads():
         await run_scrubs(scrubs, apply=True, ch=ch)

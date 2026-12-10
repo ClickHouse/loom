@@ -4298,7 +4298,9 @@
                 "remove_link",
                 "remove_item_json",
                 "mining",
-                "mining"
+                "mining",
+                "paused",
+                "paused"
                ]
               }
              ],
@@ -4308,6 +4310,13 @@
                "dests": [
                 "mining",
                 "mining"
+               ]
+              },
+              {
+               "required": false,
+               "dests": [
+                "paused",
+                "paused"
                ]
               }
              ],
@@ -4506,6 +4515,36 @@
                "type": null,
                "required": false,
                "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--pause"
+               ],
+               "dest": "paused",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Pause a worker source: it is not synced until it is resumed. Given alone.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--resume"
+               ],
+               "dest": "paused",
+               "action": "_StoreFalseAction",
+               "default": null,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Resume a paused worker source. Given alone.",
                "metavar": null
               }
              ]
@@ -6566,7 +6605,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential (knowledge.source.update).",
+             "help": "Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a worker source (knowledge.source.update).",
              "metavar": "update"
             },
             {
@@ -15072,7 +15111,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Two things are counted: their orphan row links (entity_triple_rows and entity_edge_rows rows whose memory has no live row and no row written since the census) and the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in); --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Three things are counted: their orphan row links (entity_triple_rows and entity_edge_rows rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in) and the shared_versions rows of the scope stamped before that second, which a build without the table left; --resume deletes them",
        "metavar": "ISO_TIMESTAMP"
       },
       {
@@ -20699,6 +20738,7 @@
         "query",
         "top_k",
         "search_mode",
+        "namespace_scope",
         "json_agent"
        ]
       }
@@ -20858,6 +20898,25 @@
       },
       {
        "option_strings": [
+        "--namespace-scope"
+       ],
+       "dest": "namespace_scope",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": [
+        "this",
+        "all_mine",
+        "taken_up"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Namespaces to read: this (the addressed one), all_mine (also your own namespaces) or taken_up (the addressed one, and up to three hits from the namespaces you took up, printed after it). Default: the deployment's.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--json-agent"
        ],
        "dest": "json_agent",
@@ -20868,7 +20927,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Emit `{command, query, results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.).",
+       "help": "Emit `{command, query, results, taken_up_results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.).",
        "metavar": null
       }
      ]
@@ -21829,7 +21888,7 @@
     },
     {
      "dest": "skill",
-     "help": "List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, and report which revisions were fetched (`loom skill --help`).",
+     "help": "List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, report which revisions were fetched, and fork another namespace's skill (`loom skill --help`).",
      "metavar": "skill"
     },
     {
@@ -21859,7 +21918,7 @@
     },
     {
      "dest": "memory",
-     "help": "Preview one change over the memories a filter selects, with the pinned and verified rows counted, and write it with `--apply` (`loom memory --help`).",
+     "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash (`loom memory --help`).",
      "metavar": "memory"
     },
     {

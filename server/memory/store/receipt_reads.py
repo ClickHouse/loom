@@ -3,7 +3,10 @@
 A receipt is written for every caller of a receipted op, a person looking at an item in
 the dashboard included. A count of what an item was served to leaves those looks out
 through these fragments, so every such count agrees on who read and which reads count.
-`revision_pairs` and `revision_counts` are the two reads of one item's served receipts.
+`revision_pairs` and `revision_counts` are the two reads of one item's served receipts;
+`broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
+names the readers of some memory keys at one content each for a copy rule's `served_to`
+condition, which counts every reader, whichever client made the read.
 """
 
 from __future__ import annotations
@@ -12,7 +15,10 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core.ch import caller_shaped
+from server.core.ch import caller_shaped, statement_ceilings, statement_timeout
+from server.core.ch_params import chunks_multi, rendered_width
+from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain.copy_rules import MAX_SERVED_READERS
 from server.memory.domain.read_receipts import RevisionCounts, ServedPair
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
@@ -34,6 +40,51 @@ _WINDOW = "ts >= {since:DateTime} AND ts < {until:DateTime}"
 # An item's receipts grow with every read of it and the window is the caller's, so both
 # reads are the caller's to shape: a cap refuses them and says what narrows them.
 _NARROW = "a shorter window"
+
+# The bounds of `broad_readers`, which reads every memory receipt a namespace wrote in
+# the months of its window. A read past either is refused.
+# not a setting: the op's p99 budget is 1,500 ms
+BREADTH_MAX_ROWS = 4_000_000
+# not a setting: the op's p99 budget is 1,500 ms, and this read is one part of the answer
+BREADTH_MAX_SECONDS = 1
+
+# What a cap says narrows a read made for a copy rule's `served_to` condition.
+SERVED_TO_NARROW = "a shorter served_to window or a narrower rule"
+
+# The readers some memory keys were served to since `since`, each key at one content: at
+# most one more than a `served_to` condition can ask for, which is enough to decide that
+# many readers other than the writer. Each key is a point in the sort key, and the pairs
+# keep the answer to one row a pair asked for, whatever else a key was served with.
+_READERS_BY_KEY_SQL = f"""
+    SELECT item_key, content_sha256,
+           groupUniqArray({MAX_SERVED_READERS + 1})({READER}) AS readers
+    FROM loom.read_receipts
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'memory'
+      AND ts >= {{since:DateTime}} AND content_sha256 != ''
+      AND item_key IN {{keys:Array(String)}}
+      AND (item_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
+    GROUP BY item_key, content_sha256
+"""
+
+# The readers, the sessions and the days of each memory key's recall reads since `since`.
+# The (org, namespace, kind) prefix of the sort key bounds the read to the namespace's
+# memory receipts, and the monthly partitions to the months of the window. A session is
+# one reader's: the same session id under two readers is two.
+_BROAD_READERS_SQL = """
+    SELECT item_key,
+           uniqExact({reader}) AS readers,
+           uniqExactIf(({reader}, session_id), session_id != '-') AS sessions,
+           uniqExact(toDate(ts, 'UTC')) AS days
+    FROM loom.read_receipts
+    WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'
+      AND ts >= {since:DateTime}
+      AND operation IN {recall_ops:Array(String)}
+      AND {served}
+    GROUP BY item_key
+    HAVING readers >= {min_readers:UInt32} OR days >= {min_days:UInt32}
+    ORDER BY readers DESC, item_key
+    LIMIT {lim:UInt32}
+"""
 
 
 def served_params() -> dict[str, Any]:
@@ -148,3 +199,79 @@ async def revision_counts(
         )
         for r in rows
     ]
+
+
+async def broad_readers(
+    org: str,
+    namespace: str,
+    *,
+    since: datetime,
+    recall_ops: Sequence[str],
+    min_readers: int,
+    min_days: int,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's memory keys that at least `min_readers` readers
+    read since `since`, or that were read on at least `min_days` UTC dates since then,
+    the key of the most readers first: each with its `item_key`, `readers`, `sessions`
+    (the distinct pairs of reader and session among the reads that named a session) and
+    `days`. A read counts when its operation is one of `recall_ops` and no inspecting
+    consumer made it. The statement is refused past `BREADTH_MAX_ROWS` rows or
+    `BREADTH_MAX_SECONDS` seconds."""
+    with (
+        statement_timeout(BREADTH_MAX_SECONDS),
+        statement_ceilings(max_rows_to_read=BREADTH_MAX_ROWS),
+    ):
+        return await (ch or _default_client()).query_all(
+            _BROAD_READERS_SQL.replace("{reader}", READER).replace("{served}", SERVED),
+            params={
+                "org": org,
+                "ns": namespace,
+                "since": since,
+                "recall_ops": list(recall_ops),
+                "min_readers": int(min_readers),
+                "min_days": int(min_days),
+                "lim": int(limit),
+                **served_params(),
+            },
+        )
+
+
+async def readers_by_key(
+    org: str,
+    namespace: str,
+    pairs: Sequence[tuple[str, str]],
+    *,
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], frozenset[str]]:
+    """For each of `pairs`, a memory key of the namespace and a content hash, the
+    readers the receipts name (`READER`) as served that content of the key since
+    `since`, at most `MAX_SERVED_READERS + 1` of them. A receipt that recorded no
+    content hash is left out, and a pair with no receipt has no entry. No pairs: no
+    statement. The pairs go a form field a statement, each under the caller-shaped
+    ceilings: a pair is in one statement, so its readers are counted whole."""
+    if not pairs:
+        return {}
+    client = ch or _default_client()
+    readers: dict[tuple[str, str], frozenset[str]] = {}
+    with caller_shaped(SERVED_TO_NARROW):
+        for part in chunks_multi(
+            [(str(key), str(sha)) for key, sha in pairs],
+            widths=lambda pair: (rendered_width(pair[0]), rendered_width(pair)),
+        ):
+            rows = await client.query_all(
+                _READERS_BY_KEY_SQL,
+                params={
+                    "org": org,
+                    "ns": namespace,
+                    "since": since,
+                    "keys": sorted({key for key, _ in part}),
+                    "pairs": part,
+                },
+            )
+            for r in rows:
+                pair = (str(r["item_key"]), str(r["content_sha256"]))
+                readers[pair] = frozenset(str(n) for n in r["readers"])
+    return readers

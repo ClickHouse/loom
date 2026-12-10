@@ -487,35 +487,45 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
 
 def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeypatch) -> None:
-    """The slow-clock probe statement with its two invariant subqueries, with the
-    parameters the shared probe client binds."""
+    """The slow-clock probe's slice-end read and its census statement over a bounded
+    slice, with the parameters the shared probe client binds."""
     from server.observability import otel_exporters, otel_probes
     from server.observability.otel_probe_client import _probe_client_reset
 
     captured: list[tuple[str, dict[str, Any]]] = []
 
     class _Rows:
-        result_rows: list[Any] = []
+        def __init__(self, rows: list[Any]) -> None:
+            self.result_rows = rows
 
     class _Sync:
         def query(self, sql: str, **kwargs: Any) -> _Rows:
             captured.append((sql, dict(kwargs.get("parameters") or {})))
-            return _Rows()
+            if sql is otel_probes._SLICE_END_SQL:
+                return _Rows([("m",)])
+            return _Rows([(0, {}, *[0] * 11)])
 
         def close(self) -> None:
             pass
 
     monkeypatch.setattr(otel_exporters, "_make_ch_client_for_otel", lambda: _Sync())
+    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
     try:
-        assert otel_probes._probe_invariants() == {}
+        assert otel_probes._probe_invariants() == {
+            "mutations_pending": 0,
+            "graph_facts_unlinked": 0,
+        }
     finally:
         _probe_client_reset()
-    assert len(captured) == 1 and "AS orphan_graph_namespaces" in captured[0][0]
-    sql, params = captured[0]
-    try:
-        ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
-    except Exception as exc:  # pragma: no cover - the assertion message is the point
-        raise AssertionError(f"probe statement rejected by the analyzer: {str(exc)[:300]}") from exc
+    assert len(captured) == 2 and "AS orphan_graph_namespaces" in captured[1][0]
+    assert captured[1][1]["end"] == "m"
+    for sql, params in captured:
+        try:
+            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+        except Exception as exc:  # pragma: no cover - the assertion message is the point
+            raise AssertionError(
+                f"probe statement rejected by the analyzer: {str(exc)[:300]}"
+            ) from exc
 
 
 async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
@@ -908,6 +918,10 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
     from server.insights.store import cost as cost_store
 
     class _CostCH(_RecordingCH):
+        async def query_one(self, sql, params=None):
+            self.calls.append((sql, params or {}))
+            return {"this_month": date(2026, 9, 1), "marks": []}
+
         async def query_all(self, sql, params=None):
             self.calls.append((sql, params or {}))
             return []
@@ -929,14 +943,15 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
         from server.core.ch import get_client as _real_get_client
 
         cost_h.get_client = _real_get_client  # type: ignore[assignment]
-    # Both readouts issue a rollup/live-tail merge and a cache-totals read.
-    # Each reads the ordinary/private source union.
-    assert len(cost_ch.calls) == 4
-    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [2, 1, 2, 1]
-    assert all("FROM loom.agent_events_private)" in sql for sql, _ in cost_ch.calls)
+    # Both readouts read the rollup's marks, then issue a rollup/live-tail merge
+    # and a cache-totals read, which each read the ordinary/private source union.
+    assert len(cost_ch.calls) == 6
+    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [0, 2, 1, 0, 2, 1]
+    reads = [sql for sql, _ in cost_ch.calls if "UNION ALL" in sql]
+    assert all("FROM loom.agent_events_private)" in sql for sql in reads)
     assert sum(cost_store.CACHE_SELECT in sql for sql, _ in cost_ch.calls) == 2
     statements += cost_ch.calls
-    assert len(statements) >= 1 + 3 + 2 + 4
+    assert len(statements) >= 1 + 3 + 2 + 6
     for i, (sql, p) in enumerate(statements):
         assert "PREWHERE" not in sql
         try:
@@ -1296,7 +1311,8 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     statements: list[tuple[str, dict[str, Any]]] = [
         (IDENTITY_STATEMENT, _scope_params([("o", "n", ids[0])])),
         (_AGENT_LABELS_SQL, {"kinds": list(AGENT_LABEL_EVENT_TYPES)}),
-        (_RETENTION_SQL, {"stale": RETENTION_STALE_DAYS}),
+        # One org a statement, as the census sends it.
+        (_RETENTION_SQL, {"org": "o", "stale": RETENTION_STALE_DAYS}),
     ]
     ch = StubCH()
     ch.query_all_returns.append(

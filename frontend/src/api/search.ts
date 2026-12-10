@@ -43,12 +43,16 @@ export interface SearchHit {
   /** When the version served was recorded, and who wrote it. */
   recorded_at?: string | null;
   actor?: string | null;
-  /** `current` while the key still holds that text, else `changed`. */
-  since?: "current" | "changed" | null;
+  /** `current` while the key still holds that text, else `changed`; `deleted` on a shared
+   *  copy demoted since. */
+  since?: "current" | "changed" | "deleted" | null;
   /** When the next version replaced the one served. */
   superseded_at?: string | null;
   /** `refused` on a hit whose text a later deletion withholds: `content_excerpt` is "". */
   withheld?: "refused" | null;
+  /** On a hit of `taken_up_results`: the recorded writer of its row, "" when the row
+   *  names none. */
+  author?: string | null;
 }
 
 /** POST /v1/memory.search. `explain: true` adds each hit's ranking terms. */
@@ -64,7 +68,8 @@ export async function searchMemory(
     hyde?: boolean;
     entity_filter?: string[];
     tags?: string[];
-    namespace_scope?: SearchScope;
+    // "taken_up" answers this namespace as "this" does and adds `taken_up_results`.
+    namespace_scope?: SearchScope | "taken_up";
     agent?: string;
     // How much of each hit's body to carry: "excerpt" is the first ~200
     // chars, a decision or constraint as stored (the Graph panel clamps to two
@@ -86,6 +91,18 @@ export async function searchMemory(
   } & RequestOpts = {},
 ): Promise<{
   results: SearchHit[];
+  /** `namespace_scope: "taken_up"` only: up to three hits of the namespaces the caller
+   *  took up, each with its `namespace` and `author`. A server one release behind refuses
+   *  the scope, so it sends none. */
+  taken_up_results?: SearchHit[];
+  /** The namespaces read: the addressed one, then each other one whose read completed. */
+  namespaces_searched?: string[];
+  /** The caller's namespaces the search did not read. */
+  namespaces_skipped?: string[];
+  /** What the answer left out or fell back on, one note each. */
+  degraded?: string[];
+  /** Counters of the work done; `taken_up_namespaces` is there when the taken-up read ran. */
+  retrieval_work?: Record<string, unknown>;
   /** What the answer covers; present exactly when a time field was read. */
   coverage?: Coverage | null;
   embedding_model: string;

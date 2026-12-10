@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -34,20 +35,24 @@ from server.erasure.api.erasure import (
     ErasureStatus,
     ErasureStatusInput,
     ErasureStatusOutput,
+    SourceWithoutReader,
 )
-from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga
+from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga, saga_session
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.receipts import codes_only
 from server.erasure.domain.scopes import applied_purge, names_reserved, only_reserved, shown_scope
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.rows import RequestStatusRow
+from server.knowledge.app.sources_unread import sources_without_reader
 from server.memory.app.copy_rule_audit import readable_sources
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.sensitivity import reads_high
-from server.observability import audit
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 
 def _is_platform_admin(auth: AuthInfo | None) -> bool:
@@ -98,14 +103,15 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                 )
             )
 
-    input, row, erasure_id, now = await begin_erasure(input)
-    out = await run_saga(
-        input=input,
-        row=row,
-        erasure_id=erasure_id,
-        requested_at=now,
-        previously_completed=set(),
-    )
+    async with saga_session():
+        input, row, erasure_id, now = await begin_erasure(input)
+        out = await run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+        )
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
@@ -125,10 +131,15 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
         requester=requester,
         purge=True,
     )
-    input, row, erasure_id, now = await begin_erasure(input)
-    out = await run_saga(
-        input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
-    )
+    async with saga_session():
+        input, row, erasure_id, now = await begin_erasure(input)
+        out = await run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+        )
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
@@ -465,10 +476,28 @@ async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutpu
             str(row["scope_type"]), str(row["scope_value"]), bool(row.get("purge"))
         ),
     )
-
+    if str(row["scope_type"]) == "user_id":
+        out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
+            str(row["org"])
+        )
+    # `codes_only` keeps the sources: they are the organization's present collections,
+    # name no mirror or code store, and are no part of the receipt.
     if row.get("mirror_marked") and not _is_platform_admin(auth):
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
     return out
+
+
+async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, bool]:
+    """The organization's sources in collections no one reads now, and whether more exist
+    than are listed; `(None, False)` when a read failed: never a partial list or "none"."""
+    try:
+        sources, truncated = await sources_without_reader(org)
+    except Exception as e:  # noqa: BLE001 — the status answers without the list
+        log.warning("erasure.status: sources without a reader unread (%s)", type(e).__name__)
+        degradations.partial("erasure.status", "sources_without_reader_unread")
+        return None, False
+    listed = [SourceWithoutReader(namespace=ns, name=name, kind=kind) for ns, name, kind in sources]
+    return listed, truncated
 
 
 def _parse_counts(raw: str | None) -> dict[str, int] | None:

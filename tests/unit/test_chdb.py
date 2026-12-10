@@ -603,6 +603,24 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
         await client.close()
 
 
+def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type() -> None:
+    """Its type tells it apart in a log line; its code, status and detail are unchanged."""
+    from server.core.errors import BackendUnavailableError
+    from tests.unit.ch_fake import server_error
+
+    late = ch.late_send(server_error(f"{ch.DEADLINE_MESSAGE}: while executing throwIf"), "w")
+    assert isinstance(late, ch.LateSendError) and isinstance(late, BackendUnavailableError)
+    assert late.status_code == 503
+    assert late.to_detail() == {
+        "code": "BACKEND_UNAVAILABLE",
+        "message": "w reached the server too late; retry",
+        "operation": "",
+        "outcome_unknown": False,
+        "retry_after_s": 1,
+    }
+    assert ch.late_send(server_error("another refusal: while executing throwIf"), "w") is None
+
+
 async def _until_none_running(client: chdb.AsyncChdbClient, marker: str) -> list[Any]:
     """What still runs with `marker` once it ended, or after 5 s."""
     for _ in range(100):
@@ -813,3 +831,42 @@ def test_a_boot_copies_rows_a_rebuild_finds_in_the_old_layout(engine: Path, tmp_
     rows = ch.query("SELECT k, path, version FROM loom.rebuilt ORDER BY k, path").result_rows
     assert rows == [("a", "x", 1), ("a", "y", 1), ("b", "x", 2)]
     assert table_rebuild.live_layout(ch, "rebuilt_rebuild") is None
+
+
+@_REAL_ENGINE
+def test_the_embedding_dim_index_is_built_for_the_parts_lite_already_has(engine: Path) -> None:
+    """The migration's MATERIALIZE runs on the engine as the boot runs it, waited on in
+    system.mutations, and the stub read then skips the granules without a stub."""
+    from server.core.paths import MIGRATIONS_DIR
+    from server.core.schema import migrate
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    ch = migrate.client()
+    ch.command(
+        "CREATE TABLE loom.memory_embeddings (memory_key String, embedding_dim UInt16) "
+        "ENGINE = ReplacingMergeTree ORDER BY memory_key SETTINGS index_granularity = 1024"
+    )
+    try:
+        ch.command(
+            "INSERT INTO loom.memory_embeddings SELECT leftPad(toString(number), 6, '0'), "
+            "if(number % 20000 = 0, 0, 768) FROM numbers(100000)"
+        )
+        path = MIGRATIONS_DIR / "173_memory_embeddings_dim_index.sql"
+        migrate._run_file(
+            ch, path, nlp_ok=migrate._nlp_available(ch), coded=False, sync=migrate.sync_policy(ch)
+        )
+        done = ch.query(
+            "SELECT is_done FROM system.mutations WHERE database = 'loom' "
+            "AND table = 'memory_embeddings' AND command LIKE '%MATERIALIZE INDEX embedding_dim_minmax%'"
+        ).result_rows
+        assert done == [(1,)]
+        plan = ch.query(
+            "EXPLAIN indexes = 1 SELECT memory_key FROM loom.memory_embeddings "
+            "PREWHERE embedding_dim = 0"
+        ).result_rows
+        lines = [str(r[0]).strip() for r in plan]
+        after = lines[lines.index("Name: embedding_dim_minmax") :]
+        # The 5 stubs sit in 5 of the part's 98 granules.
+        assert next(x for x in after if x.startswith("Granules:")) == "Granules: 5/98", lines
+    finally:
+        ch.command("DROP TABLE IF EXISTS loom.memory_embeddings SYNC")

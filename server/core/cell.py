@@ -70,6 +70,9 @@ ATTACH_LOCK_KEY = 0x6C6F6F6D_61746368  # "loomatch"
 # Orgs that name no tenant: deployment-wide rows and the token defaults.
 ORG_FREE = frozenset({"", "-", "*"})
 
+# Holds an org on this cell: a placement's, and the org directory's sync worker's.
+TENANCY_ADD = "INSERT INTO loom.tenancy (org) VALUES ($1) ON CONFLICT (org) DO NOTHING"
+
 
 def named_org(value: Any) -> str | None:
     """`value` as an org a request can name, or None: the router's rule, by which the first
@@ -608,14 +611,21 @@ async def _read_state() -> tuple[Any, org_registry.RegistryRead | None]:
 async def read_again() -> bool:
     """Wait for a cell-state read that starts after this call, shared by every caller
     waiting for it and at most one per `EARLY_READ_EVERY_S`, and return whether it landed
-    (`refresh`): an org created a moment ago is read before a call naming it is refused."""
+    (`refresh`): an org created a moment ago is read before a call naming it is refused.
+    The read waits for connections as background work does, so a caller stops waiting
+    after the window and three connection waits of its own (enrolment, read,
+    acknowledgement) and reads False; the read goes on for the others."""
     global _early
     if _early is None:
         from server.core.background import create_deferred_task
 
         _early = create_deferred_task(_read_early(), name="cell-early-read")
         _early.add_done_callback(_early_done)
-    return await asyncio.shield(_early)
+    try:
+        async with asyncio.timeout(EARLY_READ_EVERY_S + 3 * pg.acquire_wait_s()):
+            return await asyncio.shield(_early)
+    except TimeoutError:
+        return False
 
 
 async def _read_early() -> bool:
@@ -686,6 +696,11 @@ def settings_problem() -> str:
         # probe route would not answer attach's host check; a cell needs auth anyway.
         return "LOOM_CELL_PROBE_PORT needs authentication on (a cell needs it)"
     name = settings.cell
+    if settings.org_registry_required and not name:
+        return (
+            "LOOM_ORG_REGISTRY_REQUIRED needs the router's org directory: LOOM_CELL set, "
+            "with LOOM_STORAGE_AUTHORITY=postgres (a single-cell router is enough)"
+        )
     if not name:
         return ""
     if not NAME.fullmatch(name):
@@ -708,6 +723,15 @@ def settings_problem() -> str:
             "LOOM_CELL_ROUTER_URL is not an http(s) URL with a host, a port at most 65535 "
             "and no '?' or '#'"
         )
+    if settings.org_registry_required:
+        from server.core import org_names
+
+        # A required registry admits only orgs with a row, and only names the rule accepts
+        # get one: a pattern no such name can match would admit nobody.
+        for spec in settings.end_user_issuers().values():
+            for pattern in spec.orgs:
+                if pattern.endswith("*") and (reason := org_names.pattern_refusal(pattern)):
+                    return f"LOOM_ORG_REGISTRY_REQUIRED: {reason}"
     return ""
 
 

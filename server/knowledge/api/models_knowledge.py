@@ -274,6 +274,9 @@ class _SearchHit(BaseModel):
     # The document version of the chunk the hit serves: with the date and the address,
     # the hit's row in a search ordered by date; not served.
     _doc_version: int = PrivateAttr(default=0)
+    # Whether the source of a worker's copy is syncing (`source_freshness`); '' for a
+    # hit that is no such copy. Not served: the hit's `use_guidance` carries it.
+    _source_state: str = PrivateAttr(default="")
 
 
 class KnowledgeSearchInput(BaseModel):

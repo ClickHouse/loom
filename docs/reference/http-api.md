@@ -19,14 +19,14 @@ auth on, call the API with `curl`, an SDK or MCP.
 
 ### Operations and discovery
 
-| Method and path                                | Auth            | What it is                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                                                                                                                                                                                                  |
-| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                                                                                                                                                                                                |
-| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                                                                                                                                                                                                   |
-| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                                                                                                                                                                                                   |
-| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `shape_budgets_p99_ms`, `held_budget_ms`, `held_shape_budgets_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`.                                                                                                         |
-| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles` (as minted), `wielded_roles` (the flat roles the checks count: `roles` with a `platform_admin` the token does not [wield](../architecture/security.md#who-wields-platform_admin) counted as `writer`; a token with `ns_roles` acts by those), `is_service_account`, `kid`, `exp`, `iat`; `{"authenticated": false}` without one. |
+| Method and path                                | Auth            | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                                                                                                                                                                                                                                                                                          |
+| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                                                                                                                                                                                                                                                                                        |
+| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                                                                                                                                                                                                                                                                                           |
+| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                                                                                                                                                                                                                                                                                           |
+| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `shape_budgets_p99_ms`, `held_budget_ms`, `held_shape_budgets_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`.                                                                                                                                                                                                 |
+| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles` (as minted), `wielded_roles` (the flat roles the checks count: `roles` with a `platform_admin` the token does not [wield](../architecture/security.md#who-wields-platform_admin) counted as `writer`; a token with `ns_roles` acts by those), `is_service_account`, `delegated` (the token carries a `creator` and acts within that account's live grants), `kid`, `exp`, `iat`; `{"authenticated": false}` without one. |
 
 ### Health and keys
 
@@ -328,12 +328,18 @@ and is not listed (below): an answer without `degraded` may still be cut to its 
 The HTTP status stays 200. An entry names a Loom error's code and message, or another
 error's kind only; the full text is in the server log.
 
-- `degraded` is the one field to check. A fallback the op also reports in its own
-  fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, a
+- `degraded` is the one field any op can carry. A fallback the op also reports in its own
+  fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, most of a
   section's `failed`, an `unknown` verdict) is listed there too.
 - An op whose output declares `degraded` (`memory.set`, `memory.search`,
   `memory.set_from_messages`) lists its own entries first; the request's other entries
   follow. An entry is listed once, and a request records at most 8.
+- `code.review_brief` also answers `complete`: true only when a brief was served whole and
+  the response has no `degraded`. A brief its build would not store is not whole, whichever
+  of its sections this read serves: a read that failed (some, such as `code.impact`'s
+  `new_side_failed`, are listed only in a section's `failed`) or fell back, or an open PR's
+  overlay a later read may complete. A cap or token cut leaves it true. A response without
+  `complete`, from an older server, is not complete.
 - A code enrichment cut by `LOOM_CODE_ENRICH_TIMEOUT_S` is listed: the store answered
   slowly. One cut by what is left of the request's own deadline is the budget working,
   not a fallback, and is not listed.
@@ -396,9 +402,9 @@ error's kind only; the full text is in the server log.
   - `LOOM_CODE_PR_OVERLAY_FILE_TTL_S`: the PR overlay's per-file parse and edge results,
     including a parse or call extraction that failed, which each overlay built from them
     names;
-  - 5 seconds: `ops.incidents`' worker streaks and the org's request counts; 60
-    seconds: its failing sources per collection reach. A read that failed is cached as
-    long.
+  - 5 seconds: `ops.incidents`' ClickHouse ping, worker streaks and the org's request
+    counts; 60 seconds: its failing sources per collection reach. A read that failed is
+    cached as long.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context
   lines, definitions, tags, bodies) it notes on its own.

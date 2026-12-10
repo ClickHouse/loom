@@ -34,12 +34,30 @@ The journal, numbering, runner directives and the rules for writing a migration 
   heartbeats or has a query running.
 - **Mutations.** A file is recorded only once its mutations are done. A failed mutation,
   or one running past `LOOM_MIGRATE_MUTATION_WAIT_S` (default 600), fails the file and
-  stops the boot with the file named in the log.
+  stops the boot with the file named in the log. The next boot finds a mutation still
+  running in `system.mutations` and waits on it instead of issuing its statement again
+  ([migrations](../development/migrations.md)).
 - **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
   itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py` for that
   table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot
   instead: the boot takes time in proportion to the table and needs free disk about its
   size ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
+- **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
+  `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
+  five times, about 35 s in all. Every schema change a file makes to an existing table
+  waits for an anti-wraparound or manual vacuum, a `VACUUM FULL`, a `CLUSTER` or a
+  manual `ANALYZE` of that table, none of which yields to it. A running `pg_dump` holds
+  every table it dumps until it ends, so an `ALTER TABLE` other than a storage-parameter
+  change (`023` to `026` change only those) waits for it too. A process that boots
+  during any of them fails its Postgres migrate after about 35 s, naming the file, and
+  exits; it restarts and fails the same way until the holder ends. The files before it
+  stay applied, so the next boot resumes at the one that failed, and the old build keeps
+  serving. While it waits, a `CREATE INDEX`, a `CREATE TRIGGER` or an `ALTER TABLE`
+  other than a storage-parameter change holds back the table's writers too, which answer
+  503 after `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`, and an `ALTER TABLE` its readers as well.
+  A concurrent index build (`CREATE INDEX CONCURRENTLY`) does not fail: it waits for
+  any of these holders without a limit. Step 3 of the
+  [upgrade procedure](#upgrade-procedure) checks for them before the deploy.
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays
   whatever the ledger lacks. On an empty database that is the whole journal and takes a
   few minutes.
@@ -103,6 +121,78 @@ upgrade does not make older writers participate in those fences
    A rollback to writers without fences loses this guarantee; remove settings those
    builds do not accept before starting them.
 
+## The org registry
+
+On a [cell](../architecture/cells.md#the-org-directory) of a router, the router migrates
+first (`loom router migrate`), then the cells. Until every router replica runs the new build
+the org ops answer 503, and a name that is another spelling of a placed org can still be
+placed. Setting `LOOM_ORG_REGISTRY_REQUIRED=true` makes the registry required once every
+live process of the cell runs its gate and the `org_backfill` worker has registered the orgs
+placed there; `loom doctor`'s `org_registry_switch` line says when `backfilled_at` is set.
+Between the switch and that line's `required and backfilled`, run no org-writing CLI
+command: a CLI connected before `required_at` is not covered by the closing pass's wait.
+Once required, the registry stays required, and a build below the gate's migration (166)
+must not start again on the cell: `loom doctor` names such a process.
+
+## The chart's workers StatefulSet
+
+On the [Helm chart](./kubernetes.md#separate-workers) the workers run as a StatefulSet, each
+pod on a claim of its own. The upgrade from a chart that ran them as a Deployment:
+
+- Helm deletes the workers Deployment and creates the StatefulSet under the same name,
+  without waiting for its pods. The old leader stops and gives up the lease while the new
+  pods provision their claims and boot, so no workers pass runs for a pod start, and the
+  compiler tiers then wait while the empty claims clone the mirrors. One leader holds the
+  lease throughout ([rolling upgrades](../architecture/rolling-upgrades.md), rule 6).
+- A `workers.cache` value is refused: move it to `workers.claim` (`storageClassName`,
+  `size`). An upgrade with `--reuse-values` keeps no `workers.claim` and no
+  `podSecurityContext.fsGroupChangePolicy`: upgrade with `--reset-then-reuse-values`, or set
+  both. Both flags keep a `workers.cache` the release was installed with (an earlier
+  `values-eks.yaml` set one), and `--reuse-values` keeps it even past
+  `--set workers.cache=null`: upgrade such a release with
+  `--reset-then-reuse-values --set workers.cache=null`.
+- `values-eks.yaml` now runs two workers pods of 13 CPUs and 64Gi, each on a 1Ti claim
+  ([on EKS](./kubernetes.md#on-eks)): give the node pool room for them first, or the pods
+  stay `Pending`.
+- With `workers.claim.storageClassName` unset the claims take the cluster's default
+  StorageClass. On a cluster without one they stay `Pending`, no workers pod starts, and
+  Helm still reports the upgrade done: name a class first.
+- The claim template is fixed from then on: grow a claim through its PVC
+  ([the workers' claims](./kubernetes.md#the-workers-claims)).
+- With `workers.replicaCount: 1` every later rollout stops the workers while the pod is
+  replaced: run 2.
+- With `postgres.connectionBudget` set, this upgrade also counts the workers Deployment's
+  figure ([connection budget](./postgres.md#connection-budget)).
+- A workers claim the operator made for the Deployment stays where it is: the chart did not
+  create it and does not delete it. Once the StatefulSet's pods are ready it is unused, and
+  it still holds mirrors and transfer scratch: delete it.
+
+A `helm rollback` to a revision before this chart creates the Deployment again and deletes
+the StatefulSet, and with it every workers claim. The rolled-back pods start on their
+pod-lived cache, and the next upgrade makes new claims, which clone again. No data is lost:
+a claim holds only what a pod derives again from the remotes and ClickHouse
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 9).
+
+## The stub index on memory_embeddings
+
+Migration 173 adds a minmax index on `memory_embeddings.embedding_dim` and builds it for
+the parts the table already has, so the `embedding_worker`'s stub read skips every granule
+whose rows all carry a vector. Below ClickHouse 26.8, where Loom turns the query condition
+cache off, the read otherwise takes the column of the whole table on every pass. From 26.8
+the cache skips those granules on a repeated pass over unchanged parts, and the index
+covers what the cache does not: the first pass after a restart, every part written or
+merged since the last pass, and entries the cache has evicted.
+
+The build reads the two-byte `embedding_dim` column of each part and rewrites no column.
+On 50 million rows in five parts of 10 million, with the data in memory, it took about 3 s
+and read 95 MiB before compression: about 15 s and 480 MiB for 250 million rows. A build
+that runs past `LOOM_MIGRATE_MUTATION_WAIT_S` fails the boot and the next boot waits on it;
+during a rolling upgrade the old build keeps serving
+([how migrations run](#how-migrations-run)). Raise the setting for this upgrade when a
+slower store or many more parts make that likely. The build is the
+`MATERIALIZE INDEX embedding_dim_minmax` row in `system.mutations`: `parts_to_do` shows how
+far it has got, and `is_done` is 1 once it has run.
+
 ## Upgrade procedure
 
 1. Read the release's [GitHub Release](https://github.com/ClickHouse/loom/releases) notes
@@ -130,12 +220,70 @@ upgrade does not make older writers participate in those fences
 3. Complete the write pause and settlement steps of the
    [memory writer fence cutover](#memory-writer-fence-cutover) before starting a
    fence-aware build over writers that do not take those fences.
+
+   A deployment of the Postgres authority checks, just before the deploy, that no vacuum,
+   analyze or `pg_dump` holds a lock the new build's Postgres files wait for
+   ([Postgres files under a vacuum or a dump](#how-migrations-run)). The pending files
+   are those of the new build's `schemas/pg_migrations/` that
+   `SELECT filename FROM loom.pg_migrations` does not list; note every `loom.<table>`
+   they name, whatever the statement. Run the check as a role with the privileges of
+   `pg_read_all_stats`, for which
+   `SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')` returns true. Without
+   them the query lists no vacuum or analyze at all: Postgres hides the table of another
+   role's progress row, and every autovacuum runs as another role:
+
+   ```sql
+   WITH progress AS (
+     SELECT pid, relid, 'vacuum' AS command, phase,
+            heap_blks_scanned AS blks_done, heap_blks_total AS blks_total
+     FROM pg_stat_progress_vacuum WHERE datname = current_database()
+     UNION ALL
+     SELECT pid, relid, lower(command), phase, heap_blks_scanned, heap_blks_total
+     FROM pg_stat_progress_cluster WHERE datname = current_database()
+     UNION ALL
+     SELECT pid, relid, 'analyze', phase, sample_blks_scanned, sample_blks_total
+     FROM pg_stat_progress_analyze WHERE datname = current_database()
+   )
+   SELECT p.pid,
+          CASE WHEN a.backend_type = 'autovacuum worker' THEN 'anti-wraparound vacuum'
+               ELSE 'manual ' || p.command END AS holder,
+          c.relname, p.phase, p.blks_done, p.blks_total, a.xact_start
+   FROM progress AS p
+   JOIN pg_class AS c ON p.relid IN (c.oid, c.reltoastrelid)
+   JOIN pg_namespace AS n ON n.oid = c.relnamespace AND n.nspname = 'loom'
+   JOIN pg_stat_activity AS a ON a.pid = p.pid
+   WHERE a.backend_type <> 'autovacuum worker'
+      OR a.query LIKE '%(to prevent wraparound)'
+   UNION ALL
+   SELECT pid, 'pg_dump', NULL, NULL, NULL, NULL, xact_start
+   FROM pg_stat_activity
+   WHERE datname = current_database() AND application_name = 'pg_dump'
+   ORDER BY holder, relname;
+   ```
+
+   Deploy once it lists no holder of a noted table and no `pg_dump`. A vacuum of a
+   table's TOAST data is listed under the table's name, since a migration of the table
+   can wait for it too. A regular autovacuum or auto-analyze yields to a migration's
+   lock request, so the query leaves it out. If a boot fails with
+   `LockNotAvailableError` after its five tries, or stays unready in a concurrent index
+   build while the query lists a holder of that index's table or a `pg_dump`, take the
+   new build out and start again once the holder has ended: `helm rollback` on the
+   chart, or on the pair
+   `docker stop -t 75 loom-<new colour> loom-<new colour>-workers`, since `redeploy.sh`
+   did not swap and the new colour's containers restart and retry until stopped. The
+   four `waited too long for a lock` lines before that error are retries: a boot whose
+   wait clears on a later try is a normal boot. A concurrent build waits without a limit
+   and logs nothing until the startup probe stops the pod; the next boot drops the
+   invalid index it left and builds it again. The old pods keep serving meanwhile.
+
    Deploy the new image. The first container to boot applies the migrations; the others
    wait for it and then find nothing pending.
+
 4. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending` before
    routing traffic to it. The [zero-downtime pair](./deployment.md#zero-downtime-pair)
-   does steps 2 to 4 for you, except unsetting the setting step 2 names: `redeploy.sh`
-   runs the strict dry run in its preflight and swaps only after the new colour is
+   does steps 2 to 4 for you except two things you do by hand before `./redeploy.sh`:
+   unsetting the setting step 2 names, and step 3's vacuum and `pg_dump` check. Its
+   preflight runs only the strict dry run, and it swaps only after the new colour is
    ready.
 5. Run the release's backfills, if any ([maintenance](./maintenance.md#backfills-and-repairs)).
    Where `LOOM_CH_USER` cannot manage access entities, also run
@@ -152,10 +300,13 @@ upgrade does not make older writers participate in those fences
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes two things in each erasure's scope: orphan row links (rows of
+   deletes three things in each erasure's scope: orphan row links (rows of
    `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
-   written since the erasure's census) and read receipts that landed after that census
-   ([read receipts](../architecture/read-receipts.md#erasure)). Without `--resume` it
+   written since the erasure's census), read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)), and the rows of the
+   history of shared copies stamped before that census, which an old replica's erasure
+   left ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158). Without
+   `--resume` it
    counts them and exits 1 if any are left. Data written after the erasure stays. A run
    that stops on a store error has not checked the erasures after it
    ([maintenance](./maintenance.md#erasure)).
@@ -346,9 +497,10 @@ upgrade does not make older writers participate in those fences
     - with `LOOM_CELL` unset, `USAGE` on schema `loom`, `SELECT` on `loom.cell_first`,
       `loom.tenancy_mode` and `loom.authority`, `SELECT (updated_at)` on `loom.cell_self`
       and `SELECT (since)` on `loom.tenancy` (the column grants keep the fingerprints and
-      the orgs out of its reach), and a `CONNECTION LIMIT` at least `LOOM_PG_POOL_MAX_SIZE`
-      times the number of such commands that run at once, since each opens its own pool for
-      its writes (the state read retries a full limit briefly, then refuses);
+      the orgs out of its reach), and a `CONNECTION LIMIT` at least what one process can
+      open ([connection budget](postgres.md#connection-budget)) times the number of such
+      commands that run at once, since each opens its own pool and sessions for its writes
+      (the state read retries a full limit briefly, then refuses);
     - with `LOOM_CELL` set, the same with `SELECT` on `loom.cell_self` and `loom.tenancy`
       in full, and, to record a new org while the first cell is `recording`, `INSERT` on
       `loom.tenancy` and `UPDATE (since)` on `loom.tenancy_mode`; revoke both with
@@ -618,7 +770,11 @@ its table is empty: an erasure that build runs does not reach the index's rows. 
 index about 90 seconds after it reads the setting, and needs the `knowledge_vector_index`
 worker running. The chosen methods stay stored, and each index is built again once the
 newer build serves alone and the setting is raised
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 141). A rollback to a
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 141). The memory vector
+index takes the same step before a rollback to a build without it: set
+`memory_vector_index_max_namespaces_per_org` to `0`, then run
+`SELECT count() FROM loom.memory_vectors` until it answers 0, with the
+`memory_vector_index` worker running (rule 173). A rollback to a
 build that does not know a curator's drafted answers is not supported while a
 `curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
 namespace and delete those rows first

@@ -57,9 +57,6 @@ from server.memory.store.conflict_candidates import (
     PEER_LIMIT,
     PINNED_PEERS_SQL,
     _peer_candidates_sql,
-    candidate_sql_many,
-    pinned_sql_many,
-    vector_params,
 )
 from server.settings import settings
 
@@ -221,82 +218,6 @@ async def resolve_conflict_floor(
     return threshold, _peer_query_distance(threshold)
 
 
-async def candidate_rows_many(
-    *,
-    org: str,
-    namespace: str,
-    items: list[tuple[str, str, list[float], float]],
-    user_id: str,
-    batch: int | None = None,
-    ch: Any = None,
-) -> dict[int, list[dict[str, Any]]]:
-    """Peer rows for many facts at once, keyed by the fact's index in `items` (each
-    `(memory_type, memory_key, embedding, max_distance)`). Facts are grouped by
-    embedding dimension, cut into chunks of `batch`
-    (`memory_write_candidate_batch`), and the chunks run concurrently — the same
-    concurrency as the per-fact path, at one candidate statement per chunk instead
-    of one per fact, run together with the pinned statement when the writer's scope
-    is below the namespace. A fact with no embedding gets no entry. Fail-open per
-    chunk: a failed chunk's facts fall back to the per-fact statement in the caller
-    by getting no entry here — callers treat a missing key as "fetch yourself", not
-    as "no peers"."""
-    import asyncio
-
-    ch = ch or get_client()
-    scope = _writer_scope(user_id)
-    if scope is None:
-        return {}  # every fact falls back to the per-fact path, which fails closed
-    size = int(batch if batch is not None else settings.memory_write_candidate_batch)
-    size = max(size, 1)
-    by_dim: dict[int, list[int]] = {}
-    for i, (_mt, _k, emb, _md) in enumerate(items):
-        if emb:
-            by_dim.setdefault(len(emb), []).append(i)
-    out: dict[int, list[dict[str, Any]]] = {}
-
-    async def _chunk(dim: int, idxs: list[int]) -> None:
-        params: dict[str, Any] = {
-            "org": org,
-            "ns": namespace,
-            "dim": dim,
-            **vector_params([items[i][2] for i in idxs]),
-            "types": [items[i][0] for i in idxs],
-            "keys": [items[i][1] for i in idxs],
-            "max_dists": [float(items[i][3]) for i in idxs],
-        }
-        candidates = ch.query_all(
-            candidate_sql_many(len(idxs), scope_and(scope, params, "m")), params=params
-        )
-        # Pinned rows outside the writer's scope (another user's or a shared one) still
-        # block; the scope hides them.
-        if scope.narrowed:
-            rows, pinned = await asyncio.gather(
-                candidates, ch.query_all(pinned_sql_many(len(idxs)), params=params)
-            )
-            rows = rows + [r for r in pinned if _foreign_pinned(r, scope)]
-        else:
-            rows = await candidates
-        for i in idxs:
-            out[i] = []
-        seen: set[tuple[int, str]] = set()
-        for r in rows:
-            q = int(r.get("qidx") or 0)
-            if 0 <= q < len(idxs) and (q, str(r.get("memory_id"))) not in seen:
-                seen.add((q, str(r.get("memory_id"))))
-                out[idxs[q]].append(dict(r))
-
-    jobs = [
-        _chunk(dim, idxs[k : k + size])
-        for dim, idxs in by_dim.items()
-        for k in range(0, len(idxs), size)
-    ]
-    results = await asyncio.gather(*jobs, return_exceptions=True)
-    for res in results:
-        if isinstance(res, Exception):
-            log.warning("batched conflict candidates failed (per-fact fallback): %s", res)
-    return out
-
-
 async def _policy_before_gate(resolved_policy: str | None, org: str, namespace: str) -> str | None:
     """The namespace policy the gate consults before its peer
     statement. Under `append_only` the namespace's writes are events, not
@@ -330,7 +251,7 @@ async def nearest_peer_rows(
 ) -> list[dict[str, Any]]:
     """A fact's nearest live peers of its type, excluding its own key (a re-write is LWW
     by version, not a conflict), at most `limit` (default `PEER_LIMIT`), nearest first:
-    the conflict gate's peers, and under `per_fact` the value-update links'.
+    the conflict gate's peers and the value-update links'.
 
     Two statements instead of the `memory FINAL JOIN memory_embeddings FINAL` scan.
     Stage A ranks the namespace's vectors alone, in the shape the `Quantized` codec
@@ -586,10 +507,10 @@ async def check_on_commit(
     `new_valid_at`: the new row's validity date when the writer supplied one; it decides
     which side of a templated substitution `newest_wins` retires.
 
-    `candidate_rows`: the peers a caller already read (a bulk call's
-    `candidate_rows_many`, or `peer_rows` under the Postgres authority), pinned arm
-    included; the peer and pinned statements are skipped. `resolved_threshold`: the
-    type's conflict threshold, when the caller read it; the lookups are skipped."""
+    `candidate_rows`: the peers a caller already read (`peer_rows` under the Postgres
+    authority), pinned arm included; the peer and pinned statements are skipped.
+    `resolved_threshold`: the type's conflict threshold, when the caller read it; the
+    lookups are skipped."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
@@ -623,8 +544,7 @@ async def check_on_commit(
     }
     scope = _writer_scope(new_user_id)
     keyed = memory_type in KEY_IDENTIFIED_TYPES
-    # Rows passed in (`candidate_rows_many`, `peer_rows`) carry their pinned arm already;
-    # a decision needs none.
+    # Rows passed in (`peer_rows`) carry their pinned arm already; a decision needs none.
     if candidate_rows is not None:
         rows = [dict(r) for r in candidate_rows]
     elif keyed:

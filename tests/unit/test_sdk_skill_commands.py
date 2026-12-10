@@ -529,6 +529,49 @@ def test_show_prints_no_source_for_a_skill_with_no_revision_answered(
     ]
 
 
+def test_show_prints_forked_changed_or_withheld() -> None:
+    """Fails when a fork that holds its original's text, one whose text changed since
+    and one whose original the caller cannot read print the same line or none, the line
+    comes after the text, or an answer without `forked` prints a line."""
+    original = {"namespace": "platform", "name": "deploy-notes", "revision": 3}
+    answer = {
+        "kind": "team",
+        "revision": 2,
+        "notice": "Revision 2 is published.",
+        "content": "# Deploy\n",
+        "content_sha256": "a" * 64,
+    }
+    same = {**answer, "forked": True, "forked_from": {**original, "content_sha256": "a" * 64}}
+    changed = {**answer, "forked": True, "forked_from": {**original, "content_sha256": "b" * 64}}
+    withheld = {**answer, "forked": True, "forked_from": None}
+    lines = [
+        "forked from platform/deploy-notes, revision 3",
+        "changed since it was forked from platform/deploy-notes, revision 3",
+        "a fork (the original is in a namespace this token cannot read)",
+    ]
+    assert [cli_skill.lineage_line(a) for a in (same, changed, withheld)] == lines
+    for shown, line in zip((same, changed, withheld), lines, strict=True):
+        assert cli_skill.render_show(shown).splitlines() == [
+            "Revision 2 is published.",
+            "source: Loom-managed",
+            line,
+            "",
+            "# Deploy",
+        ]
+    # A revision that is no fork, and a server that answers no such field.
+    for plain in ({**answer, "forked": False, "forked_from": None}, answer):
+        assert cli_skill.lineage_line(plain) == ""
+        assert cli_skill.render_show(plain).splitlines() == [
+            "Revision 2 is published.",
+            "source: Loom-managed",
+            "",
+            "# Deploy",
+        ]
+    # The original's names are the server's words: an escape in one is printed as text.
+    hostile = {**withheld, "forked_from": {**original, "name": "notes\x1b[2J"}}
+    assert "forked from platform/notes\\x1b[2J, revision 3" in cli_skill.render_show(hostile)
+
+
 @pytest.mark.parametrize(
     ("argv", "namespace", "kind"),
     [
@@ -611,6 +654,8 @@ def test_the_actions_are_listed_and_their_help_sends_nothing(
         (["skill", "--help"], "loom skill show loom --builtin"),
         (["skill", "list", "--help"], "--kind {team,builtin,all}"),
         (["skill", "show", "--help"], "no such skill"),
+        (["skill", "--help"], "loom skill fork platform/deploy-notes --namespace apps"),
+        (["skill", "fork", "--help"], "--expected-revision N"),
     ):
         with pytest.raises(SystemExit) as asked:
             cli.main(argv)

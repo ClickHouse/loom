@@ -506,6 +506,7 @@ class Scenario:
         self.analysis_across()
         self.sign_in_across()
         self.dashboard_loads_across()
+        self.shared_history_across()
         self.one_leader()
         return self.failures
 
@@ -527,6 +528,42 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def shared_history_across(self) -> None:
+        """A promote by each build, and a demote by N-1, are in the history of shared
+        copies: the view copies a row whichever build inserted it. After each write N
+        states where the history of the namespace's shared copies starts and lists no
+        gap of them with a count: a copy whose row the history did not receive is
+        counted as written before it, and a key whose demote it did not receive as
+        still arriving."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        # Each build promotes a fact on its own subject: a promote refuses a text the conflict
+        # threshold judges close to a shared copy under another key, as `by N` is to `by N-1`.
+        facts = {
+            "N-1": "The harbour pilot boards at the outer buoy.",
+            "N": "Invoices are archived after seven years.",
+        }
+
+        def held(what: str) -> None:
+            block = self.call("N", "namespace.history_coverage", scope).get("coverage") or {}
+            dated = [
+                k
+                for k in block.get("kinds") or []
+                if k.get("kind") == "shared" and k.get("retained_from")
+            ]
+            counted = [
+                g for g in block.get("gaps") or [] if g.get("kind") == "shared" and g.get("count")
+            ]
+            self.check(bool(dated) and not counted, f"the history of shared copies holds {what}")
+
+        for label in self.builds:
+            fact = {**self.ident, "memory_key": f"shared/{label}"}
+            self.call(label, "memory.set", {**fact, "value": facts[label]})
+            self.call(label, "memory.promote", fact)
+            held(f"the copy {label} promoted")
+        demoted = self.call("N-1", "memory.demote", {**scope, "memory_key": "shared/N-1"})
+        self.check(demoted.get("demoted") is True, "N-1 demotes the copy it promoted")
+        held("the demote by N-1")
 
     def past_time_get_across(self) -> None:
         """A read at another time on each build. N answers from the key's history with a

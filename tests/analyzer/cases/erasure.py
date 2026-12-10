@@ -18,10 +18,10 @@ STEP_MODULES = (
     "server.erasure.store.steps_memory",
     "server.erasure.store.steps_graph",
     "server.erasure.store.steps_ledgers",
-    "server.erasure.store.steps_chunk_vectors",
+    "server.erasure.store.steps_index_vectors",
 )
 # A partition drop is one statement, under a purge or not, inside a saga or not.
-ONE_FORM_MODULES = ("server.erasure.store.steps_chunk_vectors",)
+ONE_FORM_MODULES = ("server.erasure.store.steps_index_vectors",)
 CENSUS_MODULE = "server.erasure.store.census"
 EXPORTS_MODULE = "server.erasure.store.exports"
 
@@ -160,6 +160,10 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await erasure_ledger.list_unabandoned_exhausted(
         stale_threshold_seconds=300, max_attempts=5, batch_size=10, ch=ch
+    )
+    # A page after the first: the handler case reads the first page, which has no bound.
+    await erasure_ledger.list_requests(
+        ORG, status=None, limit=20, scope_where="", scope_params={}, after=(cut, _ID), ch=ch
     )
     await erasure_health.orphan_graph_namespaces(org=ORG, ch=ch)
     await erasure_health.orphan_graph_namespaces(ch=ch)

@@ -133,7 +133,9 @@ async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     if at is not None:
         out = await past_time_list.list_at(input, *at)
     else:
-        await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+        await pg_validation.admit(
+            input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, stamps=False
+        )
         with own_write_reads():
             out = await _handle_memory_list(input)
     _record_read_exposure("memory.list", input, [e.memory_key for e in out.entries])

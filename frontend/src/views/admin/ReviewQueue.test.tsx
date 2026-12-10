@@ -75,6 +75,11 @@ vi.mock("../../api/stewardship", () => ({
   assignStewardship: vi.fn(),
   reviewStewardship: vi.fn(),
 }));
+// The Schema checks tab's read, which no other tab makes: no check is attached.
+vi.mock("../../api/schemaChecks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/schemaChecks")>()),
+  listSchemaChecks: vi.fn(async () => ({ items: [], counts: { total: 0 } })),
+}));
 // The Reports tab's reads, which no other tab makes: no report is filed, and none is found.
 vi.mock("../../api/reports", () => ({
   listReports: vi.fn(async () => ({ reports: [] })),
@@ -106,6 +111,7 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
 import { hasAutoResolved } from "../../api/audit";
 import { countSkillDrafts } from "../../api/skillDrafts";
 import { listStewardship } from "../../api/stewardship";
+import { listSchemaChecks } from "../../api/schemaChecks";
 import { getReport, listReports } from "../../api/reports";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { allowBoth, listDefinitionDisputes, listDefinitions } from "../../api/definitions";
@@ -966,9 +972,16 @@ describe("ReviewQueue", () => {
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    // After Definitions, before Reports, Curator and Corrections.
+    // After Definitions, before Schema checks, Reports, Curator and Corrections.
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-    expect(tabs.slice(-5)).toEqual(["Definitions", "Stewardship", "Reports", "Curator", "Corrections"]);
+    expect(tabs.slice(-6)).toEqual([
+      "Definitions",
+      "Stewardship",
+      "Schema checks",
+      "Reports",
+      "Curator",
+      "Corrections",
+    ]);
     expect(listStewardship).not.toHaveBeenCalled();
     await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
     expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
@@ -994,7 +1007,78 @@ describe("ReviewQueue", () => {
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
   });
 
-  // Fails when a role misses the tab, the tab leaves its place between Stewardship and
+  // Fails when a role misses the tab, the tab leaves its place after Stewardship, the list
+  // is read on mount, on another tab, for another namespace or for a role not known yet.
+  it("the Schema checks tab reads only when opened", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    const user = userEvent.setup();
+    for (const role of ["viewer", "writer", "admin", undefined] as const) {
+      vi.mocked(listSchemaChecks).mockClear();
+      // Each visit asks for no tab: the pick of the one before stays in the address otherwise.
+      window.history.replaceState(null, "", QUEUE);
+      seed("ns-a", role);
+      render(<ReviewQueue />);
+      await screen.findByText("value of city", {}, WAIT);
+      const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+      expect(tabs.slice(-5)).toEqual(["Stewardship", "Schema checks", "Reports", "Curator", "Corrections"]);
+      await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
+      expect(listSchemaChecks).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("tab", { name: /Schema checks/ }));
+      if (role) {
+        expect(await screen.findByText("No schema check is attached in this namespace.", {}, WAIT)).toBeVisible();
+        expect(vi.mocked(listSchemaChecks).mock.calls.map(([id]) => id)).toEqual([{ org: ORG, namespace: "ns-a" }]);
+      } else {
+        expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
+        expect(listSchemaChecks).not.toHaveBeenCalled();
+      }
+      // The tab is in the address, so a reload opens it.
+      expect(address()).toBe(`${QUEUE}?tab=schema_checks`);
+      cleanup();
+    }
+  });
+
+  // Fails when a link to the tab lands on Conflicts, reads nothing until it is clicked, or
+  // loses the states it is filtered to.
+  it("the Schema checks tab opens from the address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listSchemaChecks).mockClear();
+    const linked = `${QUEUE}?tab=schema_checks&check_state=drift%2Cunable`;
+    window.history.replaceState(null, "", linked);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("No schema check is attached in this namespace.", {}, WAIT)).toBeVisible();
+    selected(/Schema checks/);
+    expect(listSchemaChecks).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listSchemaChecks).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    expect(vi.mocked(listSchemaChecks).mock.calls[0][1]).toMatchObject({ states: ["drift", "unable"] });
+    // The address keeps the tab and its filter, so a reload opens both again.
+    expect(address()).toBe(linked);
+  });
+
+  // Fails when the states the checks were filtered to stay in the address of another tab
+  // (a later return would filter again), or ride into another namespace's queue.
+  it("leaving the tab drops check_state", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listSchemaChecks).mockClear();
+    const linked = `${QUEUE}?tab=schema_checks&check_state=drift`;
+    window.history.replaceState(null, "", linked);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listSchemaChecks).toHaveBeenCalledTimes(1), WAIT);
+    selected(/Schema checks/);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+    await userEvent.click(screen.getByRole("tab", { name: /Schema checks/ }));
+    expect(address()).toBe(`${QUEUE}?tab=schema_checks`);
+    await waitFor(() => expect(vi.mocked(listSchemaChecks).mock.lastCall?.[1]).toMatchObject({ states: [] }), WAIT);
+    // A namespace switch starts from Conflicts, with no filter left for the tab.
+    window.history.replaceState(null, "", linked);
+    seed("ns-b", "admin");
+    await waitFor(() => selected(/Conflicts/), WAIT);
+    expect(address()).toBe(QUEUE);
+  });
+
+  // Fails when a role misses the tab, the tab leaves its place between Schema checks and
   // Curator, or anything is read for it before it opens or for a role not known yet.
   it("shows the Reports tab", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
@@ -1008,7 +1092,7 @@ describe("ReviewQueue", () => {
       render(<ReviewQueue />);
       await screen.findByText("value of city", {}, WAIT);
       const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-      expect(tabs.slice(-4)).toEqual(["Stewardship", "Reports", "Curator", "Corrections"]);
+      expect(tabs.slice(-4)).toEqual(["Schema checks", "Reports", "Curator", "Corrections"]);
       expect(listReports).not.toHaveBeenCalled();
       await user.click(screen.getByRole("tab", { name: /Reports/ }));
       if (role) {
@@ -1809,7 +1893,7 @@ describe("ReviewQueue", () => {
         ? { rows: [conflict("k/three"), conflict("k/four")], next_before_version: null }
         : { rows: [conflict("k/one"), conflict("k/two")], next_before_version: 7 },
     );
-    vi.mocked(resolveConflict).mockResolvedValue({ resolved: true, affected_memory_ids: [] });
+    vi.mocked(resolveConflict).mockReset().mockResolvedValue({ resolved: true, affected_memory_ids: [] });
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);

@@ -468,6 +468,90 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     assert (row["actor"], row["user_id"], row["session_id"]) == ("svc-reader", "-", "-")
 
 
+def _scope_raises(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """The request of a token `support-bot` whose read scope raises `error` when read,
+    and which named user `u-17` and session `s-4` to the transport."""
+    from server.auth import context as auth_context
+    from server.identity.app import request_scope as scope_mod
+    from server.observability import genai
+
+    def refused() -> Any:
+        raise error
+
+    token = SimpleNamespace(subject="support-bot", token_id="tok-7")
+    monkeypatch.setattr(auth_context, "current_auth", lambda: token)
+    monkeypatch.setattr(scope_mod, "request_scope", refused)
+    traced = {"agent": "planner", "user_id": "u-17", "session_id": "s-4"}
+    monkeypatch.setattr(genai, "request_identity", lambda: traced)
+
+
+def _unresolved_scopes() -> list[Any]:
+    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+
+    return [
+        pytest.param(IdentityIncompleteError("own_session requires session_id"), id="incomplete"),
+        pytest.param(AuthInsufficientError("the scope does not allow '*'"), id="refused"),
+    ]
+
+
+@pytest.mark.parametrize("refusal", _unresolved_scopes())
+def test_an_unresolved_scope_is_filed_under_the_subject_with_no_user_or_session(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], refusal: Exception
+) -> None:
+    """A document op takes no user or session, so a token narrowed to a user or a session
+    can be served a read whose scope did not resolve. Nothing validated the user and
+    session that request names, in its input or to the transport: the receipt names the
+    token alone, with the run, agent and consumer of any receipt."""
+    from server.observability import run_context
+
+    _scope_raises(monkeypatch, refusal)
+    input = SimpleNamespace(org="o", namespace="n", user_id="u-18", session_id="s-5")
+
+    async def _go() -> None:
+        run_context.set_ledger_run("run-1")
+        await _op(lambda: rr.note_document("n", "doc://a", revision=1))(input)
+        await after_write.drain()
+
+    asyncio.run(_go())
+    [[row]] = written
+    assert (row["actor"], row["token_id"]) == ("support-bot", "tok-7")
+    assert (row["user_id"], row["session_id"]) == ("-", "-")
+    assert (row["org"], row["run_id"], row["agent"]) == ("o", "run-1", "planner")
+    assert rr._raised == 0
+
+
+def test_a_scope_that_could_not_be_checked_writes_no_receipt(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """Only the two refusals of a scope that does not resolve file a read under the
+    subject. Any other error says nothing about the token: the read answers, the answer
+    has no receipt and the loss is counted."""
+    _scope_raises(monkeypatch, RuntimeError("the auth context is gone"))
+    out = object()
+    assert _run(_op(lambda: rr.note_document("n", "doc://a", revision=1), out)) is out
+    assert written == [] and (rr._raised, rr._queued) == (1, [])
+
+
+@pytest.mark.parametrize("refusal", _unresolved_scopes())
+def test_no_such_receipt_while_a_replica_cannot_erase_receipts(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[list[dict[str, Any]]],
+    caplog: pytest.LogCaptureFixture,
+    refusal: Exception,
+) -> None:
+    """The replica gate is asked before the reader is built: a read under a scope that
+    does not resolve is counted by the gate's line, like any answer it refuses."""
+    _scope_raises(monkeypatch, refusal)
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION - 1}])
+    with caplog.at_level("WARNING", logger=rr.__name__):
+        _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)))
+    assert written == [] and (rr._unrecorded, rr._raised, rr._queued) == (1, 0, [])
+    assert _said(caplog, "read receipts") == [
+        f"read receipts not written: a live replica is older than migration {store.MIGRATION} "
+        "(answers not recorded since the process started: 1)"
+    ]
+
+
 def _read_bound_as(raw_args: dict[str, Any], auth: Any) -> None:
     """One receipted read of a request whose consumer the transport bound from its
     arguments and its token, inside the request's own context."""
@@ -1147,6 +1231,80 @@ def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
         "read receipts dropped past the queue bound (rows dropped since the process started: 6)",
     ]
     assert written == []
+
+
+def test_a_minute_of_lost_receipts_is_one_line_with_a_count(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[list[dict[str, Any]]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An answer whose rows cannot be built is one more kind of loss: counted each time,
+    logged at most once a minute for every handler together, with the total since the
+    process started and the handler of the answer the line is written for."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+
+    def broken(_input: Any, _out: Any) -> list[Item]:
+        raise RuntimeError("boom")
+
+    async def search(_input: Any) -> None:
+        _note_k()
+
+    async def get(_input: Any) -> None:
+        _note_k()
+
+    lost_search = rr.records_receipts(broken)(search)
+    lost_get = rr.records_receipts(broken)(get)
+    with caplog.at_level("WARNING", logger=rr.__name__):
+        _run(lost_search)  # the first loss is logged
+        for _ in range(58):
+            clock.advance(1)
+            _run(lost_get)  # inside the minute, from another handler: counted, not logged
+        assert len(_said(caplog, "not recorded")) == 1
+        clock.advance(2)
+        _run(lost_get)  # a minute after the first line: logged again, with the total
+    assert _said(caplog, "not recorded") == [
+        "read receipts of search not recorded (non-fatal; answers lost this way since the "
+        "process started: 1): boom",
+        "read receipts of get not recorded (non-fatal; answers lost this way since the "
+        "process started: 60): boom",
+    ]
+    assert rr._raised == 60 and written == []
+    rr._reset_for_tests()
+    assert rr._raised == 0
+
+
+def test_receipt_inserts_failing_for_a_minute_log_once_and_serve_every_read(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[list[dict[str, Any]]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A store that refuses every receipt insert for a minute costs no read its answer
+    and one line of the log: each read answers, each failed insert is counted, and the
+    next line waits out the minute."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+
+    async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(store, "insert", _down)
+    out = object()
+    op = _op(_note_k, out)
+    with caplog.at_level("WARNING", logger=rr.__name__):
+        for _ in range(60):  # a read a second, each with its own failed insert
+            assert _run(op) is out
+            clock.advance(0.99)
+        assert len(_said(caplog, "write failed")) == 1
+        clock.advance(1)
+        assert _run(op) is out
+    assert _said(caplog, "write failed") == [
+        "read-receipt write failed (non-fatal; inserts failed since the process started: 1, "
+        "rows lost now: 1): store down",
+        "read-receipt write failed (non-fatal; inserts failed since the process started: 61, "
+        "rows lost now: 1): store down",
+    ]
+    assert (rr._failed, rr._raised, rr._queued) == (61, 0, []) and written == []
 
 
 # ------------------------------------------------------------------------- the hash

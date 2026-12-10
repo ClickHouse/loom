@@ -26,6 +26,7 @@ from server.auth.fail_closed import note_unreadable, unreadable
 from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.logging_config import log_value
+from server.core.ttl_cache import TtlCache
 from server.observability.metrics import record_auth_refusal
 from server.operations.base import GRANT_ROLES, Role, grant_rank
 from server.settings import settings
@@ -419,10 +420,13 @@ class _Account:
     best_grant: Role | None
 
 
-# (org, creator) -> (time.monotonic() of the read, the account). Only the
-# token's own org reaches it (authz checks the org first); the cap bounds it.
-_account_active: dict[tuple[str, str], tuple[float, _Account]] = {}
-_ACCOUNT_CACHE_MAX = 4096
+# (org, creator) -> the account, kept jwt_revocation_cache_ttl_seconds from its read's
+# start. Only the token's own org reaches it (authz checks the org first).
+_account_active: TtlCache[tuple[str, str], _Account] = TtlCache(
+    lambda: settings.jwt_revocation_cache_ttl_seconds,
+    name="auth.account_active",
+    maxsize=10_000,
+)
 
 _RANK_ROLE = {grant_rank(name): grant_role(name) for name in GRANT_ROLES}
 
@@ -447,10 +451,10 @@ async def _creator_account(org: str, creator: str) -> _Account:
     from server.core.ch import get_client
 
     key = (org, creator)
-    now = time.monotonic()
     hit = _account_active.get(key)
-    if hit is not None and now - hit[0] < settings.jwt_revocation_cache_ttl_seconds:
-        return hit[1]
+    if hit is not None:
+        return hit
+    started = time.monotonic()
     try:
         subjects = await subject_aliases(org, creator)
         row = await get_client().query_one(
@@ -480,9 +484,9 @@ async def _creator_account(org: str, creator: str) -> _Account:
     account = _account_from_row(row or {})
     if unreadable():  # read with only some of the creator's spellings: not kept
         return account
-    if len(_account_active) >= _ACCOUNT_CACHE_MAX:
-        _account_active.clear()
-    _account_active[key] = (now, account)
+    left = settings.jwt_revocation_cache_ttl_seconds - (time.monotonic() - started)
+    if left > 0:
+        _account_active.put(key, account, ttl_s=left)
     return account
 
 

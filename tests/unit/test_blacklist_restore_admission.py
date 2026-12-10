@@ -1,7 +1,7 @@
 """Restoration admission follows its own grant writes and keeps rollback reads bounded."""
 
 import json
-from collections import OrderedDict, defaultdict
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -83,7 +83,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
         if wanted.get(("o", "*"), generation) != generation:
             raise pg_memory.AdmissionMoved({("o", "*"): generation})
         if (before := kwargs.get("before_commit")) is not None:
-            await before()
+            await before(None)
         committed.extend(rows)
         return SimpleNamespace()
 
@@ -91,9 +91,23 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
 
     async def query_one(sql, **kwargs):
         if "FROM loom.namespaces" in sql:
-            return next((args[1][0] for args, _ in ch.insert.call_args_list if args[0] == "loom.namespaces"), None)
+            return next(
+                (
+                    args[1][0]
+                    for args, _ in ch.insert.call_args_list
+                    if args[0] == "loom.namespaces"
+                ),
+                None,
+            )
         if "FROM loom.namespace_grants" in sql:
-            return next((args[1][0] for args, _ in ch.insert.call_args_list if args[0] == "loom.namespace_grants"), None)
+            return next(
+                (
+                    args[1][0]
+                    for args, _ in ch.insert.call_args_list
+                    if args[0] == "loom.namespace_grants"
+                ),
+                None,
+            )
         if captured and "FROM loom.namespace_snapshots" in sql:
             digest = sha256_value(
                 {
@@ -123,7 +137,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
     monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "_cache", [])
     monkeypatch.setattr(grant_cache, "_generation", defaultdict(int))
-    monkeypatch.setattr(grant_cache, "_entries", OrderedDict())
+    grant_cache._entries.clear()
     monkeypatch.setattr(grant_cache, "_loading", {})
     monkeypatch.setattr(namespaces, "account_change", lock)
     monkeypatch.setattr(namespaces, "grant_change", lock)
@@ -134,7 +148,9 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
     monkeypatch.setattr(namespaces.registration, "refused_as_in_use", AsyncMock(return_value=False))
     monkeypatch.setattr(pg_publish, "commit", commit)
     monkeypatch.setattr(pg_publish, "publish", publish)
-    monkeypatch.setattr(namespaces.memory_snapshot, "publication_pending", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        namespaces.memory_snapshot, "publication_pending", AsyncMock(return_value=False)
+    )
     monkeypatch.setattr(namespaces.audit, "emit_strict", AsyncMock(return_value="receipt"))
     payload = NamespaceSnapshotOutput(
         snapshot_id="22222222-2222-2222-2222-222222222222",

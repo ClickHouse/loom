@@ -105,6 +105,14 @@ async def test_reset_removes_the_override_of_a_setting_this_build_lacks(stored: 
     assert stored == {}
 
 
+async def test_reset_removes_a_stored_row_of_a_setting_read_at_startup(stored: dict) -> None:
+    host = settings.ch_host
+    stored[("ch_host",)] = "elsewhere"  # left by a build that read it live
+    before, after = await so.change("ch_host", clear=True, expected=host)
+    assert stored == {} and settings.ch_host == host
+    assert before is not None and after is not None and before["value"] == after["value"]
+
+
 def test_adopt_lays_the_table_over_this_process_and_restores_what_left_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

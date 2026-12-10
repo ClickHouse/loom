@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from server.core import pg
@@ -10,12 +11,19 @@ from server.memory.store.pg_memory import MEMORY_ROW
 
 
 async def committed_versions(
-    ch: _CHClient, org: str, namespace: str, mutation: str, expected: list[tuple[str, int]]
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    mutation: str,
+    expected: list[tuple[str, int]],
+    *,
+    conn: Any = None,
 ) -> set[int]:
     if not expected:
         return set()
     if pg.enabled():
-        rows = await pg.fetch(
+        fetch = conn.fetch if conn is not None else pg.fetch
+        rows = await fetch(
             """
             SELECT r.version FROM loom.memory_revisions r
             JOIN unnest($3::uuid[], $4::bigint[]) AS expected(memory_id, version)

@@ -213,8 +213,16 @@ def test_the_journal_files() -> None:
         "164_reinforcement_usage_counters.sql",
         "165_code_chunks_unpartitioned.sql",
         "166_org_registry_gate.sql",
-        "167_captured_conflict_provenance.sql",
-        "168_namespace_restore_progress.sql",
+        "167_shared_versions.sql",
+        "168_cost_rollup_ingested_at.sql",
+        "169_blob_upload_location.sql",
+        "170_agent_spend_hourly.sql",
+        "171_retention_stamps.sql",
+        "172_usage_meter.sql",
+        "173_memory_embeddings_dim_index.sql",
+        "174_memory_vectors.sql",
+        "175_captured_conflict_provenance.sql",
+        "176_namespace_restore_progress.sql",
     ]
 
 
@@ -284,9 +292,14 @@ def test_memory_content_tables_carry_no_ttl_unless_transient() -> None:
 # Tables partitioned per tenant, one partition per org or namespace. At thousands of
 # tenants each holds parts no merge joins, every mutation walks them all, and one insert
 # block spans at most 100 partitions. Each is rebuilt without the tenant key or moved to
-# Postgres by its storage-layout wave, and leaves this map; no table joins it.
+# Postgres by its storage-layout wave, and leaves this map; no other table joins it.
+# The index tables are the exception: a graph is per part, so a read set shares a graph
+# with no other tenant's rows only in a partition of its own (one model and, for memory,
+# one scope). They hold rows only for the namespaces an index worker selected, at most a
+# cap per org, and their inserts are split into blocks of at most 100 partitions.
 TENANT_PARTITIONED = {
     "chunk_vectors": "(org, namespace, embedding_model)",
+    "memory_vectors": "(org, namespace, embedding_model, scope)",
     "entity_canonical_map": "org",
     "namespace_grants": "org",
     "namespace_ontology": "org",
@@ -310,12 +323,12 @@ def test_no_table_gains_a_partition_per_tenant() -> None:
     assert partitioned == TENANT_PARTITIONED
 
 
-def test_a_vector_index_is_declared_only_on_chunk_vectors() -> None:
-    """Exactly one migration statement declares an HNSW index, the CREATE of
-    loom.chunk_vectors, and the schema holds that one alone: every other vector
-    search is an exact cosineDistance scan."""
+def test_vector_indexes_are_declared_only_on_index_tables() -> None:
+    """Exactly two migration statements declare an HNSW index, the CREATEs of
+    loom.chunk_vectors and loom.memory_vectors, one index each, and the schema holds those
+    two alone: every other vector search is an exact cosineDistance scan."""
     from server.core.schema.journal import sorted_migrations, split_statements
-    from server.core.schema.vector_index_ddl import declares_index
+    from server.core.schema.vector_index_ddl import INDEX_TABLES, declares_index
 
     declaring = [
         stmt
@@ -323,11 +336,12 @@ def test_a_vector_index_is_declared_only_on_chunk_vectors() -> None:
         for stmt in split_statements(path.read_text())
         if "vector_similarity" in stmt.lower()
     ]
-    assert len(declaring) == 1 and declares_index(declaring[0]), declaring
-    assert declaring[0].startswith("CREATE TABLE IF NOT EXISTS loom.chunk_vectors\n")
-    assert declaring[0].count("vector_similarity(") == 1
-    assert schema_text().count("vector_similarity(") == 1
-    assert "vector_similarity(" in ddl("chunk_vectors")
+    assert [stmt.split("\n", 1)[0] for stmt in declaring] == [
+        f"CREATE TABLE IF NOT EXISTS loom.{table}" for table in INDEX_TABLES
+    ]
+    assert all(declares_index(stmt) and stmt.count("vector_similarity(") == 1 for stmt in declaring)
+    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 2
+    assert all("vector_similarity(" in ddl(table) for table in INDEX_TABLES)
     assert "vector_similarity(" not in BASELINE.read_text()
 
 

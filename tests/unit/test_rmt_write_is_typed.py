@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.memory import store as mr
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,11 +89,11 @@ def _schema_columns(table: str) -> list[str]:
     assert m, table
     # A MATERIALIZED column is the table's own (`value_preview`,
     # `value_len`) — no writer carries it, so it is not a
-    # persisted column here.
+    # persisted column here; nor are the retention stamps, which ch.insert sets.
     return [
         name
         for name, rest in re.findall(r"(?m)^\s{4}`(\w+)`(.*)$", m.group(1))
-        if " MATERIALIZED " not in rest
+        if " MATERIALIZED " not in rest and name not in STAMP_COLUMNS
     ]
 
 
@@ -238,6 +239,11 @@ _EMBEDDING_ALLOW: dict[tuple[str, str], str] = {
     ("server/memory/app/namespace_rollback.py", "_follow_ups"): (
         "apply_rollback builds each stub with build_embedding_row (_stub); _write's nested "
         "follow-up inserts them under the commit's lease"
+    ),
+    ("server/memory/workers/embedding.py", "_insert"): (
+        "run_pass hands it the pass's rows, each built with build_embedding_row (its retry "
+        "stubs, _replacement_rows, _stubs_still_served); _insert only sends them, a "
+        "namespace at a time when an erasure holds a scope"
     ),
 }
 

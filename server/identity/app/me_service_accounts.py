@@ -17,6 +17,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
 
+from server.auth.context import caller_org
 from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import Delegated, ceiling_role, delegate
 from server.auth.jwt import AuthInfo
@@ -28,7 +29,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.app import me_callers, namespace_classification, token_grants
-from server.identity.app.caller_home import caller_org, default_namespace, star_home
+from server.identity.app.caller_home import default_namespace, star_home
 from server.identity.app.restricted_access import note_restricted_grants
 from server.identity.app.token_clients import client_configs
 from server.identity.app.token_saves_to import asked_saves_to, saves_to_target
@@ -237,7 +238,7 @@ async def save_token(
     # revoked row from a host running ahead would otherwise replace this one.
     version = await next_version(ch, "loom.service_accounts", {"org": delegated.org, "name": name})
     lineage = {created_by, delegated.creator, *delegated.parent_subjects} - {""}
-    with identity_write():
+    with identity_write(delegated.org):
         await ch.insert(
             "loom.service_accounts",
             [
@@ -345,6 +346,46 @@ def _personal_session_required() -> HTTPException:
     )
 
 
+async def _capture_account_namespace(
+    origin: str, parent: AuthInfo, roles: Mapping[str, str | None], *, personal: bool
+) -> str | None:
+    if not origin:
+        return None
+    if origin not in {"claude-code", "codex"}:
+        raise _invalid("capture_origin must be claude-code or codex")
+    if parent.capture_origin or parent.requires_capture_support:
+        raise _invalid("capture credential descendants cannot claim capture origin")
+    if personal or not settings.auth_actually_required() or "*" in roles or len(roles) != 1:
+        raise _invalid("captured credentials require auth, one named namespace and the writer role")
+    namespace, role = next(iter(roles.items()))
+    if role != "writer":
+        raise _invalid("captured credentials require auth, one named namespace and the writer role")
+
+    from server.auth.authz import check_authorized
+
+    try:
+        await check_authorized(parent, Role.ADMIN, org=parent.org, namespace=namespace)
+        admin_grant = await me_callers.caller_admin_of(parent.org, namespace, parent.subject)
+    except PermissionError as exc:
+        if getattr(exc, "unverified", False):
+            from server.auth.fail_closed import refused_unverified
+
+            refused_unverified()
+            raise BackendUnavailableError(
+                "could not verify namespace administrator access"
+            ) from exc
+        admin_grant = False
+    if not admin_grant:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": "only a namespace admin may issue a captured credential",
+            },
+        )
+    return namespace
+
+
 async def _create_token(
     request: Request, payload: dict[str, object], *, personal_parent: AuthInfo | None = None
 ) -> dict[str, object]:
@@ -397,44 +438,9 @@ async def _create_token(
     name = token_name(payload.get("name"), default=generated_name(naive_utc_now_seconds()))
     requested_role = _requested_roles(payload)
     capture_origin = str(payload.get("capture_origin") or "").strip()
-    if capture_origin:
-        if capture_origin not in {"claude-code", "codex"}:
-            raise _invalid("capture_origin must be claude-code or codex")
-        if parent.capture_origin or parent.requires_capture_support:
-            raise _invalid("capture credential descendants cannot claim capture origin")
-        explicit_names = [ns for ns in requested_role if ns != "*"]
-        if (
-            personal
-            or not settings.auth_actually_required()
-            or "*" in requested_role
-            or len(explicit_names) != 1
-            or requested_role.get(explicit_names[0]) != "writer"
-        ):
-            raise _invalid(
-                "captured credentials require auth, one named namespace and the writer role"
-            )
-        from server.auth.authz import check_authorized
-
-        try:
-            await check_authorized(parent, Role.ADMIN, org=org, namespace=explicit_names[0])
-            admin_grant = await me_callers.caller_admin_of(org, explicit_names[0], subject)
-        except PermissionError as exc:
-            if getattr(exc, "unverified", False):
-                from server.auth.fail_closed import refused_unverified
-
-                refused_unverified()
-                raise BackendUnavailableError(
-                    "could not verify namespace administrator access"
-                ) from exc
-            admin_grant = False
-        if not admin_grant:
-            raise HTTPException(
-                status_code=403,
-                detail={
-                    "code": "AUTH_INSUFFICIENT",
-                    "message": "only a namespace admin may issue a captured credential",
-                },
-            )
+    capture_namespace = await _capture_account_namespace(
+        capture_origin, parent, requested_role, personal=personal
+    )
     ttl_seconds = parse_ttl_days(payload.get("ttl_days"))
     everything = "*" in requested_role
     asked = asked_saves_to(payload.get("saves_to"), everything=everything)
@@ -450,16 +456,18 @@ async def _create_token(
     from server.auth.grant_claims import account_change, service_account_change
 
     namespace_claim = (
-        account_change(org, explicit_names[0]) if capture_origin else _no_async_claim()
+        account_change(org, capture_namespace)
+        if capture_namespace is not None
+        else _no_async_claim()
     )
     async with namespace_claim, service_account_change(org, name):
-        if capture_origin:
+        if capture_namespace is not None:
             from server.core.ch import get_client
             from server.identity.store import namespaces as namespaces_repo
             from server.memory.app.provenance import require_capture_resolver_support
 
             await require_capture_resolver_support()
-            ns_settings = await namespaces_repo.fetch_row(org, explicit_names[0], ch=get_client())
+            ns_settings = await namespaces_repo.fetch_row(org, capture_namespace, ch=get_client())
             ns_settings = ns_settings or {}
             if (
                 str(ns_settings.get("default_conflict_policy") or "auto_reinforce")
@@ -728,7 +736,7 @@ async def me_service_accounts_revoke(
             revoked_by=subject,
         )
         if not row["revoked_at"]:
-            with identity_write():
+            with identity_write(org):
                 await ch.insert(
                     "loom.service_accounts",
                     [

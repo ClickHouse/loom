@@ -50,10 +50,19 @@ flowchart LR
    `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row for each pass
    that spent or failed, with what the pass itself drained on the same counters.
 4. **Roll-up.** A refreshable materialized view appends to `loom.agent_cost_rollup_daily`
-   (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute with a
-   high-water mark `ts_hwm`. `cost.summary` merges the roll-up with the live tail of
-   `agent_events` past the mark, so a readout is exact. Any other dimension needs a ledger
-   scan.
+   (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute. It
+   folds the current and the previous month (UTC) by when ClickHouse took each row
+   (`ingested_at`), not by the row's `ts`, so a row whose flush was delayed is still
+   counted once; a row is folded at least 70 seconds after ClickHouse took it. Each month
+   keeps its own mark, a row with every key empty that commits with the rows it vouches
+   for. `cost.summary` reads the roll-up and the marks in one scan and merges the ledger
+   rows past each month's mark, so a readout is exact; when a refresh lands between its
+   two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. A
+   ledger row dated before the previous month, or whose insert committed more than 70
+   seconds after ClickHouse took it, is never folded: `loom.cost.rollup_missed_rows`
+   counts them. Budgets read their own hourly roll-up
+   ([the spend read](../../architecture/cost-budgets.md#the-spend-read)) and are
+   unaffected. Any other dimension needs a ledger scan.
 
 ## `cost.summary`
 
@@ -101,7 +110,9 @@ The dashboard's **Spending** view reads `cost.summary` and `cost.budget_status`.
 
 ## Daily spend caps
 
-Each namespace has a rolling 24-hour spend cap: its own `daily_cost_cap_usd` (set with
+Each namespace has a daily spend cap over the current hour and the 24 before it
+([the spend read](../../architecture/cost-budgets.md#the-spend-read)): its own
+`daily_cost_cap_usd` (set with
 `namespace.register`, or `collection.budget_set` for a collection) when above 0, else
 `LOOM_DEFAULT_DAILY_COST_CAP_USD` (`1.0`). 0 on both means uncapped.
 
@@ -146,12 +157,12 @@ cap is spent, or when its spend cannot be read.
 
 `cost.budget_status` reports the same computation:
 
-| Output field             | Meaning                                                                                                                    |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `spent_24h_usd`          | Rolling 24h spend in USD; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
-| `cap_usd`, `cap_source`  | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                |
-| `over_cap`, `pct_of_cap` | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)      |
-| `namespaces_with_spend`  | org-wide form only                                                                                                         |
+| Output field             | Meaning                                                                                                                                                                                                            |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `spent_24h_usd`          | Spend in USD over the current hour and the 24 before it for a namespace or user, over the last 24 hours org-wide; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
+| `cap_usd`, `cap_source`  | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                                                                                                        |
+| `over_cap`, `pct_of_cap` | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)                                                                                              |
+| `namespaces_with_spend`  | org-wide form only                                                                                                                                                                                                 |
 
 Omit `namespace` for the org-wide form, which is always uncapped and sums the namespaces
 you can read. Supply both `namespace` and `user_id` for one user's allowance and verdict;
@@ -340,11 +351,11 @@ What does move:
 
 ## Settings
 
-| Setting                           | Default | Effect                                                               |
-| --------------------------------- | ------- | -------------------------------------------------------------------- |
-| `LOOM_DEFAULT_DAILY_COST_CAP_USD` | `1.0`   | per-namespace 24-hour cap when the namespace sets none; 0 = uncapped |
-| `LOOM_WORKER_LEDGER_ROWS`         | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed      |
-| `LOOM_USAGE_FOLD_ENABLED`         | `true`  | runs `usage_fold`                                                    |
+| Setting                           | Default | Effect                                                             |
+| --------------------------------- | ------- | ------------------------------------------------------------------ |
+| `LOOM_DEFAULT_DAILY_COST_CAP_USD` | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped |
+| `LOOM_WORKER_LEDGER_ROWS`         | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed    |
+| `LOOM_USAGE_FOLD_ENABLED`         | `true`  | runs `usage_fold`                                                  |
 
 See the [configuration reference](../../reference/configuration.md#runtime) for the full list.
 
@@ -359,7 +370,8 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
   overshoot. Callers outside the guarded table, deferred extraction included, are not
   gated ([daily spend caps](#daily-spend-caps)).
 - **Failed requests can have spent.** `loom.ops.paid_errors` counts requests that failed
-  after spending upstream; their cost is still on the ledger row.
+  after spending upstream, by operation; their cost and error code are still on the
+  ledger row (`loom.agent_events` rows with `success = 0` and `upstream_cost_usd > 0`).
 
 ## Related
 

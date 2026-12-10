@@ -44,7 +44,11 @@ document …`) and counted in the summary line. It is listed in the delta's
 own, or any in a full run). The rest of the index converts. The constructor
 scan reads every document, so after it skips one, a converted file with a factory
 call (`std::make_shared<T>`) is skipped too: the skipped document may declare
-`T`'s only constructor, and without it the call would have no edge. A path that
+`T`'s only constructor, and without it the call would have no edge. The ancestor
+scan reads every document too, and the converter keeps only the bases of a symbol that
+no other of its bases reaches. After that scan skips a document, a converted file with
+an edge from a symbol left with several such bases is skipped: the skipped document may
+show that one of them reaches another. A path that
 is not UTF-8 is listed under its `replace` spelling, the key the store holds. A
 document whose records end before its own name can be read fails any run, and in
 a run over every document (no `--changed-files`) so does a failed document with
@@ -56,6 +60,16 @@ applies version 1 only refuses. With
 `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT`) `convert_delta` passes
 `--stop-on-failed-document`, and such a document fails the run. An index whose
 records cannot be read to the end fails the run either way.
+
+`run_typescript_delta.sh` treats a member whose scip-typescript exits with an
+error the same way: the other members' parts are merged, and the files the
+failed member owns go to the converter as `--failed-files`, NUL-separated so a
+name holding a tab or a newline arrives as the one path it is. Those in the
+delta are warned about, counted and listed in `skipped_files`; a converted
+file that refers to a constant defined in one of them is skipped too. The
+pass fails instead with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is
+killed by a signal (exit above 128: a heap abort, a SIGKILL), or when every
+member failed.
 
 ## Requirements
 

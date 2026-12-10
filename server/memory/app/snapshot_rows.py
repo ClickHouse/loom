@@ -288,7 +288,7 @@ async def commit_restore_batch(
     rows: Sequence[Mapping[str, Any]],
     *,
     ch: Any,
-    before_write: Callable[[], Awaitable[None]],
+    before_write: Callable[[Any], Awaitable[None]],
 ) -> pg_memory.Committed | None:
     """Commit one restore batch. PostgreSQL publication runs after the namespace claim."""
     from server.memory.app import blacklist_guard
@@ -296,7 +296,7 @@ async def commit_restore_batch(
 
     policy = await blacklist_guard.enforce_rows(rows)
     if not pg.enabled():
-        await store.insert_memory_versions(rows, ch=ch, before_send=before_write)
+        await store.insert_memory_versions(rows, ch=ch, before_send=lambda: before_write(None))
         return None
     store.check_memory_rows(rows)
     try:

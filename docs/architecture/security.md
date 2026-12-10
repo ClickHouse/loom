@@ -1508,6 +1508,27 @@ namespace accepts the hash of the text they were served. The quote check does no
 that the answer follows from the quotes: a document written to mislead can get a false
 statement drafted beside true quotes, and the review is the control for that.
 
+`namespace.tune` drafts changes to a namespace's guide and categories from fixed
+templates, and
+[`namespace.tune_apply`](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)
+applies the drafts a person selected. What the apply can reach is fixed:
+
+- **No value from the caller.** A proposal names a draft by its target, its id and the
+  revision it was read at, and has no field for a value or an argument; an unknown key is
+  a 422. The server applies only a draft it computes itself, so a caller, or a model
+  acting for one, cannot send a plan wider than the one a person reviewed.
+- **Two writes.** `namespace.guide_set` and `namespace.register_category`, run as the
+  caller on the one namespace the call is authorized on, at the writer role both need,
+  each with its own guard (the guide's expected revision, the category's `absent`
+  precondition). No stored memory or document changes.
+- **No deployment setting.** Extraction instructions, the chunking settings and the
+  extractor routes keep their own route and are answered `not_applicable` without a read.
+
+It fails closed: an id that is no longer proposed, a guide at another revision, a section
+that could not be read and, under the Postgres memory authority, a projection that is
+behind write nothing. The op is on no MCP toolset and no assistant roster, and a token
+narrowed to one user or session is refused at admission.
+
 ### Extraction policy
 
 An org admin sets rules for what extraction never stores, once for the org and
@@ -2000,7 +2021,8 @@ leave one per successful call. An op whose input carries a credential (a tracker
 password, a repository's access token) declares an `audit_subject` that leaves it out, since
 the audit log outlives the source, the repository and every erasure.
 
-The `audit_verifier` worker recomputes row hashes and seals closed windows into
+The `audit_verifier` worker recomputes the hash of every row once its window has
+closed, oldest window first under a durable watermark, and seals closed windows into
 `loom.audit_checkpoints`, chained by `prev_checkpoint_hash`, so a deleted row shows as a
 short recount. The chain is over windows because per-row chains fork under concurrent
 writers. An audit insert that fails is logged and fails only the two ops that depend on

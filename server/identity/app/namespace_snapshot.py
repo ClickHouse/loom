@@ -406,7 +406,7 @@ async def _setup_target(
     org, namespace = run.scope
     if target is None:
         payload = run.input.payload
-        with identity_write():
+        with identity_write(org):
             await run.ch.insert(
                 "loom.namespaces",
                 [
@@ -429,7 +429,7 @@ async def _setup_target(
                 ],
             )
     elif not bool(target.get("active", False)):
-        with identity_write():
+        with identity_write(org):
             await run.ch.insert("loom.namespaces", [{**target, "active": True, "updated_at": now}])
         await grant_cache.changed(org)
     if target is None or _owns_incomplete_setup(run, target, plan):
@@ -567,7 +567,7 @@ async def _commit_restore_slice(
             expected = [(str(row["memory_id"]), int(row["version"])) for row in rows]
             retention = bool(target.get("retention_days") or settings.retention_memory_days)
 
-            async def admitted() -> None:
+            async def admitted(conn: Any = None) -> None:
                 if attempt is None:
                     await run.write(
                         "attempt",
@@ -578,7 +578,7 @@ async def _commit_restore_slice(
                         batch=batch,
                     )
                 elif await memory_snapshot.committed_versions(
-                    run.ch, *run.scope, plan["mutation"], expected
+                    run.ch, *run.scope, plan["mutation"], expected, conn=conn
                 ):
                     raise BackendUnavailableError(
                         "An earlier restore attempt just committed; retry the restore"

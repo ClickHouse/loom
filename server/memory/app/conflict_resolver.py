@@ -577,20 +577,11 @@ async def _settle_locked_pair(
         # the owner’s manual-review setting overrides the general namespace policy.
         action = cr.FLAG
     if action in (cr.RETIRE, cr.FLAG):
-        # Read under the locks: a valid_at corrected during the call moves the order.
-        # If this read fails the row stays unstamped and the next pass judges it again
-        # (another LLM call).
-        found = await _assertion_order(org, namespace, [row, head])
-        if _undone(row, head, found.when, found.undos):
+        settled_action = await _ordered_pair_action(org, namespace, row, head, action)
+        if settled_action is None:
             counts.skipped_no_action += 1
-            return None, None  # a person undid a retirement between them: that stands
-        if action == cr.RETIRE and cr.same_fact_day(
-            _dated_note(row, found.when), _dated_note(head, found.when)
-        ):
-            action = cr.FLAG  # a date corrected during the call put both on one day
-        head_at, row_at = found.when[str(head.memory_id)], found.when[str(row.memory_id)]
-        if action == cr.RETIRE and not head_at < row_at:
-            action = cr.FLAG  # the order does not show the judged row is newer: a person decides
+            return None, None
+        action = settled_action
     # The judged row's source ranks below the peer's: nothing retires, a person decides.
     outranked = action == cr.RETIRE and await _outranked(org, namespace, row, head)
     if outranked:
@@ -622,6 +613,21 @@ async def _settle_locked_pair(
         # or it stays on the review queue, stamped and never re-checked.
         taken["flag_cleared"] = await _unlink(org, row, str(head.memory_id))
     return taken, retired
+
+
+async def _ordered_pair_action(
+    org: str, namespace: str, row: Any, head: Any, action: str
+) -> str | None:
+    # Read under the locks so a date corrected during judging can change the action.
+    found = await _assertion_order(org, namespace, [row, head])
+    if _undone(row, head, found.when, found.undos):
+        return None
+    if action == cr.RETIRE and (
+        cr.same_fact_day(_dated_note(row, found.when), _dated_note(head, found.when))
+        or found.when[str(head.memory_id)] >= found.when[str(row.memory_id)]
+    ):
+        return cr.FLAG
+    return action
 
 
 def _capture_origin(row: Any) -> str:

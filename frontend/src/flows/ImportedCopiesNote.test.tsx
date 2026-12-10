@@ -128,6 +128,31 @@ describe("ImportedCopiesNote", () => {
     );
   });
 
+  it("a source read through each member's own account says so", async () => {
+    listed(source("wiki", "current_team_access"));
+    const { unmount } = render(<Note />);
+    await screen.findByText(/links their own account/);
+    // The source states its rule, so it is not counted as one that states none.
+    expect(sentences()).toEqual([
+      "1 source is read by its owner and by each member who links their own account: Anyone you add can link theirs.",
+    ]);
+    unmount();
+    // Counted under its own rule, before a source only its owner reads.
+    listed(
+      source("wiki", "current_team_access"),
+      source("notes", "owner_only"),
+      source("pages", "current_team_access"),
+      source("older"),
+    );
+    render(<Note />);
+    await screen.findByText(/^2 sources are read/);
+    expect(sentences()).toEqual([
+      "2 sources are read by their owner and by each member who links their own account: Anyone you add can link theirs.",
+      "1 source shows its copies to its owner alone: nothing changes there.",
+      "1 source does not say who can read its copies: this change may open them.",
+    ]);
+  });
+
   it("says the collections inside are reached too", async () => {
     listed();
     collections(["col-plans-q3"]);

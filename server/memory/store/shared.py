@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import served_row_value, sha256_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
@@ -57,7 +58,11 @@ async def insert_shared_row(
     """Insert one full loom.shared version row: promote (a new row) and
     demote (the live row again with `tombstoned_at` set and a higher
     version). A row missing a persisted column, or naming an unknown one,
-    raises ValueError before anything is written."""
+    raises ValueError before anything is written.
+
+    `loom.shared_versions_mv` copies each inserted row to the history of shared copies,
+    so the insert is committed with `mirrored_insert_settings`: a retried block lands
+    in the history once."""
     missing = sorted(set(SHARED_PERSISTED_COLS) - set(row))
     unknown = sorted(set(row) - set(SHARED_PERSISTED_COLS))
     if missing or unknown:
@@ -71,16 +76,10 @@ async def insert_shared_row(
     if row.get("tombstoned_at") is not None:
         async with shared_retirement(ch, row) as publish:
             if publish:
-                await ch.insert(
-                    "loom.shared", [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
-                )
+                await ch.insert("loom.shared", [row], settings=mirrored_insert_settings())
         return
     assert_shared_publication(row)
-    await ch.insert(
-        "loom.shared",
-        [row],
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
-    )
+    await ch.insert("loom.shared", [row], settings=mirrored_insert_settings())
 
 
 async def insert_shared_embedding(
@@ -96,15 +95,19 @@ async def insert_shared_embedding(
     a raw dict leaves the app-side lemma column empty (the lemma lexical leg
     never finds the row) and every unnamed column at its DDL default.
     """
+    from server.memory.store import vector_index
     from server.memory.store.rows import build_embedding_row
 
     ch = ch or _default_client()
     from server.memory.store.refusals import assert_shared_publication
 
     assert_shared_publication(row, vector=True)
+    built = build_embedding_row(**row)
+    targets = await vector_index.read_targets([built])
+    await vector_index.write_index_rows([built], targets, ch=ch)  # the vector copy first
     await ch.insert(
         "loom.memory_embeddings",
-        [build_embedding_row(**row)],
+        [built],
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
 

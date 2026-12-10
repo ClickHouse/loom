@@ -29,7 +29,7 @@ One agent's usage profile and the store's hints.
 | `window_seconds` | `int` | The window the profile was computed over, in seconds; a profile served from the cache keeps the window it was computed with. |
 | `computed_at` | `datetime` | When the profile was computed (UTC); older than the call when served from the cache. |
 | `sessions` | `int` | Distinct client-named sessions of this agent in the window (`-` and `*` not counted). |
-| `usage` | `dict[str, int]` | Calls per operation by this agent in the window, leaving out a coding-agent plugin's reads of a repository's test cost and command conventions rows (`repo:<id>/test-cost/pytest`, `repo:<id>/command-flags/shell`). |
+| `usage` | `dict[str, int]` | Calls per operation by this agent in the window, leaving out a coding-agent plugin's reads of a repository's rows (`repo:<id>/test-cost/pytest`, `repo:<id>/command-flags/shell`, `repo:<id>/command-cost/shell`). |
 | `planes` | `list[MentorPlane]` | Every plane the mentor knows, with this agent's calls to it (the sum of its ops' `usage` counts) and whether it is available. |
 | `conflict_backlog` | `dict[str, dict[str, int]]` | Conflicted memory rows in this namespace, grouped by resolver state and trustworthy provenance. |
 | `hints` | `list[MentorHint]` | The rules that fired for this agent, each with the counts that fired it; empty when none. |
