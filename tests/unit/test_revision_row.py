@@ -29,11 +29,16 @@ def test_every_column_is_carried_or_reset_by_the_documented_rule() -> None:
     row = mr.build_revision_row(src, _new())
     assert set(row) == set(mr.MEMORY_PERSISTED_COLS)
     resets = rows_mod.REVISION_RESETS
+    # A capture origin holds for the value it was stamped with, and a writer with none
+    # changed it.
+    capture = {"capture_origin": "", "capture_sha256": ""}
     for col in mr.MEMORY_PERSISTED_COLS:
         if col in _new():
             assert row[col] == _new()[col], col
         elif col in resets:
             assert row[col] == resets[col], col
+        elif col in capture:
+            assert row[col] == capture[col], col
         else:
             assert row[col] == carried[col], col
     # the usage and lineage columns, by name

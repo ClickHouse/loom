@@ -514,6 +514,11 @@ async def _resolve_conflict(
         # active with no pair, and the next write that conflicts flags them again.
         await _allow_pairs(input, target, peers, now=now, by=by, reason=reason or audit_note)
     total: int | None = None
+    if expected_sha256 is not None:
+        # A bulk item: the bulk caller reads no per-item count.
+        return ConflictsResolveOutput(
+            resolved=True, decision=input.decision, affected_memory_ids=affected, resolved_at=now
+        )
     try:
         # fresh reads with sequential consistency, so the count sees the writes above
         total, _, _ = await _review_counts_cached(

@@ -3461,6 +3461,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      rolls back past it ([upgrades](../operations/upgrades.md), step 22). An instance
      export leaves hints out, and N's import writes them for what it stores.
      `tests/integration/test_pg_refusal_hints.py` checks N's side, and the
+     mixed-version gate does not check this rule.
 
 186. **Captured provenance and the captured conflict policy** (migration 184:
      `capture_origin` and `capture_sha256` on `loom.memory` and `loom.memory_versions`,
@@ -3485,8 +3486,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      caller-written. A snapshot, a restore, an instance import and a copy into another
      namespace carry no provenance. N-1 does not serve `conflicts.bulk_accept`; a Review
      queue request that reaches it fails as an unknown op and changes nothing. No gate
-     holds the rollout. `tests/unit/test_provenance.py`, `tests/unit/test_conflict_resolver.py`
-     and `tests/integration/test_conflict_resolver_ch.py` check N's side, and the
+     holds the rollout. `tests/unit/test_provenance.py`,
+     `tests/unit/test_conflict_resolver.py` and
+     `tests/integration/test_conflict_resolver_ch.py` check N's side, and the
      mixed-version gate does not check this rule.
 
 ## What checks them
