@@ -822,8 +822,9 @@ delta off its base, a header that no longer fits, an overtaken batch), and one t
 pass's budget stops there, is not taken either, and its row has no cursor. One whose
 first record is refused, and a delta that holds no record, was read: its row has the
 start cursor, and the row names no batch. A batch waits at its cursor while its
-namespace is being erased, while its org's model calls are held, and over a ClickHouse
-error that clears on its own.
+namespace is being erased, while its org's model calls are held, over a ClickHouse
+error that clears on its own (the server down or out of connections, a statement past
+its deadline) and when its lease is lost.
 
 ## The extractor stamp
 

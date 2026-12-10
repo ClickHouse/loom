@@ -78,12 +78,7 @@ from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.ch_errors import is_transient_network_error
 from server.core.datetimes import naive_utc_now
-from server.core.errors import (
-    BackendUnavailableError,
-    OverloadedError,
-    ValidationError,
-    caller_text,
-)
+from server.core.errors import BACKEND_NOT_NOW, ValidationError, caller_text
 from server.llm import customer
 from server.workers import pass_context
 
@@ -98,9 +93,10 @@ ROUND_BYTES = 16 * 1024 * 1024
 _PARTS_PER_READ = 4
 # A round of paths when `code_ingest_round_files` is 0 (the batched reads off).
 _DEFAULT_ROUND = 25
-# States of the backend that clear on their own: the batch stays pending and the next
-# pass continues at its cursor.
-_CLEARS = (BackendUnavailableError, OverloadedError, leases.LeaseLost)
+# States of the backend that clear on their own (down, past a statement's deadline, out
+# of connections) and a lost lease: the batch stays pending and the next pass continues
+# at its cursor.
+_CLEARS = (*BACKEND_NOT_NOW, leases.LeaseLost)
 # The cursor of a batch the worker has taken and has applied no record of: the start of
 # its body, with the digest of no path.
 _START = f"0:0:{0:064x}"

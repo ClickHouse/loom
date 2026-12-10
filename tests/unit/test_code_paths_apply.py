@@ -45,7 +45,7 @@ from server.code.workers import paths_apply as worker
 from server.core import instances, org_registry
 from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError, ValidationError
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
@@ -1119,6 +1119,18 @@ async def test_what_each_failure_leaves(env: Any, monkeypatch: pytest.MonkeyPatc
     assert env.store.batch(waiting)["status"] == "pending"
     health = _health(env)
     assert health is not None and health.failing and "BACKEND_UNAVAILABLE" in health.error
+
+    # a statement past its deadline, inside a round: the batch waits at its cursor too
+    async def past_its_deadline(*_a: Any, **_k: Any) -> Any:
+        raise BackendTimeoutError("the statement ran past its deadline")
+
+    timed_out = _ship(env, 4, [_file("src/d.py", "d")])
+    with monkeypatch.context() as patched:
+        patched.setattr(apply.RoundReads, "prefetch_live", past_its_deadline)
+        assert await _apply(env, timed_out) == "waiting"
+    batch = env.store.batch(timed_out)
+    assert (batch["status"], batch["error"], batch["paths_applied"]) == ("pending", "", 0)
+    assert await _apply(env, timed_out) == "applied"
 
     # the org's model calls are held: pending, and no failure is recorded
     env.store.state.clear()
