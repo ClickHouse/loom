@@ -242,6 +242,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     ligatures `ﬁ` and `ĳ`, full-width letters, superscripts, fractions, `ª`, `º`, `ſ`).
     For the other scripts the two builds write separate nodes until N-1 stops serving,
     and a node N-1 wrote keeps its fragment name until a write states that entity again.
+    N also keeps apart names that N-1 merges on spelling alone: two different identifiers
+    (`decisions.py` and `decision.py`) and names whose numbers differ (`windows 10` and
+    `windows 1.0`). N-1 keeps folding a new such mention into its look-alike until it stops
+    serving; N splits a stored fold the next time a write names that mention.
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
     know `entity_triple_rows` and `entity_edge_rows`, so an erasure it runs during the
     rollout leaves their rows in its scope and still records the saga `completed`. Once
@@ -3223,7 +3227,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_mcp_worker_setup_register.py` pins a new registration's
      fingerprint, and the mixed-version gate does not check this rule.
 
-175. **A delegated token's standing in `namespace.browse`** (no migration): for a token
+175. **The cursor of `memory.proposals`** (no migration): N answers `next_cursor` on a
+     listing that leaves proposals and reads the page after it when the value comes back
+     as `cursor`. N-1 does not know the field: it names `cursor` in `ignored_args`,
+     answers its first page again and carries no `next_cursor`. So while both builds
+     serve, a client that pages can get a first page for a cursor. Every client that
+     sent a cursor and finds it in `ignored_args` appends nothing of that answer and
+     stops: `loom proposals list` prints nothing of it, says after how many proposals the
+     list is cut and exits 1, and the dashboard's **Load more** leaves with a line that
+     says more proposals wait. A first page is asked with no `cursor` field, so N-1 names
+     nothing for it. Within one second N lists by id in the direction of `order` and N-1
+     by last write, so two pages read from the two builds can order the proposals of one
+     second differently; a cursor is only ever read by N. The cursor is computed for each
+     answer and stored nowhere, so nothing runs after the rollout and a rollback needs no
+     step; a cursor issued before a rollback is ignored by N-1 like any other.
+     `tests/unit/test_cli_proposals.py`, `tests/unit/test_proposals_listing.py` and
+     `frontend/src/views/admin/Proposals.test.tsx` check both sides, and the
+     mixed-version gate does not check this rule.
+
+176. **A delegated token's standing in `namespace.browse`** (no migration): for a token
      with a `creator` claim, N's browse lists the token's own grant or request as
      `my_status` and the role its gate admits as `my_role` (`authz.delegated_role`), and
      with `include_closed` also lists a closed namespace where only the token's own row

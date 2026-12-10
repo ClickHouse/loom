@@ -9669,6 +9669,7 @@ export interface MemoryProposalsInput {
   only?: "" | "ready";
   limit?: number;
   order?: "newest" | "oldest";
+  cursor?: string;
   count_only?: boolean;
 }
 
@@ -9733,6 +9734,7 @@ export interface ProposalPolicy {
 export interface MemoryProposalsOutput {
   proposals?: MemoryProposal[];
   total?: number;
+  next_cursor?: string;
   policy?: ProposalPolicy;
 }
 
@@ -12856,6 +12858,7 @@ export interface RunRevisionRunsInput {
   since?: string | null;
   until?: string | null;
   limit?: number;
+  run_namespaces?: string[];
 }
 
 export interface RunRevisionRunsRevision {
@@ -12868,9 +12871,34 @@ export interface RunRevisionRunsRevision {
   receipts: number;
   unlabelled_receipts: number;
   runs: number;
+  runs_readable?: number;
+  grades?: Record<string, number>;
+  reported?: number | null;
+  retrieved_only?: number | null;
+  reliance_unknown?: number | null;
+  runs_elsewhere?: number;
+  runs_ambiguous?: number;
+  flags?: RunRevisionRunsFlag[];
+  runs_listed?: RunRevisionRunsListedRun[];
   session_runs: number;
   readers: number;
   statement: string;
+}
+
+export interface RunRevisionRunsFlag {
+  code: string;
+  title: string;
+}
+
+export interface RunRevisionRunsListedRun {
+  namespace: string;
+  run_id: string;
+  status: string;
+  grade: string;
+  grade_source: string;
+  graded_at: string;
+  duration_ms: number;
+  reported?: boolean | null;
 }
 
 export interface RunRevisionRunsOutput {

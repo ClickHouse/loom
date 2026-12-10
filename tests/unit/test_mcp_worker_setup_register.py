@@ -1072,6 +1072,7 @@ def _registry(path) -> KeptCH:
         ddl("namespaces"),
         ddl("erasure_requests"),
         ddl("documents"),
+        ddl("code_index_state"),
     )
 
 
