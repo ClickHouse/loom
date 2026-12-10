@@ -1045,18 +1045,20 @@ A browser finish whose connection Loom did not link has its token deleted too. W
 worker answered the finish `ok` and the link then failed or was refused, or when the
 worker's answer was a timeout, a failure or unreadable, Loom sends the worker an
 `authorize_revoke` grant for that connection at generation 1 before it answers
-`unavailable`: up to three times, 200 ms apart, for 3 seconds at most. Loom's half goes
-first, as in a disconnect. A link whose commit the finish did not hear (its answer was
-lost, or the request was cancelled or timed out as it committed) may have left the
-account row active, so the cleanup revokes that row at generation 1 before it asks the
-worker: the account ends disconnected, not connected with no token. The cleanup waits
-for Postgres one second at most: a revocation Postgres has not answered by then is given
-up, and one it refused ends the wait at once. The worker is asked either way, with the
-rest of the 3 seconds. A row Postgres did not revoke stays active with its token deleted
-until its owner disconnects it, and the worker refuses a read through it. A request
-cancelled once the code was sent (the server is stopping) does the same: the cleanup
-runs to its end in a task of its own, however often the request is cancelled meanwhile,
-and the cancellation is raised once it is done. The 3 seconds are inside the 5 seconds a
+`unavailable`: up to three times, 200 ms apart, for 3 seconds at most. The 3 seconds
+count from the failure: a call in flight is not cut when the finish's 30 seconds for
+retries end, so the failure can come after them. Loom's half goes first, as in a
+disconnect. A link whose commit the finish did not hear (its answer was lost, or the
+request was cancelled or timed out as it committed) may have left the account row
+active, so the cleanup revokes that row at generation 1 before it asks the worker: the
+account ends disconnected, not connected with no token. The cleanup waits for Postgres
+one second at most: a revocation Postgres has not answered by then is given up, and one
+it refused ends the wait at once. The worker is asked either way, with the rest of the 3
+seconds. A row Postgres did not revoke stays active with its token deleted until its
+owner disconnects it, and the worker refuses a read through it. A request cancelled once
+the code was sent (the server is stopping) does the same: the cleanup runs to its end in
+a task of its own, however often the request is cancelled meanwhile, and the
+cancellation is raised once it is done. The 3 seconds are inside the 5 seconds a
 stopping server waits for such work, and that wait covers a cleanup that has yet to
 start, because a cancelled link spends its enrollment challenge first. The worker's
 revocation marks or creates the revoked binding record, so a finish still running there

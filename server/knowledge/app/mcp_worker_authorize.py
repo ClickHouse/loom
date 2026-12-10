@@ -60,12 +60,14 @@ _START_SECONDS = 10.0  # not a setting: bounds the retries of one start
 _FINISH_SECONDS = 30.0  # not a setting: bounds the retries of one finish
 _RETRY_WAIT_SECONDS = (0.1, 0.3)  # not a setting: the random wait before a retry
 # A finish whose connection Loom did not link asks the worker to delete the token it may
-# have stored, inside the finish's own bound.
+# have stored, in a bound of its own.
 _CLEANUP_ATTEMPTS = 3  # not a setting: asks of one failed finish
 _CLEANUP_WAIT_SECONDS = 0.2  # not a setting: the wait between two of them
-# A cleanup asks for this long at most, whatever ended the finish: a stopping server
-# waits 5 seconds for the writes a cancelled request left running, the audit row among
-# them, and its cancellation can arrive once the cleanup is running.
+# A cleanup asks for this long at most, counted from the failure, whatever ended the
+# finish. A call in flight is not cut at the end of the finish's window for retries, so
+# the failure can come after it. A stopping server waits 5 seconds for the writes a
+# cancelled request left running, the audit row among them, and its cancellation can
+# arrive once the cleanup is running.
 _CLEANUP_SECONDS = 3.0  # not a setting: inside the shutdown's wait for writes
 # How long the cleanup waits for Postgres to revoke Loom's own row. The wait ends then
 # whatever the revocation's transaction is doing, and the rest of the bound is the
@@ -450,9 +452,9 @@ async def _link(
             await admitted(link, until)
         except BaseException:  # a cancellation too: a token the worker stored is not left
             if stored:
-                until = min(until, asyncio.get_running_loop().time() + _CLEANUP_SECONDS)
+                asking_ends = asyncio.get_running_loop().time() + _CLEANUP_SECONDS
                 await finish_cleanup(
-                    _delete_unlinked(account, until, write_origin(auth)),
+                    _delete_unlinked(account, asking_ends, write_origin(auth)),
                     name="worker account cleanup",
                 )
             raise

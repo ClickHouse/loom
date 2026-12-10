@@ -1244,6 +1244,24 @@ async def test_a_link_that_committed_unheard_ends_disconnected(
 
 
 @pytest.mark.asyncio
+async def test_a_finish_that_fails_after_its_retry_window_still_has_the_worker_delete_the_token(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call in flight is not cut at the end of the finish's window for retries, so it
+    can fail after it. The cleanup's bound starts at the failure: the worker is asked."""
+    from server.knowledge.app import mcp_worker_authorize
+
+    # The window is over by the time the worker's answer is lost.
+    monkeypatch.setattr(mcp_worker_authorize, "_FINISH_SECONDS", 0.0)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.drops_after_redeeming = True
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.calls == [_START, _FINISH, _REVOKE] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {} and await world.audited() == []
+
+
+@pytest.mark.asyncio
 async def test_a_cleanup_that_cannot_revoke_the_row_still_has_the_worker_delete_the_token(
     world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
