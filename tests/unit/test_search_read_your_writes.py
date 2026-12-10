@@ -13,7 +13,7 @@ import pytest
 from server.core.ch import query_settings, sequential_reads, sequential_reads_active
 from server.memory.app.ask.prompts import _AFFECT_SYSTEM, _COUNT_SYSTEM, _OPTIONS_SYSTEM
 from server.memory.app.search.budget import SearchBudget
-from server.memory.app.search.consistency import _sequential_retry_wanted, _wall_allows_reread
+from server.memory.app.search.consistency import _sequential_retry_wanted, _wall_left_or_noted
 
 
 def test_scope_stamps_sequential_consistency_on_queries_inside_only() -> None:
@@ -61,9 +61,9 @@ def test_retry_only_on_an_empty_pool_once_with_the_flag() -> None:
 def test_the_wall_allows_a_reread_only_above_50_ms_left(monkeypatch: pytest.MonkeyPatch) -> None:
     budget = SearchBudget(max_wall_ms=1_000)
     monkeypatch.setattr(budget, "wall_left_s", lambda: 0.05)
-    assert not _wall_allows_reread(budget)
+    assert not _wall_left_or_noted(budget)
     monkeypatch.setattr(budget, "wall_left_s", lambda: 0.051)
-    assert _wall_allows_reread(budget)
+    assert _wall_left_or_noted(budget)
 
 
 def test_option_answers_begin_with_the_chosen_letter() -> None:
@@ -140,14 +140,14 @@ def _empty_pass_ctx(budget_ms: int, **input_attrs: object) -> object:
     )
 
 
-class _Hit:
-    """A hit ingested `age_s` seconds ago, built when the test runs."""
+def _hit_aged(age_s: float) -> object:
+    from datetime import timedelta
+    from types import SimpleNamespace
 
-    def __init__(self, age_s: float) -> None:
-        from datetime import UTC, datetime, timedelta
+    from server.core.datetimes import naive_utc_now
 
-        created = datetime.now(UTC) - timedelta(seconds=age_s)
-        self.created_at = created.strftime("%Y-%m-%d %H:%M:%S")
+    created = naive_utc_now() - timedelta(seconds=age_s)
+    return SimpleNamespace(created_at=created.strftime("%Y-%m-%d %H:%M:%S"))
 
 
 _SPENT = "memory.search: read_your_writes_unchecked (the wall budget was spent)"
@@ -161,24 +161,29 @@ def _reread_on_a_spent_wall(
     **input_attrs: object,
 ) -> list[str]:
     """`_consistency_reread` over hits of these ages with no wall left: the notes it
-    leaves. A re-read that runs fails the test."""
+    leaves. It must not start a re-read."""
     import server.memory.app.search as pkg
     from server.memory.app.search.consistency import _consistency_reread
     from server.observability import degradations
 
+    calls: list[object] = []
+
     async def search(inp: object) -> object:
-        raise AssertionError("no re-read once the budget is spent")
+        calls.append(inp)
+        raise RuntimeError("a re-read ran on a spent budget")
 
     async def one_pass() -> list[str]:
         degradations.begin()
         ctx = _empty_pass_ctx(0, **input_attrs)
-        hits = [_Hit(age) for age in hit_ages_s]
+        hits = [_hit_aged(age) for age in hit_ages_s]
         assert await _consistency_reread(ctx, hits) is None  # type: ignore[arg-type]
         return degradations.current()
 
     monkeypatch.setattr(pkg, "handle_memory_search", search)
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: enabled)
-    return asyncio.run(one_pass())
+    notes = asyncio.run(one_pass())
+    assert calls == []
+    return notes
 
 
 def test_the_empty_pool_retry_skips_a_spent_budget(monkeypatch: pytest.MonkeyPatch) -> None:

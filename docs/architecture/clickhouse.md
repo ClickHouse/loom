@@ -1829,9 +1829,9 @@ adds `select_sequential_consistency = 1` where it matters:
 - **Point reads after the caller's own write** (working memory, a document, a memory by
   key, a profile section) run inside `own_write_reads()`.
 - **Searches of a namespace written recently** (within
-  `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`; an empty pool
-  re-runs the search that way (`LOOM_CH_READ_YOUR_WRITES`). The re-run fits in the
-  search's wall budget: one the budget leaves no time for names
+  `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`. An empty pool,
+  or a hit ingested within the window, re-runs the search that way while the wall budget
+  has time left (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
   `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under
   the Postgres authority the search barrier's statement reads the write stamp of each
   namespace the barrier captures, which every searched publication and direct write

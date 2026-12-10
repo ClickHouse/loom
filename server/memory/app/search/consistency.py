@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.ch import sequential_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now
@@ -17,6 +17,9 @@ from server.core.errors import VectorInputTooLargeError, caller_text
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.search.context import SearchContext
 from server.observability import degradations
+
+if TYPE_CHECKING:
+    from server.memory.app.search.budget import SearchBudget
 
 log = logging.getLogger(__package__)
 
@@ -86,9 +89,10 @@ def _sequential_retry_wanted(*, pool_empty: bool, already_sequential: bool, enab
     return pool_empty and not already_sequential and enabled
 
 
-def _wall_allows_reread(search_budget: Any) -> bool:
-    """A wanted re-read runs only with time left in the wall budget. One it skips is
-    noted, as a failed one is, so the caller can tell the answer was not checked."""
+def _wall_left_or_noted(search_budget: SearchBudget) -> bool:
+    """True with time left in the wall budget for a wanted re-read. False notes
+    `read_your_writes_unchecked`, as a failed re-read does, so the caller can tell the
+    answer was not checked: call it only once the re-read is wanted."""
     if search_budget.wall_left_s() > 0.05:
         return True
     log.info("memory.search: wall budget spent; read-your-writes re-read skipped")
@@ -128,8 +132,8 @@ async def _consistency_reread(
     ctx: SearchContext, final_hits: list[_MemorySearchHit]
 ) -> MemorySearchOutput | None:
     """Phase 17: read-your-writes after the fact. A fresh newest hit, or an
-    empty pool, re-runs the whole search under sequential consistency within
-    the wall budget, and one the budget leaves no time for is noted; the caller
+    empty pool, re-runs the whole search under sequential consistency while the
+    wall budget has time left, and a re-run the budget skips is noted; the caller
     returns an adopted re-read. None = keep the first pass."""
     from server.settings import settings as _settings
 
@@ -155,7 +159,7 @@ async def _consistency_reread(
         already_sequential=sequential_reads_active(),
         enabled=read_your_writes_enabled(),
         window_s=_rw_window_s,
-    ) and _wall_allows_reread(search_budget):
+    ) and _wall_left_or_noted(search_budget):
         log.info(
             "memory.search: newest hit ingested %.1f s ago; re-reading with sequential "
             "consistency (read-your-writes, cross-process)",
@@ -176,7 +180,7 @@ async def _consistency_reread(
         pool_empty=not final_hits,
         already_sequential=sequential_reads_active(),
         enabled=read_your_writes_enabled(),
-    ) and _wall_allows_reread(search_budget):
+    ) and _wall_left_or_noted(search_budget):
         log.info(
             "memory.search: empty pool over %d namespace(s); one retry with "
             "sequential consistency (read-your-writes)",
@@ -201,7 +205,7 @@ async def _consistency_reread(
 
 
 async def _sequential_pass(
-    reread_input: MemorySearchInput, search_budget: Any, what: str
+    reread_input: MemorySearchInput, search_budget: SearchBudget, what: str
 ) -> tuple[MemorySearchOutput | None, list[degradations.Entry]]:
     """The whole search once more under sequential consistency, within the wall budget:
     its answer (None when it failed or ran out of time) and its `scoped()` list as it
