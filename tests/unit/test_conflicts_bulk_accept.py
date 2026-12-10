@@ -16,7 +16,12 @@ from server.memory.api.models_conflicts import (
 
 
 def _item(memory_id: str, peer_id: str, sha_a: str, sha_b: str) -> dict[str, str]:
-    return {"memory_id": memory_id, "peer_id": peer_id, "memory_sha256": sha_a, "peer_sha256": sha_b}
+    return {
+        "memory_id": memory_id,
+        "peer_id": peer_id,
+        "memory_sha256": sha_a,
+        "peer_sha256": sha_b,
+    }
 
 
 def test_bulk_accept_input_is_bounded() -> None:
