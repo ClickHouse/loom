@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import org_names
-from server.router import directory
+from server.router import cell_choice, directory
 from server.router.directory import ACTIVE
 
 FEED_PAGE = 1000  # not a setting: entries per changes answer
@@ -33,14 +33,16 @@ RECONCILE_RETRY_S = 5  # not a setting: a cell's sync worker reads every 2 s
 _FIELDS = (
     "d.org, d.state, d.display_name, d.legacy_name, d.origin, d.version, d.created_at, "
     "d.updated_at, d.request_hash, d.owner_claim_sha256, d.owner_claim_expires_at, "
-    "d.owner_claim_version, d.claimed_at, p.cell"
+    "d.owner_claim_version, d.claimed_at, p.cell, c.host"
 )
+# A row answers the host of the cell its org is placed on, where the org's owner claims it
+# and signs in.
 _ROWS = (
-    f"SELECT {_FIELDS} FROM loom_router.org_directory d JOIN loom_router.placements p USING (org)"
+    f"SELECT {_FIELDS} FROM loom_router.org_directory d JOIN loom_router.placements p USING (org) "
+    "JOIN loom_router.cells c ON c.cell = p.cell"
 )
-_CALLER = (
-    f"SELECT {directory.CELL_COLUMNS}, reconciled_generation FROM loom_router.cells WHERE cell = $1"
-)
+_CELLS = f"SELECT {directory.CELL_COLUMNS}, reconciled_generation FROM loom_router.cells"
+_CALLER = f"{_CELLS} WHERE cell = $1"
 # The owner claim's columns, as a row answers them: the hash in hex, the times in ISO 8601.
 CLAIM = ("owner_claim_sha256", "owner_claim_expires_at", "owner_claim_version", "claimed_at")
 # The fields a carry posts back beside its version. Not the state: this build writes
@@ -70,7 +72,7 @@ def _not_found(name: str) -> OrgRefused:
 
 def answer(row: Any) -> dict[str, Any]:
     """A directory row as the routes answer it: times in ISO 8601, hashes in hex, and None
-    for a column with no value."""
+    for a column with no value. `host` is its cell's, answered only: no body posts it."""
     out = {
         k: row[k]
         for k in (
@@ -82,6 +84,7 @@ def answer(row: Any) -> dict[str, Any]:
             "version",
             "owner_claim_version",
             "cell",
+            "host",
         )
     }
     for k in ("created_at", "updated_at", "owner_claim_expires_at", "claimed_at"):
@@ -158,14 +161,15 @@ async def create(
     refusal: Callable[[directory.Cell], str],
     nonce: str = "",
     claim: tuple[bytes, int] | None = None,
+    any_cell: bool = False,
 ) -> dict[str, Any]:
-    """Create org `name` on the first cell: its placement and its row, active, in one
-    transaction under the name lock, the placement lock and the cell row's lock, the order
-    `directory.place` keeps. The same request (a sign-up's link `nonce` included) answers
-    the row it made, at any age; any other holder of the name answers 409 `ORG_EXISTS`.
-    `refusal` judges the locked cell row as a placement does; a refused or full cell
-    answers 409 `CELL_FULL` and writes nothing. `claim` is the owner claim's hash and its
-    lifetime in seconds: the row stores it at claim version 1."""
+    """Create org `name` through the first cell: its placement and its row, active, in one
+    transaction under the name lock, the placement lock and the first cell's row lock, the
+    order `directory.place` keeps. The same request (a sign-up's link `nonce` included)
+    answers the row it made, at any age, on the cell it chose then; any other holder of the
+    name answers 409 `ORG_EXISTS`. The org goes to the first cell, or with `any_cell` to
+    the open cell with the most room (`_place_new`). `claim` is the owner claim's hash and
+    its lifetime in seconds: the row stores it at claim version 1."""
     digest = org_names.request_hash(name, display_name, origin, nonce)
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
@@ -184,12 +188,7 @@ async def create(
             name, await directory.reserved_names(conn), reserved_ok=origin == "admin"
         ):
             raise OrgRefused(reason, status=400, code="VALIDATION_FAILED")
-        if refused := _reconciling(caller):
-            raise refused
-        try:
-            await directory.place_one(conn, name, cell_name, directory.cell_of(caller), refusal)
-        except directory.PlacementRefused as e:
-            raise OrgRefused(e.reason, status=409, code="CELL_FULL") from None
+        placed_on = await _place_new(conn, name, caller, refusal, any_cell=any_cell)
         claim_hash, claim_ttl_s = claim or (None, 0)
         await conn.execute(
             "INSERT INTO loom_router.org_directory (org, state, display_name, origin, "
@@ -205,15 +204,63 @@ async def create(
             claim_hash,
             claim_ttl_s,
         )
-        await _audit(conn, actor, "org_create", {"org": name, "cell": cell_name, "origin": origin})
+        await _audit(conn, actor, "org_create", {"org": name, "cell": placed_on, "origin": origin})
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
 
 
+def _cell_full(reason: str) -> OrgRefused:
+    return OrgRefused(reason, status=409, code="CELL_FULL")
+
+
+async def _place_new(
+    conn: Any, name: str, first: Any, refusal: Callable[[directory.Cell], str], *, any_cell: bool
+) -> str:
+    """Place new org `name` and answer its cell. The cells `cell_choice.eligible` admits
+    that may take one more org (`directory.placement_reason`) and have read their feed to
+    its end are ranked by room (`cell_choice.ranked`); the best one's row is locked, after
+    the first cell's, which `first` holds, and `directory.place_one` judges it again as
+    locked, and a refused cell gives way to the next. A refused cell's row stays locked
+    until the create commits: creates serialize on the first cell's row and every other
+    writer holds one cell row, so that makes no lock cycle, and a live place would refuse
+    that cell too. With no cell left the create writes nothing and answers 409
+    `DIRECTORY_RECONCILING` when some cell refused only for that, since that cell opens
+    once it reconciles, or else `CELL_FULL`."""
+    later = await conn.fetch(f"{_CELLS} WHERE NOT is_first ORDER BY cell") if any_cell else []
+    refused: dict[str, OrgRefused] = {}
+    open_cells = []
+    for row in cell_choice.eligible(first, later, any_cell=any_cell):
+        reason = directory.placement_reason(directory.cell_of(row), refusal)
+        why = _cell_full(reason) if reason else _reconciling(row)
+        if why:
+            refused[row["cell"]] = why
+        else:
+            open_cells.append(row)
+    for cell_name in cell_choice.ranked(open_cells):
+        locked = first
+        if cell_name != first["cell"]:
+            locked = await conn.fetchrow(f"{_CALLER} FOR UPDATE", cell_name)
+        if why := _reconciling(locked):
+            refused[cell_name] = why
+            continue
+        try:
+            await directory.place_one(conn, name, cell_name, directory.cell_of(locked), refusal)
+        except directory.PlacementRefused as e:
+            refused[cell_name] = _cell_full(e.reason)
+            continue
+        return cell_name
+    for why in refused.values():
+        if why.code == "DIRECTORY_RECONCILING":
+            raise why
+    raise _cell_full("; ".join(why.reason for why in refused.values()))
+
+
 async def get(cell_name: str, presented: str, name: str) -> dict[str, Any]:
+    """Org `name`'s row, for the first cell, or for the cell it is placed on, which serves
+    `remove_org_admin` for it. Another cell reads an org placed elsewhere as missing."""
     async with directory.session() as conn:
-        await _caller(conn, cell_name, presented, first=True)
+        caller = await _caller(conn, cell_name, presented)
         row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name)
-    if row is None:
+    if row is None or (not caller["is_first"] and row["cell"] != cell_name):
         raise _not_found(name)
     return answer(row)
 
@@ -352,6 +399,7 @@ async def changes(cell_name: str, presented: str, after: int) -> dict[str, Any]:
         rows = await conn.fetch(
             f"SELECT f.org AS fed, f.seq, {_FIELDS} FROM loom_router.org_feed f "
             "JOIN loom_router.placements p ON p.org = f.org AND p.cell = $1 "
+            "JOIN loom_router.cells c ON c.cell = p.cell "
             "LEFT JOIN loom_router.org_directory d ON d.org = f.org "
             "WHERE f.seq > $2 AND f.seq <= $4 ORDER BY f.seq LIMIT $3",
             cell_name,
@@ -391,8 +439,7 @@ async def backfill(cell_name: str, presented: str) -> dict[str, Any]:
             caller = await _caller(conn, cell_name, presented)
             if refused := _reconciling(caller):
                 raise refused
-            taken = await directory.reserved_names(conn)
-            written = await directory.register_orgs(conn, cell_name, orgs, "backfill", taken)
+            written = await directory.register_orgs(conn, cell_name, orgs, "backfill")
             # A call that registers nothing writes no audit row: the org_backfill worker
             # calls every minute until the cell is backfilled, with the registry off forever.
             if written:

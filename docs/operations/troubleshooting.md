@@ -92,6 +92,25 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   hour). Do not roll back a deploy because of it; contact ClickHouse Cloud support if it
   persists.
 
+### Requests fail with SERVER_BUSY
+
+- **Cause:** the process that took the request was at one of its in-flight limits, and
+  ran nothing: 429 `SERVER_BUSY` with `Retry-After` of 1 to 3 s. The Python, TypeScript,
+  Go, Rust and Ruby SDKs wait it out and resend an op, an upload or a download; the Java and
+  .NET SDKs raise it with `retry_after`, and an assistant answer refused this way reaches
+  the caller. `detail.reason` names the limit: `requests` (`LOOM_MAX_IN_FLIGHT_REQUESTS`,
+  512), `held` (`LOOM_MAX_IN_FLIGHT_HELD`, 1024: `task.watch` streams, assistant answers,
+  downloads and long-polls), `body_bytes` (`LOOM_MAX_IN_FLIGHT_BODY_BYTES`, 192 MiB of JSON
+  bodies counted at their parsed size), `upload_bytes` or `uploads`
+  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`). A body that needs more
+  than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts.
+- **Check:** `loom.admission.in_use` by pool and `loom.admission.refused_total` by reason;
+  the [process admission](../architecture/failure-and-recovery.md#process-admission) page
+  says what each pool counts.
+- **Fix:** more web processes or replicas for sustained refusals. Raise a limit live
+  (`loom settings set max_in_flight_requests <n>`) only where the process has the memory:
+  the server warns at startup when the two byte pools exceed half of a process's share.
+
 ### Requests fail with BACKEND_TIMEOUT or OVERLOADED
 
 - **Cause:** a ClickHouse statement ran past its class deadline (504 `BACKEND_TIMEOUT`), or

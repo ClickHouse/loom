@@ -481,9 +481,40 @@ outside `ch.insert` sets the stamps of its target or copies within one
 `(org, namespace)`, and `tests/unit/test_retention_stamp_census.py` lists each one;
 `memory_versions_mv` copies them from `memory`.
 
-The clauses still dispatch on `(org, namespace)`; a later release replaces them with an
-expression of the stamps whose size does not grow with namespaces, after it has set every
-row's stamps to its namespace's current values.
+A ClickHouse-only deployment keeps the clauses that dispatch on `(org, namespace)`, so a
+change reaches existing rows at the next pass. Under the Postgres memory authority
+(`retention_state.stamped_clauses`), where a namespace's retention reaches only
+`agent_events`, `agent_events_private` and `conversations`, a table's clause reads the
+stamps once the `retention_backfill` worker has set every row's stamps from the
+directory: per (table, stamp) it walks `loom.namespaces` and `loom.org_retention` in key
+ranges, one `ALTER … UPDATE` per range that matches only rows whose stamp differs, and
+records the range in flight and its progress in `loom.retention_backfills`. It starts
+once no older build is live, and an older build that joins later sends every table back
+to the clause that names each namespace and the walk back to its start: a walk counts
+only if it started after that build's last heartbeat. Until the walk finishes again,
+that clause names each org default after the namespaces, so the rows of an org's
+namespaces keep the org's days. The clause that reads the stamps is then the same size
+for any number of namespaces: the row's own days, else its org's, else the table's,
+`greatest` with a hold list of `cityHash64` entries carrying a lengthened namespace's
+or org's new days until its restamp (at most 2,000 of each, about 116 KB with the whole
+statement). Admission answers 503 past them, checked and written under one
+deployment-wide claim; a list that grew past them during the backfill keeps the table on
+the clause that names each namespace until its restamps empty it.
+
+The `retention_restamp` worker writes each change onto the rows written before it, from
+the ledger in `loom.retention_restamps`: a namespace or org default is pending on a table
+while its `retention_changed_at` is later than the change the table last restamped. A run
+starts at most once per `retention_restamp_interval_s` per table (a hold run more often,
+`retention_hold_restamp_interval_s`), waits out the cache cap plus one insert's deadline
+after each change, and takes the orgs in turn. A restamp matches only rows whose stamp
+differs from the new value. On a lightweight-update server it is an `UPDATE … SET` that
+writes a patch part, under a guard of half the table's
+`max_uncompressed_bytes_in_patches`, and a recalculation folds old patches; elsewhere,
+and on `memory_embeddings` and `chunks` where a patch part turns off the codes-first
+vector read, it is a tagged `ALTER … UPDATE` looked for at the next pass. `ch.insert`
+refuses to start an attempt for a batch whose stamps were read longer ago than the
+cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
+holds each table's recorded default, run times and fold.
 
 A metadata-only `MODIFY TTL` leaves each part's recorded expiry as it was, so a namespace
 whose window was shortened keeps rows that automatic TTL merges do not pick.
@@ -494,8 +525,11 @@ of a round in `loom.retention_restamps`, submits `MATERIALIZE TTL IN PARTITION I
 partition holding the namespaces' rows, and at later passes counts only a recalculation
 created after that start, since the command text is the same on every run. When every
 partition has one that finished, it records the lowerings as covered. No pass waits on a
-mutation. `materialize_ttl_recalculate_only = 1` on these tables makes each recalculation a
-rewrite of each part's `ttl.txt`, with the rows left to the next TTL merge.
+mutation. A lowered table default (`LOOM_RETENTION_<TABLE>_DAYS`) starts the same over
+every partition of the table, in either mode. On a table whose clause reads the stamps, a
+lowering counts once its restamp is done. `materialize_ttl_recalculate_only = 1` on these
+tables makes each recalculation a rewrite of each part's `ttl.txt`, with the rows left
+to the next TTL merge.
 
 ### Merges and skip indexes
 
@@ -693,7 +727,9 @@ flush never fails a request; a crash loses the queue.
   layout, and `scripts/ops/vector_codec_rebuild.py` applies the codec once the setting is on.
   ClickHouse Cloud holds the setting read-only at its default 0 until the operator enables
   it for the service with a settings-profile override; it then reads 1, still read-only,
-  and coded tables work. An existing table moves with the same tool.
+  and coded tables work. An existing table moves with the same tool. With
+  `LOOM_VECTOR_CODEC_REQUIRED` on, a migration run refuses before any statement while new
+  vector tables would be created plain.
 - **Codes-first reads.** When a column is coded and its table has no patch parts, reads
   send `vector_search_use_quantized_codes = 1` (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`): a
   pass over the codes keeps `LIMIT × LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`

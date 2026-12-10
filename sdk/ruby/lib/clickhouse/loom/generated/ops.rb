@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 465
+      OP_COUNT = 467
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -377,7 +377,9 @@ module ClickHouse
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
         "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin unclaimed_before].freeze, [].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
+        "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[org enabled reason locked].freeze, %w[org enabled].freeze),
+        "org.set_retention" => OpSpec.new("org.set_retention", "org", "set_retention", true, false, "org_admin", "experimental", %w[org retention_days].freeze, %w[org retention_days].freeze),
         "org.update" => OpSpec.new("org.update", "org", "update", true, false, "platform_admin", "experimental", %w[name version display_name reissue_owner_claim remove_org_admin].freeze, %w[name version].freeze),
         "policy.check" => OpSpec.new("policy.check", "policy", "check", true, true, "viewer", "stable", %w[org namespace operation agent user_id session_id args at rules].freeze, %w[org namespace operation].freeze),
         "policy.decisions" => OpSpec.new("policy.decisions", "policy", "decisions", true, true, "viewer", "experimental", %w[org namespace decision limit].freeze, %w[org namespace].freeze),
@@ -2997,10 +2999,22 @@ module ClickHouse
           call_op("org.model_calls", body, fields, request_options)
         end
 
+        # `org.retention` (org_admin, writes, Idempotency-Key, experimental).
+        # Required: org.
+        def retention(body = nil, request_options: nil, **fields)
+          call_op("org.retention", body, fields, request_options)
+        end
+
         # `org.set_model_calls` (org_admin, writes, Idempotency-Key, experimental).
         # Required: org, enabled.
         def set_model_calls(body = nil, request_options: nil, **fields)
           call_op("org.set_model_calls", body, fields, request_options)
+        end
+
+        # `org.set_retention` (org_admin, writes, Idempotency-Key, experimental).
+        # Required: org, retention_days.
+        def set_retention(body = nil, request_options: nil, **fields)
+          call_op("org.set_retention", body, fields, request_options)
         end
 
         # `org.update` (platform_admin, writes, Idempotency-Key, experimental).

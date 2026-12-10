@@ -46,7 +46,7 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
-from server.core import shielded
+from server.core import admission, shielded
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.secrets_at_rest import open_sealed, seal, unseal
 from server.observability import audit
@@ -274,7 +274,7 @@ def valid_redirect_uri(uri: str) -> bool:
 @connect_router.post("/oauth/register")
 async def register(request: Request) -> JSONResponse:
     try:
-        body = await request.json()
+        body = await admission.json_body(request)
     except ValueError as e:  # JSONDecodeError and UnicodeDecodeError both are
         raise OAuthError(
             "invalid_client_metadata", description="the registration body must be a JSON object"

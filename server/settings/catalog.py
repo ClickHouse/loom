@@ -427,6 +427,10 @@ class AuthSettings(BaseModel):
     # cells' own host labels, that only a platform admin's org.create may take; read by
     # the router. "" = the built-in list alone.
     org_reserved_names: Annotated[str, LIVE] = ""
+    # The parent host of org hosts (`orgs.example.com`): the router sends
+    # `<org>.orgs.example.com` to the cell the org is placed on, once that cell's
+    # fingerprint carries the same suffix; read by the router. "" = no org hosts.
+    org_host_suffix: str = ""
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.
     router_pg_dsn: str = ""
@@ -735,6 +739,21 @@ class AuthSettings(BaseModel):
     # Global request-body cap, bytes, enforced by ASGI middleware before parsing
     # (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain.
     max_request_bytes: int = 32 * 1024 * 1024
+    # Requests in flight in one process that are not held calls or uploads; past it a
+    # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
+    max_in_flight_requests: Annotated[int, LIVE] = Field(default=512, ge=0)
+    # Held calls in flight: task.watch, assistant answers, knowledge.download and
+    # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
+    # limit.
+    max_in_flight_held: Annotated[int, LIVE] = Field(default=1024, ge=0)
+    # Bytes of JSON request bodies in memory at once, counted at their parsed size; one
+    # body that needs more gets 413. 0 = no limit.
+    max_in_flight_body_bytes: Annotated[int, LIVE] = Field(default=192 * 1024 * 1024, ge=0)
+    # Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their
+    # size. 0 = one knowledge_upload_max_bytes file's peak.
+    max_in_flight_upload_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # knowledge.upload calls reading or storing their body at once; 0 = no limit.
+    max_in_flight_uploads: Annotated[int, LIVE] = Field(default=4, ge=0)
     # Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP.
     # 0 sends no header.
     hsts_max_age_seconds: int = Field(default=31_536_000, ge=0)
@@ -958,6 +977,10 @@ class ClickHouseSettings(BaseModel):
     # a codes-first scan plus full-precision rescore. A replica that rejects
     # the setting (code 115) drops the fragment and retries.
     vector_search_quantized_codes: bool = True
+    # Refuse a `loom migrate` run, and so the boot migration, while new vector tables
+    # would be created plain: a plain table is coded only by a rebuild with every writer
+    # stopped. Off, they are created plain where the Quantized codec cannot be on.
+    vector_codec_required: bool = False
     # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code
     # distance, stage 2 rescores. Only read when the codes setting is sent.
     vector_search_quantized_fetch_multiplier: float = 3.0
@@ -6145,13 +6168,36 @@ class StorageSettings(BaseModel):
     # this timer as metadata changes (materialize_ttl_after_modify = 0). A manual
     # MATERIALIZE TTL recalculates each part's recorded expiry
     # (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge.
-    # Also runs the retention_recalc worker.
+    # Also runs the retention_recalc, retention_restamp and retention_backfill workers.
     retention_reconcile_enabled: bool = True
-    # Seconds between TTL re-apply passes, and between retention_recalc passes.
+    # Seconds between TTL re-apply passes, and between the passes of those workers.
     retention_reconcile_interval_seconds: int = 300
     # Seconds a writer keeps a namespace's and its org's retention for the stamps it
     # writes on each row; a change reaches new rows within this time.
     namespace_retention_cache_ttl_s: Annotated[int, LIVE] = Field(default=60, ge=1, le=300)
+    # Seconds between the daily restamp runs of one table, which write a retention
+    # change onto the rows written before it.
+    retention_restamp_interval_s: Annotated[int, LIVE] = Field(default=86_400, ge=3_600)
+    # Statements one restamp run of a table sends; past them its changes wait for the
+    # next run.
+    retention_restamp_statements_per_run: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
+    # Namespaces (an org's default counts as one) of one org a daily restamp run takes,
+    # so one org's backlog delays only itself.
+    retention_restamp_pairs_per_org: Annotated[int, LIVE] = Field(default=10_000, ge=1)
+    # Seconds between the restamp runs of a table restamped by rewriting its parts
+    # (memory_embeddings and chunks, or every table without lightweight updates); one
+    # such run does the daily and the hold work together.
+    retention_restamp_rewrite_interval_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
+    # Seconds between the hold restamps of a table, which restamp the namespaces whose
+    # retention was lengthened and empty its hold list. One starts early, never within
+    # an hour of the last, once the list is half full or an org reaches its share.
+    retention_hold_restamp_interval_s: Annotated[int, LIVE] = Field(default=21_600, ge=3_600)
+    # Lengthened namespaces of one org a table's hold list carries at once; a
+    # lengthening past it answers 503 with a Retry-After until the next hold restamp.
+    retention_hold_pairs_per_org: Annotated[int, LIVE] = Field(default=500, ge=1, le=2_000)
+    # Seconds a lightweight update's patch part may stay unfolded before the restamp
+    # worker recalculates its partition, which folds it into the parts.
+    retention_patch_fold_age_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
 
     # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a tiering_*_warm_days setting moves a table's
@@ -6369,6 +6415,17 @@ class StorageSettings(BaseModel):
         if v == 1:
             raise ValueError("LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE must be 0 or at least 2")
         return v
+
+
+def retention_cache_cap_s() -> int:
+    """The longest a writer may keep a retention stamp it read: the upper bound of
+    `namespace_retention_cache_ttl_s`, whatever its value now. A restamp's eligibility
+    delay counts on it."""
+    from annotated_types import Le
+
+    field = StorageSettings.model_fields["namespace_retention_cache_ttl_s"]
+    bound: Any = next(m.le for m in field.metadata if isinstance(m, Le))
+    return int(bound)
 
 
 # ===== Task ===================================================================
@@ -7426,7 +7483,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.list": 200,
     "org.update": 300,
     "org.model_calls": 50,
+    "org.retention": 50,
     "org.set_model_calls": 100,
+    # The backfill markers, the live builds, a claim on the org's row, its read and
+    # insert, and on a change the hold lists and the restamp estimate's reads.
+    "org.set_retention": 400,
     "policy.check": 500,
     "policy.decisions": 300,
     "policy.delete": 400,

@@ -4216,6 +4216,36 @@
           "type": "string",
           "description": "The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
         },
+        "max_in_flight_body_bytes": {
+          "default": 201326592,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Bytes of JSON request bodies in memory at once, counted at their parsed size; one body that needs more gets 413. 0 = no limit."
+        },
+        "max_in_flight_held": {
+          "default": 1024,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Held calls in flight: task.watch, assistant answers, knowledge.download and task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no limit."
+        },
+        "max_in_flight_requests": {
+          "default": 512,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Requests in flight in one process that are not held calls or uploads; past it a request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit."
+        },
+        "max_in_flight_upload_bytes": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their size. 0 = one knowledge_upload_max_bytes file's peak."
+        },
+        "max_in_flight_uploads": {
+          "default": 4,
+          "minimum": 0,
+          "type": "integer",
+          "description": "knowledge.upload calls reading or storing their body at once; 0 = no limit."
+        },
         "max_request_bytes": {
           "default": 33554432,
           "type": "integer",
@@ -6366,6 +6396,11 @@
           "type": "integer",
           "description": "Days the `procedure_plane` check of ops.health reads: it warns when ≥ `ops_procedure_plane_min_packs` packs flowed and none showed a procedure while procedures exist, or when success retention over ≥ `ops_procedure_plane_min_pairs` pairs is below `ops_procedure_plane_retention_warn`."
         },
+        "org_host_suffix": {
+          "default": "",
+          "type": "string",
+          "description": "The parent host of org hosts (`orgs.example.com`): the router sends `<org>.orgs.example.com` to the cell the org is placed on, once that cell's fingerprint carries the same suffix; read by the router. \"\" = no org hosts."
+        },
         "org_owner_claim_ttl_hours": {
           "default": 72,
           "maximum": 720,
@@ -6990,6 +7025,19 @@
           "type": "integer",
           "description": "Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it."
         },
+        "retention_hold_pairs_per_org": {
+          "default": 500,
+          "maximum": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Lengthened namespaces of one org a table's hold list carries at once; a lengthening past it answers 503 with a Retry-After until the next hold restamp."
+        },
+        "retention_hold_restamp_interval_s": {
+          "default": 21600,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between the hold restamps of a table, which restamp the namespaces whose retention was lengthened and empty its hold list. One starts early, never within an hour of the last, once the list is half full or an org reaches its share."
+        },
         "retention_memory_days": {
           "default": 0,
           "type": "integer",
@@ -7000,15 +7048,46 @@
           "type": "integer",
           "description": "Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are kept; 0 = forever. The Postgres authority refuses it."
         },
+        "retention_patch_fold_age_s": {
+          "default": 604800,
+          "minimum": 86400,
+          "type": "integer",
+          "description": "Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts."
+        },
         "retention_reconcile_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc worker."
+          "description": "The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc, retention_restamp and retention_backfill workers."
         },
         "retention_reconcile_interval_seconds": {
           "default": 300,
           "type": "integer",
-          "description": "Seconds between TTL re-apply passes, and between retention_recalc passes."
+          "description": "Seconds between TTL re-apply passes, and between the passes of those workers."
+        },
+        "retention_restamp_interval_s": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between the daily restamp runs of one table, which write a retention change onto the rows written before it."
+        },
+        "retention_restamp_pairs_per_org": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Namespaces (an org's default counts as one) of one org a daily restamp run takes, so one org's backlog delays only itself."
+        },
+        "retention_restamp_rewrite_interval_s": {
+          "default": 604800,
+          "minimum": 86400,
+          "type": "integer",
+          "description": "Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, or every table without lightweight updates); one such run does the daily and the hold work together."
+        },
+        "retention_restamp_statements_per_run": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Statements one restamp run of a table sends; past them its changes wait for the next run."
         },
         "retrieval_judge_model": {
           "default": "gpt-6.1-sol",
@@ -7993,6 +8072,11 @@
           "minimum": 10,
           "type": "number",
           "description": "Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing record): a crash loses at most this much metering; read at each pass."
+        },
+        "vector_codec_required": {
+          "default": false,
+          "type": "boolean",
+          "description": "Refuse a `loom migrate` run, and so the boot migration, while new vector tables would be created plain: a plain table is coded only by a rebuild with every writer stopped. Off, they are created plain where the Quantized codec cannot be on."
         },
         "vector_codes_state_probe_seconds": {
           "default": 60,

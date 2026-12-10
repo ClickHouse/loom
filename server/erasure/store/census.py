@@ -889,7 +889,16 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.retention_restamps": (
         "the retention ledger: org, namespace and table names with the times of the "
-        "lowerings each table's TTL recalculation covered; no memory."
+        "changes each table's restamp and the lowerings its TTL recalculation covered; "
+        "no memory."
+    ),
+    "loom.retention_backfills": (
+        "per table and stamp, how far the retention backfill got: an org and namespace "
+        "name as its resume point and times; no memory."
+    ),
+    "loom.retention_tables": (
+        "per managed table, its default retention and when its restamp runs and TTL "
+        "recalculations started; no tenant, no memory."
     ),
     "loom.extraction_policies": "the operator's rules for what extraction stores; no memory.",
     "loom.sso_links": (

@@ -181,7 +181,11 @@ org held or lower the mode (`cell_tenancy_privilege`). Attach exempts the role i
 the operator's; doctor does not exempt the role it runs as, so a CI or monitoring role
 holding such a right is named. It warns too on a role or database setting or a subscription
 that passes an unchecked writer (`cell_unchecked_writers`). A grant or a writer added after
-`serving` passes attach's checks, which ran once; doctor is how it is found.
+`serving` passes attach's checks, which ran once; doctor is how it is found. With payload
+clearing on, it warns on a Postgres below 17 or an `autovacuum_work_mem` that is unset or
+under 1 GB, and names the backup interval and horizon the workers clear with
+(`cell_payload_clearing`;
+[payload clearing on a cell](clickhouse-cloud.md#payload-clearing-on-a-cell)).
 
 ## A later cell
 
@@ -215,8 +219,9 @@ another spelling of a configured one. One another cell took since prepare refuse
 attach before any placement, naming the org and the cell: clear the cell's state
 ([fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state)), run
 `loom cell remove --cell <cell>`, and prepare it again without that configured or end-user
-org. Once it serves, a later cell serves the orgs it places itself; created orgs
-(`org.create`, self-service sign-up) stay on the first cell.
+org. Once it serves, a later cell serves the orgs it places itself, and takes created orgs
+(`org.create`, self-service sign-up) when neither it nor the first cell signs in through an
+IdP ([where new orgs go](../architecture/cells.md#where-new-orgs-go)).
 
 ## Related
 
