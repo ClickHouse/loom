@@ -4,12 +4,14 @@ under the owner's name, records one row a run and writes the run's audit rows un
 worker's own name.
 
 The pass runs in this process, as the supervisor would call it, on the store the server
-under test writes to, to its end on an event loop of its own: the tests are plain
-functions, as the calls they make over HTTP are. The statement that names the due rules
-runs as the worker runs it, and a rule of another test's org is dropped before its turn,
-so each test asserts on the rules it made. A rule is made due through the store: its run
-row is moved back in time. A schedule is stored only by a server that requires sign-in,
-so the file skips elsewhere.
+under test writes to, to its end on the event loop every async test of the process runs
+on. Under the Postgres authority a pass opens the process's Postgres pool, and a pool is
+closed only from the loop that opened it: a pass on a loop of its own would leave a pool
+no later test could close. The statement that names the due rules runs as the worker
+runs it, and a rule of another test's org is dropped before its turn, so each test
+asserts on the rules it made. A rule is made due through the store: its run row is moved
+back in time. A schedule is stored only by a server that requires sign-in, so the file
+skips elsewhere.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 """
@@ -19,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -27,12 +29,13 @@ import httpx
 import pytest
 
 from server.auth import revocation
+from server.core import pg
 from server.memory.app import copy_rule_unattended as unattended
 from server.memory.domain.copy_rules import MAX_PENDING
 from server.memory.store import copy_rules as rule_store
 from server.memory.workers import copy_rule_runs as worker
 from server.settings import settings
-from tests.integration._eventually import acl_change_adopted
+from tests.integration._eventually import acl_change_adopted_async
 from tests.integration._resources import unique_org
 from tests.integration.test_copy_rule_unattended import _Scheduled
 from tests.integration.test_copy_rules_stored import (
@@ -62,27 +65,23 @@ NOTHING = {
 
 
 class Pass:
-    """The worker's pass over the orgs named so far, run to its end on the fixture's
-    event loop: `own_pass(org)` is one pass, `own_pass.together(org)` two at once."""
+    """The worker's pass over the orgs named so far, run to its end on the test's event
+    loop: `await own_pass(org)` is one pass, `await own_pass.together(org)` two at once."""
 
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        self.loop, self.orgs = loop, set[str]()
+    def __init__(self) -> None:
+        self.orgs = set[str]()
 
-    def __call__(self, *orgs: str) -> dict[str, Any]:
+    async def __call__(self, *orgs: str) -> dict[str, Any]:
         self.orgs.update(orgs)
-        return self.loop.run_until_complete(worker.run_pass())
+        return await worker.run_pass()
 
-    def together(self, *orgs: str) -> list[dict[str, Any]]:
+    async def together(self, *orgs: str) -> list[dict[str, Any]]:
         self.orgs.update(orgs)
-
-        async def both() -> list[dict[str, Any]]:
-            return list(await asyncio.gather(worker.run_pass(), worker.run_pass()))
-
-        return self.loop.run_until_complete(both())
+        return list(await asyncio.gather(worker.run_pass(), worker.run_pass()))
 
 
 @pytest.fixture
-def own_pass(control_plane_url: str) -> Iterator[Pass]:
+async def own_pass(control_plane_url: str) -> AsyncIterator[Pass]:
     """The worker's pass, run in this process over the orgs a test names. The due
     statement runs as the worker runs it, with a limit that reaches the test's rules
     past every other test's, and a rule of another org is dropped before its turn. The
@@ -91,8 +90,7 @@ def own_pass(control_plane_url: str) -> Iterator[Pass]:
 
     needs_sign_in(control_plane_url)
     client = get_client()
-    loop = asyncio.new_event_loop()
-    passes = Pass(loop)
+    passes = Pass()
     selection = rule_store.due
 
     async def own(
@@ -101,20 +99,20 @@ def own_pass(control_plane_url: str) -> Iterator[Pass]:
         due = await selection(now, 100_000, refused=refused)
         return [key for key in due if key[0] in passes.orgs][:limit]
 
-    async def start() -> None:
-        await client.connect()
+    await client.connect()
+    try:
         set_query_tag("test.copy_rule_runs")
         await revocation.refresh()
-
-    loop.run_until_complete(start())
-    try:
         # Its own patch: a test that undoes one of its own leaves this one in place.
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(rule_store, "due", own)
             yield passes
     finally:
-        loop.run_until_complete(client.disconnect())
-        loop.close()
+        try:
+            await client.disconnect()
+        finally:
+            # The Postgres pool a pass opened or found: closed on the loop that owns it.
+            await pg.close_pool()
 
 
 class _Due(_Scheduled):
@@ -150,7 +148,7 @@ def _counts(done: dict[str, Any], *names: str) -> tuple[Any, ...]:
 # ---------------------------------------------------------------- what a pass runs
 
 
-def test_a_pass_runs_a_due_rule_and_skips_one_not_due(
+async def test_a_pass_runs_a_due_rule_and_skips_one_not_due(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, own_pass: Pass
 ) -> None:
     due = _Due(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
@@ -165,7 +163,7 @@ def test_a_pass_runs_a_due_rule_and_skips_one_not_due(
             )
         ],
     )
-    done = own_pass(due.org, later.org)
+    done = await own_pass(due.org, later.org)
     assert done == {**NOTHING, "rules": 1, "runs": 1, "ran": 1}
     held = due.copies()["runbook/deploys"]
     assert (held["status"], held["actor"], held["source_trace"]) == (
@@ -187,15 +185,15 @@ def test_a_pass_runs_a_due_rule_and_skips_one_not_due(
     assert later.copies() == {}
     assert [(row["version"], row["outcome"]) for row in later.runs()] == [(1, "ran")]
     # Nothing is due now: the next pass reaches no rule.
-    assert own_pass(due.org, later.org) == NOTHING
+    assert await own_pass(due.org, later.org) == NOTHING
 
 
-def test_two_people_a_rule_three_matches_and_two_passes(
+async def test_two_people_a_rule_three_matches_and_two_passes(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, own_pass: Pass
 ) -> None:
     keys = ("runbook/deploys", "runbook/invoices", "runbook/pager")
     rule = _Due(control_plane_url, ch_client, mint_test_token, *keys)
-    first = own_pass(rule.org)
+    first = await own_pass(rule.org)
     assert _counts(first, "runs", "ran") == (1, 1)
     held = rule.copies()
     assert sorted(held) == list(keys)
@@ -215,7 +213,7 @@ def test_two_people_a_rule_three_matches_and_two_passes(
         "grants.create",
         {**rule.scope, "subject": "alice", "role": "admin"},
     )
-    acl_change_adopted()
+    await acl_change_adopted_async()
     owner = person(rule.org, [rule.team, rule.source], "alice", "admin")
     r = rule.decide(owner, "accept", "runbook/deploys")
     assert r.status_code == 200, r.text
@@ -227,7 +225,7 @@ def test_two_people_a_rule_three_matches_and_two_passes(
     assert decided == dict(zip(keys, ("active", "active", "rejected"), strict=True))
     # The second pass, a day later: nothing new to propose, and the decisions stand.
     rule.due_again()
-    second = own_pass(rule.org)
+    second = await own_pass(rule.org)
     assert _counts(second, "runs", "ran", "waiting") == (1, 1, 0)
     assert (rule.runs()[0]["applied"], rule.runs()[0]["pending"]) == (0, 0)
     assert {key: row["status"] for key, row in rule.copies().items()} == decided
@@ -236,20 +234,20 @@ def test_two_people_a_rule_three_matches_and_two_passes(
     assert (edited["rule"]["revision"], edited["rule"]["schedule"]) == (2, None)
     rule.due_again()
     before = rule.runs()
-    assert own_pass(rule.org) == NOTHING
+    assert await own_pass(rule.org) == NOTHING
     assert rule.runs() == before
 
 
-def test_a_rule_that_holds_its_bound_of_undecided_proposals_waits(
+async def test_a_rule_that_holds_its_bound_of_undecided_proposals_waits(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, own_pass: Pass
 ) -> None:
     rule = _Due(control_plane_url, ch_client, mint_test_token)
     rule.many(MAX_PENDING + 3)
-    first = own_pass(rule.org)
+    first = await own_pass(rule.org)
     assert _counts(first, "runs", "ran") == (1, 1)
     assert (rule.runs()[0]["applied"], rule.runs()[0]["pending"]) == (MAX_PENDING, MAX_PENDING)
     rule.due_again()
-    second = own_pass(rule.org)
+    second = await own_pass(rule.org)
     assert _counts(second, "runs", "ran", "waiting") == (1, 0, 1)
     [stored] = rule.runs()
     assert (stored["outcome"], stored["reason"], stored["applied"], stored["pending"]) == (
@@ -263,20 +261,20 @@ def test_a_rule_that_holds_its_bound_of_undecided_proposals_waits(
     assert statuses == ["proposed"] * MAX_PENDING
 
 
-def test_a_paused_rule_is_not_run(
+async def test_a_paused_rule_is_not_run(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, own_pass: Pass
 ) -> None:
     rule = _Due(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
     assert rule.saved(enabled=False)["rule"]["enabled"] is False
-    assert own_pass(rule.org) == NOTHING
+    assert await own_pass(rule.org) == NOTHING
     assert (rule.runs(), rule.copies()) == ([], {})
     # Resumed, the consent still stands and the next pass runs it.
     assert rule.saved(enabled=True)["rule"]["schedule"]["live"] is True
-    assert _counts(own_pass(rule.org), "runs", "ran") == (1, 1)
+    assert _counts(await own_pass(rule.org), "runs", "ran") == (1, 1)
     assert sorted(rule.copies()) == ["runbook/deploys"]
 
 
-def test_a_pause_that_lands_after_the_due_read_stops_the_run(
+async def test_a_pause_that_lands_after_the_due_read_stops_the_run(
     control_plane_url: str,
     ch_client: Any,
     mint_test_token: Any,
@@ -295,24 +293,24 @@ def test_a_pause_that_lands_after_the_due_read_stops_the_run(
         return held(name, **named)
 
     monkeypatch.setattr(unattended.leases, "holding", paused_first)
-    done = own_pass(rule.org)
+    done = await own_pass(rule.org)
     assert done == {**NOTHING, "rules": 1, "skipped": 1}
     assert (rule.runs(), rule.copies()) == ([], {})
 
 
-def test_a_restart_between_passes_changes_nothing(
+async def test_a_restart_between_passes_changes_nothing(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, own_pass: Pass
 ) -> None:
     """The worker's module is loaded again between passes, as a new process loads it:
     what ran is not run again, and what became due is. Fails when a pass keeps what it
     did in the process."""
     rule = _Due(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
-    assert _counts(own_pass(rule.org), "runs") == (1,)
+    assert _counts(await own_pass(rule.org), "runs") == (1,)
     importlib.reload(worker)
-    assert own_pass(rule.org) == NOTHING
+    assert await own_pass(rule.org) == NOTHING
     rule.due_again()
     importlib.reload(worker)
-    again = own_pass(rule.org)
+    again = await own_pass(rule.org)
     assert _counts(again, "runs", "ran") == (1, 1)
     assert sorted(rule.copies()) == ["runbook/deploys"]
 
@@ -320,7 +318,7 @@ def test_a_restart_between_passes_changes_nothing(
 # ---------------------------------------------------------------- failures and bounds
 
 
-def test_one_failing_rule_does_not_stop_the_pass(
+async def test_one_failing_rule_does_not_stop_the_pass(
     control_plane_url: str,
     ch_client: Any,
     mint_test_token: Any,
@@ -344,16 +342,16 @@ def test_one_failing_rule_does_not_stop_the_pass(
         await insert(run, **named)
 
     monkeypatch.setattr(unattended.run_repo, "insert", first_fails)
-    done = own_pass(rule.org)
+    done = await own_pass(rule.org)
     assert done == {**NOTHING, "rules": 2, "runs": 1, "ran": 1, "errors": 1}
     assert (rule.run_of("runbooks"), rule.run_of("second")["outcome"]) == (None, "ran")
     # The rule whose run raised kept no row, so it is due at the next pass.
     monkeypatch.setattr(unattended.run_repo, "insert", insert)
-    assert _counts(own_pass(rule.org), "rules", "runs", "errors") == (1, 1, 0)
+    assert _counts(await own_pass(rule.org), "rules", "runs", "errors") == (1, 1, 0)
     assert rule.run_of("runbooks")["outcome"] == "ran"
 
 
-def test_a_failed_run_is_retried_once_in_the_pass_and_is_due_again_in_an_hour(
+async def test_a_failed_run_is_retried_once_in_the_pass_and_is_due_again_in_an_hour(
     control_plane_url: str,
     ch_client: Any,
     mint_test_token: Any,
@@ -369,9 +367,9 @@ def test_a_failed_run_is_retried_once_in_the_pass_and_is_due_again_in_an_hour(
 
     with monkeypatch.context() as patch:
         patch.setattr(unattended, "standing", unread)
-        done = own_pass(rule.org)
+        done = await own_pass(rule.org)
         # Not due inside the hour, whatever the interval.
-        assert own_pass(rule.org) == NOTHING
+        assert await own_pass(rule.org) == NOTHING
     assert done == {**NOTHING, "rules": 1, "runs": 1, "failed": 1}
     # Two attempts, one row.
     assert len(asked) == 2
@@ -391,10 +389,10 @@ def test_a_failed_run_is_retried_once_in_the_pass_and_is_due_again_in_an_hour(
         "version": stored["version"] + 1,
     }
     store_runs(ch_client, [{**stored, **moved}])
-    assert _counts(own_pass(rule.org), "runs", "ran") == (1, 1)
+    assert _counts(await own_pass(rule.org), "runs", "ran") == (1, 1)
 
 
-def test_a_pass_stopped_at_its_run_bound_leaves_the_rest_to_the_next(
+async def test_a_pass_stopped_at_its_run_bound_leaves_the_rest_to_the_next(
     control_plane_url: str,
     ch_client: Any,
     mint_test_token: Any,
@@ -413,7 +411,7 @@ def test_a_pass_stopped_at_its_run_bound_leaves_the_rest_to_the_next(
             schedule_consented_at=utc(row["schedule_consented_at"]) + days * day,
         )
     monkeypatch.setattr(worker, "MAX_RUNS", 2)
-    first = own_pass(rule.org)
+    first = await own_pass(rule.org)
     assert first == {
         **NOTHING,
         "rules": 2,
@@ -425,24 +423,24 @@ def test_a_pass_stopped_at_its_run_bound_leaves_the_rest_to_the_next(
     ran = {rule_id: rule.run_of(rule_id) for rule_id in ("oldest", "runbooks", "newest")}
     assert ran["newest"] is None
     assert ran["oldest"]["started_at"] <= ran["runbooks"]["started_at"]
-    second = own_pass(rule.org)
+    second = await own_pass(rule.org)
     assert second == {**NOTHING, "rules": 1, "runs": 1, "ran": 1}
     assert rule.run_of("newest")["outcome"] == "ran"
     # The first two were not run again.
     for rule_id in ("oldest", "runbooks"):
         assert rule.run_of(rule_id) == ran[rule_id]
-    assert own_pass(rule.org) == NOTHING
+    assert await own_pass(rule.org) == NOTHING
 
 
 # ---------------------------------------------------------------- audit and authority
 
 
-def test_the_pass_writes_the_runs_audit_row_with_the_worker_as_actor(
+async def test_the_pass_writes_the_runs_audit_row_with_the_worker_as_actor(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, own_pass: Pass
 ) -> None:
     keys = ("runbook/deploys", "runbook/invoices")
     rule = _Due(control_plane_url, ch_client, mint_test_token, *keys)
-    assert _counts(own_pass(rule.org), "runs", "ran") == (1, 1)
+    assert _counts(await own_pass(rule.org), "runs", "ran") == (1, 1)
     [(actor, subject)] = rule.run_rows()
     assert actor == ACTOR
     rows = subject.pop("applied_rows")
@@ -475,17 +473,17 @@ def test_the_pass_writes_the_runs_audit_row_with_the_worker_as_actor(
         assert tuple(one[name] for name in named) == ("schedule", "copy_rule:runbooks@1", "alice")
 
 
-def test_a_scheduled_pass_proposes_under_the_postgres_authority(
+async def test_a_scheduled_pass_proposes_under_the_postgres_authority(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, own_pass: Pass
 ) -> None:
     """The proposal a scheduled run writes where Postgres holds live memory, read back
     through the operations a reviewer uses: it waits for a decision, names the owner and
     the rule's revision, and holds the source's content."""
-    with httpx.Client(base_url=control_plane_url, timeout=10.0) as c:
-        if c.get("/v1/health").json().get("storage_authority") != "postgres":
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=10.0) as c:
+        if (await c.get("/v1/health")).json().get("storage_authority") != "postgres":
             pytest.skip("the server under test is not of the Postgres authority")
     rule = _Due(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
-    assert _counts(own_pass(rule.org), "runs", "ran") == (1, 1)
+    assert _counts(await own_pass(rule.org), "runs", "ran") == (1, 1)
     source = rule.wrote["runbook/deploys"]
     [proposal] = ok(control_plane_url, rule.bob, "memory.proposals", rule.scope)["proposals"]
     named = ("memory_key", "actor", "copied_from", "copy_rule", "content_sha256")
@@ -508,7 +506,7 @@ def test_a_scheduled_pass_proposes_under_the_postgres_authority(
 # ---------------------------------------------------------------- the switch and the gate
 
 
-def test_the_switch_off_runs_nothing(
+async def test_the_switch_off_runs_nothing(
     control_plane_url: str,
     ch_client: Any,
     mint_test_token: Any,
@@ -526,14 +524,14 @@ def test_the_switch_off_runs_nothing(
     monkeypatch.setattr(rule_store, "due", counted)
     with monkeypatch.context() as patch:
         patch.setattr(settings, "copy_rule_runs_enabled", False)
-        assert own_pass(rule.org) == {"idle": "turned_off"}
+        assert await own_pass(rule.org) == {"idle": "turned_off"}
     assert (read, rule.runs(), rule.copies()) == ([], [], {})
     # Turned on, the next pass runs the rule: the switch is read by each pass.
-    assert _counts(own_pass(rule.org), "runs", "ran") == (1, 1)
+    assert _counts(await own_pass(rule.org), "runs", "ran") == (1, 1)
     assert len(read) == 1
 
 
-def test_nothing_runs_until_every_replica_has_the_table(
+async def test_nothing_runs_until_every_replica_has_the_table(
     control_plane_url: str,
     ch_client: Any,
     mint_test_token: Any,
@@ -558,16 +556,16 @@ def test_nothing_runs_until_every_replica_has_the_table(
     monkeypatch.setattr(rule_store, "due", counted)
     with monkeypatch.context() as patch:
         patch.setattr(worker, "fleet_at", behind)
-        assert own_pass(rule.org) == {"idle": "rollout"}
+        assert await own_pass(rule.org) == {"idle": "rollout"}
     assert (asked, read, rule.runs()) == ([worker.COPY_RULE_RUNS_MIGRATION], [], [])
-    assert _counts(own_pass(rule.org), "runs", "ran") == (1, 1)
+    assert _counts(await own_pass(rule.org), "runs", "ran") == (1, 1)
     assert len(read) == 1
 
 
 # ---------------------------------------------------------------- chaos
 
 
-def test_two_passes_at_once_run_each_rule_once(
+async def test_two_passes_at_once_run_each_rule_once(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, own_pass: Pass
 ) -> None:
     """Two supervisors for a moment: both passes read the rule as due, the claim lets
@@ -575,7 +573,7 @@ def test_two_passes_at_once_run_each_rule_once(
     proposal once."""
     keys = ("runbook/deploys", "runbook/invoices")
     rule = _Due(control_plane_url, ch_client, mint_test_token, *keys)
-    one, other = own_pass.together(rule.org)
+    one, other = await own_pass.together(rule.org)
     assert (one["rules"], other["rules"]) == (1, 1)
     assert (one["runs"] + other["runs"], one["skipped"] + other["skipped"]) == (1, 1)
     assert one["errors"] + other["errors"] == 0
@@ -591,7 +589,7 @@ def test_two_passes_at_once_run_each_rule_once(
     assert len(rule.run_rows()) == 1
 
 
-def test_a_rule_another_pass_ran_since_the_read_is_not_run_again(
+async def test_a_rule_another_pass_ran_since_the_read_is_not_run_again(
     control_plane_url: str,
     ch_client: Any,
     mint_test_token: Any,
@@ -615,7 +613,7 @@ def test_a_rule_another_pass_ran_since_the_read_is_not_run_again(
         return keys
 
     monkeypatch.setattr(rule_store, "due", overtaken)
-    slow = own_pass(rule.org)
+    slow = await own_pass(rule.org)
     assert between == [{**NOTHING, "rules": 1, "runs": 1, "ran": 1}]
     assert slow == {**NOTHING, "rules": 1, "skipped": 1}
     [stored] = rule.runs()
@@ -623,7 +621,7 @@ def test_a_rule_another_pass_ran_since_the_read_is_not_run_again(
     assert len(rule.run_rows()) == 1
 
 
-def test_a_run_of_a_deleted_rule_of_the_same_id_does_not_delay_the_rule(
+async def test_a_run_of_a_deleted_rule_of_the_same_id_does_not_delay_the_rule(
     control_plane_url: str, ch_client: Any, mint_test_token: Any, own_pass: Pass
 ) -> None:
     """A run row that started before the rule was created belongs to a deleted rule of
@@ -636,12 +634,12 @@ def test_a_run_of_a_deleted_rule_of_the_same_id_does_not_delay_the_rule(
         [run_of(rule.org, rule.team, "runbooks", rule.source, before, outcome="ran", reason="")],
     )
     assert rule.listed()["last_run"] is None
-    done = own_pass(rule.org)
+    done = await own_pass(rule.org)
     assert done == {**NOTHING, "rules": 1, "runs": 1, "ran": 1}
     assert sorted(rule.copies()) == ["runbook/deploys"]
 
 
-def test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice(
+async def test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice(
     control_plane_url: str,
     ch_client: Any,
     mint_test_token: Any,
@@ -659,11 +657,11 @@ def test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing
 
     with monkeypatch.context() as patch:
         patch.setattr(unattended.run_repo, "insert", stopped)
-        cut = own_pass(rule.org)
+        cut = await own_pass(rule.org)
     assert cut == {**NOTHING, "rules": 1, "errors": 1}
     written = rule.copies()
     assert (sorted(written), rule.runs()) == (list(keys), [])
-    done = own_pass(rule.org)
+    done = await own_pass(rule.org)
     assert _counts(done, "runs", "ran", "errors") == (1, 1, 0)
     [stored] = rule.runs()
     assert (stored["applied"], stored["pending"]) == (0, 2)
@@ -674,7 +672,7 @@ def test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing
 # ---------------------------------------------------------------- stress
 
 
-def test_a_pass_over_2000_scheduled_rules_stays_inside_its_bounds(
+async def test_a_pass_over_2000_scheduled_rules_stays_inside_its_bounds(
     control_plane_url: str, ch_client: Any, own_pass: Pass, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """2000 scheduled rules in 20 namespaces, 60 of them due. A pass makes its bound of
@@ -730,7 +728,7 @@ def test_a_pass_over_2000_scheduled_rules_stays_inside_its_bounds(
         monkeypatch.setattr(client, name, counted)
 
     began = time.monotonic()
-    first = own_pass(org)
+    first = await own_pass(org)
     seconds = time.monotonic() - began
     assert first == {
         **NOTHING,
@@ -750,8 +748,8 @@ def test_a_pass_over_2000_scheduled_rules_stays_inside_its_bounds(
     ).result_rows
     # The 50 longest due, and no rule that was not due.
     assert [row[0] for row in ran] == [f"rule-{n:04d}" for n in range(50)]
-    second = own_pass(org)
+    second = await own_pass(org)
     assert second == {**NOTHING, "rules": 10, "runs": 10, "refused": 10}
     del statements[:]
-    assert own_pass(org) == NOTHING
+    assert await own_pass(org) == NOTHING
     assert len(statements) == 1, statements
