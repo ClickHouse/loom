@@ -106,8 +106,17 @@ class Revoked:
     pending: int
 
 
-def _incomplete() -> OverloadedError:
-    return OverloadedError("worker-credential cleanup is incomplete; retry", retry_after_s=1)
+# not a setting: what an owner pass keeps of its caller's window to end with its own error
+_WINDOW_MARGIN_S = 1.0
+
+
+class CleanupProgressed(OverloadedError):
+    """A bounded pass deleted rows and left more: the next pass continues."""
+
+
+def _incomplete(*, progressed: bool = False) -> OverloadedError:
+    kind = CleanupProgressed if progressed else OverloadedError
+    return kind("worker-credential cleanup is incomplete; retry", retry_after_s=1)
 
 
 async def revoke_accounts(rows: Sequence[tuple[AccountKey, int]], *, until: float) -> Revoked:
@@ -153,7 +162,8 @@ async def _revoke_pages(
     """Revoke the accounts `page` reads, a page at a time in connection order, deleting
     each confirmed page's rows at once: a retry asks only about the accounts not yet
     confirmed, so an erasure of any size completes over retries. The number of rows
-    deleted; the retryable error when an account is left unconfirmed."""
+    deleted; the retryable error when an account is left unconfirmed, as
+    `CleanupProgressed` when the pass deleted rows."""
     loop = asyncio.get_running_loop()
     removed = pending = 0
     after: UUID | None = None
@@ -165,21 +175,22 @@ async def _revoke_pages(
             break
         after = rows[-1][0].connection_id
     if pending:
-        raise _incomplete()
+        raise _incomplete(progressed=removed > 0)
     return removed
 
 
-async def revoke_for_owner(org: str, subject: str, *, before: int | None) -> int:
+async def revoke_for_owner(org: str, subject: str, *, before: int | None, until: float) -> int:
     """Revoke at their workers, then delete, the accounts an owner erasure deletes: those
     `subject` holds in the org, last written before the cutoff `before` when given. An
-    account written at or after it is neither asked about nor deleted."""
+    account written at or after it is neither asked about nor deleted. `until` is the
+    loop time the caller's window ends: the asking stops `_WINDOW_MARGIN_S` before it, so
+    an unconfirmed account raises the retryable error and not the window's
+    `TimeoutError`."""
 
     async def page(after: UUID | None) -> list[tuple[AccountKey, int]]:
         return await enrollment.accounts_of_owner(org, subject, before=before, after=after)
 
-    # The caller's own window ends the pass; this bound only stops the asking with it.
-    until = asyncio.get_running_loop().time() + settings.knowledge_connected_stop_timeout_s
-    return await _revoke_pages(org, page, before=before, until=until)
+    return await _revoke_pages(org, page, before=before, until=until - _WINDOW_MARGIN_S)
 
 
 async def revoke_for_namespaces(org: str, namespaces: Sequence[str], *, wait_s: float) -> int:

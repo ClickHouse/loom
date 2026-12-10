@@ -665,7 +665,8 @@ worker or a profile from the routes file, delete that worker's or profile's
 token records (`<mount>/metadata/<worker id>/<connection id>/token`) in the
 mount: Loom skips their accounts and logs `worker_credential_unreached` with the
 worker's id. Token records that no account in Loom names, after a restore of
-Loom's Postgres or a rollback, are deleted the same way.
+Loom's Postgres, a rollback or a `worker_account.orphaned` audit row, are deleted
+the same way.
 
 **The mount policy.** Give the token of a worker with a block `create`, `update`
 and `read` on `<mount>/data/<worker id>/*`, and `delete` on

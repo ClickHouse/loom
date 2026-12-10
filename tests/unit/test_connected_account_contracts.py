@@ -573,12 +573,9 @@ async def test_a_failed_worker_row_erasure_is_answered_over_a_native_refusal(
     assert ran == ["native"]
 
 
-@pytest.mark.parametrize("unconfirmed", [False, True])
-async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
-    monkeypatch: pytest.MonkeyPatch, unconfirmed: bool
-) -> None:
-    from server.core.errors import OverloadedError
-    from server.knowledge.app import mcp_worker_credentials as credentials
+def _one_worker_owner(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Under the Postgres authority, `person` of `team` revoked outright and owning
+    worker rows only. The deletes that follow the worker pass, in the order they ran."""
     from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 
     order: list[tuple[str, str]] = []
@@ -602,13 +599,6 @@ async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
     async def erase_sources(org: str, owner: str, before: int | None) -> None:
         order.append(("registry", owner))
 
-    async def revoke_for_owner(org: str, subject: str, *, before: int | None) -> int:
-        order.append(("workers", subject))
-        if unconfirmed:
-            raise OverloadedError("worker-credential cleanup is incomplete; retry", retry_after_s=1)
-        return 1
-
-    monkeypatch.setattr(credentials, "revoke_for_owner", revoke_for_owner)
     monkeypatch.setattr(store, "owned", nothing)
     monkeypatch.setattr(store, "owner_identities", nothing)
     monkeypatch.setattr(worker_accounts, "owners", owners)
@@ -618,6 +608,30 @@ async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
     monkeypatch.setattr(accounts, "_erase_worker_sources", erase_sources)
     monkeypatch.setattr(accounts.pg, "enabled", lambda: True)
+    return order
+
+
+@pytest.mark.parametrize("unconfirmed", [False, True])
+async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
+    monkeypatch: pytest.MonkeyPatch, unconfirmed: bool
+) -> None:
+    import asyncio
+
+    from server.core.errors import OverloadedError
+    from server.knowledge.app import mcp_worker_credentials as credentials
+
+    order = _one_worker_owner(monkeypatch)
+    windows: list[float] = []
+
+    async def revoke_for_owner(org: str, subject: str, *, before: int | None, until: float) -> int:
+        order.append(("workers", subject))
+        windows.append(until - asyncio.get_running_loop().time())
+        if unconfirmed:
+            raise OverloadedError("worker-credential cleanup is incomplete; retry", retry_after_s=1)
+        return 1
+
+    monkeypatch.setattr(credentials, "revoke_for_owner", revoke_for_owner)
+    window = accounts.settings.knowledge_connected_stop_timeout_s
     if unconfirmed:
         # A token a worker has not confirmed deleted: the rows that name it stay.
         with pytest.raises(OverloadedError):
@@ -626,3 +640,53 @@ async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
         return
     await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
     assert order == [("workers", "person"), ("postgres", "person"), ("registry", "person")]
+    # The pass is handed the end of the owner erasure's window.
+    assert len(windows) == 1 and window - 5 < windows[0] <= window
+
+
+async def test_an_owner_whose_worker_does_not_answer_fails_as_retryable_inside_the_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner pass stops asking a second before its window ends: a worker that does
+    not answer ends it with the retryable error, not with the window's `TimeoutError`,
+    and the owner's rows stay."""
+    import asyncio
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from server.core.errors import OverloadedError
+    from server.knowledge.app import mcp_worker_credentials as credentials
+    from server.knowledge.store.pg_mcp_worker_enrollment import AccountKey
+
+    order = _one_worker_owner(monkeypatch)
+    worker = uuid4()
+    owned = [(AccountKey("team", "A", "person", worker, "a" * 64, uuid4()), 1) for _ in range(2)]
+    left: list[float] = []
+
+    async def accounts_of_owner(
+        org: str, subject: str, *, before: int | None, after: object
+    ) -> list[tuple[AccountKey, int]]:
+        return owned if after is None else []
+
+    async def silent(routes: object, account: AccountKey, generation: int, *, until: float) -> str:
+        # As `revoke_at_worker` answers for a worker that says nothing: `pending` at `until`.
+        wait = until - asyncio.get_running_loop().time()
+        left.append(wait)
+        await asyncio.sleep(max(0.0, wait))
+        return "pending"
+
+    async def delete_accounts(org: str, ids: tuple[object, ...], *, before: object) -> int:
+        return len(ids)
+
+    profile = SimpleNamespace(person_authorization=True)
+    routes = SimpleNamespace(profile=lambda *args: profile)
+    monkeypatch.setattr(credentials, "current_routes", lambda: routes)
+    monkeypatch.setattr(credentials, "revoke_at_worker", silent)
+    monkeypatch.setattr(credentials.enrollment, "accounts_of_owner", accounts_of_owner)
+    monkeypatch.setattr(credentials.enrollment, "delete_accounts", delete_accounts)
+    monkeypatch.setattr(accounts.settings, "knowledge_connected_stop_timeout_s", 1.2)
+    with pytest.raises(OverloadedError, match="worker-credential cleanup is incomplete; retry"):
+        await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
+    # The first ask had the window less its last second; the second came after the bound.
+    assert len(left) == 2 and 0 < left[0] <= 0.2 and left[1] <= 0
+    assert order == []

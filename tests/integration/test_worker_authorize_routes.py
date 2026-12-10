@@ -946,9 +946,13 @@ async def test_a_finish_the_worker_refused_asks_for_no_cleanup(
 
 
 @pytest.mark.asyncio
-async def test_three_unconfirmed_cleanups_answer_unavailable_and_log_no_secret(
+async def test_three_unconfirmed_cleanups_record_the_connection_and_no_secret(
     world: _World, pg_conn: Connection, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The token stays in the worker's mount with no account row to name it: one audit
+    row names the worker and the connection, for the operator to delete the record."""
+    from server.core.ch import get_client
+
     marker = f"planted-{uuid4().hex}"
     alice = world.person("alice")
     state, cookie = await world.started(alice)
@@ -961,8 +965,25 @@ async def test_three_unconfirmed_cleanups_answer_unavailable_and_log_no_secret(
     # Three asks 200 ms apart, none confirmed: the answer is the same word.
     assert world.worker.calls == [_START, _FINISH, _REVOKE, _REVOKE, _REVOKE]
     assert 0.4 <= time.monotonic() - began < 15
-    assert len(world.worker.stored) == 1 and await world.accounts(pg_conn) == {}
+    (connection,) = world.worker.stored
+    assert await world.accounts(pg_conn) == {}
     assert marker not in caplog.text and state not in caplog.text
+
+    async def rows() -> list[dict[str, Any]]:
+        return await get_client().query_all(
+            "SELECT event_type, namespace, actor, subject FROM loom.audit_log "
+            "WHERE org = {org:String}",
+            {"org": world.org},
+        )
+
+    (row,) = await eventually(rows, description="the orphaned audit row")
+    assert (row["event_type"], row["namespace"]) == ("worker_account.orphaned", world.namespace)
+    assert row["actor"] == "human:alice"
+    assert json.loads(row["subject"]) == {
+        "worker_id": str(world.worker_id),
+        "connection_id": connection,
+    }
+    assert marker not in row["subject"] and state not in row["subject"]
 
 
 @pytest.mark.asyncio

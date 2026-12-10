@@ -245,7 +245,8 @@ async def finish(
     None for a declined consent. The entry is read, checked and only then spent, so a
     request without the cookie leaves it for its owner; it is spent before the worker is
     asked. A connection the worker may hold a token of and Loom did not link is revoked
-    at the worker before the answer."""
+    at the worker before the answer, or named in a `worker_account.orphaned` audit row
+    when the worker did not confirm."""
     with private_work():
         try:
             org, subject = await accounts.own_subject(auth)
@@ -291,20 +292,33 @@ async def _still_current(authority: EnrollmentAuthority, account: enrollment.Acc
         return await authority.is_current(conn)
 
 
-async def _delete_unlinked(account: enrollment.AccountKey, until: float) -> None:
+async def _delete_unlinked(account: enrollment.AccountKey, until: float, actor: str) -> None:
     """Ask the worker to delete the token of `account`'s connection, which Loom did not
     link, until it confirms or the attempts are spent. Its revocation marks or creates
-    the revoked record, so a finish still running there stores nothing that stays."""
+    the revoked record, so a finish still running there stores nothing that stays. When
+    no ask is confirmed the token may stay in the worker's mount with no account row to
+    name it: one audit row holds the worker's and the connection's ids, which are not
+    secrets, for the operator who deletes the record."""
     from server.knowledge.app.mcp_worker_credentials import revoke_at_worker
 
     routes = current_routes()
-    if routes is None:
-        return
     for attempt in range(_CLEANUP_ATTEMPTS):
+        if routes is None:
+            break  # nobody to ask: the connection is recorded
         if attempt:
             await asyncio.sleep(_CLEANUP_WAIT_SECONDS)
         if await revoke_at_worker(routes, account, 1, until=until) != "pending":
             return
+    await audit.emit(
+        "worker_account.orphaned",
+        org=account.org,
+        namespace=account.namespace,
+        actor=actor,
+        subject={
+            "worker_id": str(account.worker_id),
+            "connection_id": str(account.connection_id),
+        },
+    )
 
 
 async def _link(
@@ -314,7 +328,8 @@ async def _link(
     standing, the approval and the erasure ledger are read before each call that
     carries the code: when one changed since the start no such call is made, and this
     returns False or raises. When the worker may have stored a token and the link did
-    not follow, the worker is asked to delete it before this raises."""
+    not follow, the worker is asked to delete it before this raises
+    (`_delete_unlinked`)."""
     key = approvals.ApprovalKey(
         entry["org"], entry["namespace"], UUID(entry["worker_id"]), entry["profile_digest"]
     )
@@ -372,6 +387,6 @@ async def _link(
         await admitted(link, until)
     except Exception:  # whatever failed, a token the worker stored is not left
         if stored:
-            await _delete_unlinked(account, until)
+            await _delete_unlinked(account, until, write_origin(auth).actor)
         raise
     return True
