@@ -446,6 +446,7 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `updated_at` | `datetime` | When the registry row was written (UTC, whole seconds). |
 | `visibility` | `Literal['private', 'public']` | The visibility stored by this write (`private` for a restricted namespace). |
+| `retention_applies_by` | `datetime \| None` | When a change of `retention_days` reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 
 ## `namespace.register_category`
 

@@ -375,6 +375,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/observability/state_inputs.py": "text",
     "server/settings/catalog.py": "text",
     "server/storage/retention_overrides.py": "text",
+    "server/storage/retention_state.py": "text",
 }
 
 _TABLE = re.compile(r"\bloom\.(documents|chunks)\b")

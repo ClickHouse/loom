@@ -344,7 +344,7 @@ def test_a_retention_zero_row_changes_no_ttl_clause() -> None:
     fetched."""
     from server.storage import retention_overrides as ro
 
-    src = inspect.getsource(ro._fetch_namespace_overrides)
+    src = inspect.getsource(ro.fetch_namespace_overrides)
     assert "retention_days > 0 OR warm_days > 0" in src
     auto_row = {"org": "o", "namespace": "lme-x", "retention_days": 0, "warm_days": 0}
     with_row = ro._retention_clause(ro.TARGETS[0], global_days=0, namespace_overrides=[auto_row])
