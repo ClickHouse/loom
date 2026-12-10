@@ -1086,11 +1086,16 @@ async def test_the_status_s_heads_and_lag_are_of_the_call_s_own_read(
         out = await index_status.handle_code_index_status(asked)
         assert (out.git_head, out.clone_head, out.fast_tier_lag) == (a0, tip0, 3)
         state = shipped_at(a1, tip1, 0, t1, "batch-2")  # applied since the status was cached
+        state["tier_health:ingest"] = {"value": '{"state": "failing"}'}  # recorded since
         reads.clear()
         out = await index_status.handle_code_index_status(asked)
         assert (out.git_head, out.clone_head, out.fast_tier_lag) == (a1, tip1, 0)
         assert out.clone_fetched_at.startswith("2026-01-01T10:00")
         assert out.state["index_shipment"]["value"] == "batch-2"
+        # every row of the map, and the tier health, of that same read
+        assert sorted(out.state) == sorted(state)
+        assert (out.state["git_head"]["value"], out.state["clone_head"]["value"]) == (a1, tip1)
+        assert [(t.tier, t.lag_commits) for t in out.tier_health] == [("ingest", 0)]
         assert reads == [NS]  # the one state read the call makes anyway
         cached = await index_status._repo_status_cached(_entry())
         assert (cached.git_head, cached.fast_tier_lag) == (a0, 3)  # left as it was

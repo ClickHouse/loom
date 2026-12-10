@@ -38,9 +38,7 @@ from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.repos import externally_indexed
 from server.code.domain.index.state import (
-    SHIPMENT_CHAIN_KEY,
     SHIPMENT_KEY,
-    SHIPMENT_UNFINISHED_KEY,
     IndexState,
     shipment_unfinished,
     shown_detail,
@@ -492,16 +490,16 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         org_readable=cfg.org_readable,
         path_prefixes=list(cfg.path_prefixes),
         counts=counts,
-        state={
-            k: _shown_row(k, v)
-            for k, v in state.items()
-            # The published snapshot is not part of
-            # the status it snapshots.
-            if k != STATUS_SNAPSHOT_KEY
-        },
+        state=_shown_state(state),
         workers=workers,
         **coverage,
     )
+
+
+def _shown_state(state: IndexState) -> dict[str, dict[str, str]]:
+    """The status's `state` map: every row but the published snapshot, which is not part
+    of the status it snapshots."""
+    return {k: _shown_row(k, v) for k, v in state.items() if k != STATUS_SNAPSHOT_KEY}
 
 
 def _shown_row(key: str, row: Any) -> dict[str, str]:
@@ -514,9 +512,9 @@ def _shown_row(key: str, row: Any) -> dict[str, str]:
 
 
 def _fresh_shipped_heads(st: CodeIndexStatusOutput, state: IndexState, cfg: Any) -> None:
-    """The heads, the last shipment's time and the fast tier's lag of an entry another
-    Loom instance indexes, from this call's state read, as its shipment rows are: one
-    answer of one read, not of a status cached before the last shipment. No git is
+    """The heads, the last shipment's time, the fast tier's lag, the `state` map and the
+    tier health of an entry another Loom instance indexes, from this call's state read:
+    one answer of one read, not of a status cached before the last shipment. No git is
     asked: such an entry's lag is the one its shipments carry (`published_lags`)."""
     from server.code.app.common import fetch_freshness
 
@@ -528,20 +526,13 @@ def _fresh_shipped_heads(st: CodeIndexStatusOutput, state: IndexState, cfg: Any)
     )
     tip = published_clone_head(state, cfg.git_branch)
     marks = {"git_head": st.git_head}
-    _set_fast_lag(st, published_lags(state, marks, tip, shipped=True)["git_head"])
-
-
-def _fresh_shipment_keys(st: CodeIndexStatusOutput, state: IndexState) -> None:
-    """The shipment rows of `st.state` from this call's state read, not the cached
-    status's: an operator waits on `index_shipment_unfinished` before a rollback, and a
-    status cached before a shipment began would show it empty."""
-    shown = dict(st.state)
-    for key in (SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY, SHIPMENT_CHAIN_KEY):
-        if key in state:
-            shown[key] = _shown_row(key, state[key])
-        else:
-            shown.pop(key, None)
-    st.state = shown
+    st.fast_tier_lag = published_lags(state, marks, tip, shipped=True)["git_head"]
+    # the whole map and the tier health too, as `_repo_status` builds them: an operator
+    # waits on `index_shipment_unfinished` before a rollback, and every row and head of
+    # the answer is of the one read
+    st.state = _shown_state(state)
+    lags = {t.watermark_key: t.lag for t in st.compiler_tiers}
+    st.tier_health = tier_health_rows(state, {**lags, "git_head": st.fast_tier_lag})
 
 
 async def _calibration_warnings(org: str, namespace: str) -> list[str]:
@@ -778,7 +769,6 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     )
     unknown_lag = shipment_unfinished(state, external=external) or (external and read is None)
     if external and read is not None:
-        _fresh_shipment_keys(st, read)
         _fresh_shipped_heads(st, read, entry)
     if unknown_lag:
         # this call's read, whatever the cached status counted; unread: not known either
