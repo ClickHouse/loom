@@ -206,8 +206,10 @@ def _why_passed(row: Mapping[str, Any], text: str | None, has_opinion: bool) -> 
         return codes.PASSED_SENSITIVE
     if row["scoped"]:
         return codes.PASSED_SCOPED
-    if not text:
+    if text is None:
         return codes.PASSED_NOT_PENDING
+    if not text:
+        return codes.PASSED_NO_TEXT
     if reads_high(text):
         return codes.PASSED_SENSITIVE
     return codes.PASSED_HAS_OPINION if has_opinion else ""

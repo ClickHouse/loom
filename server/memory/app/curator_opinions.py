@@ -393,7 +393,7 @@ async def run_step(
     for row in todo:
         text = texts.get(row["id"])
         if not text:
-            continue  # rewritten, decided or marked high since it was listed
+            continue  # empty, or rewritten, decided or marked high since it was listed
         taken = {"memory_id": row["id"], "hash_prefix": row["hash_prefix"]}
         # The mark is its writer's word, and a deployment can leave every row unmarked:
         # the text is read here, whatever the row says.

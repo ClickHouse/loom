@@ -161,7 +161,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def opinion_texts(org: str, namespace: str, rows: Any, *, chars: int) -> dict[str, str]:
         assert chars == codes.OPINION_TEXT_MAX
         named = {r["id"] for r in rows}
-        return {p["id"]: p["text"][:chars] for p in w.proposals if p["id"] in named and p["text"]}
+        return {
+            p["id"]: p["text"][:chars]
+            for p in w.proposals
+            if p["id"] in named and p["text"] is not None
+        }
 
     async def request_rows(org: str, namespaces: Any, lower: int, each: int) -> list[Any]:
         assert (org, list(namespaces)) == (ORG, [NS])
@@ -402,10 +406,22 @@ async def test_an_id_of_another_namespace_reads_not_pending(world: _World) -> No
         (_id(50), "", "not_pending", "Not a pending proposal of this namespace")
     ]
     # A proposal rewritten or decided after its row was read has no text: the same.
-    world.proposals = [_proposal(2, text="")]
+    world.proposals = [_proposal(2, text=None)]
     assert _passed(await _call([_id(2)])) == [
         (_id(2), "", "not_pending", "Not a pending proposal of this namespace")
     ]
+
+
+async def test_a_pending_proposal_with_an_empty_value_is_passed_over_by_name(
+    world: _World,
+) -> None:
+    """Fails when a pending proposal whose value is empty is asked about, which the
+    worker would never answer, or reads as an id the namespace does not hold."""
+    world.proposals = [_proposal(1, text=""), _proposal(2)]
+    plan = await _call([_id(1), _id(2)])
+    assert _passed(plan) == [(_id(1), "deploy/fact-1", "no_text", "Holds no text to ask about")]
+    assert [a.memory_id for a in plan.asked] == [_id(2)]
+    assert plan.estimate.calls == 1
 
 
 async def test_a_malformed_id_reads_not_pending_and_is_not_bound(world: _World) -> None:

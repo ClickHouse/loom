@@ -284,8 +284,8 @@ class CuratorPassedOver(BaseModel):
     memory_key: str = ""
     # The first that holds: `not_pending` (no pending proposal of this namespace has the
     # id), `sensitive` (marked `high`, or its text reads as sensitive), `scoped` (filed
-    # under a user or a session), `has_opinion` (an opinion on this text at the guide's
-    # revision is stored).
+    # under a user or a session), `no_text` (its value is empty), `has_opinion` (an
+    # opinion on this text at the guide's revision is stored).
     code: str
     # The words for `code`, the same on every surface.
     title: str

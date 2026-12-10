@@ -499,11 +499,13 @@ REQUEST_STARTS_WITHIN_SECONDS = 300  # not a setting: the worker's tick
 PASSED_NOT_PENDING = "not_pending"
 PASSED_SENSITIVE = "sensitive"
 PASSED_SCOPED = "scoped"
+PASSED_NO_TEXT = "no_text"
 PASSED_HAS_OPINION = "has_opinion"
 PASSED_OVER_TITLES: dict[str, str] = {
     PASSED_NOT_PENDING: "Not a pending proposal of this namespace",
     PASSED_SENSITIVE: "Marked or read as sensitive",
     PASSED_SCOPED: "Filed under a user or a session",
+    PASSED_NO_TEXT: "Holds no text to ask about",
     PASSED_HAS_OPINION: "Has an opinion on this text and guide",
 }
 # What an applied request answers when every id was passed over: it files nothing.

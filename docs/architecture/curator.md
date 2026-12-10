@@ -788,6 +788,7 @@ Each id is answered once, in the order sent, under `asked` with its key or under
 | `not_pending` | No pending proposal of the namespace has the id: it is missing, decided, deleted, of another namespace, rewritten since it was read, or no UUID. No key is named. |
 | `sensitive`   | The row is marked `high`, or its text reads as sensitive by the check the model step makes.                                                                       |
 | `scoped`      | The proposal is filed under a user or a session.                                                                                                                  |
+| `no_text`     | The proposal's value is empty: there is nothing to ask about.                                                                                                     |
 | `has_opinion` | An opinion on this content at the guide's current revision is stored.                                                                                             |
 
 A passed-over id costs nothing. An id of another namespace, a missing one and a malformed one answer the same, so the answer confirms nothing about a row outside the namespace. An id that is no UUID is not bound.
