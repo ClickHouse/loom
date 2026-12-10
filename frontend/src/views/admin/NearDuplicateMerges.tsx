@@ -136,23 +136,28 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
 
   const merge = async () => {
     const n = chosen.length;
-    // It deletes the merged memories, so it asks as a deletion does.
-    const ok = await confirmAction({
-      title: `Merge ${n} ${plural(n, "cluster", "clusters")}?`,
-      message: "Each becomes one merged memory, and the memories merged into it are deleted. No model call is made.",
-      confirmLabel: "Merge",
-      danger: true,
-    });
-    if (!ok) return;
+    const mine = run.current;
+    // Held from the click, so no preview and no other agent starts under the confirmation.
     setMerging(true);
     setMergeError(null);
     const answered: Record<string, ConsolidationApplyResult> = {};
-    let pending = chosen;
     try {
+      // It deletes the merged memories, so it asks as a deletion does.
+      const ok = await confirmAction({
+        title: `Merge ${n} ${plural(n, "cluster", "clusters")}?`,
+        message: "Each becomes one merged memory, and the memories merged into it are deleted. No model call is made.",
+        confirmLabel: "Merge",
+        danger: true,
+      });
+      if (!ok || run.current !== mine) return;
+      let pending = chosen;
       while (pending.length > 0) {
         const batch = pending.slice(0, CONSOLIDATE_APPLY_MAX);
         const answer = await consolidateApply(scope, agent, batch);
         for (const r of answer.clusters ?? []) answered[r.cluster_hash] = r;
+        // The preview these clusters came from is gone (another namespace was opened):
+        // nothing more of it is sent, and its answers have no card to land on.
+        if (run.current !== mine) return;
         setResults((prev) => ({ ...prev, ...answered }));
         const reached = new Set(
           batch.map(hashOf).filter((hash) => answered[hash] !== undefined && !notReached(answered[hash])),
@@ -165,13 +170,16 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
       const said = chosen.map((c) => answered[hashOf(c)]?.status);
       const merged = said.filter((s) => s === "applied" || s === "already_applied").length;
       const skipped = said.filter((s) => s === "skipped").length;
+      // A call that reached none of its clusters ends the run: the clusters after it were not sent.
+      const unsent = said.filter((s) => s === undefined).length;
+      const rest = unsent > 0 ? `, ${unsent} not sent` : "";
       toast(
-        `Merged ${merged} of ${n} ${plural(n, "cluster", "clusters")}; ${skipped} skipped, ${n - merged - skipped} failed.`,
+        `Merged ${merged} of ${n} ${plural(n, "cluster", "clusters")}; ${skipped} skipped, ${n - merged - skipped - unsent} failed${rest}.`,
         merged === n ? "ok" : "info",
       );
     } catch (e) {
       // The request's clusters and the unsent ones stay ticked.
-      setMergeError(e);
+      if (run.current === mine) setMergeError(e);
     } finally {
       setMerging(false);
       if (Object.keys(answered).length > 0) onDone();

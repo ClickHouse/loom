@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
@@ -405,6 +405,57 @@ describe("Near-duplicates to merge", () => {
     await previewed(previewOf(0));
     expect(await screen.findByText("Read 40 of claude-code's memories: no near-duplicates.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Merge selected/ })).toBeNull();
+  });
+
+  it("a call that reaches none of its clusters leaves the later ones unsent, and says so", async () => {
+    // Fails when a cluster that was never sent is counted as failed.
+    vi.mocked(api.consolidateApply).mockImplementation(async (_s, _a, clusters) => ({
+      clusters: clusters.map(notReached),
+    }));
+    await previewed(previewOf(51));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Select all" }));
+    await userEvent.click(await mergeButton(51));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Merged 0 of 51 clusters; 50 skipped, 0 failed, 1 not sent.", "info"),
+    );
+    expect(api.consolidateApply).toHaveBeenCalledTimes(1);
+    // The cluster that was not sent has no result and stays ticked.
+    expect(screen.getAllByText("Not reached in this call.")).toHaveLength(50);
+    expect(await box("city/51")).toBeChecked();
+  }, 30_000);
+
+  it("the panel is held while the confirmation is asked", async () => {
+    // Fails when a preview can start, or another agent be picked, under the confirmation.
+    let answer: (ok: boolean) => void = () => {};
+    vi.mocked(confirmAction).mockImplementationOnce(() => new Promise<boolean>((r) => (answer = r)));
+    await previewed(previewOf(1));
+    await userEvent.click(await box("city/1"));
+    await userEvent.click(await mergeButton(1));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalled());
+    expect(screen.getByRole("button", { name: "Preview merges" })).toBeDisabled();
+    expect(screen.getByLabelText("Agent")).toBeDisabled();
+    expect(await mergeButton(1)).toBeDisabled();
+    await act(async () => answer(false));
+    expect(await mergeButton(1)).toBeEnabled();
+    expect(api.consolidateApply).not.toHaveBeenCalled();
+  });
+
+  it("a merge whose preview is gone sends nothing more", async () => {
+    // The first call leaves one cluster to send again. Another namespace is opened before
+    // it answers: fails when that cluster is sent, or the run is reported, after the switch.
+    let answer: (r: { clusters: api.ConsolidationApplyResult[] }) => void = () => {};
+    vi.mocked(api.consolidateApply).mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    await previewed(previewOf(2));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    await userEvent.click(await mergeButton(2));
+    await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
+    act(() => useStore.setState({ identity: { org: "acme", namespace: "other", agent: "loom-ui" } }));
+    await waitFor(() => expect(screen.queryByText("Lives in city 1.")).toBeNull());
+    await act(async () => answer({ clusters: [answerOf(cluster(1)), notReached(cluster(2))] }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Preview merges" })).toBeInTheDocument());
+    expect(api.consolidateApply).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("a preview with no hashes offers no merge", async () => {
