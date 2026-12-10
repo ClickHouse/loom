@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.errors import AuthInsufficientError
-from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -79,11 +78,12 @@ async def namespace_claimable(org: str, namespace: str) -> bool:
     """Whether a domain may register (org, namespace) as new for the caller: no
     directory row and not refused as in use (`refused_as_in_use`), or a soft-deleted
     row the caller administers: through the grant the new admin grant would go to
-    (`admin_grantee`). A soft-deleted namespace keeps its data and grant rows, so
+    (`admin_grantee`), and for a delegated token on a restricted row through the restricted
+    gate's admin check too. A soft-deleted namespace keeps its data and grant rows, so
     registering it again would make anyone else, a subject whose grant there was revoked
     included, its admin."""
-    from server.auth.authz import Role, grant_role_for
-    from server.auth.context import current_caller
+    from server.auth.authz import Role, grant_role_for, restricted_allows
+    from server.auth.context import current_auth, current_caller
     from server.auth.default_namespace import auth_off_subject
 
     row = await namespace_row(org, namespace)
@@ -92,8 +92,15 @@ async def namespace_claimable(org: str, namespace: str) -> bool:
     subject = current_caller()[0] or auth_off_subject()
     if row.get("active") is not False or not subject:
         return False
-    role = await grant_role_for(org, namespace, admin_grantee(namespace, subject))
-    return role is not None and role.value >= Role.ADMIN.value
+    grantee = admin_grantee(namespace, subject)
+    role = await grant_role_for(org, namespace, grantee)
+    if role is None or role.value < Role.ADMIN.value:
+        return False
+    # A delegated token's gate on a restricted name also reads its own grant and claim.
+    auth = current_auth()
+    if grantee == subject or auth is None or row.get("classification") != "restricted":
+        return True
+    return await restricted_allows(auth, Role.ADMIN, org, namespace)
 
 
 def admin_grantee(namespace: str, subject: str) -> str:
@@ -103,11 +110,12 @@ def admin_grantee(namespace: str, subject: str) -> str:
     collection's check (`sharing.check`) reads the token's own grants within its creator's
     role, so a collection's stays the token's."""
     from server.auth.context import current_auth
+    from server.auth.sharing import is_collection
 
     auth = current_auth()
     if auth is None or not auth.creator or auth.subject != subject:
         return subject
-    return subject if namespace.startswith(COLLECTION_PREFIX) else auth.creator
+    return subject if is_collection(namespace) else auth.creator
 
 
 async def grant_self_admin(org: str, namespace: str, subject: str) -> None:

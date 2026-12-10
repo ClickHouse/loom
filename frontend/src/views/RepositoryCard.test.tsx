@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from "../test/rtl";
+import { cleanup, render, screen, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { isAuthDisabled, storedToken, type CodeRepoSummary, type WhoAmI } from "../api";
@@ -672,9 +672,6 @@ describe("RepositoryCard: the branch table", () => {
     expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse @ master" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse @ 25.8" })).toBeNull();
     await user.hover(screen.getByText("Public: closed"));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 400));
-    });
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "Not joinable with this token — the account that created it joins",
     );
@@ -686,9 +683,6 @@ describe("RepositoryCard: the branch table", () => {
     useStore.setState({ whoami: { authenticated: true, subject: "sa:t", org: "dev", delegated: true } });
     mount([], [source({ namespaces: [ns({ join_policy: "closed" })] })], null, { delegated: true });
     await user.hover(screen.getByText("Public: closed"));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 400));
-    });
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Not joinable — a maintainer adds readers directly");
   });
 

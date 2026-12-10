@@ -95,7 +95,8 @@ export interface CodeRepoAddResult {
   skipped?: { branch: string; reason: string }[];
 }
 
-/** Any signed-in person adds a repository index and becomes its first maintainer; the worker clones and builds it. */
+/** Any signed-in person adds a repository index and becomes its first maintainer (through a delegated token,
+ *  the account that created it does); the worker clones and builds it. */
 export async function addCodeRepo(
   org: string,
   body: {

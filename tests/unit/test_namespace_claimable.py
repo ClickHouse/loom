@@ -62,26 +62,47 @@ def test_a_namespace_is_claimable_only_when_free_or_taken_back_by_its_admin(
 
 
 @pytest.mark.parametrize(
-    ("admins", "claimable"),
-    [({"ann"}, True), ({"sa:t"}, False), (set(), False)],
-    ids=["its creator administers it", "only the token does", "neither"],
+    ("admins", "classification", "gate", "claimable"),
+    [
+        ({"ann"}, "standard", False, True),
+        ({"sa:t"}, "standard", True, False),
+        (set(), "standard", True, False),
+        ({"ann"}, "restricted", True, True),
+        ({"ann"}, "restricted", False, False),
+    ],
+    ids=[
+        "its creator administers it",
+        "only the token does",
+        "neither",
+        "restricted, and the gate admits the token",
+        "restricted, and the gate refuses it",
+    ],
 )
 def test_a_delegated_token_takes_back_a_soft_deleted_name_its_creator_administers(
-    monkeypatch: pytest.MonkeyPatch, admins: set[str], claimable: bool
+    monkeypatch: pytest.MonkeyPatch,
+    admins: set[str],
+    classification: str,
+    gate: bool,
+    claimable: bool,
 ) -> None:
     """The admin grant goes to the token's creator (`admin_grantee`), so that is whose
     grant takes the name back; a grant of the token's own there would hand the creator a
-    name it does not administer."""
+    name it does not administer. A restricted name also needs the restricted gate's admin
+    check, the token's own grant and claim included."""
     from tests.unit.principals import acting_as, principal
 
     async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any] | None:
-        return {"active": False}
+        return {"active": False, "classification": classification}
 
     async def _role(org: str, namespace: str, who: str) -> Role | None:
         return Role.ADMIN if who in admins else None
 
+    async def _gate(auth: Any, role: Role, org: str, namespace: str, **_k: Any) -> bool:
+        return gate
+
     monkeypatch.setattr(registration, "namespace_row", _row)
     monkeypatch.setattr("server.auth.authz.grant_role_for", _role)
+    monkeypatch.setattr("server.auth.authz.restricted_allows", _gate)
     with acting_as(principal("writer", org="acme", subject="sa:t", creator="ann")):
         assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
 

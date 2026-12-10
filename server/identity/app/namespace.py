@@ -108,8 +108,9 @@ async def _is_admin(auth: AuthInfo | None, org: str, namespace: str, caller: str
 
 
 async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: str) -> None:
-    """Insert the admin grant of the namespace `subject` created on `(org, namespace)`: for
-    `subject`, or a delegated token's creator (`registration.admin_grantee`).
+    """Insert the admin grant of the namespace `subject` created, or restored a snapshot
+    into, on `(org, namespace)`: for `subject`, or a delegated token's creator
+    (`registration.admin_grantee`). A restore into a namespace that exists writes it again.
 
     Idempotent — re-inserting replaces the prior row on RMT merge.
     """

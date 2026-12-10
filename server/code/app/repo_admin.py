@@ -2,8 +2,9 @@
 
 The operator's LOOM_CODE_REPOS_JSON keeps working; these write the same entry as a row of
 loom.code_repos, register the directory row (kind code, the join rule chosen, visibility
-private), make the caller the first maintainer, and leave the ingest worker to clone and
-build the first index a slice per pass (code/app/index/bootstrap.py).
+private), make the caller (a delegated token: the account that created it) the first
+maintainer, and leave the ingest worker to clone and build the first index a slice per
+pass (code/app/index/bootstrap.py).
 
 Refusals are sentences a person can act on, never a 500: bad names, a Git remote that
 will not answer with the credential given, a branch that does not exist, a namespace already
