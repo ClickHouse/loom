@@ -221,7 +221,10 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     chunks_total=st.chunks_total,
                     chunks_embedded=st.chunks_embedded,
                     embedding_coverage=st.embedding_coverage,
-                    searchable=is_searchable(st.embedding_coverage),
+                    # counts not known (a first shipment half applied: empty, no head)
+                    # say nothing searchable, whatever the coverage they default to
+                    searchable=is_searchable(st.embedding_coverage)
+                    and (bool(st.git_head) or "code_chunks_embedded" in st.counts),
                     has_maintainer=has_maintainer,
                     docs_namespace=trunk_ns,
                     primary_namespace=trunk_ns,

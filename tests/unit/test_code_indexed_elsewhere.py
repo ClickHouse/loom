@@ -1255,6 +1255,72 @@ async def test_the_status_of_a_first_shipment_half_applied_counts_no_table(
         index_status.reset_repo_status_cache()
 
 
+async def test_an_entry_is_not_searchable_while_its_first_shipment_is_half_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While an entry's first shipment is half applied its counts are not known and
+    left empty, and the coverage derived from them defaults to full. `code.repos` does
+    not call such an entry searchable; after the shipment's end the counts decide, as
+    before."""
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.app import index_status
+    from server.code.app import repos as listing
+
+    state: dict[str, Any] = {"index_shipment_unfinished": {"value": "batch-1"}}
+
+    class Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            return dict(state)
+
+        async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
+            return {pair: dict(state) for pair in pairs}
+
+        async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
+            shared = kw.get("shared_state")
+            return dict(json.loads(shared["value"])) if shared else {}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return set()
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def nothing(*args: Any, **kw: Any) -> Any:
+        return {}
+
+    async def calibrated(org: str, ns: str) -> list[str]:
+        return []
+
+    async def gate(auth: Any, cfg: Any, state: Any) -> bool:
+        return True
+
+    async def directory(auth: Any) -> Any:
+        key = (ORG, NS)
+        return listing._DirectoryState({key: "approval"}, {key: "code"}, {}, {}, None)
+
+    for module in (index_status, listing):
+        monkeypatch.setattr(module, "CodeRepo", Repo)
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
+    monkeypatch.setattr(index_status, "_calibration_warnings", calibrated)
+    monkeypatch.setattr(listing, "_listing_gate", gate)
+    monkeypatch.setattr(listing, "_repo_directory_state", directory)
+    monkeypatch.setattr(listing, "_bound_trackers", nothing)
+    index_status.reset_repo_status_cache()
+    try:
+        [row] = (await listing.handle_code_repos(CodeReposInput(org=ORG))).repos
+        assert (row.git_head, row.counts, row.searchable) == ("", {}, False)
+
+        counted = {"code_chunks": 4, "code_chunks_embedded": 4, "code_chunks_embeddable": 4}
+        state.clear()  # the shipment has reached its end, and its counts are published
+        state["git_head"] = {"value": HEAD, "detail": "snapshot", "updated_at": None}
+        state["table_counts"] = {"value": json.dumps(counted)}
+        index_status.reset_repo_status_cache()
+        [row] = (await listing.handle_code_repos(CodeReposInput(org=ORG))).repos
+        assert (row.git_head, row.searchable) == (HEAD, True)
+    finally:
+        index_status.reset_repo_status_cache()
+
+
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
