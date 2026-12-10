@@ -5,11 +5,9 @@ triple weights the graph rank reads.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
-from server.memory.app.search_llm import expand_verb_synonyms
 from server.memory.domain.graph_paths import extend_paths
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.observability import degradations
@@ -243,8 +241,7 @@ async def fetch_triple_matched_memories(
     namespace: str,
     query_triples: list[tuple[str, str, str]],
     max_keys: int = 50,
-    expand_synonyms: bool = False,
-    on_llm_call: Any = None,
+    verb_sets: list[list[str]] | None = None,
 ) -> list[str]:
     """For each query triple, look up memory_keys in
     loom.entity_triple_memories whose stored triple is currently valid.
@@ -252,11 +249,10 @@ async def fetch_triple_matched_memories(
     '?' wildcards on subject or object are translated to "any value"
     via omitted WHERE clauses.
 
-    With `expand_synonyms=True` (off by default), each query verb is widened
-    via `expand_verb_synonyms` so stored triples with semantically
-    equivalent verbs ("likes" / "prefers" / "enjoys") all match.
-    Synonyms are extracted via one LLM call per unique verb, cached
-    process-wide.
+    `verb_sets` holds the relation set of each of the first six triples, as
+    the caller expanded them once for every namespace it reads, so stored
+    triples with equivalent verbs ("likes" / "prefers" / "enjoys") all
+    match. None matches each triple's own verb.
 
     Returns deduplicated memory_keys, capped at `max_keys`, ordered by
     match count desc (stronger triples first). Closed intervals are
@@ -265,13 +261,7 @@ async def fetch_triple_matched_memories(
     """
     if not query_triples:
         return []
-    # Pre-expand all query verbs in parallel; misses fan out to concurrent
-    # LLM calls.
-    if expand_synonyms:
-        verb_sets = await asyncio.gather(
-            *[expand_verb_synonyms(v, on_llm_call=on_llm_call) for (_, v, _) in query_triples[:6]]
-        )
-    else:
+    if verb_sets is None:
         verb_sets = [[v] for (_, v, _) in query_triples[:6]]
 
     params: dict[str, Any] = {"org": org, "ns": namespace}

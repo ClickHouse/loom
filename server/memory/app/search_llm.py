@@ -226,8 +226,9 @@ async def expand_verb_synonyms(
     joined). Cached per org by canonicalized form.
 
     Fail-open: returns [verb] on any error so the matcher still works.
-    Used at query time to widen the relation filter in
-    fetch_triple_matched_memories.
+    memory.search's graph stage and derived aggregate call it once a pass
+    and hand the sets to fetch_triple_matched_memories and
+    fetch_derived_aggregate.
 
     `on_llm_call` fires only on a real completion (cache hits cost
     nothing).

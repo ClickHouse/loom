@@ -13,7 +13,6 @@ from typing import Any
 
 from server.core import tenant_slots
 from server.core.vectors.search_settings import vector_search_settings
-from server.memory.app.search_llm import expand_verb_synonyms
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
@@ -62,9 +61,8 @@ async def fetch_derived_aggregate(
     object_canonical_expanded: list[str] | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
-    expand_synonyms: bool = True,
+    verbs: list[str] | None = None,
     max_items: int = 200,
-    on_llm_call: Any = None,
     agent: str = "*",
     user_id: str | None = None,
     session_id: str | None = None,
@@ -79,8 +77,9 @@ async def fetch_derived_aggregate(
         {count, sum, avg, first_at, last_at, span_days,
          items: [{object, numeric_value, unit, occurred_at}, ...]}
 
-    `predicate` is widened through `expand_verb_synonyms`. The match key is
-    (org, namespace, subject, predicate, category); any of
+    `predicate` matches `verbs` when the caller passes them, else its
+    canonical verb, either one under the predicate-class floor. The match key
+    is (org, namespace, subject, predicate, category); any of
     subject/predicate/category/object_like/date-window may be omitted.
 
     `*_canonical_expanded` are the query mention run through
@@ -132,11 +131,8 @@ async def fetch_derived_aggregate(
         params["subject"] = canonical_entity_text(subject) or subject
     if predicate:
         verb = canonicalize_verb(predicate)
-        verbs = (
-            await expand_verb_synonyms(verb, on_llm_call=on_llm_call) if expand_synonyms else [verb]
-        )
         # Deterministic predicate-class floor under the LLM synonym set.
-        verb_set = {v for v in verbs if v} | expand_predicate_class(verb)
+        verb_set = {v for v in (verbs or [verb]) if v} | expand_predicate_class(verb)
         where.append("predicate IN {verbs:Array(String)}")
         params["verbs"] = sorted(verb_set)
     if category_canonical_expanded or category:

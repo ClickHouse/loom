@@ -44,6 +44,26 @@ def _read_identity(input: Any) -> dict[str, Any]:
     }
 
 
+async def _canonical_terms(input: Any, term: str | None) -> list[str] | None:
+    """`term` through the namespace's canonical map for the derived aggregate;
+    None when there is no term or the lookup fails (the term counts unexpanded)."""
+    if not term:
+        return None
+    from server.memory.app.entity_resolution import lookup_canonical_entities
+
+    try:
+        out = await lookup_canonical_entities(
+            get_client(), org=input.org, namespaces=[input.namespace], entity_texts=[term]
+        )
+        return out or None
+    except VectorInputTooLargeError:
+        raise
+    except Exception as e:  # noqa: BLE001 — the term counts unexpanded
+        degradations.partial("memory.search", "aggregate_unexpanded", e)
+        log.warning("derived canonical expand failed (non-fatal): %s", e)
+        return None
+
+
 async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
     """Derived-answer aggregate leg. Gated on the derived-answer query
     shapes; fail-open to None. An LLM-free read (`_is_llm_free`) makes no
@@ -73,33 +93,23 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                 obj = intent.get("object") or None
                 # Expand each dimension SEPARATELY through the canonical
                 # map — a combined call returns a flat union that would
-                # cross-contaminate the per-dimension IN-lists. Fail-open
-                # to None; the self-canonical "user" subject needs no lookup.
-                from server.memory.app.entity_resolution import (
-                    lookup_canonical_entities,
-                )
-
-                async def _exp(v: str | None) -> list[str] | None:
-                    if not v:
-                        return None
-                    try:
-                        out = await lookup_canonical_entities(
-                            get_client(),
-                            org=input.org,
-                            namespaces=[input.namespace],
-                            entity_texts=[v],
-                        )
-                        return out or None
-                    except VectorInputTooLargeError:
-                        raise
-                    except Exception as e:  # noqa: BLE001 — the term counts unexpanded
-                        degradations.partial("memory.search", "aggregate_unexpanded", e)
-                        log.warning("derived canonical expand failed (non-fatal): %s", e)
-                        return None
-
+                # cross-contaminate the per-dimension IN-lists. The
+                # self-canonical "user" subject needs no lookup.
                 cat_expanded, obj_expanded, subj_expanded = await asyncio.gather(
-                    _exp(cat), _exp(obj), _exp(subj if subj != "user" else None)
+                    _canonical_terms(input, cat),
+                    _canonical_terms(input, obj),
+                    _canonical_terms(input, subj if subj != "user" else None),
                 )
+                # Expand the predicate once for both reads below: a failed
+                # expansion is not cached, so each read would ask again.
+                verbs: list[str] | None = None
+                if pred and not ctx.llm_free:
+                    from server.memory.app.search_llm import expand_verb_synonyms
+                    from server.memory.domain.search_text import canonicalize_verb
+
+                    verbs = await expand_verb_synonyms(
+                        canonicalize_verb(pred), on_llm_call=ctx.search_budget.note_llm_call
+                    )
                 agg = await fetch_derived_aggregate(
                     get_client(),
                     org=input.org,
@@ -111,8 +121,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                     subject_canonical_expanded=subj_expanded,
                     category_canonical_expanded=cat_expanded,
                     object_canonical_expanded=obj_expanded,
-                    expand_synonyms=not ctx.llm_free,
-                    on_llm_call=ctx.search_budget.note_llm_call,
+                    verbs=verbs,
                     **_read_identity(input),
                 )
                 # The canonical map may not carry the category surface; if
@@ -131,8 +140,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         object_like=obj,
                         subject_canonical_expanded=subj_expanded,
                         object_canonical_expanded=obj_expanded,
-                        expand_synonyms=not ctx.llm_free,
-                        on_llm_call=ctx.search_budget.note_llm_call,
+                        verbs=verbs,
                         **_read_identity(input),
                     )
                     broadened = agg is not None
