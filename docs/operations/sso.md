@@ -958,14 +958,55 @@ name `LOOM_OIDC_ISSUER` as their issuer. None of these calls follows a redirect.
 A plain `http` base sends the client secret and every person's codes and tokens
 unencrypted: use one only on a network you trust.
 
-## ClickHouse Keeper
+## Sign-in state in ClickHouse Keeper
 
 Sign-in keeps codes, device grants and each session's current refresh token in
-ClickHouse Keeper and changes them only by compare-and-set, so each is spent
-exactly once; Loom requires a Keeper and refuses to start without one.
-If `/v1/health` reports `oauth_signin_state_full`, the Keeper table hit its key
-limit (a flood of device sign-ins): new sign-ins answer 503 until keys expire,
-so rate-limit the sign-in routes by network at your proxy.
+ClickHouse Keeper, in the KeeperMap table `loom.oauth_signin_state`, and changes them
+only by compare-and-set, so each is spent exactly once. Loom requires a Keeper and
+refuses to start without one; an embedded deployment runs its own.
+
+The table holds at most 500,000 keys. The limit is per cell: each cell has its own
+ClickHouse service and Keeper, and a deployment with no router, under either authority,
+on a ClickHouse server or embedded, is one cell. A session holds one key from its sign-in
+until 30 days after its last refresh or its end, so a sign-out frees no key for 30 days.
+Codes, device grants, identity-provider callback marks, MCP approvals awaiting their
+click, machine client assertions and revoked identity-provider tokens hold short-lived
+keys on top. A cell therefore holds about 500,000 sessions signed in, refreshed or ended
+in the last 30 days, less its short-lived keys.
+
+Read the count on the cell's ClickHouse:
+
+```sql
+SELECT count() FROM loom.oauth_signin_state
+```
+
+Past 250,000, half the limit, stop placing new orgs on the cell and attach a cell for
+them, by the steps for its kind of cell in [when a cell nears its
+budget](postgres.md#when-a-cell-nears-its-budget). A deployment with no router has no
+cell to attach: it grows past the limit only under the Postgres authority with a router,
+and the move to that authority is not in this build ([authority
+migration](../architecture/authority-migration.md#status)).
+
+At the limit, a sign-in or a machine token request that needs a new key answers 503
+until keys expire. A signed-in session keeps refreshing, since a refresh changes its
+session's key in place. `oauth_signin_state_full` on `/v1/health` means a request on
+that cell found the table full in the last 15 minutes, so sign-ins have already failed.
+A flood of device sign-ins is one way there: the per-address limits on sign-in starts
+([behind a proxy](#behind-a-proxy)) are the guard against it, so rate-limit the sign-in
+routes by network at your proxy too.
+
+Attaching a cell spreads new orgs, not keys already held. An org placed on a later cell
+signs in on that cell's host or its [org host](../architecture/cells.md#org-hosts), so
+its sessions hold keys in that cell's Keeper. Every session signed in on the
+deployment's shared host holds its key in the first cell's Keeper. With JIT provisioning
+on, that includes each person who signs in through the first cell's identity provider,
+all in `oidc_jit_org`: closing the first cell does not stop their keys, and no step moves
+an org to another cell. Past the limit the first cell's new sign-ins answer 503, while
+sign-ins on later cells go on.
+
+The [storage layout](../architecture/storage-layout.md#waves) places this table in
+Postgres, which has no key limit, under the Postgres authority from its wave 1. Under the
+ClickHouse authority it stays in Keeper with its limit.
 
 ## Upgrading to this build
 

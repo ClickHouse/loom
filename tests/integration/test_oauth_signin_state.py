@@ -429,6 +429,48 @@ async def test_the_sweep_worker_drops_keys_once_their_credential_expired(store: 
     assert await claims.get(ch, fresh) == "y"
 
 
+class _OwnTable:
+    """The ClickHouse client, with loom.oauth_signin_state replaced by a table of the test's."""
+
+    def __init__(self, ch: Any, table: str) -> None:
+        self._ch, self._table = ch, table
+
+    def _sql(self, sql: str) -> str:
+        return sql.replace("loom.oauth_signin_state", self._table)
+
+    async def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._ch.execute(self._sql(sql), *args, **kwargs)
+
+    async def query_one(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._ch.query_one(self._sql(sql), *args, **kwargs)
+
+
+async def test_at_the_key_limit_a_new_key_is_refused_and_a_session_key_still_moves(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit docs/operations/sso.md states: a sign-in that needs a new key
+    fails and health says so, while a refresh moves its session's key in place."""
+    from server.core.ch import get_client
+
+    ch, name = get_client(), f"signin_limit_{uuid.uuid4().hex[:12]}"
+    await ch.execute(
+        f"CREATE TABLE loom.{name} (claim_key String, value String, expires_at UInt32) "
+        f"ENGINE = KeeperMap('/loom/tests/{name}', 3) PRIMARY KEY claim_key"
+    )
+    monkeypatch.setattr(claims, "_full_at", None)
+    own, exp = _OwnTable(ch, f"loom.{name}"), int(time.time()) + 600
+    try:
+        for i in range(3):
+            assert await claims.swap(own, f"family:{i}", None, f"v{i}", exp) == f"v{i}"
+        with pytest.raises(claims.Busy) as refused:
+            await claims.swap(own, "family:3", None, "v3", exp)
+        assert "LIMIT_EXCEEDED" in str(refused.value.__cause__)
+        assert claims.keeper_full()
+        assert await claims.swap(own, "family:0", "v0", "v0-next", exp) == "v0-next"
+    finally:
+        await ch.execute(f"DROP TABLE IF EXISTS loom.{name} SYNC")
+
+
 async def test_a_grant_put_back_wins_over_one_a_replica_ahead_wrote(store: Any) -> None:
     # A faster replica wrote the grant; this one puts it back with the IdP
     # token it rotated, and that one must be what FINAL serves.
