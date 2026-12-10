@@ -68,6 +68,13 @@ def _named_in(dotenv_settings: PydanticBaseSettingsSource) -> str | None:
 # upload counts toward the age the originals sweep reads.
 DOCUMENT_UPLOAD_BUDGET_S = 300  # not a setting: a bound the min-age floor relies on
 
+# The names of the settings a change of which is checked against the sources' turns
+# (`server.knowledge.app.copy_bounds`): the bound past which a worker's copies are
+# deleted, the one past which they are withheld, and how often a source lists in full.
+COPY_MAX_AGE_SETTING = "knowledge_source_worker_copy_max_age_seconds"
+COPY_WITHHOLD_SETTING = "knowledge_source_worker_copy_withhold_seconds"
+FULL_SYNC_INTERVAL_SETTING = "knowledge_source_sync_full_interval_seconds"
+
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
     "auth_required": False,
@@ -415,9 +422,12 @@ def log_unknown_env_keys() -> None:
 
 __all__ = [
     "BUILTIN_COHERE",
+    "COPY_MAX_AGE_SETTING",
+    "COPY_WITHHOLD_SETTING",
     "DEV_JWT_SECRET",
     "DOCUMENT_UPLOAD_BUDGET_S",
     "EndUserIssuer",
+    "FULL_SYNC_INTERVAL_SETTING",
     "Settings",
     "is_builtin_cohere",
     "log_unknown_env_keys",

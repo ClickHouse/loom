@@ -963,7 +963,7 @@ async def sources_with_gap_above(
         f"FROM {TABLE} FINAL "
         f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
         "AND worker_subject != '') "
-        "AND gap > {bound:UInt64} "
+        "AND JSONExtractUInt(detail, 'verified_gap_s') > {bound:UInt64} "
         "ORDER BY org, namespace, state_key LIMIT {limit:UInt64}",
         params={
             "prefix": STATE_KEY_PREFIX,

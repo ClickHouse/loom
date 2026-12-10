@@ -2768,7 +2768,6 @@ f2c297f6299e	SELECT ? AS held FROM loom.memory_versions WHERE org = {org:String}
 f2c8777c135d	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NU
 f2cc30719090	SELECT * FROM loom.scim_users FINAL WHERE deleted = ? AND has(addresses, {a:String}) ORDER BY user_name LIMIT {count:UInt32} OFFSET {skip:UInt32}
 f2dffe193f18	SELECT count() AS n FROM loom.memory_record_conflicts FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-f2fa986dde32	SELECT org, namespace, substring(state_key, {start:UInt64}) AS source_name, JSONExtractUInt(detail, ?) AS gap, count() OVER () AS found FROM loom.code_index_state FINAL WHERE (org, namespace, state_ke
 f333c46db3e2	WITH reversals AS ( SELECT erasure_id, count() AS n FROM loom.erasure_reversals FINAL WHERE org = {org:String} GROUP BY erasure_id ) SELECT e.id AS id, e.scope_type AS scope_type, e.scope_value AS sco
 f3369b63ff2f	ALTER TABLE loom.consolidation_runs DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync =
 f343363836cf	SELECT count() AS n FROM loom.conflict_allowlist FINAL WHERE org = {org:String} AND namespace = {ns:String}
@@ -2849,6 +2848,7 @@ f9f4a4284762	ALTER TABLE loom.memory_chunks UPDATE tombstoned_at = {now:DateTime
 fa0c199afa0a	ALTER TABLE loom.skills DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 fa2389f66698	SELECT org, namespace, scope_type, scope_path, version FROM loom.code_summaries WHERE (org, namespace) IN {repos:Array(Tuple(String, String))} AND embedding_model = {model:String} AND embedding_dim =
 fa2d3be78545	SELECT toString(memory_id) AS mid, version, substring(value_preview, ?, ?) AS preview, grounding, evidence FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String} AND (memory_id, version
+fa65791510ec	SELECT org, namespace, substring(state_key, {start:UInt64}) AS source_name, JSONExtractUInt(detail, ?) AS gap, count() OVER () AS found FROM loom.code_index_state FINAL WHERE (org, namespace, state_ke
 faa46c762ea5	SELECT org, namespace, edges FROM ( SELECT g.org AS org, g.namespace AS namespace, g.edges AS edges FROM ( SELECT org, namespace, count() AS edges FROM loom.entity_edges GROUP BY org, namespace ) AS g
 fac0f07fb670	SELECT pr_number, title, merge_commit_sha, files, merged_at FROM loom.code_pr_history FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND merge_commit_sha != ? AND
 fadae2c61913	DELETE FROM loom.conversations WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND thread_id = {tid:String} AND msg_id = {mid:String} AND tombstoned_at IS NULL AND is_s

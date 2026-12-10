@@ -13,9 +13,9 @@ from server.settings import settings
 
 HOUR = 3600
 DAY = 86_400
-WITHHOLD = copy_bounds.WITHHOLD_BOUND
-DELETE = copy_bounds.DELETE_BOUND
-FULL = copy_bounds.FULL_INTERVAL
+WITHHOLD = "knowledge_source_worker_copy_withhold_seconds"
+DELETE = "knowledge_source_worker_copy_max_age_seconds"
+FULL = "knowledge_source_sync_full_interval_seconds"
 
 
 @pytest.mark.parametrize(

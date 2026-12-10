@@ -13,6 +13,7 @@ import sys
 from typing import Any
 
 from server.cli._ch import reads, run_connected, writes
+from server.settings import COPY_MAX_AGE_SETTING, COPY_WITHHOLD_SETTING
 
 
 def _print_rows(rows: list[dict[str, Any]], as_json: bool) -> None:
@@ -36,12 +37,10 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return run_connected(_go, org_free=reads("the cell's settings"))
 
 
-_DELETE_BOUND = "knowledge_source_worker_copy_max_age_seconds"
-_WITHHOLD_BOUND = "knowledge_source_worker_copy_withhold_seconds"
 # What a bound's change does next, by the bound's setting.
 _BOUND_EFFECT = {
-    _DELETE_BOUND: "The next retirement pass applies the new bound.",
-    _WITHHOLD_BOUND: "Copies are withheld from the next request on.",
+    COPY_MAX_AGE_SETTING: "The next retirement pass applies the new bound.",
+    COPY_WITHHOLD_SETTING: "Copies are withheld from the next request on.",
 }
 
 

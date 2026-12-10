@@ -18,11 +18,15 @@ from server.core.ch import set_query_tag
 from server.core.repo_base import _CHClient
 from server.knowledge.app import copy_freshness
 from server.knowledge.store import sources as store
-from server.settings import settings
+from server.settings import (
+    COPY_MAX_AGE_SETTING,
+    COPY_WITHHOLD_SETTING,
+    FULL_SYNC_INTERVAL_SETTING,
+    settings,
+)
 
-DELETE_BOUND = "knowledge_source_worker_copy_max_age_seconds"
-WITHHOLD_BOUND = "knowledge_source_worker_copy_withhold_seconds"
-FULL_INTERVAL = "knowledge_source_sync_full_interval_seconds"
+# The settings a change of which is checked.
+_CHECKED = (COPY_MAX_AGE_SETTING, COPY_WITHHOLD_SETTING, FULL_SYNC_INTERVAL_SETTING)
 # Sources one warning names; the rest are counted.
 NAMED_SOURCES = 20  # not a setting: bounds one settings change's answer
 
@@ -52,11 +56,11 @@ async def advise(
     `interval_reaches_bound` when the value is at or above `bound_seconds()`, with no
     read. Any other setting, and a setting this build lacks, reads nothing and answers
     []."""
-    if before is None or after is None or name not in (DELETE_BOUND, WITHHOLD_BOUND, FULL_INTERVAL):
+    if before is None or after is None or name not in _CHECKED:
         return []
     was = {"setting": name, "previous": before["value"], "previous_source": before["source"]}
     value = int(after["value"])
-    if name == FULL_INTERVAL:
+    if name == FULL_SYNC_INTERVAL_SETTING:
         reaches = value >= copy_freshness.bound_seconds()
         return [{"code": "interval_reaches_bound", **was}] if reaches else []
     set_query_tag("settings.copy_bounds")
@@ -73,10 +77,7 @@ async def advise(
 
 
 __all__ = [
-    "DELETE_BOUND",
-    "FULL_INTERVAL",
     "NAMED_SOURCES",
-    "WITHHOLD_BOUND",
     "advise",
     "outside_bound",
 ]
