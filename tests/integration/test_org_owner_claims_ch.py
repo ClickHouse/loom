@@ -201,8 +201,9 @@ async def test_an_org_setting_takes_its_name_and_a_log_row_does_not(
 
 
 async def test_a_provider_transition_copy_is_left_out_of_the_name_probe(ch: Any) -> None:
-    """A provider transition creates and drops its copies while the server serves, so the
-    probe never names one: a copy dropped after the listing would fail it."""
+    """A provider transition's cleanup drops several copies of each rebuilt table one after
+    another while the server serves, more than the probe's one retry covers, so the probe
+    never names one."""
     org = unique_org("copy")
     copy = f"loom.{ch_names.PROVIDER_COPY_PREFIX}{uuid.uuid4().hex}_memory_source"
     await ch.execute(f"CREATE TABLE {copy} (org String) ENGINE = MergeTree ORDER BY org")

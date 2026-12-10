@@ -70,7 +70,7 @@ _RETRY_PAUSE_S = 1.0  # not a setting: the pause before a transient failure's re
 # How long past the budget a Postgres try may take before this side gives it up, so the
 # server's own statement timeout fires first when the server answers.
 _PG_MARGIN_S = 5.0  # not a setting: a margin over --scan-budget
-_UNKNOWN_TABLE_CODES = frozenset({60, 81})  # UNKNOWN_TABLE, UNKNOWN_DATABASE
+_UNKNOWN_TABLE_CODES = frozenset({ch_errors.UNKNOWN_TABLE_CODE, ch_errors.UNKNOWN_DATABASE_CODE})
 
 _sleep = asyncio.sleep  # the seam the retry tests replace
 

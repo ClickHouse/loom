@@ -9,7 +9,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_names
 from server.core.cell_ch import LOG_TABLES, databases
-from server.core.ch_errors import error_code
+from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespace
@@ -141,8 +141,9 @@ async def in_use(
 # With no router, the tables whose rows say an org is taken: every MergeTree or KeeperMap
 # table of Loom's databases with an `org` column, a refreshable view's exchange table left
 # out. Less `LOG_TABLES`, it is the set the first cell attach scans
-# (server/cli/cell_scan.py). A provider transition's copies are left out too: they hold
-# only rows copied from a listed table.
+# (server/cli/cell_scan.py). A provider transition's copies are left out too: its cleanup
+# drops several copies of each rebuilt table one after another, so the one retry in
+# `org_in_use` could meet another drop. They hold only rows copied from a listed table.
 _ORG_TABLES_SQL = """
 SELECT database, name FROM system.tables
 WHERE database IN {dbs:Array(String)}
@@ -165,8 +166,9 @@ async def org_in_use(org: str, *, ch: _CHClient | None = None) -> bool:
         return await _org_probe(org, ch)
     except DatabaseError as e:
         # A table dropped between the listing and the probe, such as a table rebuild's
-        # twin, which holds only copies of a listed table's rows. List again.
-        if error_code(e) != 60:  # UNKNOWN_TABLE
+        # twin, which holds only copies of a listed table's rows. An operator rebuild run
+        # drops one twin, so one retry covers it. List again.
+        if error_code(e) != UNKNOWN_TABLE_CODE:
             raise
         return await _org_probe(org, ch)
 
