@@ -347,6 +347,25 @@ async def test_update_leaves_an_end_user_org_another_name_spells_unplaced(
     assert [r["org"] for r in rows] == ["Placed", "acme", "solo"]
 
 
+@pytest.mark.parametrize("blocked", ["closed", "quota"])
+async def test_update_on_a_cell_that_takes_no_new_org_leaves_end_user_orgs_unplaced(
+    configured: Any, blocked: str
+) -> None:
+    """A closed cell, or one at its quota, still takes a configuration update; its new
+    end-user orgs stay for `place` to answer at sign-in."""
+    if blocked == "closed":
+        await configured.execute("UPDATE loom_router.cells SET closed=true WHERE cell='first'")
+    else:
+        await configured.execute("UPDATE loom_router.cells SET placements_max=0 WHERE cell='first'")
+    target = fingerprint("first", "new")
+    target["fields"]["end_user_orgs"] = ["acme"]
+    await change(target)
+    row = await stored(configured)
+    assert json.loads(row["next_fp"]) == target
+    assert row["issuers"] == ["first", "new"]
+    assert await configured.fetchval("SELECT count(*) FROM loom_router.placements") == 0
+
+
 @pytest.mark.asyncio
 async def test_configuration_fits_the_existing_operator_statement_budget(
     configured: Any,

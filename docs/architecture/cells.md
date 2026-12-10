@@ -1396,8 +1396,8 @@ answer 503 `ORG_REGISTRY_UNAVAILABLE`.
   writes it, so a router replica of the previous build serving on this schema during the
   router's own rollout feeds every placement it makes too. The migration seeds a row for
   every placement, so a cursor of 0 is a full load.
-- **The name rule.** A new org's name is a DNS label
-  (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`), does not start with `xn--` and is not reserved:
+- **The name rule.** A new org's name is a DNS label (1 to 63 of `a-z`, `0-9` and `-`,
+  with no `-` at either end), does not start with `xn--` and is not reserved:
   the built-in list (`server/core/org_names.py`), `LOOM_ORG_RESERVED_NAMES` and the cells'
   own host labels, read by the router. Only a platform admin's `org.create` takes a reserved
   name. `org.create` and the configuration commit refuse a new configured org outside the
@@ -1440,14 +1440,14 @@ answer 503 `ORG_REGISTRY_UNAVAILABLE`.
   directory row writes nothing. A created org serves on its cell within one sync interval
   and one cell-state read.
 - **Configured orgs.** The configuration commit places each configured org, as before, and
-  each exact org of the cell's end-user issuers once the cell serves, and writes a row
-  (origin `config`, `legacy_name` for a name outside the rule) for each of them placed on
-  the cell that has none. An end-user org that a placed org or another new name spells
-  another way stays unplaced, and `place` answers for it at its first sign-in. So JIT
-  sign-in, tracker writes and end-user sign-in serve on a fresh deployment before anyone
-  calls `org.create`. A trailing-star end-user pattern's orgs are created with
-  `org.create`; with `LOOM_ORG_REGISTRY_REQUIRED` on, boot refuses a pattern whose literal
-  prefix cannot begin a name the rule accepts.
+  each exact org of the cell's end-user issuers once the cell serves and takes them all (it
+  is open and its quota holds them), and writes a row (origin `config`, `legacy_name` for a
+  name outside the rule) for each of them placed on the cell that has none. An end-user org
+  that a placed org or another new name spells another way stays unplaced, and `place`
+  answers for it at its first sign-in. So JIT sign-in, tracker writes and end-user sign-in
+  serve on a fresh deployment before anyone calls `org.create`. A trailing-star end-user
+  pattern's orgs are created with `org.create`; with `LOOM_ORG_REGISTRY_REQUIRED` on, boot
+  refuses a pattern whose literal prefix cannot begin a name the rule accepts.
 
 ### Reconciling after a restore or a claim
 
