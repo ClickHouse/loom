@@ -4,8 +4,8 @@ overlays and over the EKS one alone, and check what it configures: with
 `cache.cloneMirrors` false the web pods clone no git mirror and every other Loom pod keeps
 the defaults; the settings file holds the cell's values, each a setting the build has (an
 unknown key would only be logged and ignored), with no bucket until the install names one,
-and the vector settings of a Postgres cell (P2's coded layout and its hold) only with
-`postgres.host`;
+and the vector settings of a Postgres cell (the coded vector layout and the codes-first
+hold) only with `postgres.host`;
 without the value no pod renders the mirror switches; and the chart refuses the value
 without workers pods, and the switches set anywhere beside it.
 
@@ -49,7 +49,7 @@ CELL_SETTINGS = {
     "self_signup": "off",
     "self_signup_new_org": False,
 }
-# postgres.settingsFile: a cell of the ClickHouse authority keeps the defaults.
+# postgres.settingsFile: a ClickHouse-only deployment keeps the defaults.
 POSTGRES_CELL_SETTINGS = {
     "vector_codec_required": True,
     "vector_search_quantized_codes": False,
@@ -98,11 +98,10 @@ def check_no_pod_has_mirror_switches(docs: list[dict[str, Any]], what: str) -> N
         assert not mirror_env(pod), (what, name, mirror_env(pod))
 
 
-def check_cell_settings(overlays: tuple[str, ...]) -> None:
+def check_cell_settings(overlays: tuple[str, ...], *, postgres: bool) -> None:
     settings = yaml.safe_load(cell_settings_file(overlays))["settings"]
     for key, want in CELL_SETTINGS.items():
         assert settings.get(key) == want, (key, settings.get(key))
-    postgres = overlays == CELL
     for key, want in POSTGRES_CELL_SETTINGS.items():
         assert settings.get(key) == (want if postgres else None), (overlays, key, settings.get(key))
     # The schema is generated from the Settings fields (make lint checks it is current).
@@ -112,13 +111,8 @@ def check_cell_settings(overlays: tuple[str, ...]) -> None:
 
 
 def check_no_postgres_cell_settings(overlays: tuple[str, ...], what: str) -> None:
-    """Without the cell overlay no render sets P2's vector values."""
-    (text,) = [
-        d["data"]["loom.yaml"]
-        for d in render(*overlays)
-        if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "loom-settings"
-    ]
-    settings = yaml.safe_load(text)["settings"] or {}
+    """Without the cell overlay no render sets the cell's vector values."""
+    settings = yaml.safe_load(cell_settings_file(overlays, bucket=""))["settings"] or {}
     assert not set(settings) & set(POSTGRES_CELL_SETTINGS), (what, settings)
 
 
@@ -136,10 +130,14 @@ def refused(want: str, *args: str) -> None:
 
 
 def main() -> None:
-    for what, overlays in (("cell", CELL), ("clickhouse-only cell", CLICKHOUSE_ONLY_CELL)):
+    cells = (
+        ("cell", CELL, True),
+        ("clickhouse-only cell", CLICKHOUSE_ONLY_CELL, False),
+    )
+    for what, overlays, postgres in cells:
         docs = render(*overlays, *sets(bucket_set(), *EVERYTHING))
         check_only_web_pods_clone_no_mirror(docs, what)
-        check_cell_settings(overlays)
+        check_cell_settings(overlays, postgres=postgres)
     check_bucket_left_to_the_install()
     check_no_postgres_cell_settings((), "defaults")
     check_no_postgres_cell_settings(CLOUD, "cloud")
@@ -160,10 +158,12 @@ def main() -> None:
         refused(f"{want}, not secrets.extra", *sets(f"secrets.extra.{name}=true"))
         refused(f"{want}, not extraEnv", *sets(f"extraEnv[0].name={name}", "extraEnv[0].value=x"))
         field = name.removeprefix("LOOM_").lower()
-        refused(
-            f"set {field} through cache.cloneMirrors, not settingsFile",
-            *sets(f"settingsFile.{field}=true"),
-        )
+        not_there = "not settingsFile or postgres.settingsFile"
+        for values in ("settingsFile", "postgres.settingsFile"):
+            refused(
+                f"set {field} through cache.cloneMirrors, {not_there}",
+                *sets(f"{values}.{field}=true"),
+            )
     print(
         "cell values: only the workers pods clone git mirrors; the cell's settings exist, "
         "the vector ones with postgres.host only"

@@ -171,7 +171,7 @@ file stays valid when it is switched off. */}}
 {{- end }}
 {{- /* The analytics export's name key reaches the export pod only. */}}
 {{- $nameKey := "LOOM_ANALYTICS_EXPORT_NAME_KEY" }}
-{{- $nameKeyRefused := printf "set %s through analyticsExport.nameKeySecret, which only the export pod reads, not env, extraEnv, secrets.extra or settingsFile" $nameKey }}
+{{- $nameKeyRefused := printf "set %s through analyticsExport.nameKeySecret, which only the export pod reads, not env, extraEnv, secrets.extra, settingsFile or postgres.settingsFile" $nameKey }}
 {{- if or (hasKey .Values.env $nameKey) (hasKey .Values.secrets.extra $nameKey) (hasKey (include "loom.settingsFileValues" . | fromYaml) "analytics_export_name_key") }}
 {{- fail $nameKeyRefused }}
 {{- end }}
@@ -193,7 +193,7 @@ file stays valid when it is switched off. */}}
 {{- if has .name $pgNames }}{{ fail (printf "set %s through postgres.*, not extraEnv, beside postgres.host" .name) }}{{ end }}
 {{- end }}
 {{- range $k, $_ := include "loom.settingsFileValues" $ | fromYaml }}
-{{- if has (printf "LOOM_%s" (upper $k)) $pgNames }}{{ fail (printf "set %s through postgres.*, not settingsFile, beside postgres.host" $k) }}{{ end }}
+{{- if has (printf "LOOM_%s" (upper $k)) $pgNames }}{{ fail (printf "set %s through postgres.*, not settingsFile or postgres.settingsFile, beside postgres.host" $k) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- if $pg.connectionBudget }}
@@ -209,7 +209,7 @@ and an extraEnv entry, appended after the chart's own, would win over them. */}}
 {{- if has .name $shape }}{{ fail (printf "set %s through %s, not extraEnv, while postgres.connectionBudget is set" .name $through) }}{{ end }}
 {{- end }}
 {{- range $k, $_ := include "loom.settingsFileValues" $ | fromYaml }}
-{{- if has (printf "LOOM_%s" (upper $k)) $shape }}{{ fail (printf "set %s through %s, not settingsFile, while postgres.connectionBudget is set" $k $through) }}{{ end }}
+{{- if has (printf "LOOM_%s" (upper $k)) $shape }}{{ fail (printf "set %s through %s, not settingsFile or postgres.settingsFile, while postgres.connectionBudget is set" $k $through) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- /* cache.cloneMirrors false renders the mirror switches on the web pods only
@@ -228,7 +228,7 @@ too, and an extraEnv entry, appended last, would also win over the web pods' ent
 {{- if has .name $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not extraEnv" .name) }}{{ end }}
 {{- end }}
 {{- range $k, $_ := include "loom.settingsFileValues" $ | fromYaml }}
-{{- if has (printf "LOOM_%s" (upper $k)) $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not settingsFile" $k) }}{{ end }}
+{{- if has (printf "LOOM_%s" (upper $k)) $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not settingsFile or postgres.settingsFile" $k) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
@@ -243,7 +243,7 @@ they need: set anywhere else, the probes would still use HTTP. */}}
 {{- if has .name $tlsNames }}{{ fail (printf "set %s through tls.*, not extraEnv" .name) }}{{ end }}
 {{- end }}
 {{- range $k, $_ := include "loom.settingsFileValues" $ | fromYaml }}
-{{- if has (printf "LOOM_%s" (upper $k)) $tlsNames }}{{ fail (printf "set %s through tls.*, not settingsFile" $k) }}{{ end }}
+{{- if has (printf "LOOM_%s" (upper $k)) $tlsNames }}{{ fail (printf "set %s through tls.*, not settingsFile or postgres.settingsFile" $k) }}{{ end }}
 {{- end }}
 LOOM_DEPLOYMENT: "1"
 LOOM_CELL_PROBE_PORT: {{ include "loom.cellProbePort" . | quote }}
@@ -669,8 +669,8 @@ passes and runs an overdue worker instead of restarting its interval. */}}
 {{- end }}
 
 {{/* The settings file's entries, as YAML: settingsFile, and with postgres.host set those
-of postgres.settingsFile, which an overlay that serves both storage authorities keeps
-for the Postgres one. A key in both is refused: one would silently win. */}}
+of postgres.settingsFile, where an overlay that also serves ClickHouse-only deployments
+keeps its Postgres-only values. A key in both is refused: one would silently win. */}}
 {{- define "loom.settingsFileValues" -}}
 {{- $entries := deepCopy (.Values.settingsFile | default dict) -}}
 {{- $pg := .Values.postgres | default dict -}}

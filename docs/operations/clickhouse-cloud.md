@@ -181,8 +181,7 @@ leaves the overlay's `s3`. A replica without the bucket answers a new original's
 410, and in a user's erasure deletes its row but not its object.
 `loom knowledge migrate-originals` moves the older originals afterwards
 ([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
-Before adopting the overlay, run the vector codes check below against the deployment's
-ClickHouse.
+With `postgres.host` set, run the vector codes check below before adopting the overlay.
 
 ### Vector codes on a cell
 
@@ -215,14 +214,21 @@ release that carries a migration fails the boot migration on every new pod and t
 rollout stalls. A coded cell whose service loses the settings-profile override refuses the
 same way at its next migration; restoring the override clears it.
 
-The hold ends when a run of `scripts/ops/vector_codes_recall.py` without `--org` exits 0
-([measure codes-first recall](deployment.md#measure-codes-first-recall)). Then set
-`vector_search_quantized_codes: true` and `namespace_scan_ceiling_rows` to the ceiling its
-last line prints in the overlay's `postgres.settingsFile`, and `helm upgrade` rolls every
-process. Change both only there, never with `loom settings set`, so the overlay stays the
-one source. Run the tool again at each upgrade, and with `--org` and `--namespace` where a
-write reports `namespace_over_scan_ceiling`, raising the ceiling to what passed; when a
-read fails, set the switch back to `false`.
+The hold ends one cell at a time, when a run of `scripts/ops/vector_codes_recall.py`
+without `--org` exits 0 on that cell
+([measure codes-first recall](deployment.md#measure-codes-first-recall)). Then upgrade
+that cell alone with the ceiling the run's last line prints, in the cell's own values file
+or with the cell's usual `helm upgrade` plus:
+
+```bash
+  --set postgres.settingsFile.vector_search_quantized_codes=true \
+  --set postgres.settingsFile.namespace_scan_ceiling_rows=<ceiling>
+```
+
+The shared overlay keeps the hold for every cell not yet measured. Change both only in the
+cell's Helm values, never with `loom settings set`. Run the tool again at each upgrade,
+and with `--org` and `--namespace` where a write reports `namespace_over_scan_ceiling`,
+raising the ceiling to what passed; when a read fails, set the switch back to `false`.
 
 ## Rotating the password and the CA
 

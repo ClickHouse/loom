@@ -27,13 +27,14 @@ settingsFile:
   self_signup_new_org: false
 
 postgres:
-  # With postgres.host only: a cell of the ClickHouse authority keeps the defaults.
+  # With postgres.host only: a ClickHouse-only deployment keeps the defaults.
   settingsFile:
     # A plain vector table is coded only by a rebuild with every writer stopped.
     vector_codec_required: true
     # Full precision until scripts/ops/vector_codes_recall.py exits 0 on this cell.
     vector_search_quantized_codes: false
-    # While held, search past 25,000 vector rows misses 200 ms; then the probe's ceiling.
+    # Full-precision search past 25,000 vector rows misses 200 ms; after the recall probe
+    # passes, its printed ceiling.
     namespace_scan_ceiling_rows: 25000
 
 workers:

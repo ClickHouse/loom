@@ -81,8 +81,8 @@ postgres:
   # "" = the new web figure.
   previousConnections: ""
   # Settings-file entries rendered only with host set, beside settingsFile: an overlay
-  # that also serves the ClickHouse authority keeps its Postgres-only values here. A key
-  # in both is refused.
+  # that also serves ClickHouse-only deployments keeps its Postgres-only values here. A
+  # key in both is refused.
   settingsFile: {}
 
 # Private deployment-identity listener on the web and workers pods. 0 disables it; otherwise
