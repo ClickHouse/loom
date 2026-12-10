@@ -881,6 +881,24 @@ async def test_a_request_asks_only_its_ids(assist: _Assist) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_request_asks_about_a_pass_worth_of_distinct_ids_at_most(assist: _Assist) -> None:
+    """The worker holds the bound itself, whatever the row names: a row with more ids
+    than a pass takes up, or with one id twice, would make more calls than a pass and
+    close with a row past the size the lookback counts on."""
+    count = codes.OPINIONS_A_PASS + 5
+    assist.proposals = [_proposal(n) for n in range(1, count + 1)]
+    named = [(_id(n), opinions.hash_prefix(_sha(n))) for n in (1, *range(1, count + 1))]
+    await run.open_request(ORG, NS, _worker_tests.NOW, codes.request_open_metadata(named))
+    assert (await worker._request(ORG, NS)) == (1, 0)
+    first = list(range(1, codes.OPINIONS_A_PASS + 1))
+    assert assist.model.asked() == first
+    assert assist.reads_by_id == [([_id(n) for n in first], codes.OPINIONS_A_PASS)]
+    (row,) = assist.world.ledger.requests(NS)
+    assert (row["metadata"]["asked"], _model_of(row)) == (count + 1, ("ok", len(first)))
+    assert [o["memory_id"] for o in row["metadata"]["opinions"]] == [_id(n) for n in first]
+
+
+@pytest.mark.asyncio
 async def test_an_id_whose_content_changed_or_that_has_an_opinion_is_not_asked(
     assist: _Assist,
 ) -> None:
