@@ -377,6 +377,41 @@ passed or the worker's read timed out; both may be retried. `unavailable` means 
 worker or the source cannot be reached or failed to answer. `unsupported` means the
 document is beyond the live size limits or the source cannot serve it.
 
+## Listing and search
+
+The source worker can say what an account sees upstream, so that a selection can name
+resources by ids the account can read. Its `POST /v1/list` route answers one page of ids
+and titles for a listing grant; no Loom operation issues that grant, so the route is the
+worker's half of the boundary alone.
+
+**What the grant binds.** A listing grant is signed by the issuer key of a read grant,
+for the same worker audience, and lives at most 30 seconds. It binds the request, the
+operation (`list` or `search`), the organization, the namespace, the requester, the
+connection and its generation and the profile digest, and it carries the query (empty
+for `list`) and the cursor. It names no source, no selection and no resource, and it
+carries no credential, URL or tool argument other than the query and the cursor. The
+worker resolves the connection record as it does for a read and refuses a grant whose
+worker, organization, requester, connection, generation or profile digest differs from
+the record's, so a listing with one person's grant never reads another person's
+account. The grant models forbid unknown fields: a read grant is `denied` on the listing
+route and a listing grant is `denied` on the read routes.
+
+**What crosses the boundary.** Towards the upstream: `initialize`, then one
+`resources/list` with the cursor, or tool discovery and one call of the profile's
+reviewed search tool with its fixed arguments, the query and the cursor. Nothing the
+upstream returns selects a tool, an endpoint or an identity. Towards Loom: the status,
+the request id, each row's id and title, the next cursor and `complete`. No text, link,
+revision, type or tool output leaves the worker, and a refusal is one status word. The
+worker stores and logs nothing of a listing.
+
+A listing answers the statuses of a [live read](#live-read-statuses) with the worker's
+meanings: `unsupported` is a profile that lacks the operation (a server without
+resources, a profile that reads by a mapped tool, or no `search` mapping for a query), a
+reply of another shape or a page past a limit. The upstream's own 403 is `denied`
+without the `upstream_access` reason, which is a verdict about one resource. The
+[source worker](mcp-source-worker.md#reads) page has the rules for rows, titles,
+cursors and `complete`.
+
 ## Account enrollment
 
 An authenticated owner selects an externally provisioned connection. Loom issues a short

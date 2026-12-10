@@ -1,7 +1,10 @@
 import asyncio
 import json
+import logging
+import os
 import re
 import ssl
+import sys
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,10 +29,11 @@ from loom_source_worker.main import (
     _read_verifier,
     _server_config,
     _vault_tls,
+    main,
     profile_digests,
 )
 from loom_source_worker.mcp_client import MCPSourceConfig
-from loom_source_worker.protocol import ReadBinding
+from loom_source_worker.protocol import AccountGrant, ReadBinding
 from loom_source_worker.read_service import ReadFailure
 from starlette.applications import Starlette
 
@@ -78,6 +82,101 @@ def test_a_profile_digest_covers_parsed_defaults_and_nothing_else(
         config["vault"]["mount"] = vault_mount
     [after] = profile_digests(json.dumps(config).encode())
     assert (after == before) is same
+
+
+_SEARCH = {
+    "name": "search",
+    "argument_name": "q",
+    "input_schema": {
+        "type": "object",
+        "properties": {"q": {"type": "string"}, "cursor": {"type": "string"}},
+        "required": ["q"],
+    },
+    "output_schema": {"type": "object"},
+    "items_path": ["results"],
+    "cursor_argument": "cursor",
+    "next_cursor_path": ["next"],
+}
+
+
+def test_a_profile_without_a_search_mapping_keeps_its_digest(config):
+    # The digest a build without the search mapping computes for the fixture profile:
+    # records, approvals and accounts are bound to it.
+    pinned = "ed99fe89b4a429011cf284f152639e74f929c0c09c18f79a800dbf8c32f2b960"
+    assert profile_digests(json.dumps(config).encode()) == [pinned]
+    config["profiles"][0]["config"]["search"] = None
+    assert profile_digests(json.dumps(config).encode()) == [pinned]
+
+
+def test_a_search_mapping_changes_the_digest(config):
+    [without] = profile_digests(json.dumps(config).encode())
+    source = config["profiles"][0]["config"]
+    source["search"] = dict(_SEARCH)
+    settings = _parse_settings(json.dumps(config).encode())
+    assert settings.profiles[0].config.search.items_path == ("results",)
+    assert settings.profiles[0].config.search.id_path == ("id",)
+    mapped = settings.profiles[0].digest
+    source["search"]["title_path"] = None
+    [edited] = profile_digests(json.dumps(config).encode())
+    assert len({without, mapped, edited}) == 3
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"next_cursor_path": None},  # a cursor argument without a cursor path
+        {"cursor_argument": None},  # a cursor path without a cursor argument
+        {"cursor_argument": "q"},  # the cursor argument is the query argument
+        {"cursor_argument": "after"},  # not a property of the input schema
+        {
+            # The cursor argument is not a string.
+            "input_schema": {
+                "type": "object",
+                "properties": {"q": {"type": "string"}, "cursor": {"type": "integer"}},
+                "required": ["q"],
+            }
+        },
+        {"items_path": None},
+        {"fixed_arguments": {"cursor": "first"}},  # the cursor argument is fixed
+        {"items_path": []},
+        {"id_path": []},
+        {"title_path": []},
+        {"next_cursor_path": []},
+        {"argument_name": "query"},  # not a property of the input schema
+        {"text_path": ["text"]},  # a field of the read mapping
+        {
+            # A required input property that nothing fills.
+            "input_schema": {
+                "type": "object",
+                "properties": {"q": {"type": "string"}, "kind": {"type": "string"}},
+                "required": ["q", "kind"],
+            },
+            "cursor_argument": None,
+            "next_cursor_path": None,
+        },
+        {
+            # The query argument is not a string.
+            "input_schema": {"type": "object", "properties": {"q": {"type": "integer"}}},
+            "cursor_argument": None,
+            "next_cursor_path": None,
+        },
+        {
+            # A required cursor: the first page sends none.
+            "input_schema": {
+                "type": "object",
+                "properties": {"q": {"type": "string"}, "cursor": {"type": "string"}},
+                "required": ["q", "cursor"],
+            }
+        },
+    ],
+)
+def test_an_invalid_search_mapping_refuses_start_up(config, change):
+    source = config["profiles"][0]["config"]
+    source["search"] = dict(_SEARCH)
+    _parse_settings(json.dumps(config).encode())
+    source["search"].update(change)
+    with pytest.raises(StartupError, match="^invalid worker configuration$"):
+        _parse_settings(json.dumps(config).encode())
 
 
 def test_a_printed_profile_digest_is_the_one_the_worker_accepts(config):
@@ -177,16 +276,21 @@ def test_mapped_read_profile_is_validated_at_startup(config):
     assert settings.profiles[0].config.bearer_audience == "https://mcp.example/rpc"
     assert settings.profiles[0].config.read.id_path == ("id",)
     assert len(settings.profiles[0].digest) == 64
-    for name, value in (("argument_nam", "id"), ("cursor_argument", "cursor")):
+    # A read answers one document: it has no cursor and no list of items.
+    for name, value in (
+        ("argument_nam", "id"),
+        ("cursor_argument", "cursor"),
+        ("next_cursor_path", ["next"]),
+        ("items_path", ["results"]),
+    ):
         source["read"][name] = value
         with pytest.raises(StartupError, match="^invalid worker configuration$"):
             _parse_settings(json.dumps(config).encode())
         del source["read"][name]
-    for name, value in (("search", None), ("approved_tools", ["read_document"])):
-        source[name] = value
-        with pytest.raises(StartupError, match="^invalid worker configuration$"):
-            _parse_settings(json.dumps(config).encode())
-        del source[name]
+    source["approved_tools"] = ["read_document"]
+    with pytest.raises(StartupError, match="^invalid worker configuration$"):
+        _parse_settings(json.dumps(config).encode())
+    del source["approved_tools"]
     source["read"]["text_path"] = None
     with pytest.raises(StartupError, match="^invalid worker configuration$"):
         _parse_settings(json.dumps(config).encode())
@@ -199,6 +303,19 @@ def test_readme_mapped_read_profile_loads(config):
     config["profiles"][0]["config"] = json.loads(block)
     settings = _parse_settings(json.dumps(config).encode())
     assert settings.profiles[0].config.read.name == "read_document"
+
+
+def test_readme_search_profile_and_listing_grant_load(config):
+    readme = (Path(__file__).parents[1] / "README.md").read_text()
+    marker = "to search through a `search_documents`\ntool:\n\n```json\n"
+    block = readme[readme.index(marker) + len(marker) :].split("```", 1)[0]
+    config["profiles"][0]["config"] = json.loads(block)
+    settings = _parse_settings(json.dumps(config).encode())
+    assert settings.profiles[0].config.search.next_cursor_path == ("next_cursor",)
+    marker = "source, selection or resource:\n\n```json\n"
+    grant = readme[readme.index(marker) + len(marker) :].split("```", 1)[0]
+    payload = grant.replace("PROFILE_DIGEST", settings.profiles[0].digest)
+    assert AccountGrant.model_validate_json(payload).operation == "search"
 
 
 @pytest.mark.parametrize("result_format", ["structured", "json_text", "text"])
@@ -363,3 +480,19 @@ def test_invalid_token_file_does_not_echo_contents(tmp_path: Path, raw: bytes):
     path.chmod(0o400)
     with pytest.raises(OSError, match="^invalid Vault token file$"):
         _read_vault_token(path)
+
+
+def test_the_entry_point_disables_logging_and_the_tls_key_log(monkeypatch):
+    # SDK and HTTP diagnostics can carry upstream replies and document content.
+    monkeypatch.setattr(sys, "argv", ["loom-source-worker", "unexpected"])
+    monkeypatch.setenv("SSLKEYLOGFILE", "/synthetic/keys")
+    level, umask = logging.root.manager.disable, os.umask(0)
+    os.umask(umask)
+    try:
+        with pytest.raises(SystemExit, match="^loom-source-worker: no arguments are accepted$"):
+            main()
+        assert logging.root.manager.disable == sys.maxsize
+        assert "SSLKEYLOGFILE" not in os.environ
+    finally:
+        logging.disable(level)
+        os.umask(umask)

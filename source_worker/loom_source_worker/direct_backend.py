@@ -8,7 +8,7 @@ import json
 import re
 import time
 from dataclasses import asdict, dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -24,8 +24,15 @@ from .mcp_client import (
     MCPSourceError,
     _endpoint_url,
 )
-from .protocol import ConnectionBinding, ReadBinding
-from .read_service import BoundReader, CurrentAccess, Document, FailureCode, ReadFailure
+from .protocol import AccountBinding, ConnectionBinding, ReadBinding
+from .read_service import (
+    BoundReader,
+    CurrentAccess,
+    Document,
+    FailureCode,
+    Listing,
+    ReadFailure,
+)
 
 # The MCP client codes a caller can act on; every other code reads as unsupported.
 _FAILURES: dict[ErrorCode, FailureCode] = {
@@ -135,10 +142,12 @@ class ApprovedProfile:
     @property
     def digest(self) -> str:
         fields = asdict(self)
+        # An absent block is not hashed: a profile without one has the digest its
+        # records and approvals are bound to, whatever build computes it.
         if self.authorization is None:
-            # An absent block is not hashed: a profile without one has the digest its
-            # records and approvals are bound to, whatever build computes it.
             del fields["authorization"]
+        if self.config.search is None:
+            del fields["config"]["search"]
         payload = json.dumps(
             fields, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()
@@ -220,13 +229,9 @@ class _MCPReader:
     def binding(self) -> ConnectionBinding:
         return self.record.binding
 
-    async def read_exact(
-        self, resource_id: str, *, authorize: CurrentAccess, deadline: float
-    ) -> Document:
-        bearer = _bearer(self.record, self.profile, self.token)
-        if bearer is not None and bearer.token in resource_id:
-            raise ReadFailure("denied")
-
+    def _client(
+        self, bearer: MCPBearer | None, authorize: CurrentAccess, deadline: float
+    ) -> MCPSourceClient:
         async def require_current() -> None:
             try:
                 await authorize()
@@ -234,10 +239,50 @@ class _MCPReader:
                 # Keep the check's own code: a backend outage is not a revocation.
                 raise MCPSourceError(_CHECK_CODES.get(failure.code, "denied")) from None
 
+        return MCPSourceClient(
+            self.profile.config, bearer, validate_access=require_current, deadline=deadline
+        )
+
+    async def list_page(
+        self,
+        operation: Literal["list", "search"],
+        query: str,
+        cursor: str | None,
+        *,
+        authorize: CurrentAccess,
+        deadline: float,
+    ) -> Listing:
+        config = self.profile.config
+        bearer = _bearer(self.record, self.profile, self.token)
+        if bearer is not None and any(bearer.token in sent for sent in (query, cursor or "")):
+            raise ReadFailure("denied")
+        # A listed id is the id a read takes, and a mapped read takes no resource URI.
+        if config.search is None if operation == "search" else config.read is not None:
+            raise ReadFailure("unsupported")
         try:
-            async with MCPSourceClient(
-                self.profile.config, bearer, validate_access=require_current, deadline=deadline
-            ) as client:
+            async with self._client(bearer, authorize, deadline) as client:
+                if operation == "search":
+                    page = await client.search(query, cursor)
+                else:
+                    page = await client.list_resources(cursor)
+        except MCPSourceError as error:
+            # `forbidden` is the upstream's verdict on one resource, and a listing names
+            # none: its 403 is a plain refusal.
+            code = "denied" if error.code == "forbidden" else error.code
+            raise ReadFailure(_FAILURES.get(code, "unsupported")) from None
+        returned = (*(value for item in page.items for value in item), page.next_cursor or "")
+        if bearer is not None and any(bearer.token in value for value in returned):
+            raise ReadFailure("unsupported")
+        return Listing(page.items, page.next_cursor, page.complete)
+
+    async def read_exact(
+        self, resource_id: str, *, authorize: CurrentAccess, deadline: float
+    ) -> Document:
+        bearer = _bearer(self.record, self.profile, self.token)
+        if bearer is not None and bearer.token in resource_id:
+            raise ReadFailure("denied")
+        try:
+            async with self._client(bearer, authorize, deadline) as client:
                 item = await client.read(resource_id)
         except MCPSourceError as error:
             if error.code == "forbidden":
@@ -299,13 +344,13 @@ class DirectBackend:
             return token
         return await self._refresh(connection_id, block, audience, token, version)
 
-    async def resolve(self, binding: ReadBinding) -> BoundReader:
+    async def resolve(self, binding: ReadBinding | AccountBinding) -> BoundReader:
         record, profile = await self._resolve(
             binding.org, binding.profile_digest, binding.connection_id
         )
         return _MCPReader(record, profile, await self._token(record, profile))
 
-    async def current(self, binding: ReadBinding) -> ConnectionBinding:
+    async def current(self, binding: ReadBinding | AccountBinding) -> ConnectionBinding:
         """The binding record alone: the recheck before each upstream request reads no
         token record and refreshes none."""
         record, _ = await self._resolve(binding.org, binding.profile_digest, binding.connection_id)
