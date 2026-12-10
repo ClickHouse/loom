@@ -678,6 +678,23 @@ describe("RepositoryCard: the branch table", () => {
     );
   });
 
+  it.each([
+    ["a delegated token", { readable: false, classification: "standard" as const }, true, "the account that created this token joins"],
+    ["any other caller", { readable: false, classification: "standard" as const }, false, "not joined"],
+    ["a delegated token on a closed rule", { readable: false, join_policy: "closed" as const }, true, "not joined"],
+  ])("the collapsed summary tells %s who joins a repository it cannot read", (_who, over, delegated, words) => {
+    mount([branch(over)], [], null, { open: false, delegated });
+    expect(screen.getByText(`1 branch · 31,539 files · indexed 2h ago · ${words}`)).toBeInTheDocument();
+  });
+
+  it("the collapsed summary tells a delegated token who joins a tracker scope it cannot read", () => {
+    mount([], [source({ namespaces: [ns()] })], null, { open: false, delegated: true });
+    expect(screen.getByText(/· the account that created this token joins$/)).toBeInTheDocument();
+    cleanup();
+    mount([], [source({ namespaces: [ns()] })], null, { open: false });
+    expect(screen.getByText(/· not joined$/)).toBeInTheDocument();
+  });
+
   it("Join all sends the branches a join reaches, not every branch", async () => {
     const user = userEvent.setup();
     const { code } = mount(
