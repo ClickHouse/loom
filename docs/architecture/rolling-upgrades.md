@@ -3167,6 +3167,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_usage_meter.py` checks N's side, and the mixed-version gate does
      not check this rule.
 
+172. **A request for the curator's opinions** (no migration): N's curator worker serves
+     a request for a model's opinion on chosen proposals from a row of `loom.agent_runs`
+     under an id range of its own, `curq-` and the second it was filed, at the version
+     floor of a pass row
+     ([a request for opinions](curator.md#a-request-for-opinions)). A replica of N-1
+     never reads the range as a pass: its pass statement ends at the `cur-` prefix, so
+     the row moves no cadence and N-1 runs no pass for it. While N-1 holds the worker
+     lease the request stays queued, no model is called for it, and `curator.status` on
+     N reads `expired` once it is 20 minutes old. N-1's `run.list` and `run.get` serve
+     the row as a run of `loom-curator`, with proposal ids, keyed hash prefixes, codes
+     and counts and no key or text; N leaves it out of both. A run a caller opens under
+     such an id on N-1 is written below the version floor and is never read as a
+     request. N-1's `curator.status` answers no `opinions.request`, which a client of N
+     reads as no request. N-1 reads no request row for opinions either: its
+     `curator.status` serves none that a request stored, and a pass it runs asks about
+     such a proposal again and stores its own opinion, at most 20 calls a pass under the
+     namespace's cost cap. No gate holds the rollout. A rollback needs no step: the rows
+     stay in the ledger as runs, and no build reads them as passes.
+     `tests/unit/test_curator_worker.py` and `tests/unit/test_pass_run_id.py` check N's
+     side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

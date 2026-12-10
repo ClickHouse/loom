@@ -3103,6 +3103,7 @@ export interface CuratorOpinions {
   items?: CuratorOpinion[];
   withheld?: CuratorWithheldOpinion[];
   unavailable?: string;
+  request?: CuratorRequest | null;
 }
 
 export interface CuratorOpinion {
@@ -3119,6 +3120,18 @@ export interface CuratorWithheldOpinion {
   memory_key: string;
   reason: string;
   title: string;
+}
+
+export interface CuratorRequest {
+  request_id: string;
+  state: string;
+  filed_at: string;
+  asked?: number;
+  answered?: number;
+  calls?: number;
+  usd?: number | null;
+  model?: string;
+  model_title?: string;
 }
 
 export interface CuratorBudget {
