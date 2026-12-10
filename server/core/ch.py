@@ -1861,8 +1861,10 @@ class CHClient:
             session.closed = True
             raise CoordinationSessionLost()
         await self._guard_schema("insert", "", "write", insert_table=table)
-        from server.core import rmt_carry
+        from server.core import retention_stamps, rmt_carry
 
+        # Every row of a table under namespace retention leaves with its target's stamps.
+        await retention_stamps.stamp_rows(self, table, rows)
         if not rmt_carry.carries(table):
             await self._insert_batch(table, rows, settings, required)
         else:
