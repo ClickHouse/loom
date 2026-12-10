@@ -242,6 +242,7 @@ async def test_activation_settlement_guards_reviewed_heads(
             version=1,
             pinned=False,
             created_at=now,
+            expires_at=None,
             status="conflicted",
             content_sha256=mid,
             conflict_with=[other],

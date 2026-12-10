@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -872,6 +872,7 @@ async def commit_versions(
     idempotency: tuple[str, str, int] | None = None,
     publisher_lease: bool = True,
     refuse_values: bool = False,
+    before_commit: Callable[[], Awaitable[None]] | None = None,
 ) -> Committed:
     """Commit `rows` (full loom.memory version rows): heads, revisions with
     `audits[i]` (row i's hash-only loom.audit_log row), deliveries (`targets`: one
@@ -990,6 +991,8 @@ async def commit_versions(
             )
             if held is None:
                 raise IdempotencyFenced()
+        if before_commit is not None:
+            await before_commit()
     return Committed(
         rows=[decode_row(r) for r in stored],
         audits=[dict(a) for a in audits],

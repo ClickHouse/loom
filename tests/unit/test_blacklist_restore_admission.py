@@ -82,14 +82,22 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
             await bump("o")
         if wanted.get(("o", "*"), generation) != generation:
             raise pg_memory.AdmissionMoved({("o", "*"): generation})
+        if (before := kwargs.get("before_commit")) is not None:
+            await before()
         committed.extend(rows)
+        return SimpleNamespace()
 
     memory = namespaces.snapshot_memory_row(store.build_memory_version_row(row("allowed")))
 
     async def query_one(sql, **kwargs):
+        if "FROM loom.namespaces" in sql:
+            return next((args[1][0] for args, _ in ch.insert.call_args_list if args[0] == "loom.namespaces"), None)
+        if "FROM loom.namespace_grants" in sql:
+            return next((args[1][0] for args, _ in ch.insert.call_args_list if args[0] == "loom.namespace_grants"), None)
         if captured and "FROM loom.namespace_snapshots" in sql:
             digest = sha256_value(
                 {
+                    "memory_key": memory.memory_key,
                     "content_sha256": memory.content_sha256 or "",
                     "value": memory.value,
                     "value_json": memory.value_json or "{}",
@@ -118,6 +126,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
     monkeypatch.setattr(grant_cache, "_entries", OrderedDict())
     monkeypatch.setattr(grant_cache, "_loading", {})
     monkeypatch.setattr(namespaces, "account_change", lock)
+    monkeypatch.setattr(namespaces, "grant_change", lock)
     monkeypatch.setattr(namespaces, "require_capture_resolver_support", AsyncMock())
     monkeypatch.setattr(namespaces, "get_client", lambda: ch)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
@@ -125,6 +134,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
     monkeypatch.setattr(namespaces.registration, "refused_as_in_use", AsyncMock(return_value=False))
     monkeypatch.setattr(pg_publish, "commit", commit)
     monkeypatch.setattr(pg_publish, "publish", publish)
+    monkeypatch.setattr(namespaces.memory_snapshot, "publication_pending", AsyncMock(return_value=False))
     monkeypatch.setattr(namespaces.audit, "emit_strict", AsyncMock(return_value="receipt"))
     payload = NamespaceSnapshotOutput(
         snapshot_id="22222222-2222-2222-2222-222222222222",

@@ -3,7 +3,7 @@ and the full-row check the loom.memory one applies."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from server.core.ch_writes import mirrored_insert_settings
@@ -42,6 +42,7 @@ async def insert_memory_versions(
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     on_send: Callable[[], None] | None = None,
+    before_send: Callable[[], Awaitable[None]] | None = None,
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
 ) -> int:
@@ -99,6 +100,8 @@ async def insert_memory_versions(
         )
     )
     async with guard:
+        if before_send is not None:
+            await before_send()
         if on_send is not None:
             on_send()
         await ch.insert(

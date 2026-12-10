@@ -280,6 +280,7 @@ def _consolidation_canonical_row(
         "expire_reason": "",
         # Consolidation synthesizes derived content; it must not inherit capture trust.
         "capture_origin": "",
+        "restore_mutation_id": "",
     }
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     if missing:  # pragma: no cover — schema drift guard

@@ -130,6 +130,7 @@ def test_restore_replaces_payload_capture_origin_with_snapshot_record() -> None:
         capture_origin="codex",
     )
     source = {
+        "memory_key": "k",
         "content_sha256": "",
         "value": row.value,
         "value_json": row.value_json,
@@ -145,6 +146,11 @@ def test_restore_replaces_payload_capture_origin_with_snapshot_record() -> None:
     )
     changed = row.model_copy(update={"value": '"caller changed this"'})
     assert authenticated_capture_origins([changed], {row.memory_id: record})[0].capture_origin == ""
+    renamed = row.model_copy(update={"memory_key": "another-key"})
+    assert authenticated_capture_origins([renamed], {row.memory_id: record})[0].capture_origin == ""
+    del source["memory_key"]
+    legacy = {**record, "row_hash": sha256_value(source)}
+    assert authenticated_capture_origins([row], {row.memory_id: legacy})[0].capture_origin == ""
 
 
 @pytest.mark.parametrize(
@@ -181,6 +187,7 @@ def test_restore_capture_provenance_tracks_original_identity(changes, rebind, ex
         "origin": "codex",
         "row_hash": sha256_value(
             {
+                "memory_key": row.memory_key,
                 "content_sha256": "",
                 "value": row.value,
                 "value_json": row.value_json,

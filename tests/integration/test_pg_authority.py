@@ -6704,9 +6704,9 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
         grants=[],
         audit_tail=[],
     )
-    from server.memory.store import inserts
+    from server.memory.store import pg_publish
 
-    real = inserts.insert_memory_versions
+    real = pg_publish.insert_memory_versions
     failed: list[int] = []
 
     async def _refused_once(rows: Any, **kwargs: Any) -> int:
@@ -6726,7 +6726,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
         return await real(rows, **kwargs)
 
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
-    monkeypatch.setattr(inserts, "insert_memory_versions", _refused_once)
+    monkeypatch.setattr(pg_publish, "insert_memory_versions", _refused_once)
     ch = get_client()
     await ch.connect()
     try:
@@ -6758,7 +6758,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
         assert response.status_code == 200, response.text
         assert response.json()["publication_pending"] is True
         assert failed == [1]
-        monkeypatch.setattr(inserts, "insert_memory_versions", real)
+        monkeypatch.setattr(pg_publish, "insert_memory_versions", real)
         # Only the refused batch may still hold its writer's lease; the rest are due at once.
         leased = await pg_conn.fetchval(
             "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "

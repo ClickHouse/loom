@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any
 from uuid import uuid4
 
-from server.auth.grant_claims import account_change, to_its_end_within_claims
+from server.auth.grant_claims import account_change, grant_change, to_its_end_within_claims
 from server.core import grant_cache, instances, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
@@ -196,6 +196,7 @@ async def _restore_payload(
           AND source_namespace = {source_ns:String}
         ORDER BY created_at DESC
         LIMIT 1
+        SETTINGS select_sequential_consistency = 1
         """,
         params={
             "org": input.org,
@@ -203,12 +204,22 @@ async def _restore_payload(
             "source_ns": input.payload.source_namespace,
         },
     )
-    origins = json.loads(str(trusted.get("captured_origin_map") or "{}")) if trusted else {}
+    try:
+        origins = json.loads(str(trusted.get("captured_origin_map") or "{}")) if trusted else {}
+    except (TypeError, ValueError) as exc:
+        raise PreconditionFailedError("The snapshot provenance record is unreadable") from exc
     if not isinstance(origins, dict):
-        origins = {}
-    memories = memory_snapshot.authenticated_capture_origins(
-        input.payload.memories[start:stop], origins
-    )
+        raise PreconditionFailedError("The snapshot provenance record is unreadable")
+    payload_rows = input.payload.memories[start:stop]
+    memories = memory_snapshot.authenticated_capture_origins(payload_rows, origins)
+    if any(
+        (original.capture_origin or str(original.memory_id) in origins)
+        and not verified.capture_origin
+        for original, verified in zip(payload_rows, memories, strict=True)
+    ):
+        raise PreconditionFailedError(
+            "The snapshot's captured memory provenance cannot be verified"
+        )
     kept, erased = await memory_snapshot.without_erased(input.org, input.target_namespace, memories)
     kept_ids = {str(memory.memory_id) for memory in kept}
     rows = memory_snapshot.checked_rows(
@@ -253,10 +264,14 @@ class _RestoreRun:
             name="namespace.restore.checkpoint",
         )
 
-    async def target(self, *, allow_create: bool = False) -> dict[str, Any] | None:
+    async def target(
+        self, *, allow_create: bool = False, setup_plan: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
         org, namespace = self.scope
         target = await namespaces_repo.fetch_row(org, namespace, ch=self.ch)
         if target is not None:
+            if setup_plan and _owns_incomplete_setup(self, target, setup_plan):
+                return target
             # The initial request can finish the namespace it was allowed to create.
             # A later request must pass the same ADMIN check as any existing target.
             bootstrapped = (
@@ -301,6 +316,27 @@ def _check_plan(run: _RestoreRun, plan: dict[str, Any]) -> None:
         )
     if bool(plan["postgres"]) != pg.enabled():
         raise PreconditionFailedError("The storage authority changed during this restore")
+
+
+def _setup_owner(binding: str, caller: str) -> str:
+    return hmac.digest(
+        bytes.fromhex(binding), b"namespace.restore.setup\x00" + caller.encode(), "sha256"
+    ).hex()
+
+
+def _owns_incomplete_setup(run: _RestoreRun, target: dict[str, Any], plan: dict[str, Any]) -> bool:
+    return bool(
+        plan.get("setup_owner")
+        and run.caller
+        and target.get("active")
+        and target.get("classification", "standard") == "standard"
+        and target.get("restore_setup_id") == plan["mutation"]
+        and target.get("owner_email") == run.caller
+        and any(
+            hmac.compare_digest(plan["setup_owner"], _setup_owner(binding, run.caller))
+            for binding in run.bindings
+        )
+    )
 
 
 async def _done_counts(run: _RestoreRun) -> dict[str, int] | None:
@@ -358,7 +394,12 @@ async def _require_recoverable_restore_fleet(ch: Any) -> None:
 
 
 async def _setup_target(
-    run: _RestoreRun, target: dict[str, Any] | None, *, captured: bool, now: datetime
+    run: _RestoreRun,
+    target: dict[str, Any] | None,
+    plan: dict[str, Any],
+    *,
+    captured: bool,
+    now: datetime,
 ) -> None:
     from server.auth.authz import identity_write
 
@@ -373,6 +414,7 @@ async def _setup_target(
                         "org": org,
                         "namespace": namespace,
                         "owner_email": run.caller,
+                        "restore_setup_id": plan["mutation"],
                         "description": f"Restored from {payload.org}/{payload.source_namespace}",
                         "tags": [],
                         "active": True,
@@ -390,6 +432,19 @@ async def _setup_target(
         with identity_write():
             await run.ch.insert("loom.namespaces", [{**target, "active": True, "updated_at": now}])
         await grant_cache.changed(org)
+    if target is None or _owns_incomplete_setup(run, target, plan):
+        async with grant_change(org, namespace, run.caller):
+            prior = await grants_repo.newest_row(org, namespace, run.caller, ch=run.ch)
+            if prior is not None:
+                if (
+                    prior.get("role") != "admin"
+                    or prior.get("revoked_at")
+                    or prior.get("status", "active") not in {"", "active"}
+                ):
+                    raise PreconditionFailedError("The restore owner's administrator grant changed")
+                return
+            await _registry.insert_admin_grant(run.ch, org, namespace, run.caller)
+        return
     await _registry.insert_admin_grant(run.ch, org, namespace, run.caller)
 
 
@@ -397,13 +452,14 @@ async def _prepare_restore(
     run: _RestoreRun,
 ) -> tuple[dict[str, Any] | None, dict[str, int] | None]:
     async with account_change(*run.scope):
-        await run.target(allow_create=True)
         plan = await run.read("plan")
+        setup_done = plan is not None and await run.read("setup") is not None
+        await run.target(allow_create=True, setup_plan=None if setup_done else plan)
         if plan is not None:
             _check_plan(run, plan)
         if (done := await _done_counts(run)) is not None:
             return plan, done
-        if plan is not None and await run.read("setup") is not None:
+        if setup_done:
             return plan, None
 
     # Validate the full payload before touching the target. This can span many batches
@@ -417,11 +473,12 @@ async def _prepare_restore(
     await memory_snapshot.refuse_held(rows, ch=run.ch)
 
     async with account_change(*run.scope):
-        target = await run.target(allow_create=True)
         plan = await run.read("plan")
+        setup_done = plan is not None and await run.read("setup") is not None
+        target = await run.target(allow_create=True, setup_plan=None if setup_done else plan)
         if plan is not None:
             _check_plan(run, plan)
-            if await run.read("setup") is not None:
+            if setup_done:
                 return plan, await _done_counts(run)
         if captured:
             _check_capture_policy(target)
@@ -433,13 +490,14 @@ async def _prepare_restore(
                 "version_base": candidate_base,
                 "batch_size": memory_snapshot.restore_batch_size(),
                 "postgres": pg.enabled(),
+                "setup_owner": _setup_owner(run.bindings[0], run.caller) if target is None else "",
             }
             await run.write("plan", plan)
         await to_its_end_within_claims(
-            _setup_target(run, target, captured=captured, now=naive_utc_now_seconds()),
+            _setup_target(run, target, plan, captured=captured, now=naive_utc_now_seconds()),
             name="namespace.restore.setup",
         )
-        run.created_target = target is None
+        run.created_target = target is None or _owns_incomplete_setup(run, target, plan)
         await run.write("setup", {})
         return plan, None
 
@@ -470,17 +528,16 @@ async def _refuse_ambiguous_recovery(
         )
 
 
-async def _restore_batch(
+async def _commit_restore_slice(
     run: _RestoreRun, plan: dict[str, Any], batch: int, start: int, stop: int
-) -> int:
-    recovered: list[dict[str, Any]] = []
+) -> tuple[int, list[dict[str, Any]], Any]:
     async with account_change(*run.scope):
         target = await run.target()
         assert target is not None
         if not target.get("active"):
             raise PreconditionFailedError("The restore target is no longer active")
         if (checkpoint := await run.read("batch", batch)) is not None:
-            return int(checkpoint["erased_skipped"])
+            return int(checkpoint["erased_skipped"]), [], None
         if await run.read("blocked", batch) is not None:
             raise PreconditionFailedError("A restore batch's commit evidence was removed")
         if bool(plan["postgres"]) != pg.enabled():
@@ -496,8 +553,6 @@ async def _restore_batch(
                 plan["mutation"],
                 [(str(row["memory_id"]), int(row["version"])) for row in rows],
             )
-            if not plan["postgres"]:
-                recovered = [row for row in rows if row["version"] in present]
             rows = [row for row in rows if row["version"] not in present]
             if rows:
                 await _refuse_ambiguous_recovery(run, target, attempt, batch)
@@ -505,28 +560,66 @@ async def _restore_batch(
             await _require_recoverable_restore_fleet(run.ch)
             if any(row["capture_origin"] for row in rows):
                 _check_capture_policy(target)
+            await blacklist_guard.enforce_rows(rows)
+            await memory_snapshot.refuse_held(rows, ch=run.ch)
             for row in rows:
                 row["restore_mutation_id"] = plan["mutation"]
-            if attempt is None:
-                await run.write(
-                    "attempt",
-                    {
-                        "started_s": int(time.time()),
-                        "retention": bool(
-                            target.get("retention_days") or settings.retention_memory_days
-                        ),
-                    },
-                    batch=batch,
-                )
+            expected = [(str(row["memory_id"]), int(row["version"])) for row in rows]
+            retention = bool(target.get("retention_days") or settings.retention_memory_days)
+
+            async def admitted() -> None:
+                if attempt is None:
+                    await run.write(
+                        "attempt",
+                        {
+                            "started_s": int(time.time()),
+                            "retention": retention,
+                        },
+                        batch=batch,
+                    )
+                elif await memory_snapshot.committed_versions(
+                    run.ch, *run.scope, plan["mutation"], expected
+                ):
+                    raise BackendUnavailableError(
+                        "An earlier restore attempt just committed; retry the restore"
+                    )
+
             committed = await to_its_end_within_claims(
-                memory_snapshot.commit_restore_batch(rows, ch=run.ch),
+                memory_snapshot.commit_restore_batch(rows, ch=run.ch, before_write=admitted),
                 name="namespace.restore.commit_batch",
             )
         else:
             committed = None
         await run.write("batch", {"erased_skipped": erased}, batch=batch)
-    if recovered or rows:
-        await memory_snapshot.publish_restore_batch([*recovered, *rows], committed, ch=run.ch)
+    return erased, rows, committed
+
+
+async def _restore_batch(
+    run: _RestoreRun, plan: dict[str, Any], batch: int, start: int, stop: int
+) -> int:
+    erased, rows, committed = await _commit_restore_slice(run, plan, batch, start, stop)
+    if plan["postgres"]:
+        if rows:
+            await memory_snapshot.publish_restore_batch(rows, committed, ch=run.ch)
+        return erased
+    if await run.read("embedding", batch) is None:
+        targets = [
+            {
+                "org": run.scope[0],
+                "namespace": run.scope[1],
+                "agent": run.input.rebind_agent or memory.agent,
+                "user_id": memory.user_id,
+                "session_id": memory.session_id,
+                "memory_key": memory.memory_key,
+                "version": int(plan["version_base"]) + index,
+            }
+            for index, memory in enumerate(run.input.payload.memories[start:stop], start=start)
+        ]
+        await memory_snapshot.queue_restore_embeddings(targets, plan["mutation"], ch=run.ch)
+        async with account_change(*run.scope):
+            await run.target()
+            if await run.read("embedding", batch) is None:
+                await run.write("embedding", {}, batch=batch)
     return erased
 
 

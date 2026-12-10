@@ -10,7 +10,7 @@ both at once (the registry test compares them to the schema)."""
 from __future__ import annotations
 
 import json
-from collections.abc import Container, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Container, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -141,6 +141,7 @@ def capture_snapshot_hash(memory: Any) -> str:
 
     return sha256_value(
         {
+            "memory_key": str(memory.memory_key),
             "content_sha256": str(memory.content_sha256 or ""),
             "value": str(memory.value or ""),
             "value_json": str(memory.value_json or "{}"),
@@ -284,7 +285,10 @@ def restore_batch_size() -> int:
 
 
 async def commit_restore_batch(
-    rows: Sequence[Mapping[str, Any]], *, ch: Any
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    ch: Any,
+    before_write: Callable[[], Awaitable[None]],
 ) -> pg_memory.Committed | None:
     """Commit one restore batch. PostgreSQL publication runs after the namespace claim."""
     from server.memory.app import blacklist_guard
@@ -292,11 +296,13 @@ async def commit_restore_batch(
 
     policy = await blacklist_guard.enforce_rows(rows)
     if not pg.enabled():
-        await store.insert_memory_versions(rows, ch=ch)
+        await store.insert_memory_versions(rows, ch=ch, before_send=before_write)
         return None
     store.check_memory_rows(rows)
     try:
-        return await pg_publish.commit(rows, admission=pg_memory.Admission(generations=policy))
+        return await pg_publish.commit(
+            rows, admission=pg_memory.Admission(generations=policy), before_commit=before_write
+        )
     except pg_memory.AdmissionMoved:
         raise pg_memory.AdmissionContendedError(
             "the write policy changed while it was checked"
@@ -319,6 +325,28 @@ async def publish_restore_batch(
         except pg_lease.PublicationPending:
             return  # delivery and embedding both remain owed to the worker
     await queue_written(rows, ch=ch)
+
+
+async def queue_restore_embeddings(
+    rows: Sequence[Mapping[str, Any]], mutation: str, *, ch: Any
+) -> None:
+    """Queue only the restored versions still served at their keys."""
+    from server.core.ch import own_write_reads
+    from server.embedding import get_embedder
+
+    expected = {(identity_key(row), int(row["version"])) for row in rows}
+    if not expected:
+        return
+    heads = await store.memory_mirror_rows_for_keys(
+        sorted({key for key, _ in expected}), ch=ch, sequential=True, restore_mutation=mutation
+    )
+    with own_write_reads():
+        await store.queue_heads_for_embedding(
+            [head for head in heads if (identity_key(head), int(head["version"])) in expected],
+            embedding_model=get_embedder().model_name,
+            ch=ch,
+            require_admitted=True,
+        )
 
 
 def checked_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

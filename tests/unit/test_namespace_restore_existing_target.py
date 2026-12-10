@@ -94,6 +94,15 @@ class _CH:
                 ),
                 None,
             )
+        if "FROM loom.namespace_grants FINAL" in sql and params and "sub" in params:
+            return next(
+                (
+                    r
+                    for r in reversed(self.rows_for("loom.namespace_grants"))
+                    if r["subject"] == params["sub"]
+                ),
+                None,
+            )
         return None  # the restore idempotency probe
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
@@ -144,6 +153,9 @@ def wire(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(_audit, "emit_strict", _no_audit)
     monkeypatch.setattr(
         namespace_snapshot.memory_snapshot, "publish_restore_batch", _no_publication
+    )
+    monkeypatch.setattr(
+        namespace_snapshot.memory_snapshot, "queue_restore_embeddings", _no_publication
     )
     nc.reset()
 
@@ -555,7 +567,8 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     )
     order: list[str] = []
 
-    async def _insert(rows: Any, *, ch: Any) -> None:
+    async def _insert(rows: Any, *, ch: Any, before_write: Any) -> None:
+        await before_write()
         order.append(f"memories:{len(rows)}")
 
     async def _pending(*_args: Any) -> bool:
@@ -635,6 +648,7 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
             "origin": "codex",
             "row_hash": sha256_value(
                 {
+                    "memory_key": "captured",
                     "content_sha256": content_sha256,
                     "value": value,
                     "value_json": value_json,
@@ -677,6 +691,7 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
     if scenario in {"new", "new_rebind"}:
 
         async def insert(rows, **kwargs):
+            await kwargs["before_write"]()
             if scenario == "new":
                 assert (
                     ch.rows_for("loom.namespaces")[0]["default_conflict_policy"] == "manual_review"
@@ -699,6 +714,33 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
 
 
 # ------------------------------------------------- recoverable batch boundaries
+
+
+@pytest.mark.asyncio
+async def test_restore_creator_can_finish_grant_after_namespace_insert(wire, monkeypatch) -> None:
+    install, _grants = wire
+    ch = install(None, "owner@x", Role.WRITER)
+    inp = _restore_input()
+    grant = h.insert_admin_grant
+
+    async def interrupt(*_a: Any, **_k: Any) -> None:
+        raise ConnectionError("grant not sent")
+
+    monkeypatch.setattr(h, "insert_admin_grant", interrupt)
+    with pytest.raises(ConnectionError, match="grant not sent"):
+        await namespace_snapshot.handle_namespace_restore(inp)
+    assert ch.namespace_row is not None and ch.namespace_row["restore_setup_id"]
+    assert ch.rows_for("loom.namespace_grants") == []
+
+    monkeypatch.setattr(h, "insert_admin_grant", grant)
+    monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: "other@x")
+    with pytest.raises(AuthInsufficientError):
+        await namespace_snapshot.handle_namespace_restore(inp)
+    monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: "owner@x")
+    result = await namespace_snapshot.handle_namespace_restore(inp)
+    assert result.restored
+    (admin,) = ch.rows_for("loom.namespace_grants")
+    assert (admin["subject"], admin["role"]) == ("owner@x", "admin")
 
 
 @pytest.fixture
@@ -779,7 +821,8 @@ async def test_captured_restore_claims_each_batch_separately(
             assert now - entered < 20
             claims.append((entered, now))
 
-    async def commit(rows: Any, *, ch: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+        await before_write()
         nonlocal now
         assert held and len(rows) == 1 and rows[0]["capture_origin"] == "codex"
         now += 8
@@ -790,7 +833,7 @@ async def test_captured_restore_claims_each_batch_separately(
 
     monkeypatch.setattr(namespace_snapshot, "account_change", claim)
     monkeypatch.setattr(namespace_snapshot.memory_snapshot, "commit_restore_batch", commit)
-    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "publish_restore_batch", publish)
+    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "queue_restore_embeddings", publish)
     result = await namespace_snapshot.handle_namespace_restore(inp)
     assert now == 24
     assert [(start, end) for start, end in claims if end > start] == [(0, 8), (8, 16), (16, 24)]
@@ -835,12 +878,13 @@ async def test_restore_recovers_only_its_committed_versions(
         monkeypatch.setattr(namespace_snapshot.memory_snapshot, "without_erased", no_erasure)
         monkeypatch.setattr(namespace_snapshot.memory_snapshot, "publication_pending", not_pending)
 
-    async def commit(rows: Any, *, ch: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
         (row,) = rows
         sends.append(row["memory_key"])
         lost_reply = sends == ["key-0", "key-1"]
         if lost_reply and not after_commit:
             raise ConnectionError("before commit")
+        await before_write()
         if postgres:
             pg_revisions.append(dict(row))
         else:
@@ -886,7 +930,8 @@ async def test_erasure_removing_an_unacknowledged_receipt_prevents_replay(
     ch, inp = resumable_restore
     sends: list[str] = []
 
-    async def commit(rows: Any, *, ch: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+        await before_write()
         sends.extend(r["memory_key"] for r in rows)
         await ch.insert("loom.memory", rows)
         raise ConnectionError("response lost")
@@ -916,7 +961,8 @@ async def test_two_retries_share_batch_checkpoints(resumable_restore, monkeypatc
         async with lock:
             yield
 
-    async def commit(rows: Any, *, ch: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+        await before_write()
         await ch.insert("loom.memory", rows)
 
     async def publish(*_a: Any, **_k: Any) -> None:
@@ -924,7 +970,7 @@ async def test_two_retries_share_batch_checkpoints(resumable_restore, monkeypatc
 
     monkeypatch.setattr(namespace_snapshot, "account_change", claim)
     monkeypatch.setattr(namespace_snapshot.memory_snapshot, "commit_restore_batch", commit)
-    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "publish_restore_batch", publish)
+    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "queue_restore_embeddings", publish)
     first, second = await asyncio.gather(
         namespace_snapshot.handle_namespace_restore(inp),
         namespace_snapshot.handle_namespace_restore(inp),
@@ -935,10 +981,41 @@ async def test_two_retries_share_batch_checkpoints(resumable_restore, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_clickhouse_checkpoint_does_not_skip_pending_embeddings(
+    resumable_restore, monkeypatch
+) -> None:
+    ch, inp = resumable_restore
+    queued: list[str] = []
+
+    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+        await before_write()
+        await ch.insert("loom.memory", rows)
+
+    async def queue(rows: Any, mutation: str, *, ch: Any) -> None:
+        assert any(
+            row["event"] == "batch" for row in ch.rows_for("loom.namespace_restore_progress")
+        )
+        if not queued:
+            queued.append("interrupted")
+            raise ConnectionError("embedding write interrupted")
+        queued.extend(row["memory_key"] for row in rows)
+
+    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "commit_restore_batch", commit)
+    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "queue_restore_embeddings", queue)
+    with pytest.raises(ConnectionError, match="embedding write interrupted"):
+        await namespace_snapshot.handle_namespace_restore(inp)
+    assert len(ch.rows_for("loom.memory")) == 1
+    assert (await namespace_snapshot.handle_namespace_restore(inp)).restored
+    assert len(ch.rows_for("loom.memory")) == 3
+    assert queued == ["interrupted", "key-0", "key-1", "key-2"]
+
+
+@pytest.mark.asyncio
 async def test_later_capture_batch_rechecks_target_policy(resumable_restore, monkeypatch) -> None:
     ch, inp = resumable_restore
 
-    async def commit(rows: Any, *, ch: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+        await before_write()
         await ch.insert("loom.memory", rows)
 
     async def publish(*_a: Any, **_k: Any) -> None:
@@ -946,7 +1023,7 @@ async def test_later_capture_batch_rechecks_target_policy(resumable_restore, mon
         ch.namespace_row["default_conflict_policy"] = "auto_reinforce"
 
     monkeypatch.setattr(namespace_snapshot.memory_snapshot, "commit_restore_batch", commit)
-    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "publish_restore_batch", publish)
+    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "queue_restore_embeddings", publish)
     with pytest.raises(ValidationError, match="manual_review"):
         await namespace_snapshot.handle_namespace_restore(inp)
     assert [row["memory_key"] for row in ch.rows_for("loom.memory")] == ["key-0"]
@@ -987,7 +1064,8 @@ def _held_restore(wire: Any, monkeypatch: pytest.MonkeyPatch, **memory: Any) -> 
     written: list[int] = []
     audited: list[dict[str, Any]] = []
 
-    async def _insert(rows: Any, *, ch: Any) -> None:
+    async def _insert(rows: Any, *, ch: Any, before_write: Any) -> None:
+        await before_write()
         written.append(len(rows))
 
     async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:

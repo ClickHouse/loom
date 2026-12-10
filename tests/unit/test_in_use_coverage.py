@@ -46,6 +46,7 @@ EXEMPT: dict[str, str] = {
     "loom.memory_code_link_queue": _DERIVED,
     "loom.blob_uploads": "records who uploaded which original; no content",
     "loom.namespace_snapshots": "counts and the source name of a snapshot; its payload is never stored",
+    "loom.namespace_restore_progress": "opaque restore operation checkpoints and counts survive namespace reuse",
     "loom.llm_response_cache": _DERIVED,
     "loom.code_answers": "an answer cache kept with its index's retired registry row; the memory rows it quotes are read",
     "loom.query_nodes": "beside its memory's rows, which the check reads, and erased with them",

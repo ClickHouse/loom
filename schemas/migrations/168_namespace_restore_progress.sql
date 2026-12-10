@@ -1,6 +1,7 @@
 -- The authoritative versions carry the restore's opaque mutation identity.
 ALTER TABLE loom.memory ADD COLUMN IF NOT EXISTS restore_mutation_id String DEFAULT '';
 ALTER TABLE loom.memory_versions ADD COLUMN IF NOT EXISTS restore_mutation_id String DEFAULT '';
+ALTER TABLE loom.namespaces ADD COLUMN IF NOT EXISTS restore_setup_id String DEFAULT '';
 
 ALTER TABLE loom.memory_versions_mv MODIFY QUERY
 SELECT
