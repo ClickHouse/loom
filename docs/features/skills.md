@@ -408,7 +408,7 @@ Without the flag the three fields are empty and the read adds no role check and 
 
 A draft with a gone entry carries a warning above **Publish**, which stays available: the server decides, and its refusal is shown as it is worded above. For a reviewer who can read none of the gone entries, the warning comes from the `draft_evidence_gone` code of `skill.usage`.
 
-**Edit** is the way out of a blocked draft. The editor lists the entries you can read under **Evidence this draft cites**, one checkbox each: an available entry is checked, and a gone one is unchecked and cannot be checked. **Send for review** saves the checked entries with the text, and the same text with fewer entries is a new revision. The editor removes entries and adds none: a new entry is named with `--evidence` or with `evidence` on `skill.save`.
+**Edit** is the way out of a blocked draft. The editor lists the entries you can read under **Evidence this draft cites**, one checkbox each: an available entry is checked, and a gone one is unchecked and cannot be checked. **Send for review** saves the checked entries with the text, and over a draft the same text with fewer entries is a new revision. The editor removes entries and adds none: a new entry is named with `--evidence` or with `evidence` on `skill.save`.
 
 An edit and an import say what they drop before the save. The editor says how many entries of the revision are in namespaces you cannot read and how many no longer exist: a save from the editor carries neither. **Import a folder** sends no evidence, and over a revision that cites entries its dialog says "Revision 2 cites 4 entries; an imported folder cites none." When a server one release behind stored the draft without its evidence, the editor's confirmation says so.
 

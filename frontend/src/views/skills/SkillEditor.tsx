@@ -210,7 +210,7 @@ export function SkillEditor({
     if (dirty) {
       const discard = await confirmAction({
         title: "Discard changes?",
-        message: "What you typed is not saved.",
+        message: "Your changes are not saved.",
         confirmLabel: "Discard",
         cancelLabel: "Keep editing",
         danger: true,

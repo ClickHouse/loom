@@ -875,8 +875,8 @@ describe("The skill editor", () => {
   });
 
   // Fails if closing an editor whose only change is an entry taken out drops it without
-  // asking, if leaving the page then raises no warning, or if a selection put back as it
-  // was still asks.
+  // asking, if the question speaks of typed text, if leaving the page then raises no
+  // warning, or if a selection put back as it was still asks.
   it("asks before discarding a changed selection", async () => {
     vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN, MEMORY]));
     const closed = vi.fn();
@@ -900,6 +900,7 @@ describe("The skill editor", () => {
     expect(leaving()).toBe(true);
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     const ask = await screen.findByRole("dialog", { name: "Discard changes?" });
+    expect(within(ask).getByText("Your changes are not saved.")).toBeVisible();
     await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
     expect(closed).not.toHaveBeenCalled();
     expect(box(MEMORY.id)).toHaveAttribute("aria-checked", "false");

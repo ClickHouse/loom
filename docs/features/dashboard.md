@@ -644,9 +644,10 @@ you publish the draft yourself.
 - When the revision names evidence, **Evidence this draft cites** has one checkbox for
   each entry in a namespace you can read. An available entry is checked, and unchecking it
   leaves it out of the save. A gone entry is unchecked and cannot be checked: a draft
-  cannot cite a row that does not exist. The save sends the checked entries, so sending
-  the same text with fewer entries stores a new revision, which is how a draft that
-  evidence blocks is saved again without it. The editor adds no entry. Under the
+  cannot cite a row that does not exist. The save sends the checked entries. While the
+  latest revision is not the published one, the same text with fewer entries is stored as
+  a new revision, which is how a draft that evidence blocks is saved again without it;
+  over the published revision it stores nothing. The editor adds no entry. Under the
   group it says how many entries are in namespaces you cannot read and how many no longer
   exist: a save from the editor carries neither. A server one release behind stores the
   draft without its evidence, and the confirmation says so.
