@@ -33,8 +33,13 @@ S = index_state.sql(DOCUMENT_INDEX)
 
 # Each slot's writer, and the only modules under server/ that may call it.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
-    # the op that sets a namespace's method
-    vi.METHOD: {"write_method": {"server/knowledge/app/vector_search_option.py"}},
+    # the op that sets a namespace's document method, and the memory index's selection
+    vi.METHOD: {
+        "write_method": {
+            "server/knowledge/app/vector_search_option.py",
+            "server/memory/app/vector_index_build.py",
+        }
+    },
     vi.RESET: {
         # the two statements, called by the app module that owns the slot
         "write_reset": {"server/core/vectors/index/state.py"},
@@ -45,12 +50,24 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
             "server/erasure/app/saga_steps.py",
             "server/knowledge/app/chunk_writes.py",
             "server/knowledge/app/vector_search_option.py",
+            "server/memory/app/vector_index_build.py",
         },
         # the embedding rebuild's publication
         "request_reset_every_index": {"server/insights/app/provider_rebuild_backend.py"},
     },
     # the index build, which alone says what an index is
     vi.BUILD: {"write_build": {"server/core/vectors/index/build.py"}},
+    # a redaction and a refusal cleanup that deleted search documents, through the
+    # memory index's store
+    vi.PURGE: {
+        "request_purge": {
+            "server/memory/store/redaction.py",
+            "server/memory/store/refusals.py",
+            "server/memory/store/vector_index.py",
+        }
+    },
+    # the memory index's selection
+    vi.SIZE: {"write_size": {"server/memory/app/vector_index_build.py"}},
 }
 # The module that renders every statement on a state table.
 STORE = "server/core/vectors/index/state.py"
@@ -91,6 +108,8 @@ def test_each_slot_has_its_writers() -> None:
         S.write_reset: vi.RESET,
         S.write_reset_every_index: vi.RESET,
         S.write_build: vi.BUILD,
+        S.write_purge: vi.PURGE,
+        S.write_size: vi.SIZE,
     }
     assert all(s.startswith("INSERT INTO loom.chunk_vector_state ") for s in inserts)
     assert len(inserts) == (ROOT / STORE).read_text().count('f"INSERT INTO {t} ')

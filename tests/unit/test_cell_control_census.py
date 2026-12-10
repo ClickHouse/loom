@@ -199,11 +199,9 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/vector_index_ddl.py": {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
-    "server/core/vectors/index/state.py": {("sql", "INSERT INTO", "{t}"): 4},
-    # The document index spec's table, emptied when a re-embedding publishes.
-    "server/insights/store/provider_index.py": {
-        ("", "TRUNCATE TABLE", "{DOCUMENT_INDEX.index_table}"): 1
-    },
+    "server/core/vectors/index/state.py": {("sql", "INSERT INTO", "{t}"): 6},
+    # Each index table, emptied when a re-embedding publishes.
+    "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
         ("copy_sql", "INSERT INTO", "loom.{dst}"): 1,
         ("apply", "DROP TABLE", "loom.{twin}"): 2,

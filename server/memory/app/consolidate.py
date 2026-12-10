@@ -52,6 +52,7 @@ from server.memory.domain.sensitivity import (
     sensitivity_tags,
     value_reads_high,
 )
+from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
 from server.observability.genai import staged
@@ -796,6 +797,8 @@ async def _write_canonical(
             return
         row = _canonical_embedding_row(input, embedder, canonical_row, embedding)
         try:
+            # The vector copy first, as every insert into loom.memory_embeddings sends it.
+            await memory_vector_index.write_index_rows([row], ch=ch)
             await ch.insert(
                 "loom.memory_embeddings",
                 [row],

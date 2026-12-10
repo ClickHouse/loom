@@ -1,8 +1,8 @@
 """A namespace's vector index: its state slots, the build's values and the bounds a
 search and the build agree on, whatever table the index copies.
 
-A state table holds at most three rows per namespace, one per slot. Each slot has one
-kind of writer, so no writer overwrites another's fact:
+A state table holds at most one row per namespace and slot. Each slot has one kind of
+writer, so no writer overwrites another's fact:
 
 - `method`: the namespace's vector search method, `brute_force` or `hnsw`.
 - `reset`: a request to build the index again from an empty partition; its `detail`
@@ -13,6 +13,10 @@ kind of writer, so no writer overwrites another's fact:
   still to search, and `fill_started_at`, when its last fill statement started, by
   ClickHouse's clock. The row is written again each time the
   build is verified, so its `written_at` says when the index was last known whole.
+- `purge`: a request to drop vector copies whose source rows a writer deleted, which
+  the build's next audit answers by building the index again (the memory index only).
+- `size`: the source rows a namespace's exact scans read, as the selection of the
+  namespaces to index last counted them (the memory index only).
 
 `written_at` is the row's version: the newest row of a slot wins. A reset takes the
 later of the clock of the ClickHouse replica that runs its insert and one millisecond
@@ -65,7 +69,9 @@ class IndexSpec:
 METHOD: Final = "method"
 RESET: Final = "reset"
 BUILD: Final = "build"
-SLOTS: Final = (METHOD, RESET, BUILD)
+PURGE: Final = "purge"
+SIZE: Final = "size"
+SLOTS: Final = (METHOD, RESET, BUILD, PURGE, SIZE)
 
 BRUTE_FORCE: Final = "brute_force"
 HNSW: Final = "hnsw"
@@ -90,6 +96,12 @@ RESET_ERASURE: Final = "erasure"
 RESET_REEMBED: Final = "reembed"
 # The method was set to `hnsw`, or set again on a failed build.
 RESET_SET: Final = "set"
+# Why a build began again without a reset, as the build counts it: its dead rows
+# passed the plane's bound, a purge request came after its start, or the build row it
+# found names another model or width or is older than a process below the migration.
+BEGAN_WORN: Final = "worn"
+BEGAN_PURGE: Final = "purge"
+BEGAN_STALE: Final = "stale"
 # An erasure's reset says whether its partition drop is still to come, so a saga that
 # stopped between the drop and its second reset writes that reset when it resumes.
 DROP_PENDING: Final = "pending"
@@ -216,6 +228,16 @@ class IndexState(NamedTuple):
     ages_ms: dict[str, int]
     # When the build row was written, by ClickHouse's clock; None with no build row.
     build_written_at: datetime | None = None
+    # The newest reset's reason, '' with none.
+    reset_reason: str = ""
+    # Milliseconds since the newest purge request; None with none.
+    purge_age_ms: int | None = None
+
+    def purged_since_start(self) -> bool:
+        """Whether a purge request came after the build began: the index may hold a
+        copy of a vector its source row no longer has."""
+        started = self.ages_ms.get(STARTED_AT)
+        return self.purge_age_ms is not None and (started is None or self.purge_age_ms < started)
 
     def names(self, *, model: str, width: int) -> bool:
         """Whether the build row is of the newest reset, this model and this width."""
@@ -285,6 +307,8 @@ def index_state(row: Mapping[str, Any]) -> IndexState:
             if row.get(f"{key}_age_ms") is not None
         },
         build_written_at=row.get("build_written_at") if row.get("build") else None,
+        reset_reason=str(row.get("reset_reason") or ""),
+        purge_age_ms=None if row.get("purge_age_ms") is None else int(row["purge_age_ms"]),
     )
 
 
@@ -360,3 +384,27 @@ def indexed_namespaces(rows: Iterable[Mapping[str, Any]]) -> frozenset[str]:
     return frozenset(
         str(r["namespace"]) for r in rows if r.get("slot") == METHOD and r.get("value") == HNSW
     )
+
+
+def build_targets(rows: Iterable[Mapping[str, Any]]) -> dict[str, tuple[str, int]]:
+    """The model and width a write copies into each namespace's index, from an org's
+    state rows: the namespaces whose `method` row says `hnsw` and whose `build` row names
+    a model and a width. A namespace with no such build row yet takes no index row: the
+    build's walk copies what was written before it."""
+    method: dict[str, str] = {}
+    built: dict[str, tuple[str, int]] = {}
+    for r in rows:
+        namespace, slot = str(r.get("namespace")), r.get("slot")
+        if slot == METHOD:
+            method[namespace] = str(r.get("value") or "")
+        elif slot == BUILD:
+            try:
+                detail = json.loads(r.get("detail") or "{}")
+            except ValueError:
+                continue
+            if not isinstance(detail, dict):
+                continue
+            model, width = detail.get("model"), detail.get("width")
+            if isinstance(model, str) and model and type(width) is int and width > 0:
+                built[namespace] = (model, width)
+    return {ns: target for ns, target in built.items() if method.get(ns) == HNSW}

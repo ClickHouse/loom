@@ -733,16 +733,19 @@ version, over the two lower-case text columns, the chunk keys and `dated_at`.
 
 ### Where there is a vector index, and why not elsewhere
 
-One table declares a `vector_similarity` index: `chunk_vectors`, the index table for
-document vectors. A row is a chunk's key, its identity columns and a copy of its vector
-from `chunks`. A write inserts a chunk's row there when the namespace's document vector
-search method is `hnsw` ([the index row is written first](#the-index-row-is-written-first)),
-and the index build copies the chunks that were there before.
+Two tables declare a `vector_similarity` index: `chunk_vectors`, the index table for
+document vectors, and `memory_vectors`, the one for memory search documents
+([the memory vector index](#the-memory-vector-index)). This section describes
+`chunk_vectors`; the memory index follows its layout. A row is a chunk's key, its
+identity columns and a copy of its vector from `chunks`. A write inserts a chunk's row
+there when the namespace's document vector search method is `hnsw`
+([the index row is written first](#the-index-row-is-written-first)), and the index
+build copies the chunks that were there before.
 No namespace has that method unless a row of `chunk_vector_state` says so. A document
 search reads the table only for the keys of its nearest chunks
 ([a search through the index](#a-search-through-the-index)): every row a search returns
-is read from `chunks`. The memory, code and conversation tables have no vector index,
-for the four measured reasons that follow the layout.
+is read from `chunks`. `memory_embeddings`, the code and the conversation tables have no
+vector index, for the four measured reasons that follow the layout.
 
 **A table of its own.** A part of `chunks` holds many namespaces, so a namespace read
 there is a primary-key filter that removes rows of the part, and ClickHouse then scans
@@ -788,9 +791,10 @@ an index of the configured width; the publication of its next embedding rebuild 
 it for the active width. The quantization is `b1`, one bit per dimension, from 3,072 dimensions where the
 width is a multiple of 8, which ClickHouse requires of `b1`, and `i8` for every other
 width. ClickHouse refuses an insert that builds the graph and carries a vector of
-another width, or an empty one, with code 117 and stores no row of it. `scripts/ops/dump_schema.py` keeps this one
-declared index in `schemas/schema.sql` and removes every other `vector_similarity` index
-from the dump, so an index an operator added by hand never reaches the file.
+another width, or an empty one, with code 117 and stores no row of it.
+`scripts/ops/dump_schema.py` keeps the one declared index of each index table in
+`schemas/schema.sql` and removes every other `vector_similarity` index from the dump,
+so an index an operator added by hand never reaches the file.
 
 **Uncompressed vectors in small granules.** The column is `Array(BFloat16) CODEC(NONE)`,
 so a read decompresses nothing. `index_granularity` is 16 because ClickHouse schedules
@@ -1400,6 +1404,67 @@ The codes-first read is what cuts a large namespace's scan instead: at 100k rows
 more it reads 6-11x fewer bytes than the exact scan, inside the tenant's granules and
 under `FINAL`. An index becomes worth revisiting when ClickHouse searches it within the
 primary-key ranges a read selects and resolves versions under `FINAL`.
+
+### The memory vector index
+
+`memory_vectors` is the index table of `memory_embeddings`, with its state in
+`memory_vector_state` (`server/memory/domain/vector_index.py`). It is built and verified,
+and no search reads it yet. It shares the document index's build, its state slots and
+its checks (`server/core/vectors/index/`); what differs is below.
+
+**One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
+namespace's private rows or its shared rows, so each scope has its own graph. A row is
+the 6-tuple `(scope, agent, user_id, session_id, memory_key, version)`, its `created_at`
+and a copy of its vector. Every version is its own row, so the table needs no `FINAL`.
+
+**The row predicate.** A row goes in for a `memory_embeddings` version that has no
+tombstone, a status an unfiltered search serves, a type it reads, and the model and the
+width the namespace's `build` row names. A stub (no vector yet) gets none. The index
+rows of a batch are inserted before the batch itself, in blocks of at most 100
+partitions, at the three statements that insert search documents
+(`tests/unit/test_memory_vector_insert_sites.py`). A failed index insert fails the
+write before any search document goes in.
+
+**Dead rows and their bound.** An index row that is not the servable head of its key is
+dead: a revised version, the version under a tombstone, a key the store no longer
+holds. The audit counts them one batch of keys at a time. The index is built again from
+an empty partition when it holds more dead rows than live ones, or a key twice. There
+is no age bound: a dead row is the vector of a version `memory_embeddings` still holds,
+so it holds nothing its source does not. A namespace rebuilds after about as many
+indexed revisions as it holds heads.
+
+**How content leaves.** A row leaves `memory_embeddings` in one of three ways, and its
+copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
+
+- The user and namespace erasure sagas drop the partitions in the step
+  `memory_vectors.drop`, by the two-reset drop of `chunk_vectors.drop`. A user erasure
+  drops every namespace that holds a row of the user in the index or in `memory`: a
+  summary or a shared copy of the user's memories is a search document of another
+  identity in those namespaces.
+- A redaction and the refusal cleanup of an orphan vector delete rows and then write a
+  `purge` row. The build's next audit builds the index again when a purge row is newer
+  than the build's start, so a deleted version leaves the index within one audit
+  period plus the rebuild, and requests that pile up before an audit cost one rebuild.
+  No search serves a deleted version meanwhile: a search takes its rows from
+  `memory_embeddings`. The start, not the drop, is the line, because a write may copy a
+  vector between the drop and the row that stamps it.
+- The retention TTL of `memory_embeddings` has a twin on `memory_vectors`, with the same
+  window, the same namespace overrides and no warm tier, so the graphs stay on the hot
+  volume. An index row carries its source row's retention stamps. Under the Postgres
+  authority neither table has a TTL.
+
+A tombstone keeps the row's version and its vector in `memory_embeddings`, so it needs
+no change in the index: the audit counts the copy dead.
+
+**Which namespaces get an index.** The worker `memory_vector_index` counts every
+namespace's `memory_embeddings` rows once an hour and gives the largest of each org at
+or above `memory_vector_index_min_rows` an index, up to
+`memory_vector_index_max_namespaces_per_org` (0, the default, turns the index off and
+drops every partition). A namespace keeps its index down to half the floor, so the
+choice does not flap. The selection writes nothing while a process below the index's
+migration is live: such a process writes search documents with no index row. The
+partitions are bounded by the cap times the orgs times the two scopes, and the build's
+cache check sums the graphs of both index tables, which share ClickHouse's index cache.
 
 ## Text indexes and lexical search
 

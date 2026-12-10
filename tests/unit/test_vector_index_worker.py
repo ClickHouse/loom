@@ -1489,6 +1489,58 @@ async def test_a_dead_row_in_a_build_older_than_seven_days_rebuilds(ch: _CH) -> 
     assert ch.written()[1] == vi.BUILDING and ch.builds[1][1]["phase"] == vi.PHASE_DROP
 
 
+def _counted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    reasons: list[str] = []
+    monkeypatch.setattr(engine, "_count_build", lambda spec, reason: reasons.append(reason))
+    return reasons
+
+
+async def test_a_purge_request_newer_than_the_build_rebuilds_at_the_audit(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A purge request is answered by the next audit: one written before the build
+    began is already answered, and one after it begins the build again. A request
+    written while that build runs is answered by the next audit's rebuild."""
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready()  # began 700 s ago, audited 600 s ago
+    ch._row(SCOPE)["purge_age_ms"] = 800_000
+
+    ch.audit_due()
+    await build.run_once()
+    assert ch.written() == [vi.READY] and reasons == []
+
+    ch._row(SCOPE)["purge_age_ms"] = 100_000  # after the build began
+    await build.run_once()  # the audit is not due: the index stays ready
+    assert ch.written() == [vi.READY, vi.READY] and reasons == []
+
+    ch.audit_due()
+    await build.run_once()
+    assert ch.written()[2] == vi.BUILDING and reasons == [vi.BEGAN_PURGE]
+    ch._row(SCOPE)["purge_age_ms"] = 0  # a second request while it runs
+    ch.elapse(vi.SEARCH_HOLD_SECONDS)
+    await build.run_once()
+    assert _drops(ch) == 1
+    await _until(ch, vi.READY)
+    assert reasons == [vi.BEGAN_PURGE]
+    ch.audit_due()
+    await build.run_once()
+    assert reasons == [vi.BEGAN_PURGE, vi.BEGAN_PURGE]
+
+
+async def test_dead_rows_over_the_bound_count_a_worn_build(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601)
+    ch.add(1, 2, live=False)
+    await build.run_once()
+    assert ch.written()[0] == vi.BUILDING and reasons == [vi.BEGAN_WORN]
+
+
 async def test_turning_off_drops_after_the_wait(ch: _CH) -> None:
     """A namespace turned to `brute_force` keeps its partitions until every writer
     has read the method and no fill statement can still commit."""

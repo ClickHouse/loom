@@ -103,6 +103,8 @@ _EXPECTED_MUTATIONS = Counter(
         # ClickHouse stops searching the graph of a part that holds a deleted row. The
         # drop is done when the statement returns; nothing waits on system.mutations.
         ("server/erasure/store/steps_chunk_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
+        # The same for the memory index table.
+        ("server/erasure/store/steps_chunk_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
     }
 )
 

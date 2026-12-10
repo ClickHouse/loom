@@ -93,7 +93,7 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, vector_index
 from server.memory.store.rows import IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
 
@@ -108,6 +108,7 @@ _VERSIONS_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
 # way (a lightweight DELETE writes only the row mask; the bytes leave at the
 # part's next merge).
 _EMBEDDINGS_PURGE = "DELETE FROM loom.memory_embeddings"
+_PURGE_ACTOR = "process:memory-redact"
 _CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
 # A decision's record is deleted whole, as the version's other derived rows are: the
 # redacted version row is the marker that a version existed.
@@ -170,7 +171,10 @@ async def run_scrubs(
     scrubs: list[Scrub], *, apply: bool, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """Rows holding text per table; with `apply`, rewrite them (a table whose
-    count is 0 is not rewritten)."""
+    count is 0 is not rewritten). A delete of search documents is followed by a purge
+    request for their namespace: the memory vector index holds copies of their
+    vectors, which its next audit drops with a rebuild. Until then no search serves
+    one, since a search takes its rows from `loom.memory_embeddings`."""
     ch = ch or _default_client()
     counts: dict[str, int] = {}
     for s in scrubs:
@@ -179,6 +183,10 @@ async def run_scrubs(
         counts[s.table] = counts.get(s.table, 0) + n
         if apply and n:
             await ch.execute(s.update_sql(), params=s.params)
+            if s.update == _EMBEDDINGS_PURGE:
+                await vector_index.request_purge(
+                    s.params["org"], [s.params["ns"]], actor=_PURGE_ACTOR, ch=ch
+                )
     return counts
 
 

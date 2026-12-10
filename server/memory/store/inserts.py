@@ -111,7 +111,8 @@ async def insert_embedding_rows(
     Synchronous because this is the row that makes a memory findable
     (`memory.search`, `memory.timeline` and `knowledge.search` read it): a
     fire-and-forget insert would let `memory.set` return before its memory
-    can be found. The cost is tens of milliseconds per write.
+    can be found. The cost is tens of milliseconds per write. The vector index's
+    copies of the rows go in before them (`vector_index.write_index_rows`).
 
     Return the input rows whose publication or bounded orphan cleanup was acknowledged.
     """
@@ -127,11 +128,14 @@ async def insert_embedding_rows(
         rows = [r for r in rows if r not in shared]
         if not rows:
             return acknowledged
-    from server.memory.store import refusals
+    from server.memory.store import refusals, vector_index
 
     retired: list[dict[str, Any]] = []
     async with refusals.publication(ch, rows, embeddings=True, retired=retired) as admitted:
         if admitted:
+            # The vector copies of the admitted rows first: a write whose copies cannot
+            # be sent fails before its search documents are findable.
+            await vector_index.write_index_rows([dict(r) for r in admitted], ch=ch)
             await ch.insert(
                 "loom.memory_embeddings",
                 [dict(r) for r in admitted],

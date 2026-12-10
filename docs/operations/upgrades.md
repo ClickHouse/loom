@@ -770,7 +770,11 @@ its table is empty: an erasure that build runs does not reach the index's rows. 
 index about 90 seconds after it reads the setting, and needs the `knowledge_vector_index`
 worker running. The chosen methods stay stored, and each index is built again once the
 newer build serves alone and the setting is raised
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 141). A rollback to a
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 141). The memory vector
+index takes the same step before a rollback to a build without it: set
+`memory_vector_index_max_namespaces_per_org` to `0`, then run
+`SELECT count() FROM loom.memory_vectors` until it answers 0, with the
+`memory_vector_index` worker running (rule 170). A rollback to a
 build that does not know a curator's drafted answers is not supported while a
 `curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
 namespace and delete those rows first
