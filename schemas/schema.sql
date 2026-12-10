@@ -6934,6 +6934,9 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `locked_at` Nullable(DateTime),
     `on_expire` LowCardinality(String),
     `expire_reason` String,
+    `retention_days` UInt16,
+    `org_retention_days` UInt16,
+    `warm_days` UInt16,
     `capture_origin` LowCardinality(String),
     `restore_mutation_id` String
 )
@@ -7000,6 +7003,9 @@ AS SELECT
     locked_at,
     on_expire,
     expire_reason,
+    retention_days,
+    org_retention_days,
+    warm_days,
     capture_origin,
     restore_mutation_id
 FROM loom.memory;

@@ -24,5 +24,6 @@ SELECT
     valid_at, valid_to, invalid_at, char_limit, reinforcement_count, last_reinforced_at,
     mentioned_at, source_resource_id, content_sha256, verified_by, verified_at,
     verified_sha256, grounding, evidence, sensitivity, actor, source_class, lock_mode,
-    lock_reason, lock_until, locked_by, locked_at, on_expire, expire_reason, capture_origin
+    lock_reason, lock_until, locked_by, locked_at, on_expire, expire_reason,
+    retention_days, org_retention_days, warm_days, capture_origin
 FROM loom.memory;
