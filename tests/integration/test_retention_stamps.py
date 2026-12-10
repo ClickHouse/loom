@@ -1,7 +1,7 @@
 """Retention stamps against a live ClickHouse: a row written through `ch.insert`
 carries its namespace's and its org's retention, a copy into another namespace carries
-the target's, and a recalculation of a partition is told from an earlier one of the same
-partition.
+the target's, each table is due the lowerings it has not recalculated, and a
+recalculation of a partition is told from an earlier one of the same partition.
 
 Every row belongs to a fresh org (`unique_org`), purged at session end.
 """
@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now
-from server.erasure.store import retention_restamps as store
+from server.erasure.store import retention_recalc as store
 from server.erasure.store.mutations import latest_mutation
 from server.identity.app import registration, retention_stamp
 from tests.integration._resources import unique_org
@@ -84,6 +84,61 @@ async def test_an_inserted_row_carries_its_namespace_and_org_retention(ch: Any) 
     assert await _stamps(ch, org) == [("kept", 30, 90), ("plain", 0, 90)]
 
 
+@pytest.mark.asyncio
+async def test_a_copied_chunk_carries_the_target_namespaces_stamps(ch: Any) -> None:
+    from server.knowledge.app import chunk_writes
+
+    org = unique_org("copy")
+    await _directory(ch, org, "src", 0, 0)
+    await _directory(ch, org, "dst", 30, 0)
+    chunk = {
+        "org": org,
+        "namespace": "src",
+        "source_uri": "doc://a",
+        "chunk_idx": 0,
+        "content": "a chunk",
+        "embedding_model": "m",
+        "embedding": [],
+        "doc_version": 1,
+    }
+    await ch.insert("loom.chunks", [chunk], settings={"async_insert": 0})
+    assert await chunk_writes.copy_revision(
+        org,
+        "src",
+        "doc://a",
+        revision=0,
+        upto_version=1,
+        to_namespace="dst",
+        to_version=2,
+        to_revision=1,
+    )
+    rows = await ch.query_all(
+        "SELECT namespace, retention_days FROM loom.chunks WHERE org = {org:String}"
+        " ORDER BY namespace",
+        params={"org": org},
+    )
+    assert [(r["namespace"], r["retention_days"]) for r in rows] == [("dst", 30), ("src", 0)]
+
+
+@pytest.mark.asyncio
+async def test_each_table_is_due_the_lowerings_it_has_not_recalculated(ch: Any) -> None:
+    org = unique_org("due")
+    lowered = naive_utc_now().replace(microsecond=0)
+    for namespace in ("a", "b"):
+        await ch.execute(
+            "INSERT INTO loom.namespaces (org, namespace, owner_email, retention_days,"
+            " retention_lowered_at, updated_at) VALUES ({org:String}, {ns:String},"
+            " 'a@example.com', 7, {at:DateTime64(3)}, now())",
+            params={"org": org, "ns": namespace, "at": lowered},
+            settings={"async_insert": 0},
+        )
+    covered = store.Entry(org, "a", lowered, recalc_lowered_at=lowered)
+    await store.record("loom.chunks", [covered], ch=ch)
+    due = await store.due(["loom.chunks", "loom.conversations"], ch=ch)
+    mine = {t: [e.namespace for e in rows if e.org == org] for t, rows in due.items()}
+    assert mine == {"loom.chunks": ["b"], "loom.conversations": ["a", "b"]}
+
+
 @pytest.mark.destructive
 @pytest.mark.asyncio
 async def test_a_recalculation_is_told_from_an_earlier_one_of_the_partition(ch: Any) -> None:
@@ -109,12 +164,16 @@ async def _recalculations(ch: Any) -> None:
     )
     partition = str(row["p"])
     since = await store.server_now(ch=ch) - timedelta(seconds=5)
-    assert not await store.recalculated("loom.conversations", partition, since=since, ch=ch)
+    assert not await store.check_or_submit_recalculation(
+        "loom.conversations", partition, since=since, ch=ch
+    )
     await _finished(ch, partition, since)
     await asyncio.sleep(1.5)
     # the finished run is older than `later`: a round started after it submits its own
     later = await store.server_now(ch=ch)
-    assert not await store.recalculated("loom.conversations", partition, since=later, ch=ch)
+    assert not await store.check_or_submit_recalculation(
+        "loom.conversations", partition, since=later, ch=ch
+    )
     tag = store._materialize_tag(partition)
     assert await latest_mutation("loom.conversations", tag, since=later, ch=ch) is not None
     await _finished(ch, partition, later)  # before the TTL it recalculates under goes
@@ -122,7 +181,9 @@ async def _recalculations(ch: Any) -> None:
 
 async def _finished(ch: Any, partition: str, since: Any) -> None:
     for _ in range(60):
-        if await store.recalculated("loom.conversations", partition, since=since, ch=ch):
+        if await store.check_or_submit_recalculation(
+            "loom.conversations", partition, since=since, ch=ch
+        ):
             return
         await asyncio.sleep(1)
     raise AssertionError("the recalculation never finished")

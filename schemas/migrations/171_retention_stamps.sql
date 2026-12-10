@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS loom.retention_restamps
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (org, namespace, table_name)
 SETTINGS non_replicated_deduplication_window = 1000;
+
 -- A manual or Loom-issued MATERIALIZE TTL recalculates each part's recorded expiry and
 -- leaves the deletion to the next TTL merge, rather than rewriting every part.
 ALTER TABLE loom.audit_log MODIFY SETTING materialize_ttl_recalculate_only = 1;

@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 
-from server.erasure.store import retention_restamps as store
+from server.erasure.store import retention_recalc as store
 from server.erasure.store.mutations import MutationFailed
-from server.erasure.store.retention_restamps import Entry
+from server.erasure.store.retention_recalc import Entry
 from server.erasure.workers import retention_recalc as worker
 from server.storage import retention_overrides
 
@@ -34,10 +34,16 @@ class _World:
     def entry(self, namespace: str) -> Entry:
         return self.ledger.get(namespace) or Entry("o", namespace, self.lowered[namespace])
 
+    def due(self) -> list[Entry]:
+        rows = [replace(self.entry(ns), lowered_at=at) for ns, at in self.lowered.items()]
+        return [e for e in rows if e.lowered_at > e.recalc_lowered_at]
+
+    async def step(self) -> dict[str, int]:
+        return await worker.recalculate_table(self, TABLE, self.due())
+
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        async def due(table: str, *, ch: Any = None) -> list[Entry]:
-            rows = [replace(self.entry(ns), lowered_at=at) for ns, at in self.lowered.items()]
-            return [e for e in rows if e.lowered_at > e.recalc_lowered_at]
+        async def due(tables: list[str], *, ch: Any = None) -> dict[str, list[Entry]]:
+            return {TABLE: self.due()} if TABLE in tables else {}
 
         async def record(table: str, rows: list[Entry], *, ch: Any = None) -> None:
             self.ledger.update({e.namespace: e for e in rows})
@@ -93,7 +99,7 @@ async def test_no_round_starts_before_the_lowering_is_on_the_table(
     world = _World(("a", NOW - timedelta(minutes=1)))
     world.install(monkeypatch)
     world.clause_on_table = False
-    assert await worker.recalculate_table(world, TABLE) == {"recalc_waiting": 1}
+    assert await world.step() == {"recalc_waiting": 1}
     assert not world.ledger and not world.mutations
 
 
@@ -103,17 +109,17 @@ async def test_a_round_submits_each_partition_and_records_the_lowering_once_all_
 ) -> None:
     world = _World(("a", NOW - timedelta(minutes=1)))
     world.install(monkeypatch)
-    assert await worker.recalculate_table(world, TABLE) == {"recalc_running": 2}
+    assert await world.step() == {"recalc_running": 2}
     assert len(world.mutations) == 2 and world.ledger["a"].in_flight
     # still running: nothing is submitted twice and nothing is recorded
     world.clock += timedelta(minutes=5)
-    assert await worker.recalculate_table(world, TABLE) == {"recalc_running": 2}
+    assert await world.step() == {"recalc_running": 2}
     assert len(world.mutations) == 2 and world.ledger["a"].in_flight
     world.finish_all()
-    assert await worker.recalculate_table(world, TABLE) == {"recalculated": 1}
+    assert await world.step() == {"recalculated": 1}
     a = world.ledger["a"]
     assert a.recalc_lowered_at == a.lowered_at and not a.in_flight
-    assert await worker.recalculate_table(world, TABLE) == {}
+    assert await world.step() == {}
 
 
 @pytest.mark.asyncio
@@ -127,7 +133,7 @@ async def test_a_recalculation_from_before_the_round_does_not_count(
         world.mutations.append(
             {"tag": tag, "created": NOW - timedelta(hours=1), "is_done": 1, "mutation_id": p}
         )
-    assert await worker.recalculate_table(world, TABLE) == {"recalc_running": 2}
+    assert await world.step() == {"recalc_running": 2}
     assert len(world.mutations) == 4
 
 
@@ -138,14 +144,14 @@ async def test_a_namespace_lowered_again_during_a_round_stays_due(
     first = NOW - timedelta(minutes=1)
     world = _World(("a", first))
     world.install(monkeypatch)
-    await worker.recalculate_table(world, TABLE)
+    await world.step()
     world.lowered["a"] = NOW + timedelta(minutes=1)
     world.clock += timedelta(minutes=5)
     world.finish_all()
-    assert await worker.recalculate_table(world, TABLE) == {"recalculated": 1}
+    assert await world.step() == {"recalculated": 1}
     assert world.ledger["a"].recalc_lowered_at == first
     # the next round covers the second lowering, with recalculations created after it
-    assert await worker.recalculate_table(world, TABLE) == {"recalc_running": 2}
+    assert await world.step() == {"recalc_running": 2}
     assert len(world.mutations) == 4
 
 
@@ -156,13 +162,13 @@ async def test_a_failing_recalculation_is_killed_and_submitted_again(
     """A failing mutation would hold back every later one on the table."""
     world = _World(("a", NOW - timedelta(minutes=1)))
     world.install(monkeypatch)
-    await worker.recalculate_table(world, TABLE)
+    await world.step()
     failing = world.mutations[0]
     failing["latest_fail_reason"] = "Code: 241. Memory limit exceeded"
     with pytest.raises(MutationFailed):
-        await worker.recalculate_table(world, TABLE)
+        await world.step()
     assert failing not in world.mutations and world.ledger["a"].in_flight
-    assert await worker.recalculate_table(world, TABLE) == {"recalc_running": 2}
+    assert await world.step() == {"recalc_running": 2}
     assert len(world.mutations) == 2
 
 
@@ -175,15 +181,15 @@ async def test_a_table_left_without_a_ttl_needs_no_recalculation(
     world = _World(("a", lowered))
     world.install(monkeypatch)
     world.planned = None
-    assert await worker.recalculate_table(world, TABLE) == {"recalculated": 1}
+    assert await world.step() == {"recalculated": 1}
     assert world.ledger["a"].recalc_lowered_at == lowered and not world.mutations
     # removed while a round ran: the round closes and submits nothing more
     world.lowered["a"] = NOW
     world.planned = "ALTER TABLE loom.conversations MODIFY TTL ..."
-    await worker.recalculate_table(world, TABLE)
+    await world.step()
     submitted = len(world.mutations)
     world.planned = None
-    assert await worker.recalculate_table(world, TABLE) == {"recalculated": 1}
+    assert await world.step() == {"recalculated": 1}
     assert world.ledger["a"].recalc_lowered_at == NOW and len(world.mutations) == submitted
 
 
@@ -196,3 +202,42 @@ async def test_a_ledger_row_carries_every_column_of_the_ledger() -> None:
     await store.record(TABLE, [Entry("o", "a", NOW)], ch=ch)
     (row,) = ch.inserted(store.LEDGER)
     assert set(row) == set(columns("retention_restamps"))
+
+
+@pytest.mark.asyncio
+async def test_a_table_that_fails_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tables = [t.table for t in retention_overrides.TARGETS if t.table != "loom.audit_log"]
+    reached: list[str] = []
+
+    async def due(names: list[str], *, ch: Any = None) -> dict[str, list[Entry]]:
+        return {name: [Entry("o", "a", NOW)] for name in names}
+
+    async def recalculate_table(ch: Any, table: str, rows: list[Entry]) -> dict[str, int]:
+        reached.append(table)
+        if table == tables[0]:
+            raise RuntimeError("Code: 241. Memory limit exceeded")
+        return {"recalc_running": 1}
+
+    monkeypatch.setattr(worker, "get_client", lambda: None)
+    monkeypatch.setattr(retention_overrides, "namespace_retention_applies", lambda t: True)
+    monkeypatch.setattr(store, "due", due)
+    monkeypatch.setattr(worker, "recalculate_table", recalculate_table)
+    with pytest.raises(RuntimeError, match="Memory limit"):
+        await worker.run_pass()
+    assert reached == [t.table for t in retention_overrides.TARGETS]
+
+
+@pytest.mark.asyncio
+async def test_the_lowerings_and_the_planned_clause_are_read_alike() -> None:
+    """A clause planned from a staler read than the lowerings' could miss one of them."""
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH(strict=False)
+    await store.due([TABLE], ch=ch)
+    await retention_overrides.planned_alters(retention_overrides.settings, ch)
+    lowerings, overrides = (c.sql for c in ch.calls)
+    assert "loom.namespaces FINAL" in lowerings and "loom.namespaces FINAL" in overrides
+    assert "select_sequential_consistency = 1" in lowerings
+    assert "select_sequential_consistency = 1" in overrides

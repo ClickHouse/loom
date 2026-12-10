@@ -150,6 +150,30 @@ async def test_a_cancelled_waiter_leaves_the_shared_read_to_the_others() -> None
 
 
 @pytest.mark.asyncio
+async def test_a_waiter_reads_for_itself_when_the_leader_is_cancelled() -> None:
+    gate = asyncio.Event()
+    ch = _ch({("o", "a"): (30, 0)}, {})
+    real = ch.query_all
+
+    async def held(sql: str, params: Any = None, **kw: Any) -> Any:
+        await gate.wait()
+        return await real(sql, params)
+
+    ch.query_all = held  # type: ignore[method-assign]
+    leader = asyncio.ensure_future(retention_stamp.stamps({("o", "a")}, ch=ch))
+    await asyncio.sleep(0)
+    waiter = asyncio.ensure_future(retention_stamp.stamps({("o", "a")}, ch=ch))
+    await asyncio.sleep(0)
+    leader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await leader
+    gate.set()
+    assert (await waiter)[("o", "a")].retention_days == 30
+    assert not retention_stamp._INFLIGHT
+    assert len(ch.statements(NS_READ)) == 1  # the leader's read never got its answer
+
+
+@pytest.mark.asyncio
 async def test_long_keys_are_read_in_lists_that_fit_one_form_field() -> None:
     keys = {("o" * 2048, f"ns{i}") for i in range(600)}
     ch = _ch({}, {})

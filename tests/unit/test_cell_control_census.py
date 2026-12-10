@@ -214,7 +214,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
     "server/erasure/store/reclaim.py": {("apply_deleted_mask", "ALTER TABLE", "{table}"): 1},
-    "server/erasure/store/retention_restamps.py": {("recalculated", "ALTER TABLE", "{table}"): 1},
+    "server/erasure/store/retention_recalc.py": {
+        ("check_or_submit_recalculation", "ALTER TABLE", "{table}"): 1
+    },
     # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
     # an erasure's removal from the copy, each over a fixed list of the copy's tables.
     "server/cli/authority_mover.py": {

@@ -242,13 +242,16 @@ def _compose_ttl(
 
 
 async def _fetch_namespace_overrides(ch: Any) -> list[dict[str, Any]]:
-    """One dict per (org, namespace) with a non-zero retention/warm."""
+    """One dict per (org, namespace) with a non-zero retention/warm. Read with sequential
+    consistency, as the recalculation worker reads the lowerings, so a clause planned
+    after that read holds each of them."""
     rows: list[dict[str, Any]] = await ch.query_all(
         """
         SELECT org, namespace, retention_days, warm_days
         FROM loom.namespaces FINAL
         WHERE retention_days > 0 OR warm_days > 0
         ORDER BY org, namespace
+        SETTINGS select_sequential_consistency = 1
         """,
     )
     return rows
@@ -374,13 +377,24 @@ async def warm_volume_tables(ch: Any, settings_obj: Any) -> frozenset[str]:
     return found
 
 
+async def _plan(
+    settings_obj: Any, ch: Any, namespace_overrides: list[dict[str, Any]] | None = None
+) -> dict[str, tuple[str, dict[str, Any]]]:
+    """The MODIFY TTL each managed table should carry now and its debug params, by
+    table. The reconcile pass and the recalculation worker both plan here."""
+    if namespace_overrides is None:
+        namespace_overrides = await _fetch_namespace_overrides(ch)
+    return {
+        target.table: (sql, params)
+        for target, sql, params in compute_alters(
+            settings_obj, namespace_overrides=namespace_overrides
+        )
+    }
+
+
 async def planned_alters(settings_obj: Any, ch: Any) -> dict[str, str]:
     """The MODIFY TTL each managed table should carry now, by table."""
-    overrides = await _fetch_namespace_overrides(ch)
-    return {
-        target.table: sql
-        for target, sql, _ in compute_alters(settings_obj, namespace_overrides=overrides)
-    }
+    return {table: sql for table, (sql, _) in (await _plan(settings_obj, ch)).items()}
 
 
 async def _formatted(ch: Any, sql: str) -> str:
@@ -494,15 +508,7 @@ async def apply(
 
         ch = get_client()
 
-    if namespace_overrides is None:
-        namespace_overrides = await _fetch_namespace_overrides(ch)
-
-    planned = {
-        target.table: (alter_sql, params)
-        for target, alter_sql, params in compute_alters(
-            settings_obj, namespace_overrides=namespace_overrides
-        )
-    }
+    planned = await _plan(settings_obj, ch, namespace_overrides)
 
     issued = 0
     for target in TARGETS:

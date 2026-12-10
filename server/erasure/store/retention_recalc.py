@@ -4,7 +4,7 @@ lowering a table has not recalculated, and the TTL recalculation of a partition.
 `loom.retention_restamps` holds one row per (org, namespace, table): the lowering the
 table's last finished recalculation covered (`recalc_lowered_at`), and the one in flight
 (`recalc_issued_lowered_at`, started at `recalc_issued_at`). Only the supervisor-lease
-holder writes it.
+holder writes it. The table is named for the restamp the next release adds to it.
 """
 
 from __future__ import annotations
@@ -39,44 +39,50 @@ class Entry:
         return self.recalc_issued_lowered_at > self.recalc_lowered_at
 
 
-async def due(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
-    """The namespaces whose last lowering `table` has not recalculated yet. A namespace
-    whose recalculation finished is not read."""
+async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, list[Entry]]:
+    """Per table of `tables`, the namespaces whose last lowering it has not recalculated
+    yet. The directory is read once for all of them, and a namespace whose
+    recalculation finished is not read."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
-        SELECT n.org AS org, n.namespace AS namespace, n.retention_lowered_at AS lowered_at,
+        SELECT n.table_name AS table_name, n.org AS org, n.namespace AS namespace,
+               n.lowered_at AS lowered_at,
                r.recalc_lowered_at AS recalc_lowered_at,
                r.recalc_issued_lowered_at AS recalc_issued_lowered_at,
                r.recalc_issued_at AS recalc_issued_at
         FROM (
-            SELECT org, namespace, retention_lowered_at
+            SELECT org, namespace, retention_lowered_at AS lowered_at,
+                   arrayJoin({tables:Array(String)}) AS table_name
             FROM loom.namespaces FINAL
             WHERE retention_lowered_at > 0
         ) AS n
         LEFT JOIN (
-            SELECT org, namespace, recalc_lowered_at, recalc_issued_lowered_at,
+            SELECT org, namespace, table_name, recalc_lowered_at, recalc_issued_lowered_at,
                    recalc_issued_at
             FROM loom.retention_restamps FINAL
-            WHERE table_name = {t:String}
-        ) AS r ON r.org = n.org AND r.namespace = n.namespace
-        WHERE n.retention_lowered_at > r.recalc_lowered_at
-        ORDER BY org, namespace
+            WHERE table_name IN {tables:Array(String)}
+        ) AS r
+            ON r.org = n.org AND r.namespace = n.namespace AND r.table_name = n.table_name
+        WHERE n.lowered_at > r.recalc_lowered_at
+        ORDER BY table_name, org, namespace
         SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
         """,
-        params={"t": table},
+        params={"tables": tables},
     )
-    return [
-        Entry(
-            org=str(r["org"]),
-            namespace=str(r["namespace"]),
-            lowered_at=_naive(r["lowered_at"]),
-            recalc_lowered_at=_naive(r["recalc_lowered_at"]),
-            recalc_issued_lowered_at=_naive(r["recalc_issued_lowered_at"]),
-            recalc_issued_at=_naive(r["recalc_issued_at"]),
+    out: dict[str, list[Entry]] = {}
+    for r in rows:
+        out.setdefault(str(r["table_name"]), []).append(
+            Entry(
+                org=str(r["org"]),
+                namespace=str(r["namespace"]),
+                lowered_at=_naive(r["lowered_at"]),
+                recalc_lowered_at=_naive(r["recalc_lowered_at"]),
+                recalc_issued_lowered_at=_naive(r["recalc_issued_lowered_at"]),
+                recalc_issued_at=_naive(r["recalc_issued_at"]),
+            )
         )
-        for r in rows
-    ]
+    return out
 
 
 def _naive(value: Any) -> datetime:
@@ -133,12 +139,12 @@ def _materialize_tag(partition: str) -> str:
     return f"MATERIALIZE TTL IN PARTITION ID '{partition}'"
 
 
-async def recalculated(
+async def check_or_submit_recalculation(
     table: str, partition: str, *, since: datetime, ch: _CHClient | None = None
 ) -> bool:
     """Whether a recalculation of `partition` created at or after `since` has finished.
-    When none was created since, one is submitted and the answer is False: the next
-    pass looks again. A failing one is killed and raises MutationFailed.
+    When none was created since, this submits one and answers False: the next pass
+    looks again. A failing one is killed and raises MutationFailed.
     `materialize_ttl_recalculate_only` makes it rewrite each part's recorded expiry
     under the clause the table has now and leave the rows to the next TTL merge."""
     ch = ch or _default_client()
