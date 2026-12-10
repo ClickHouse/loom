@@ -35,7 +35,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import cast
+from typing import Literal, cast
 
 from server.settings import settings
 from server.workers.first_pass import OwnedTable, Scope, due_hook
@@ -145,6 +145,10 @@ class _Worker:
     # A second settings flag the worker needs beyond its own (the ledger
     # it reads, the plane it serves); off → the worker is off.
     also_requires: str | None = None
+    # The mode the worker has work in; None → every mode. "cell" is a Postgres
+    # deployment with LOOM_CELL set. Outside it the row is not started, whatever
+    # its switch says.
+    runs_under: Literal["clickhouse", "postgres", "cell"] | None = None
     # WorkerSpec.idle_interval_seconds from this settings field.
     idle_interval: str | None = None
     # WorkerSpec.behind_interval_seconds from this settings field.
@@ -308,33 +312,34 @@ _WORKERS: tuple[_Worker, ...] = (
         "projection_repair_enabled",
         "projection_repair_interval_seconds",
     ),
-    # The Postgres authority's revisions a request did not publish; idle under the
-    # ClickHouse authority.
+    # The Postgres authority's revisions a request did not publish.
     _Worker(
         "pg_delivery",
         "server.memory.workers.pg_delivery",
         "pg_delivery_enabled",
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
     ),
-    # The knowledge documents a request committed and did not publish; idle under the
-    # ClickHouse authority.
+    # The knowledge documents a request committed and did not publish.
     _Worker(
         "knowledge_pg_delivery",
         "server.knowledge.workers.pg_delivery",
         "pg_delivery_enabled",
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
     ),
     # Postgres retention: idempotency keys, deletion evidence, settled deliveries and
-    # expired ingestion jobs. Always on, whatever pg_delivery_enabled says: switching
-    # delivery off must not stop retention; idle under the ClickHouse authority.
+    # expired ingestion jobs. Always on under the Postgres authority, whatever
+    # pg_delivery_enabled says: switching delivery off must not stop retention.
     _Worker(
         "pg_retention_sweep",
         "server.memory.workers.pg_retention_sweep",
         None,
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
     ),
     _Worker(
         "knowledge_pg_retention_sweep",
@@ -342,14 +347,16 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
     ),
     # Clears the payloads of the Postgres authority's revisions every ClickHouse backup
-    # holds; idle under the ClickHouse authority.
+    # holds.
     _Worker(
         "pg_payload_clear",
         "server.memory.workers.pg_payload_clear",
         "pg_payload_clear_enabled",
         "pg_payload_clear_interval_seconds",
+        runs_under="postgres",
     ),
     _Worker(
         "usage_fold",
@@ -373,21 +380,28 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         "keeper_sweep_interval_seconds",
     ),
-    # Always on: a cell's copy of its orgs' rows in the router's org directory, and the
-    # registration of the orgs placed before the directory; with LOOM_CELL unset a pass does
-    # nothing.
-    _Worker("org_directory_sync", "server.identity.workers.org_directory_sync", None, 2),
-    _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60),
-    # Always on: with a Postgres authority, or no org limit set, a pass runs no statement.
+    # Always on a cell: its copy of its orgs' rows in the router's org directory, and the
+    # registration of the orgs placed before the directory.
+    _Worker(
+        "org_directory_sync",
+        "server.identity.workers.org_directory_sync",
+        None,
+        2,
+        runs_under="cell",
+    ),
+    _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60, runs_under="cell"),
+    # Always on under the ClickHouse authority: with no org limit set a pass runs no
+    # statement.
     _Worker(
         "org_usage_measure",
         "server.identity.workers.org_usage_measure",
         None,
         "org_usage_measure_interval_s",
+        runs_under="clickhouse",
     ),
-    # Always on: with the ClickHouse authority a pass runs no statement. A pass may run two
-    # timed-out recounts besides its budget: the headroom is the timeout's upper bound, the
-    # pass budget (PASS_BUDGET_S) and a minute for connects and locks.
+    # Always on under the Postgres authority. A pass may run two timed-out recounts besides
+    # its budget: the headroom is the timeout's upper bound, the pass budget (PASS_BUDGET_S)
+    # and a minute for connects and locks.
     _Worker(
         "org_usage_recount",
         "server.identity.workers.org_usage_recount",
@@ -395,6 +409,7 @@ _WORKERS: tuple[_Worker, ...] = (
         60,
         max_pass_setting="org_usage_recount_timeout_s",
         max_pass_headroom=420.0,
+        runs_under="postgres",
     ),
     # Always on: the exports and imports a platform admin queued over the API, one a pass.
     _Worker(
@@ -796,7 +811,26 @@ _WORKERS: tuple[_Worker, ...] = (
 )
 
 
+# How each mode reads in /v1/admin/workers.status and docs/reference/workers.md.
+RUNS_UNDER_TEXT = {
+    "clickhouse": "under the ClickHouse memory authority",
+    "postgres": "under the Postgres memory authority",
+    "cell": "on a cell (LOOM_CELL)",
+}
+
+
+def _mode_gap(row: _Worker) -> str | None:
+    """The mode the row runs under when this process is not in it; None in its mode."""
+    if row.runs_under == "cell":
+        in_mode = bool(settings.cell)
+    else:
+        in_mode = row.runs_under in (None, settings.storage_authority)
+    return None if in_mode else row.runs_under
+
+
 def _is_enabled(row: _Worker) -> bool:
+    if _mode_gap(row) is not None:
+        return False
     if row.enabled is not None and not getattr(settings, row.enabled):
         return False
     return row.also_requires is None or bool(getattr(settings, row.also_requires))
@@ -814,20 +848,26 @@ def enabled_worker_names() -> list[str]:
     return [row.name for row in _WORKERS if _is_enabled(row)]
 
 
+def worker_spec(name: str) -> WorkerSpec:
+    """The spec of worker `name`, whether or not this process runs it."""
+    return _spec_for(next(row for row in _WORKERS if row.name == name))
+
+
 def pass_deadline_seconds(name: str) -> float:
     """The deadline the supervisor enforces on a pass of worker `name`."""
-    row = next(row for row in _WORKERS if row.name == name)
-    return _spec_for(row).deadline_seconds()
+    return worker_spec(name).deadline_seconds()
 
 
-def worker_meta() -> dict[str, dict[str, float | bool | None]]:
+def worker_meta() -> dict[str, dict[str, float | bool | str | None]]:
     """Enable state and cadence of EVERY worker, disabled ones included —
     what `/v1/admin/workers.status` renders beside the supervised set. The idle
     interval, the wait after a pass that found no work, is None for a worker that
-    has none."""
+    has none. `requires` names the mode a row runs under when this process is not in
+    it."""
     return {
         row.name: {
             "enabled": _is_enabled(row),
+            "requires": _mode_gap(row),
             "interval_seconds": row.cadence_seconds(),
             "idle_interval_seconds": getattr(settings, row.idle_interval)
             if row.idle_interval

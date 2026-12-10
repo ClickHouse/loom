@@ -26,6 +26,16 @@ from server.workers import registry
 ROOT = Path(__file__).resolve().parents[2]
 _FIELDS = Settings.model_fields
 _ROWS = registry._WORKERS
+# The rows with work under the Postgres authority only, and on a cell only.
+_POSTGRES_ROWS = {
+    "pg_delivery",
+    "knowledge_pg_delivery",
+    "pg_retention_sweep",
+    "knowledge_pg_retention_sweep",
+    "pg_payload_clear",
+    "org_usage_recount",
+}
+_CELL_ROWS = {"org_directory_sync", "org_backfill"}
 
 
 def test_worker_names_are_unique() -> None:
@@ -77,7 +87,8 @@ def test_a_workers_spec_takes_its_cadence_from_its_setting(
 
 def test_only_the_always_on_worker_runs_with_every_switch_off() -> None:
     """A fresh interpreter, so a module another test imported cannot mask an
-    eager import."""
+    eager import. It runs the default mode, the ClickHouse authority with no cell:
+    an always-on row of another mode is neither started nor imported."""
     probe = """
 import json, sys
 from server.settings import Settings, settings
@@ -90,9 +101,14 @@ specs = registry.enabled_workers()
 imported = set(sys.modules) - before
 print(json.dumps({
     "specs": [s.name for s in specs],
-    "always_on": [w.name for w in registry._WORKERS if w.enabled is None],
+    "always_on": [
+        w.name for w in registry._WORKERS if w.enabled is None and registry._mode_gap(w) is None
+    ],
     "imported_switched_off": sorted(
         w.module for w in registry._WORKERS if w.enabled is not None and w.module in imported
+    ),
+    "imported_other_mode": sorted(
+        w.module for w in registry._WORKERS if registry._mode_gap(w) and w.module in imported
     ),
     "preloaded": sorted(w.module for w in registry._WORKERS if w.module in before),
 }))
@@ -104,7 +120,10 @@ print(json.dumps({
     assert out.returncode == 0, out.stderr[-2000:]
     got = json.loads(out.stdout.strip().splitlines()[-1])
     assert got["specs"] == got["always_on"]
+    # the always-on Postgres and cell rows
+    assert set(got["specs"]).isdisjoint(_POSTGRES_ROWS | _CELL_ROWS)
     assert got["imported_switched_off"] == []
+    assert got["imported_other_mode"] == []
     assert got["preloaded"] == [], "importing the registry must not import a worker"
 
 
@@ -215,3 +234,61 @@ def test_structured_profile_enabled_switches_the_structured_profile_worker(
     monkeypatch.setattr(settings, "structured_profile_enabled", False)
     assert not registry._is_enabled(row)
     assert "structured_profile" not in [s.name for s in registry.enabled_workers()]
+
+
+def _deployment(monkeypatch: pytest.MonkeyPatch, authority: str, cell: str) -> set[str]:
+    """The names `enabled_worker_names()` lists with every switch on, in one mode."""
+    from server.settings import settings
+
+    for name, field in _FIELDS.items():
+        if name.endswith("_enabled") and field.annotation is bool:
+            monkeypatch.setattr(settings, name, True)
+    monkeypatch.setattr(settings, "storage_authority", authority)
+    monkeypatch.setattr(settings, "pg_dsn", "postgresql://u@localhost/db" if cell else "")
+    monkeypatch.setattr(settings, "cell", cell)
+    return set(registry.enabled_worker_names())
+
+
+def test_a_clickhouse_only_deployment_starts_no_postgres_or_cell_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loom Lite on chDB is this mode too: its settings check refuses any other authority
+    and LOOM_CELL (test_chdb.py)."""
+    names = _deployment(monkeypatch, "clickhouse", "")
+    assert names.isdisjoint(_POSTGRES_ROWS | _CELL_ROWS)
+    assert "org_usage_measure" in names
+
+
+def test_a_postgres_cell_starts_every_postgres_and_cell_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = _deployment(monkeypatch, "postgres", "c1")
+    assert _POSTGRES_ROWS | _CELL_ROWS <= names
+    assert "org_usage_measure" not in names
+
+
+def test_a_postgres_deployment_off_a_cell_starts_no_cell_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = _deployment(monkeypatch, "postgres", "")
+    assert _POSTGRES_ROWS <= names
+    assert names.isdisjoint(_CELL_ROWS | {"org_usage_measure"})
+
+
+def test_worker_meta_reports_a_row_outside_its_mode_as_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    _deployment(monkeypatch, "clickhouse", "")
+    assert settings.pg_delivery_enabled
+    meta = registry.worker_meta()["pg_delivery"]
+    assert meta["enabled"] is False and meta["requires"] == "postgres"
+    assert registry.worker_meta()["org_usage_measure"]["requires"] is None
+
+
+def test_a_spec_is_built_by_name_outside_its_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    _deployment(monkeypatch, "clickhouse", "")
+    spec = registry.worker_spec("pg_delivery")
+    assert spec.name == "pg_delivery"
+    assert registry.pass_deadline_seconds("pg_delivery") == spec.deadline_seconds()

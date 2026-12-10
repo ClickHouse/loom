@@ -211,7 +211,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
     its 28-day reading in `counts_28d`.
     """
     from server.workers import status_store
-    from server.workers.registry import worker_meta
+    from server.workers.registry import RUNS_UNDER_TEXT, worker_meta
     from server.workers.status import get_registry
 
     snapshot = get_registry().snapshot()
@@ -225,6 +225,11 @@ async def admin_workers_status() -> WorkersStatusOutput:
         reason = None if enabled else "disabled_by_setting"
         # off by its own LOOM_*_ENABLED switch or by the plane switch it also requires
         detail = None if enabled else "A setting turned this worker off, or the plane it needs."
+        if m["requires"]:  # the deployment's mode is not the one the worker runs under
+            detail = (
+                f"Runs only {RUNS_UNDER_TEXT[str(m['requires'])]}; "
+                f"this deployment runs {RUNS_UNDER_TEXT[settings.storage_authority]}."
+            )
         base: dict[str, object] = {
             "enabled": enabled,
             "effective": enabled,
