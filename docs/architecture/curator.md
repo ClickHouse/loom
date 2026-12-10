@@ -76,7 +76,7 @@ An entry of `withheld` holds:
 
 The section reads three things, in this order: the ids, keys and content hashes of the pending proposals a model may be sent, at most `LOOM_MEMORY_PROPOSALS_SCAN_CAP` of them; the namespace's last 100 pass rows; and the guide's current revision, last and with a sequentially consistent read. A guide saved while the section is computed, or a moment ago on another replica, is therefore the revision the comparison uses. The section reads no value and calls no model: the comparison is a keyed hash check and an integer comparison.
 
-- A withheld opinion serves no verdict and no reason of the model. It stays in its pass row until the namespace is erased or the 100 passes move past it, and is never served again. The next pass asks about the proposal again, and its answer is served.
+- A withheld opinion serves no verdict and no reason of the model, and is never served again. The next pass asks about the proposal again, and its answer is served. The withheld opinion stays in its pass row, which is erased with the namespace. Once 100 newer passes follow that row the section no longer reads it, and a proposal with no newer stored opinion has no entry.
 - `withheld` lists only proposals that are pending now and that a model may be sent: a decided, deleted or erased proposal, and one marked `high` or moved under a user since, has no entry.
 - `limit` and `memory_ids` cut `withheld` as they cut `items`.
 - An `unanswered` entry of a pass row is not an opinion and withholds nothing.

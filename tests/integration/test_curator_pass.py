@@ -62,6 +62,7 @@ from server.tasks.domain.session_runs import (
     PASS_VERSION_BASE,
     is_pass_run_id,
     pass_run_id,
+    pass_started_s,
 )
 from tests.integration._resources import unique_org
 
@@ -556,26 +557,20 @@ def _opinion_counts(answer: dict[str, Any]) -> tuple[int, int]:
     return answer["proposals"]["with_opinion"], answer["proposals"]["opinion_withheld"]
 
 
-def _a_cadence_later(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The tick's clock a cadence ahead: each namespace's next pass is due."""
-    ahead = int(settings.curator_cadence_seconds) + 1
-    clock = SimpleNamespace(time=lambda: time.time() + ahead, monotonic=time.monotonic)
-    monkeypatch.setattr(worker, "time", clock)
-
-
 async def test_editing_a_proposal_withholds_its_opinion_with_the_reason(
-    org: _Org, monkeypatch: pytest.MonkeyPatch
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a proposal whose opinion stopped applying reads as one no model was
     asked about, when a verdict given under an earlier revision of the guide is served,
     or when an entry outlives the pass that asked again."""
-    model = _Model('{"verdict": "fits", "reason": "in_scope"}')
-    _asks(monkeypatch, model)
+    _asks(monkeypatch, _Model('{"verdict": "fits", "reason": "in_scope"}'))
     team = await org.namespace("assist")
     await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
     await _propose(org, team, "deploy-window", "Deploys wait for a second review.")
-    edited = await _propose(org, team, "lunch-order", "The team orders lunch at noon.")
     await _propose(org, team, "rollback-rule", "Roll back before you debug.")
+    # The proposal edited below is filed last, so it is the newest and the last written:
+    # the lists have one order whichever second each proposal was filed in.
+    edited = await _propose(org, team, "lunch-order", "The team orders lunch at noon.")
     assert (await worker.run_pass())["failed"] == 0
     sections = ["proposals", "opinions"]
     served = await org.call("curator.status", namespace=team, sections=sections)
@@ -616,21 +611,33 @@ async def test_editing_a_proposal_withholds_its_opinion_with_the_reason(
     assert _opinion_counts(newer) == (0, 3)
     # `limit` and `memory_ids` bound the entries as they bound the verdicts.
     cut = await org.call("curator.status", namespace=team, sections=sections, limit=1)
-    assert (list(_withheld(cut)), _opinion_counts(cut)) == (["rollback-rule"], (0, 3))
+    assert (list(_withheld(cut)), _opinion_counts(cut)) == (["lunch-order"], (0, 3))
     named = await org.call(
         "curator.status", namespace=team, sections=sections, memory_ids=[edited["memory_id"]]
     )
     assert list(_withheld(named)) == ["lunch-order"]
 
-    # The next pass asks about each again, and every verdict is served.
-    asked = len(model.prompts)
-    _a_cadence_later(monkeypatch)
+    # The next pass asks about each again, and every verdict is served. Only this
+    # namespace is made due: its newest pass reads as closed abandoned, which a tick
+    # follows with a pass whatever its age. A clock moved a cadence ahead would make
+    # every namespace of the store due.
+    last = (await org.passes(team))[-1]["run_id"]
+    _plant(
+        ch_client,
+        org,
+        team,
+        pass_started_s(last) + 1,
+        "failed",
+        '{"mode":"assist","outcome":"abandoned","counts":{},"unavailable":{},"duration_ms":0}',
+    )
     assert (await worker.run_pass())["failed"] == 0
-    assert sum(GUIDE + " Two." in prompt for prompt in model.prompts[asked:]) == 3
+    # The pass row of this namespace: a count of prompts would hold every namespace's.
+    newest = (await org.passes(team))[-1]["metadata"]
+    assert (newest["llm_calls"], {o["guide_revision"] for o in newest["opinions"]}) == (3, {2})
     again = await org.call("curator.status", namespace=team, sections=sections)
     assert [(o["memory_key"], o["guide_revision"]) for o in again["opinions"]["items"]] == [
-        ("rollback-rule", 2),
         ("lunch-order", 2),
+        ("rollback-rule", 2),
         ("deploy-window", 2),
     ]
     assert (again["opinions"]["withheld"], _opinion_counts(again)) == ([], (3, 0))
