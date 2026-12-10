@@ -648,6 +648,29 @@ async def test_an_admission_past_its_wait_names_the_last_busy_fence(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_a_busy_take_that_uses_up_the_wait_is_an_admission_deadline(monkeypatch) -> None:
+    elapsed = 0.0
+    attempts = 0
+
+    async def take(*_args, **_kw):
+        nonlocal elapsed, attempts
+        attempts += 1
+        elapsed += 0.3
+        return None
+
+    name = _fence("org", 6)
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(writes.asyncio, "sleep", AsyncMock())
+    with pytest.raises(writes.FenceUnavailableError) as failed:
+        async with writes.fenced_many([name], wait_s=0.25):
+            pytest.fail("a busy holder was admitted")
+    assert (failed.value.kind, failed.value.fence) == ("admission_deadline", _short(name))
+    assert attempts == 1
+    writes.asyncio.sleep.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_the_admission_deadline_names_the_last_busy_fence(monkeypatch) -> None:
     name = _fence("org", 5)
     attempts = 0
