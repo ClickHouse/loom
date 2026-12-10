@@ -473,15 +473,15 @@ async def test_at_the_key_limit_a_new_key_is_refused_and_a_session_key_still_mov
 
 
 def _key_limit_migration(name: str) -> str:
-    """Migration 179's statement, on table loom.<name> at a Keeper path of the test's."""
+    """Migration 181's statement, on table loom.<name> at a Keeper path of the test's."""
     path = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
-    sql = (path / "179_oauth_signin_state_key_limit.sql").read_text().split(";")[0]
+    sql = (path / "181_oauth_signin_state_key_limit.sql").read_text().split(";")[0]
     sql = sql.replace("'/loom/oauth_signin_state'", f"'/loom/tests/{name}'")
     return sql.replace("loom.oauth_signin_state", f"loom.{name}")
 
 
 async def test_the_key_limit_migration_keeps_every_key_and_raises_the_limit(store: Any) -> None:
-    """Migration 179 replaces the table to raise its key limit: run on a full table
+    """Migration 181 replaces the table to raise its key limit: run on a full table
     of the test's own, it keeps the keys and takes new ones."""
     from server.core.ch import get_client
 

@@ -59,7 +59,7 @@ catches the reused number. Such a fix ships in the next minor release.
   (they run against the production service) reads it. `CREATE OR REPLACE TABLE` and
   `REPLACE TABLE` are exchanges too: ClickHouse swaps in a new table and drops the old one
   with its rows. The test allows one only by file name with the reason
-  (`REVIEWED_REPLACES`). Migration 179 is one: it replaces the KeeperMap
+  (`REVIEWED_REPLACES`). Migration 181 is one: it replaces the KeeperMap
   `loom.oauth_signin_state` on the same Keeper path with the same columns to change its
   key limit, and the keys live in Keeper, so every key stays. Narrowing a type is a review
   question, since a regex cannot tell it from a widening.
