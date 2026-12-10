@@ -639,6 +639,9 @@ async def test_an_externally_indexed_entry_is_stale_by_its_shipments_lag_not_by_
 
     from server.code.app import common, index_status, memory_links, prose_candidates
     from server.code.domain.index import state as index_state
+    from server.core.ch import sequential_reads_active
+
+    many_reads: list[tuple[list[str], bool]] = []
 
     tip = "e" * 40
     day_old = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
@@ -666,6 +669,7 @@ async def test_an_externally_indexed_entry_is_stale_by_its_shipments_lag_not_by_
             return {key: state[key] for key in keys if key in state}
 
         async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
+            many_reads.append(([ns for _, ns in pairs], sequential_reads_active()))
             return dict.fromkeys(pairs, state)
 
         async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
@@ -750,7 +754,13 @@ async def test_an_externally_indexed_entry_is_stale_by_its_shipments_lag_not_by_
     # this one, and the index is neither caught up nor settled
     state["index_shipment_unfinished"] = {"value": "batch-2", "detail": tip}
     assert index_state.shipment_unfinished(state, external=True) is True
+    many_reads.clear()
     assert await memory_links.caught_up_heads(ORG, [NS]) == {}
+    # another process writes that row: the read is sequentially consistent when a
+    # namespace asked is indexed elsewhere, and the read it was when none is
+    assert await memory_links.caught_up_heads(ORG, ["no-entry", NS]) == {}
+    assert await memory_links.caught_up_heads(ORG, ["no-entry"]) == {}
+    assert many_reads == [([NS], True), (["no-entry", NS], True), (["no-entry"], False)]
     assert prose_candidates._settled_head(state, cfg) == ""
     # the row is inert on an entry that is indexed here
     assert index_state.shipment_unfinished(state, external=False) is False
