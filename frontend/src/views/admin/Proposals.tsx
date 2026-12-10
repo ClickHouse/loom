@@ -288,6 +288,9 @@ export function ProposalsPanel() {
     rows: () => openButtonRows(panel.current),
     fallback: () => panel.current,
   });
+  // A panel that left the page abandons the reads Load more made: none of them reads
+  // opinions or reports a failure on the view shown after it.
+  useEffect(() => () => moreRead.current?.abort(), []);
   // The page after the rows listed, from the end they came from. Its rows are appended; a
   // read that fails keeps the rows and the button. While the first page is read again the
   // cursor on screen is the one that read is about to replace.

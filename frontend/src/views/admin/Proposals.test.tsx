@@ -2550,6 +2550,30 @@ describe("more pages of proposals", () => {
     expect(line("key_4")).toBeNull();
   });
 
+  it.each<[string, Listed | Error]>([
+    ["fails", new Error("no answer")],
+    ["answers", { proposals: [row(3)], total: 1 }],
+  ])("a Load more read that %s after the panel left the page does nothing", async (_how, late) => {
+    // Fails when a panel that left the page keeps its Load more read: the read reports its
+    // failure on the view shown after it, or reads the opinions of rows nothing lists.
+    let settle: () => void = () => {};
+    const page = new Promise<Listed>((resolve, reject) => {
+      settle = () => (late instanceof Error ? reject(late) : resolve(late));
+    });
+    await firstPage([row(1), row(2)], 3, "c1");
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    vi.mocked(api.listProposals).mockReturnValueOnce(page);
+    await userEvent.click(more());
+
+    cleanup();
+    await act(async () => {
+      settle();
+      await page.catch(() => {});
+    });
+    expect(toastError).not.toHaveBeenCalled();
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+  });
+
   type Opinions = Awaited<ReturnType<typeof curatorStatus>>;
   it.each<[string, Opinions | Error]>([
     ["fails", new Error("no answer")],
