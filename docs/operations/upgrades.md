@@ -173,6 +173,26 @@ pod-lived cache, and the next upgrade makes new claims, which clone again. No da
 a claim holds only what a pod derives again from the remotes and ClickHouse
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 9).
 
+## The stub index on memory_embeddings
+
+Migration 173 adds a minmax index on `memory_embeddings.embedding_dim` and builds it for
+the parts the table already has, so the `embedding_worker`'s stub read skips every granule
+whose rows all carry a vector. Below ClickHouse 26.8, where Loom turns the query condition
+cache off, the read otherwise takes the column of the whole table on every pass. From 26.8
+the cache skips those granules on a repeated pass over unchanged parts, and the index
+covers what the cache does not: the first pass after a restart, every part written or
+merged since the last pass, and entries the cache has evicted.
+
+The build reads the two-byte `embedding_dim` column of each part and rewrites no column.
+On 50 million rows in five parts of 10 million, with the data in memory, it took about 3 s
+and read 95 MiB before compression: about 15 s and 480 MiB for 250 million rows. A build
+that runs past `LOOM_MIGRATE_MUTATION_WAIT_S` fails the boot and the next boot waits on it;
+during a rolling upgrade the old build keeps serving
+([how migrations run](#how-migrations-run)). Raise the setting for this upgrade when a
+slower store or many more parts make that likely. The build is the
+`MATERIALIZE INDEX embedding_dim_minmax` row in `system.mutations`: `parts_to_do` shows how
+far it has got, and `is_done` is 1 once it has run.
+
 ## Upgrade procedure
 
 1. Read the release's [GitHub Release](https://github.com/ClickHouse/loom/releases) notes

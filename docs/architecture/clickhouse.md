@@ -710,7 +710,8 @@ flush never fails a request; a crash loses the queue.
   ([running it](../operations/deployment.md#measure-codes-first-recall)).
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
-  `embedding_dim > 0`.
+  `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
+  stub read skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
   new versions; reinforcement lives in `memory_reinforcement`. A lightweight `UPDATE` on
   `memory_embeddings` would leave a patch part, and the patch-parts probe keeps
@@ -1453,7 +1454,8 @@ The `code_chunks` 3-gram index answers substring grep: it narrows granules and t
 
 Skip indexes prune the rest: `bloom_filter` on `tags`, `entities`, `files`, `concepts`,
 `memory_id`, `content_sha256`; `ngrambf_v1` on `memory_key` and code symbol names; `minmax`
-on `valid_to`, `invalid_at`, `version`; `set` on `status` and `memory_type`.
+on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on `status` and
+`memory_type`.
 
 ### Rank, then read rows
 
