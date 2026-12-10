@@ -16,6 +16,8 @@ class _Transport:
         self, op_path: str, payload: dict[str, Any], *a: Any, **k: Any
     ) -> dict[str, Any]:
         self.calls.append((op_path, payload))
+        if op_path.endswith("context.pack"):
+            return {"rendered": "", "sections": {}}
         if op_path.endswith("context.offload"):
             return {
                 "blob_key": "blob/abc",
@@ -76,3 +78,17 @@ def test_fetch_posts_pattern_and_types_the_slice() -> None:
     assert body["pattern"] == "FAILED" and body["context_lines"] == 2 and body["limit"] == 500
     assert isinstance(out, FetchedSlice) and out.found and out.matched_lines == 1
     assert str(out) == "12: FAILED x" and out.next_offset == -1
+
+
+def test_pack_sends_namespace_scope_only_when_set() -> None:
+    """Fails when the helper drops the scope, or sends the field for a caller that did
+    not ask: a server one release behind names an unknown field in `ignored_args`."""
+    ag = _Agent()
+    client = ContextClient(ag)
+    asyncio.run(client.pack("can I deploy on Friday", namespace_scope="taken_up"))
+    asyncio.run(client.pack("can I deploy on Friday"))
+    (op, scoped), (_, plain) = ag.transport.calls
+    assert op == "/v1/context.pack"
+    assert scoped["namespace_scope"] == "taken_up"
+    assert "namespace_scope" not in plain
+    assert {k: v for k, v in scoped.items() if k != "namespace_scope"} == plain

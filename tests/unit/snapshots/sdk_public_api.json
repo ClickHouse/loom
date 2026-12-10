@@ -2650,6 +2650,7 @@
           "block_order",
           "only_sections",
           "include_decisions",
+          "namespace_scope",
           "user_id",
           "session_id",
           "run_id",
