@@ -2297,7 +2297,6 @@ export interface ConflictsResolverAcceptItem {
   peer_id: string;
   memory_sha256: string;
   peer_sha256: string;
-  suggestion_hash: string;
 }
 
 export interface ConflictsBulkAcceptInput {
@@ -11506,7 +11505,6 @@ export interface NamespaceSnapshotOutput {
   grant_count: number;
   audit_tail_count: number;
   include_embeddings: boolean;
-  capture_proof?: string;
   memories: SnapshotMemoryRow[];
   types: SnapshotTypeRow[];
   grants: SnapshotGrantRow[];
@@ -11571,7 +11569,6 @@ export interface SnapshotMemoryRow {
   locked_at?: string | null;
   on_expire?: string;
   expire_reason?: string;
-  capture_origin?: string;
   files?: string[];
   concepts?: string[];
 }

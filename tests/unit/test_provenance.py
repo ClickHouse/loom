@@ -116,6 +116,8 @@ def test_a_stored_origin_holds_only_for_the_value_it_was_stamped_on() -> None:
 
     stamped = {"capture_origin": "codex", "capture_sha256": "a" * 64}
     assert _bound_capture(stamped | {"content_sha256": "a" * 64})["capture_origin"] == "codex"
+    # The FixedString(64) column as the client reads it back.
+    assert _bound_capture(stamped | {"content_sha256": b"a" * 64})["capture_origin"] == "codex"
     # A build that does not know the columns carries both over its own revision.
     assert _bound_capture(stamped | {"content_sha256": "b" * 64}) == {
         "capture_origin": "",

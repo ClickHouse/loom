@@ -365,13 +365,7 @@ async def _sides(
     return target, peers, flagged
 
 
-async def handle_conflicts_resolve(
-    input: ConflictsResolveInput,
-    *,
-    expected_sha256: dict[str, str] | None = None,
-    write_fence_locked: set[str] | None = None,
-    write_fence_protected: set[str] | None = None,
-) -> ConflictsResolveOutput:
+async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsResolveOutput:
     """Three decision paths settle a marked conflict:
 
     revise:   the chosen memory wins. Peers become tombstoned.
@@ -390,6 +384,18 @@ async def handle_conflicts_resolve(
     same record of a disagreement, and takes only such a pair: it settles no marked
     conflict.
     """
+    return await _resolve_conflict(input)
+
+
+async def _resolve_conflict(
+    input: ConflictsResolveInput,
+    *,
+    expected_sha256: dict[str, str] | None = None,
+    write_fence_locked: set[str] | None = None,
+    write_fence_protected: set[str] | None = None,
+) -> ConflictsResolveOutput:
+    """`conflicts.resolve`; with `expected_sha256` (bulk accept), only over those revisions,
+    naming in `write_fence_protected` / `write_fence_locked` a head the fence refused."""
     from server.memory.store import conflicts as conflicts_repo
 
     now = naive_utc_now()
@@ -497,9 +503,11 @@ async def handle_conflicts_resolve(
 async def handle_conflicts_bulk_accept(
     input: ConflictsBulkAcceptInput,
 ) -> ConflictsBulkAcceptOutput:
-    """Apply each reviewed decision (`memory_id` supersedes `peer_id`) on its own, as
-    `conflicts.resolve` with `decision=revise` does, only while both rows are the
-    revisions the person reviewed and still flagged against each other.
+    """Accept reviewed update suggestions, each on its own.
+
+    Each item (`memory_id` supersedes `peer_id`) is applied as `conflicts.resolve` with
+    `decision=revise`, only while both rows are the revisions the person reviewed and
+    still flagged against each other.
 
     The decision is the person's: the Review queue offers the resolver's update verdicts,
     and a later verdict on the same revisions does not change what was accepted. The
@@ -596,7 +604,7 @@ async def _resolve_reviewed_pair(
             return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
         write_fence_locked: set[str] = set()
         write_fence_protected: set[str] = set()
-        resolved = await handle_conflicts_resolve(
+        resolved = await _resolve_conflict(
             ConflictsResolveInput(
                 org=input.org,
                 namespace=input.namespace,

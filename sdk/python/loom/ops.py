@@ -10086,7 +10086,6 @@ class ConflictsResolverAcceptItem(TypedDict, total=False):
     peer_id: Required[str]
     memory_sha256: Required[str]
     peer_sha256: Required[str]
-    suggestion_hash: Required[str]
 
 
 class ConflictsBulkAcceptBody(TypedDict, total=False):
@@ -23129,7 +23128,6 @@ class NamespaceSnapshotOutput(TypedDict, total=False):
     grant_count: Required[int]
     audit_tail_count: Required[int]
     include_embeddings: Required[bool]
-    capture_proof: NotRequired[str]
     memories: Required[list["SnapshotMemoryRow"]]
     types: Required[list["SnapshotTypeRow"]]
     grants: Required[list["SnapshotGrantRow"]]
@@ -23200,7 +23198,6 @@ class SnapshotMemoryRow(TypedDict, total=False):
     locked_at: NotRequired[Optional[str]]
     on_expire: NotRequired[str]
     expire_reason: NotRequired[str]
-    capture_origin: NotRequired[str]
     files: NotRequired[list[str]]
     concepts: NotRequired[list[str]]
 

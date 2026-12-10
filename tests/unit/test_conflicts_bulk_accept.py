@@ -96,7 +96,7 @@ async def test_bulk_settlement_refuses_a_head_relabelled_after_review(monkeypatc
     monkeypatch.setattr(conflicts_ops, "_sides", sides)
     monkeypatch.setattr(conflicts_repo, "settle", settle)
     protected: set[str] = set()
-    result = await conflicts_ops.handle_conflicts_resolve(
+    result = await conflicts_ops._resolve_conflict(
         ConflictsResolveInput(
             org="o", namespace="n", memory_id="winner", peer_id="loser", decision="revise"
         ),
@@ -180,7 +180,7 @@ async def test_each_item_settles_on_its_own_at_the_reviewed_revisions(
     monkeypatch.setattr(resolver, "_undone", lambda *args: False)
     monkeypatch.setattr(resolver.queue, "under_erasure", lambda org: _async_value(False))
     monkeypatch.setattr(key_write_lock.key_write_locks, "hold", no_lease)
-    monkeypatch.setattr(conflicts_ops, "handle_conflicts_resolve", resolve)
+    monkeypatch.setattr(conflicts_ops, "_resolve_conflict", resolve)
     monkeypatch.setattr(audit, "emit", _audit_emit)
     out = await conflicts_ops.handle_conflicts_bulk_accept(
         ConflictsBulkAcceptInput(

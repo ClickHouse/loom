@@ -1089,7 +1089,7 @@ async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validati
             )
         ],
     )
-    original_resolve = conflicts_ops.handle_conflicts_resolve
+    original_resolve = conflicts_ops._resolve_conflict
     replaced = new if replace_winner else old
     replaced_key = "city_new" if replace_winner else "city_old"
     replaced_session = "s2" if replace_winner else "s1"
@@ -1138,7 +1138,7 @@ async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validati
             assert replacement_id == replaced["id"]
             return await original_resolve(resolve_input, **kwargs)
 
-        monkeypatch.setattr(conflicts_ops, "handle_conflicts_resolve", replace_peer_then_resolve)
+        monkeypatch.setattr(conflicts_ops, "_resolve_conflict", replace_peer_then_resolve)
     accepted = await conflicts_ops.handle_conflicts_bulk_accept(request)
     current = await ch.query_all(
         "SELECT content_sha256, status, sensitivity, conflict_with, tombstoned_at FROM loom.memory FINAL "

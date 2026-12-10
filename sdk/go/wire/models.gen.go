@@ -3197,11 +3197,10 @@ type ConflictsResolveOutput struct {
 
 // ConflictsResolverAcceptItem is a model used by Loom operations.
 type ConflictsResolverAcceptItem struct {
-	MemoryID       string `json:"memory_id"`
-	PeerID         string `json:"peer_id"`
-	MemorySHA256   string `json:"memory_sha256"`
-	PeerSHA256     string `json:"peer_sha256"`
-	SuggestionHash string `json:"suggestion_hash"`
+	MemoryID     string `json:"memory_id"`
+	PeerID       string `json:"peer_id"`
+	MemorySHA256 string `json:"memory_sha256"`
+	PeerSHA256   string `json:"peer_sha256"`
 }
 
 // ConnectedAgent is a model used by Loom operations.
@@ -12351,7 +12350,6 @@ type NamespaceSnapshotPayload struct {
 	GrantCount        int64               `json:"grant_count"`
 	AuditTailCount    int64               `json:"audit_tail_count"`
 	IncludeEmbeddings bool                `json:"include_embeddings"`
-	CaptureProof      *string             `json:"capture_proof,omitempty"`
 	Memories          []SnapshotMemoryRow `json:"memories"`
 	Types             []SnapshotTypeRow   `json:"types"`
 	Grants            []SnapshotGrantRow  `json:"grants"`
@@ -15435,7 +15433,6 @@ type SnapshotMemoryRow struct {
 	LockedAt                   Optional[string] `json:"locked_at,omitempty"`
 	OnExpire                   *string          `json:"on_expire,omitempty"`
 	ExpireReason               *string          `json:"expire_reason,omitempty"`
-	CaptureOrigin              *string          `json:"capture_origin,omitempty"`
 	Files                      *[]string        `json:"files,omitempty"`
 	Concepts                   *[]string        `json:"concepts,omitempty"`
 }

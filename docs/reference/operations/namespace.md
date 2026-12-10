@@ -154,9 +154,9 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `rerank_endpoint` | `str \| None` | The reranker `memory.search` uses (a builtin or a configured endpoint's name); empty when none. |
 | `classify_endpoint` | `str \| None` | URL `memory.set(classify=true)` calls to classify a write; empty when none. |
 | `default_conflict_policy` | `str \| None` | How close writes are settled: `auto_reinforce` (the default when unset), `manual_review`, `newest_wins` or `append_only`. |
-| `captured_conflict_policy` | `str \| None` |  |
-| `captured_conflict_confidence` | `float \| None` |  |
-| `proposal_policy` | `ProposalPolicy \| None` | How proposals (`memory.set proposed=true`) are decided; the manual default when unset. |
+| `captured_conflict_policy` | `str \| None` | What settles a conflict between two captured rows beyond the general policy: `manual_review` (the default) or `resolver_update`. |
+| `captured_conflict_confidence` | `float \| None` | The least resolver confidence `resolver_update` retires at (0.98 when unset). |
+| `proposal_policy` | `ProposalPolicy \| None` | The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one; the manual default when unset. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | How reads treat the namespace's code-linked memories when their code changes: `retire_removed` (the default), `flag` or `revise`. |
 | `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, `assist`, or a mode a newer build stored, served as it is). |
 | `tag_registry` | `list[dict[str, Any]] \| None` | Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy); empty when none are registered. |
@@ -438,8 +438,8 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `classify_prompt_template` | `str \| None` | `None` | Text forwarded as `prompt_template` in every call to `classify_endpoint`. |
 | `tag_registry` | `list[NamespaceTypeConfig]` | *(computed)* | Per-tag TTL + dedup_threshold registry, matched on tags at memory.set time. |
 | `default_conflict_policy` | `Literal['auto_reinforce', 'manual_review', 'newest_wins', 'append_only'] \| None` | `None` | fresh: auto_reinforce |
-| `captured_conflict_policy` | `Literal['manual_review', 'resolver_update']` | `'manual_review'` | Captured integration conflicts stay human-reviewable unless the owner opts in. |
-| `captured_conflict_confidence` | `float` | `0.98` | Minimum resolver confidence for an opted-in captured-to-captured update. |
+| `captured_conflict_policy` | `Literal['manual_review', 'resolver_update']` | `'manual_review'` | What settles a conflict between two captured rows beyond `default_conflict_policy`: `manual_review` adds nothing; `resolver_update` lets the resolver retire the older row of an update it judged at `captured_conflict_confidence` or above. |
+| `captured_conflict_confidence` | `float` | `0.98` | The least resolver confidence `resolver_update` retires at. |
 | `proposal_policy` | `ProposalPolicy \| None` | `None` | The owner's rule for proposals (facts written with memory.set proposed=true): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
@@ -590,7 +590,6 @@ Freeze a namespace's curated state as a portable JSON payload.
 | `grant_count` | `int` | Number of rows in `grants`. |
 | `audit_tail_count` | `int` | Number of rows in `audit_tail`. |
 | `include_embeddings` | `bool` | Echoes the request; the payload carries no vectors either way. |
-| `capture_proof` | `str` | Server proof of captured provenance, empty for snapshots with no captured memories. |
 | `memories` | `list[_SnapshotMemoryRow]` | Every non-tombstoned memory row, oldest first, whatever its status. |
 | `types` | `list[_SnapshotTypeRow]` | The namespace's per-tag configuration rows. |
 | `grants` | `list[_SnapshotGrantRow]` | Active grants only; pending requests and revoked grants are left out. |

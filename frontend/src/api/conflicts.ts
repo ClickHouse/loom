@@ -1,37 +1,9 @@
-import { post } from "../api";
-import type { ConflictRow, Identity, RequestOpts } from "../api";
-
-export interface ResolverAcceptItem {
-  memory_id: string;
-  peer_id: string;
-  memory_sha256: string;
-  peer_sha256: string;
-}
-
-export interface ResolverAcceptResult {
-  memory_id: string;
-  peer_id: string;
-  status: "resolved" | "stale" | "failed";
-  reason?: string;
-}
-
-/** Accept a bounded batch of reviewed decisions: each `memory_id` supersedes its `peer_id`. */
-export async function acceptResolverSuggestions(
-  id: Pick<Identity, "org" | "namespace">,
-  items: ResolverAcceptItem[],
-  opts: RequestOpts = {},
-): Promise<{
-  results: ResolverAcceptResult[];
-  requested: number;
-  resolved: number;
-  stale: number;
-  failed: number;
-}> {
-  return post("/v1/conflicts.bulk_accept", { org: id.org, namespace: id.namespace, items }, opts.signal);
-}
 // The conflict rows and their keys, behind the `api.ts` barrel. The Review queue, the
 // Memories page and the memory drawer call them; the count the sidebar polls (`countReview`)
 // stays in `api.ts`, and the decision on a conflict is in `api/review.ts`.
+import { post } from "../api";
+import type { ConflictRow, Identity, RequestOpts } from "../api";
+
 export async function listConflicts(
   id: Pick<Identity, "org" | "namespace">,
   opts: { limit?: number; before_version?: number } & RequestOpts = {},

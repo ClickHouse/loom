@@ -7,6 +7,10 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
+  acceptResolverSuggestions,
+  countReview,
+  type ResolverAcceptItem,
+  type ResolverAcceptResult,
   listConflicts,
   resolveConflict,
   listAllowlist,
@@ -35,7 +39,6 @@ import {
   parseAuditSubject,
   type AuditEntry,
 } from "../../api";
-import { acceptResolverSuggestions, type ResolverAcceptItem, type ResolverAcceptResult } from "../../api/conflicts";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { CuratorPanel } from "./Curator";
 import { CuratorDraftPanel, DRAFT_NEEDS_PERSON, DRAFT_NOT_READ } from "./CuratorDraftReview";
@@ -61,12 +64,7 @@ import { callReason } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import {
-  invalidateReviewQueueCount,
-  reviewQueueCount,
-  sharedHasAutoResolved,
-  sharedSkillDraftCount,
-} from "../../lib/sharedReads";
+import { sharedHasAutoResolved, sharedSkillDraftCount } from "../../lib/sharedReads";
 import { useRowNav } from "../../lib/useRowNav";
 import { PageContainer } from "../../layout/PageContainer";
 
@@ -721,11 +719,7 @@ function ConflictsPanel({
       if (rowsOnlyReload.current === reload) return;
       const countHere = { taken: 0, stale: false };
       countsOut.current.add(countHere);
-      reviewQueueCount(
-        { org: identity.org, namespace: identity.namespace },
-        useStore.getState().reviewDecisions,
-        "queue",
-      )
+      countReview({ org: identity.org, namespace: identity.namespace }, { fresh: true, signal })
         .then((r) => {
           if (!live()) return;
           if (!countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
@@ -774,10 +768,9 @@ function ConflictsPanel({
     const request = ++countRefresh.current;
     const countHere = { taken: 0, stale: false };
     countsOut.current.add(countHere);
-    const decisions = useStore.getState().reviewDecisions + 1;
-    const fresh = reviewQueueCount({ org: identity.org, namespace: identity.namespace }, decisions, "queue");
-    // Publish the generation only after its fresh read is available for the sidebar to join.
-    useStore.setState({ reviewDecisions: decisions });
+    const fresh = countReview({ org: identity.org, namespace: identity.namespace }, { fresh: true });
+    // The sidebar badge counts fresh after a decision.
+    useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
     fresh
       .then((r) => {
         if (visit.current !== myVisit || queueNow.current !== myQueue || request !== countRefresh.current) return;
@@ -1005,7 +998,6 @@ function ConflictsPanel({
         { org: myOrg, namespace: myNamespace },
         items.map(({ key: _key, target: _target, peer: _peer, confidence: _confidence, ...item }) => item),
       );
-      if (result.resolved) invalidateReviewQueueCount({ org: myOrg, namespace: myNamespace });
       if (visit.current !== myVisit || queueNow.current !== myQueue) return;
       setBulkResults(result.results);
       setBulkSelected(new Set());
@@ -1075,7 +1067,6 @@ function ConflictsPanel({
         return;
       }
       const sameVisit = visit.current === myVisit && queueNow.current === myQueue;
-      invalidateReviewQueueCount({ org: identity.org, namespace: identity.namespace });
       if (sameVisit) {
         setBacklog(null);
         setReason("");

@@ -4,9 +4,9 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
-import { countNewAgents, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countNewAgents, countReview, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
-import { reviewQueueCount, sharedBudgetStatus, sharedHasAutoResolved, sharedSkillDraftCount } from "../lib/sharedReads";
+import { sharedBudgetStatus, sharedHasAutoResolved, sharedSkillDraftCount } from "../lib/sharedReads";
 import { hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
 import { useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
@@ -306,7 +306,7 @@ export function Sidebar() {
           // The badge asks for the numbers, not 100 rows with their values (33 MB per tick
           // on a large namespace). The same read counts the pending proposals. A decision drops
           // only its own replica's cache, so the first read after one counts fresh.
-          reviewQueueCount({ org: identity.org, namespace: identity.namespace }, decisions, "sidebar", fresh)
+          countReview({ org: identity.org, namespace: identity.namespace }, { fresh })
             .then((r) => {
               next.conflicts = r.total ?? 0;
               next.proposals = r.proposals;
@@ -379,14 +379,7 @@ export function Sidebar() {
       agentsTick.current += 1;
       // One answer once every read settles: a failed read hides its badge.
       await Promise.allSettled(tasks);
-      const current = useStore.getState();
-      if (
-        cancelled ||
-        current.reviewDecisions !== decisions ||
-        current.identity?.org !== identity.org ||
-        current.identity?.namespace !== identity.namespace
-      )
-        return;
+      if (cancelled) return;
       // Counted once a count is shown: a read cut off by a re-run or refused leaves the next one fresh.
       if (next.conflicts !== null) decisionsCounted.current = decisions;
       useStore.setState({ adminBadges: next });

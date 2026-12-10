@@ -18939,7 +18939,6 @@ pub struct ConflictsResolverAcceptItem {
     pub peer_id: String,
     pub memory_sha256: String,
     pub peer_sha256: String,
-    pub suggestion_hash: String,
 }
 impl ConflictsResolverAcceptItem {
     pub fn new(
@@ -18947,14 +18946,12 @@ impl ConflictsResolverAcceptItem {
         peer_id: impl Into<String>,
         memory_sha256: impl Into<String>,
         peer_sha256: impl Into<String>,
-        suggestion_hash: impl Into<String>,
     ) -> Self {
         Self {
             memory_id: memory_id.into(),
             peer_id: peer_id.into(),
             memory_sha256: memory_sha256.into(),
             peer_sha256: peer_sha256.into(),
-            suggestion_hash: suggestion_hash.into(),
         }
     }
 }
@@ -60684,12 +60681,6 @@ pub struct SnapshotMemoryRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub capture_origin: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
     pub files: Option<Vec<String>>,
     #[serde(
         default,
@@ -60758,7 +60749,6 @@ impl SnapshotMemoryRow {
             locked_at: None,
             on_expire: None,
             expire_reason: None,
-            capture_origin: None,
             files: None,
             concepts: None,
         }
@@ -61020,10 +61010,6 @@ impl SnapshotMemoryRow {
         self.expire_reason = Some(expire_reason.into());
         self
     }
-    pub fn capture_origin(mut self, capture_origin: impl Into<String>) -> Self {
-        self.capture_origin = Some(capture_origin.into());
-        self
-    }
     pub fn files(mut self, files: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.files = Some(files.into_iter().map(Into::into).collect());
         self
@@ -61161,12 +61147,6 @@ pub struct NamespaceRestoreInputNamespaceSnapshotOutput {
     pub grant_count: Integer,
     pub audit_tail_count: Integer,
     pub include_embeddings: bool,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub capture_proof: Option<String>,
     pub memories: Vec<SnapshotMemoryRow>,
     pub types: Vec<SnapshotTypeRow>,
     pub grants: Vec<SnapshotGrantRow>,
@@ -61184,16 +61164,11 @@ impl NamespaceRestoreInputNamespaceSnapshotOutput {
             grant_count: required.grant_count,
             audit_tail_count: required.audit_tail_count,
             include_embeddings: required.include_embeddings,
-            capture_proof: None,
             memories: required.memories,
             types: required.types,
             grants: required.grants,
             audit_tail: required.audit_tail,
         }
-    }
-    pub fn capture_proof(mut self, capture_proof: impl Into<String>) -> Self {
-        self.capture_proof = Some(capture_proof.into());
-        self
     }
 }
 
@@ -61543,8 +61518,6 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub on_expire: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_expire_reason")]
     pub expire_reason: String,
-    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_capture_origin")]
-    pub capture_origin: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_files")]
     pub files: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_concepts")]
@@ -61593,8 +61566,6 @@ pub struct NamespaceSnapshotOutput {
     pub grant_count: Integer,
     pub audit_tail_count: Integer,
     pub include_embeddings: bool,
-    #[serde(default = "default_namespace_snapshot_output_capture_proof")]
-    pub capture_proof: String,
     pub memories: Vec<NamespaceSnapshotOutputSnapshotMemoryRow>,
     pub types: Vec<NamespaceSnapshotOutputSnapshotTypeRow>,
     pub grants: Vec<NamespaceSnapshotOutputSnapshotGrantRow>,
@@ -85631,9 +85602,6 @@ fn default_namespace_rollback_output_held() -> Vec<ChecksHeld> {
 fn default_namespace_rollback_output_held_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_namespace_snapshot_output_capture_proof() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
 fn default_namespace_snapshot_output_snapshot_memory_row_expires_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -85771,9 +85739,6 @@ fn default_namespace_snapshot_output_snapshot_memory_row_on_expire() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_expire_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_namespace_snapshot_output_snapshot_memory_row_capture_origin() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_files() -> Vec<String> {

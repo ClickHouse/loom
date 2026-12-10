@@ -7647,11 +7647,6 @@ fn namespace_snapshot() {
     let value: clickhouse_loom::NamespaceSnapshotOutput = serde_json::from_str("{\"snapshot_id\":\"sample\",\"org\":\"sample\",\"source_namespace\":\"sample\",\"created_at\":\"sample\",\"memory_count\":1,\"type_count\":1,\"grant_count\":1,\"audit_tail_count\":1,\"include_embeddings\":false,\"memories\":[],\"types\":[],\"grants\":[],\"audit_tail\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    assert_eq!(
-        encoded["capture_proof"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "namespace.snapshot:capture_proof"
-    );
 }
 #[test]
 fn namespace_restore() {

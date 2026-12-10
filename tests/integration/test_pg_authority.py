@@ -2811,7 +2811,7 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
 
     monkeypatch.setattr(lifecycle, "heads_by_ids", relabel_before_guard)
     protected: set[str] = set()
-    result = await conflicts_ops.handle_conflicts_resolve(
+    result = await conflicts_ops._resolve_conflict(
         ConflictsResolveInput(
             org=org,
             namespace=ns,

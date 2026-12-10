@@ -14,7 +14,7 @@ import type {
 } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
-import { invalidateShared, reviewQueueCount } from "../../lib/sharedReads";
+import { invalidateShared } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
 import { ReviewQueue } from "./ReviewQueue";
@@ -30,6 +30,7 @@ vi.mock("../../api", async (importOriginal) => {
   return {
     ...actual,
     listConflicts: vi.fn(),
+    acceptResolverSuggestions: vi.fn(async () => ({ results: [], requested: 0, resolved: 0, stale: 0, failed: 0 })),
     countReview: vi.fn(async () => ({ total: 0 })),
     resolveConflict: vi.fn(async () => ({ resolved: true, affected_memory_ids: [] })),
     listAllowlist: vi.fn(),
@@ -59,9 +60,6 @@ vi.mock("../../api", async (importOriginal) => {
 vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
-}));
-vi.mock("../../api/conflicts", () => ({
-  acceptResolverSuggestions: vi.fn(async () => ({ results: [], requested: 0, resolved: 0, stale: 0, failed: 0 })),
 }));
 // The count of the skill drafts that wait is shared with the sidebar too: none waits.
 vi.mock("../../api/skillDrafts", async (importOriginal) => ({
@@ -116,6 +114,7 @@ import { getReport, listReports } from "../../api/reports";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { allowBoth, listDefinitionDisputes, listDefinitions } from "../../api/definitions";
 import {
+  acceptResolverSuggestions,
   countReview,
   getMemoryById,
   isSingleUser,
@@ -135,7 +134,6 @@ import {
   restoreMemory,
   reviewLearning,
 } from "../../api";
-import { acceptResolverSuggestions } from "../../api/conflicts";
 
 const ORG = "dev";
 const WAIT = { timeout: 5000 };
@@ -555,11 +553,7 @@ describe("ReviewQueue", () => {
         WAIT,
       );
       await waitFor(() => expect(screen.getByText("1 of 1 loaded")).toBeInTheDocument(), WAIT);
-      const generation = useStore.getState().reviewDecisions;
-      expect(generation).toBe(previousGeneration + 1);
-      await expect(reviewQueueCount({ org: ORG, namespace: "ns-a" }, generation, "sidebar", true)).resolves.toEqual({
-        total: 1,
-      });
+      expect(useStore.getState().reviewDecisions).toBe(previousGeneration + 1);
       expect(countReview).toHaveBeenCalledTimes(2);
       expect(countReview).toHaveBeenLastCalledWith({ org: ORG, namespace: "ns-a" }, { fresh: true });
 
@@ -1867,24 +1861,6 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(within(table).getByRole("button", { name: "k/three" })).toBeInTheDocument(), WAIT);
     // The open conflict is still k/one: the page that joined did not move it.
     expect(within(table).getByRole("button", { name: "k/one" })).toHaveAttribute("aria-current", "true");
-  });
-
-  it("shares the opening count with the sidebar and does not reuse it after settlement", async () => {
-    const id = { org: ORG, namespace: "ns-a" };
-    const decisions = useStore.getState().reviewDecisions;
-    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
-    vi.mocked(countReview).mockResolvedValueOnce({ total: 1 }).mockResolvedValue({ total: 0 });
-    vi.mocked(resolveConflict).mockResolvedValue({ resolved: true, affected_memory_ids: [], total: 0 });
-    seed("ns-a", "admin");
-    render(<ReviewQueue />);
-    await screen.findByText("value of city", {}, WAIT);
-    await expect(reviewQueueCount(id, decisions, "sidebar")).resolves.toEqual({ total: 1 });
-    expect(countReview).toHaveBeenCalledTimes(1);
-    await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
-    await screen.findByText("No conflicts", {}, WAIT);
-    await expect(reviewQueueCount(id, decisions + 1, "sidebar", true)).resolves.toEqual({ total: 0 });
-    expect(countReview).toHaveBeenCalledTimes(2);
-    expect(countReview).toHaveBeenLastCalledWith(id, { fresh: true });
   });
 
   it("clears the decision reason and advances after resolving a middle conflict", async () => {

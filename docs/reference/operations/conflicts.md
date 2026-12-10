@@ -45,7 +45,7 @@ Revoke an allow decision; the pair will re-flag on future writes.
 
 ## `conflicts.bulk_accept`
 
-Accept current hash-only resolver update suggestions independently.
+Accept reviewed update suggestions, each on its own.
 
 `POST /v1/conflicts.bulk_accept` · not served over MCP · role `admin` · idempotent · audited
 

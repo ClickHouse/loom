@@ -895,7 +895,8 @@ def _bound_capture(row: Mapping[str, Any]) -> dict[str, str]:
     """The stored origin while it holds for the row's value, else none: a build that does
     not know the columns carries both over a changed value (rolling-upgrades rule 2)."""
     bound = str(row.get("capture_sha256") or "")
-    if bound and bound == str(row.get("content_sha256") or ""):
+    # `content_sha256` is FixedString(64), read back as bytes (`hash_text`).
+    if bound and bound == hash_text(row.get("content_sha256")):
         return {"capture_origin": str(row.get("capture_origin") or ""), "capture_sha256": bound}
     return {"capture_origin": "", "capture_sha256": ""}
 
