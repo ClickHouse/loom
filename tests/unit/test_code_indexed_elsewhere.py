@@ -630,14 +630,20 @@ async def test_a_commit_is_unknown_when_the_state_read_fails(
     round of that shipment has been applied, and the state read a commit is judged on
     fails. The cached heads cannot say whether a shipment is half applied: A is not
     ready, its coverage is not checked and claims no changed path, where it was ready
-    with none changed."""
+    with none changed, and the fast tier's lag is unknown, not the 0 the cached status
+    counted."""
     from server.code.api.models_status import CodeIndexStatusInput
     from server.code.app import index_status
     from server.code.app.index import commit_coverage as cc
     from server.core.ch import sequential_reads_active
 
-    a = "a" * 40
-    state: dict[str, Any] = {"git_head": {"value": a, "detail": "", "updated_at": None}}
+    a, tip = "a" * 40, "e" * 40
+    shipped = {"commit": a, "remote_head": tip, "ahead": 0, "complete": True}
+    state: dict[str, Any] = {
+        "git_head": {"value": a, "detail": "", "updated_at": None},
+        "clone_head": {"value": tip, "detail": "main", "updated_at": None},
+        "index_shipment": {"value": "batch-1", "detail": json.dumps(shipped)},
+    }
     down = {"read": False}
 
     class Repo:
@@ -667,14 +673,18 @@ async def test_a_commit_is_unknown_when_the_state_read_fails(
     index_status.reset_repo_status_cache()
     asked = CodeIndexStatusInput(org=ORG, namespace=NS, commit=a)
     try:
-        cov = (await index_status.handle_code_index_status(asked)).commit_coverage
+        out = await index_status.handle_code_index_status(asked)
+        cov = out.commit_coverage
         assert cov is not None and cov.ready  # the status is cached with A as its head
+        assert out.fast_tier_lag == 0  # and at the remote tip of its last shipment
 
         state["index_shipment_unfinished"] = {"value": "batch-2", "detail": "b" * 40}
         down["read"] = True
-        cov = (await index_status.handle_code_index_status(asked)).commit_coverage
+        out = await index_status.handle_code_index_status(asked)
+        cov = out.commit_coverage
         assert cov is not None and not cov.ready and cov.fast is None
         assert (cov.waiting_on, cov.paths_changed_count) == ([cc.STATE_UNREAD], -1)
+        assert out.fast_tier_lag == -1  # not the lag the cached status counted
     finally:
         index_status.reset_repo_status_cache()
 

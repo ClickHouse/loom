@@ -733,8 +733,9 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     st.unit_risk_rows, st.unit_risk_at = await unit_risk_summary_cached(
         org, ns, published=state.get("unit_risk_summary")
     )
-    if shipment_unfinished(state, external=external):
-        st.fast_tier_lag = -1  # this call's read, whatever the cached status counted
+    if shipment_unfinished(state, external=external) or (external and read is None):
+        # this call's read, whatever the cached status counted; unread: not known either
+        st.fast_tier_lag = -1
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields
