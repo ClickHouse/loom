@@ -10,6 +10,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from server.core.ch import get_client, sequential_reads
+from server.core.errors import ValidationError
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
@@ -28,6 +29,7 @@ from server.memory.app.search.payload import (
     _resolve_relative_words,
 )
 from server.memory.app.search.request import apply_explain_default
+from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scope import _SearchRun
 from server.memory.app.search.scoring import _score_explanation
 from server.memory.app.search.shared_definitions import withheld_definition_flags
@@ -97,6 +99,11 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # A page marked `replay` holds today's rows filtered by a date, which no search serves.
     if payload is None or "first_page_scope" not in payload or payload.get("replay"):
         return empty
+    if input.reviewed_only and not payload.get("reviewed_only"):
+        # The parked tail was ranked from unreviewed rows too: it cannot be filtered now.
+        raise ValidationError(
+            "reviewed_only cannot be combined with page: this page was searched without it"
+        )
     # The ranking's notes, and the note of a failed head read for the tail.
     _degradations.restore(payload.get("degraded"))
     readable = await _readable_namespaces(input.org, input.namespace, payload)
@@ -222,6 +229,8 @@ async def _parked_slice(
 
     rows = list(payload.get("hits") or [])
     top_k = int(input.top_k)
+    # The page's own key decides, whatever this call sends: a filtered search stays filtered.
+    reviewed_only = bool(payload.get("reviewed_only"))
     hits: list[_MemorySearchHit] = []
     dropped = 0
     j = offset
@@ -241,7 +250,7 @@ async def _parked_slice(
             j += 1
         window_hits = [h for _, h in window]
         # A source relabelled or gone since page one withholds its definition here too.
-        stale, definitions_withheld, refreshed = await asyncio.gather(
+        stale, definitions_withheld, refreshed, _ = await asyncio.gather(
             pg_validation.stale_flags(input.org, input.namespace, window_hits),
             _parked_shared_flags(input.org, input.namespace, window_hits),
             term_leg.refresh_parked(
@@ -250,8 +259,15 @@ async def _parked_slice(
                 str(payload.get("query") or ""),
                 window_hits,
                 whole=input.bodies in ("unit", "source"),
+                reviewed_only=reviewed_only,
             ),
+            _review_window(input, window_hits, reviewed_only),
         )
+        if reviewed_only:
+            # A row whose review is gone since the page before is dropped as a stale one.
+            stale = [
+                gone or not hit._reviewed for hit, gone in zip(window_hits, stale, strict=True)
+            ]
         current = await attach_search_guidance(
             input,
             [
@@ -276,6 +292,15 @@ async def _parked_slice(
             elif not is_withheld and hit is not None:
                 hits.append(hit)
     return hits, (j if j < len(rows) else -1), dropped
+
+
+async def _review_window(
+    input: MemorySearchInput, hits: list[_MemorySearchHit], reviewed_only: bool
+) -> None:
+    """Under `reviewed_only`, stamp the rows of a parked window that pass the review
+    check now. A governed definition is judged by its source (`term_leg.refresh_parked`)."""
+    if reviewed_only:
+        await enforce_reviewed_only([h for h in hits if not h.governed], input, {})
 
 
 async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]) -> set[str]:
@@ -528,6 +553,7 @@ async def _finish_search_output(
                 namespaces_searched=_output.namespaces_searched,
                 namespaces_skipped=_output.namespaces_skipped,
                 degraded=[*ctx.pool_degraded, *tail_degraded],
+                reviewed_only=input.reviewed_only,
             )
             _blob_key = await _pages.store_page(
                 get_client(),

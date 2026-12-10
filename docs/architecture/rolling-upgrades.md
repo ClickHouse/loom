@@ -232,6 +232,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `memory.copy_rule.run`'s `dry_run` and `revision` do not hold on an N-1 replica, which
     answers a preview and writes no memory: a run sent there proposes nothing, and its
     answer names both fields in `ignored_args`.
+    `memory.search`'s `reviewed_only` does not hold on an N-1 replica, which answers
+    unfiltered hits and names the field in `ignored_args`: a caller that needs the filter
+    reads that list, as `loom memory-search --reviewed-only` does. A page parked by such
+    a search carries the key `reviewed_only`; N-1 serves that page without reading the
+    key and checks no review on it.
     `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
     turn uploads through it carries its source's three tags alone until the document's
     next revision is uploaded, so the server is upgraded before the worker.

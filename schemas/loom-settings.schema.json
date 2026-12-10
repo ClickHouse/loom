@@ -5707,7 +5707,7 @@
         "memory_search_quality_pool_multiplier": {
           "default": 3,
           "type": "integer",
-          "description": "Pool widening factor for a quality-filtered search (loom_search, context.pack), applied before junk is dropped."
+          "description": "Pool widening factor for a quality-filtered search (loom_search, context.pack) and for a `reviewed_only` search, applied before junk or unreviewed rows are dropped."
         },
         "memory_search_query_rewrite_threshold": {
           "default": 0.38,

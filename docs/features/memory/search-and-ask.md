@@ -128,6 +128,7 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                        |
 | `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)). |
 | `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                                     |
+| `reviewed_only`                                                | Only memory rows a person other than their writer attested at their current content ([reviewed rows only](#reviewed-rows-only)).                  |
 | `known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`     | Search what was recorded at another time, in this namespace alone, with `coverage` ([past-time reads](./past-time-reads.md#search-and-ask)).      |
 | `observation_date`                                             | `YYYY-MM-DD` anchor for relative dates in the query ("last week").                                                                                |
 | `top_k`                                                        | Window size, default 5, at most 500.                                                                                                              |
@@ -228,6 +229,35 @@ says what taking a namespace up is).
 `taken_up_memories` section ([`context.pack`](../unified-search.md#contextpack)).
 `memory.ask`, `memory.search_trace`, `search.query` and the other operations with a
 `namespace_scope` answer 422 to it.
+
+#### Reviewed rows only
+
+`reviewed_only: true` keeps a memory row only when a person other than its writer
+attested it at its current content: `verified_by` names a person (`human:`), differs
+from the row's writer, and the attested hash is the row's stored content hash. A
+service account's attestation, a writer's own and one made before an edit do not count,
+and a row with no stored content hash does not pass. The row must also be live and of a
+status a default search serves, whatever `include_duplicates`, `include_superseded` and
+`include_proposed` say. A hit's `verified` is true for any live attestation, so it does
+not tell these rows apart; the filter does.
+
+The filter runs on the ranked pool before the page is cut, so the page fills with
+reviewed rows from below the unfiltered cut, and the pool is widened by
+`LOOM_MEMORY_SEARCH_QUALITY_POOL_MULTIPLIER` (once, with or without `quality_filter`).
+Hits that are not memory rows are not served: chunks, session digests, entity
+summaries, observations, computed rows, `derived_aggregate` and promoted shared rows. A
+governed definition is served when its namespace-wide source row passes the rule.
+`taken_up_results` holds reviewed rows only. `retrieval_work.review_filter_dropped`
+counts the rows the filter dropped. The filter fails closed: when the read of the
+rows' current state fails, the search serves none of them and `degraded` names
+`review_check_rows_dropped`.
+
+A request that combines the field with `as_of`, `known_as_of`, `recent_first`,
+`anchor_first`, `bodies` `unit` or `source`, or `legs` without `memory` answers 422
+`VALIDATION_FAILED`, naming the field. A server that does not know `reviewed_only`
+answers unfiltered hits and names it in `ignored_args`: a caller that depends on the
+filter checks that list. `loom memory-search --reviewed-only` does, prints no hit and
+exits 1.
 
 ### Kinds
 
@@ -394,7 +424,11 @@ The key's other rows are on later pages. With `paging=true` (the
 `loom_search` tool always asks), a larger pool is parked and `next_page` returns a
 handle to pass as `page=`. A page serves its rows in their parked rank order and applies
 the `full`, `excerpt` or `none` bodies and the `short_summaries` of the call that reads
-it; under `unit` and `source` it expands only governed definitions.
+it; under `unit` and `source` it expands only governed definitions. Every page of a
+search made with `reviewed_only` checks its rows again, whether or not the page call
+sends the field: a row whose review was revoked since the first page is dropped and
+counted in `stale_dropped`, and the page fills from the rows after it. A page call that
+sends `reviewed_only: true` for a page searched without it answers 422.
 
 ### Example
 
@@ -426,6 +460,7 @@ from a terminal, `loom memory-search --namespace support --query "deploy window"
 cosine `distance` and `similarity`, `entity_boost`, `rank_score` and `rank`. It scores the
 vector leg alone: no fusion, assembly or reranker, so use it to inspect what the vector
 leg found. It scores today's vectors and refuses a time field (`PAST_TIME_UNSUPPORTED`).
+It runs no review check and refuses `reviewed_only: true` with 422.
 When a hit you expected ranks below one you did not, run the search with
 `explain=true`: its `score_components` carry the ranking signals and, after a reranker,
 each row's move (`rerank_from`, `rerank_pos`, `rerank_delta`) and, when it changed the
@@ -573,6 +608,12 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
 - **Degraded providers are reported** in `degraded` (a reranker timeout, a skipped HyDE
   call).
 - **Off-model vectors are invisible** until `loom reembed` runs.
+- **A `reviewed_only` page can be short.** The pool is widened by a fixed multiplier and
+  no further, so where rows a service account attested fill it, the page holds fewer
+  than `top_k` rows.
+- **A row attested moments ago can be absent from a `reviewed_only` search** until its
+  search copy carries the attestation; the vector reconcile worker repairs a copy that
+  missed it.
 
 ## Related
 

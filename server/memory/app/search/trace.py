@@ -8,7 +8,11 @@ from typing import Any
 
 from server.core import pg, tenant_slots
 from server.core.ch import get_client, sequential_reads
-from server.core.errors import PastTimeUnsupportedError, VectorInputTooLargeError
+from server.core.errors import (
+    PastTimeUnsupportedError,
+    ValidationError,
+    VectorInputTooLargeError,
+)
 from server.core.naming import named
 from server.embedding import get_embedder
 from server.memory.api.models_search import (
@@ -52,6 +56,9 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
             "over today's rows. Send memory.search with the time field for the hits of "
             "another time, or trace today's search without it."
         )
+    if input.reviewed_only:
+        # The trace scores the vector leg alone and runs no review check.
+        raise ValidationError("reviewed_only is not served by memory.search_trace")
     if len(input.entity_filter) > SEARCH_ENTITY_FILTER_MAX:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
     input, _ = pin_read_filters(input, current_auth())

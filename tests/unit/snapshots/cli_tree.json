@@ -20918,6 +20918,7 @@
         "top_k",
         "search_mode",
         "namespace_scope",
+        "reviewed_only",
         "json_agent"
        ]
       }
@@ -21092,6 +21093,21 @@
        "type": null,
        "required": false,
        "help": "Namespaces to read: this (the addressed one), all_mine (also your own namespaces) or taken_up (the addressed one, and up to three hits from the namespaces you took up, printed after it). Default: the deployment's.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--reviewed-only"
+       ],
+       "dest": "reviewed_only",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "only rows a person other than the writer verified at their current text",
        "metavar": null
       },
       {

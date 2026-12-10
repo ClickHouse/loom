@@ -51,6 +51,7 @@ def test_the_body_org_follows_flag_then_token_then_dev(
         top_k=3,
         search_mode="bm25_hybrid",
         namespace_scope=None,
+        reviewed_only=False,
         json_agent=False,
     )
     assert shell._cmd_memory_search(args) == 0
@@ -141,6 +142,7 @@ def _search_args(**more: Any) -> argparse.Namespace:
         "top_k": 3,
         "search_mode": "bm25_hybrid",
         "namespace_scope": None,
+        "reviewed_only": False,
         "json_agent": False,
     }
     return argparse.Namespace(**{**base, **more})
@@ -290,3 +292,38 @@ def test_memory_search_failures_are_one_line_without_the_body(
     err = capsys.readouterr().err.strip().splitlines()
     assert len(err) == 1 and want in err[0]
     assert "secret query text" not in err[0]
+
+
+def test_reviewed_only_is_sent(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the flag does not reach the request, or when a search without it sends
+    the field."""
+    hit = {"memory_key": "reviewed", "content_excerpt": "checked", "similarity": 0.9}
+    sent = _answering(monkeypatch, {"results": [hit]})
+    assert shell._cmd_memory_search(_search_args(reviewed_only=True)) == 0
+    assert sent[0]["reviewed_only"] is True
+    assert "reviewed" in capsys.readouterr().out
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert "reviewed_only" not in sent[1]
+
+
+@pytest.mark.parametrize("json_agent", [False, True])
+def test_an_ignored_reviewed_only_prints_no_hit_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], json_agent: bool
+) -> None:
+    """A server that does not know the field answers unfiltered hits and names the field
+    in `ignored_args`. Fails when the command prints one of them or exits 0."""
+    hit = {"memory_key": "unreviewed", "content_excerpt": "nobody checked", "similarity": 0.9}
+    _answering(monkeypatch, {"results": [hit], "ignored_args": ["reviewed_only"]})
+    args = _search_args(reviewed_only=True, json_agent=json_agent)
+    assert shell._cmd_memory_search(args) == 1
+    printed = capsys.readouterr()
+    assert printed.err.strip() == "this server did not apply --reviewed-only"
+    assert "unreviewed" not in printed.out and "nobody checked" not in printed.out
+    if json_agent:
+        envelope = json.loads(printed.out)
+        assert envelope["error"] == "this server did not apply --reviewed-only"
+        assert envelope["results"] == []
+    else:
+        assert printed.out == ""

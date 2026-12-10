@@ -13,6 +13,13 @@ from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_status_sql
 
 
+def attested_copy_sql(alias: str = "e") -> str:
+    """A leg's narrowing under `reviewed_only`: the search copy's flag, which any live
+    attestation sets, a process's included. The review check decides; this only keeps
+    rows it would drop out of the scan. `alias=""` renders the bare column."""
+    return f"{alias}.verified = 1" if alias else "verified = 1"
+
+
 def _plane_enabled(q: SearchQuery, plane: str) -> bool:
     """Whether an execution plane is enabled. An empty mask = all enabled."""
     return not q.execution_planes or plane in set(q.execution_planes)
@@ -103,6 +110,8 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     # per-agent filter for cross-agent search — `-` is never a stored agent
     # value, so filtering on it returns zero real rows (same convention as
     # memory.list).
+    if q.reviewed_only:
+        where.append(attested_copy_sql("e"))
     if q.scope == "private" and q.agent not in ("*", "-"):
         where.append("e.agent = {agent:String}")
         params["agent"] = q.agent

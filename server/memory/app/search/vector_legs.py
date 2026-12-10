@@ -89,6 +89,8 @@ def _leg_wanted(input: Any, leg: str) -> bool:
     field) means every leg. A caller that cannot show a session digest (the Memories page)
     leaves the session-summary leg out, which saves most of that request's read (~24 of 63 MB
     and 800 ms in one measured keystroke)."""
+    if leg == "sessions" and getattr(input, "reviewed_only", False):
+        return False  # a session digest is no memory row: the review check serves none
     legs = getattr(input, "legs", None)
     return legs is None or leg in legs
 
