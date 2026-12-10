@@ -463,9 +463,28 @@ proposal names stay out of the fact graph, and accepting it does not add them: s
 again once it is established. A key that already holds a fact answers 409
 `KEY_HOLDS_FACT`. `memory.proposals` lists proposals with the graded runs that relied on
 each. A run in the proposal's namespace counts toward its trial when it names the key in
-`run.complete(memories_used=…)` and is graded with `run.grade`. Pass thresholds mark a
+`run.complete(memories_used=…)`, is graded with `run.grade`, and started at or after the
+proposal's current text was first written. Pass thresholds mark a
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
+
+The counts follow the text. A proposal's floor is the time its current text was first
+written in its present unbroken run of versions, read from the stored content hash of the
+key's history: `graded_passes`, `graded_fails` and `last_graded_at` are of the graded runs
+that started at or after it, and `graded_set_aside` counts the ones that started before
+it, which are neither a pass nor a fail. Proposing the key again with other text moves the
+floor to that write, and so does text that returns: a key that held A, then B, then A
+counts from the second A. A version that keeps the text (a pin, a tag, a lock) moves
+nothing, and a key that never held other text has no floor, so every graded run that named
+it counts. A version's write time holds whole seconds, and a run that started in the
+floor's second counts. When several pending proposals share a key, the latest floor among
+them decides for the key. The policy's rejection reads the same counts: a rewritten
+proposal is not rejected for the failed runs of the text it replaced. A grade whose keys
+hold more pending proposals than `LOOM_MEMORY_PROPOSALS_SCAN_CAP` judges only the keys
+whose pending proposal it read, and leaves the others to a later grade. A history that
+cannot be read fails the listing and rejects nothing. A server a release behind counts
+every graded run that named the key and answers no `graded_set_aside`; a client tells the
+two apart by that field.
 
 A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
 rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
@@ -550,8 +569,9 @@ does not know.
 | `sensitive`          | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
 | `checks_required`    | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
 | `policy_unmet`       | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
-| `untested`           | No graded run relied on it    | no graded pass or fail                                         | none             |
+| `untested`           | No graded run relied on it    | no graded pass or fail of the current text                     | none             |
 | `stale`              | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
+| `proposal_changed`   | Earlier runs set aside        | `graded_set_aside` is above 0                                  | none             |
 | `source_unavailable` | Source cannot be read         | `source.state` is `unavailable`                                | none             |
 | `same_text_pending`  | Same text also proposed       | another key's pending proposal holds the same text             | none             |
 
@@ -627,7 +647,8 @@ proposal's key opens its review, and `&key=<key>` in the address, the key percen
 opens the pending proposal under that key. The review shows the key, for a copy the
 namespace it came from with the copy rule and revision that proposed it, the source its
 writer stated and whether it can still be read, the proposer, the
-agent, when the fact was first proposed, its graded runs and the advice above the complete
+agent, when the fact was first proposed, its graded runs, which are the runs that started
+after this text was written, with the number of earlier runs set aside, and the advice above the complete
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
 proposed again.
@@ -837,7 +858,7 @@ deploy_window
   proposed        2027-01-12 09:00:00.000 (3d ago)
   source          run <run id> (readable); class extracted
   same text       also proposed under deploy_day
-  graded runs     2 pass, 0 fail
+  graded runs     2 pass, 0 fail (runs that started after this text was written)
   advice          accept
     Meets the evidence thresholds
     Same text also proposed
@@ -878,7 +899,12 @@ each pending proposal under the key whole, with the `content_sha256` that
 proposal with no trace prints `not recorded` in place of the kind and the state. Under
 the source, for a proposal whose `same_text_total` is above 0, it prints the
 `same_text_keys` (`same text       also proposed under <key>, <key>`), then the total in
-brackets (`(7 keys)`) when the server counted more keys than it listed. Above
+brackets (`(7 keys)`) when the server counted more keys than it listed. The graded
+line says which runs it counts: `(runs that started after this text was written)` for
+an answer that carries `graded_set_aside`, followed, when that is above 0, by the line
+`set aside       <n> graded runs that started before this text` (`1 graded run` for
+one); for an answer without the field it says
+`(runs that relied on this key, not on this exact text)`. Above
 the hash it prints the `advice` with the `title` of each entry of `advice_reasons`, and the
 `checks`: the suite, its revision, the state, the cases by outcome, and `required` where
 the suite is required. Under the advice it prints the citations of a proposal that has a
@@ -897,7 +923,7 @@ standup_time
   proposer        human:alice@example.com
   proposed        2027-01-15 07:30:00.000 (4h ago)
   source          conversation (unavailable); class extracted
-  graded runs     2 pass, 0 fail
+  graded runs     2 pass, 0 fail (runs that started after this text was written)
   advice          -
     Meets the evidence thresholds
     A conflict is recorded

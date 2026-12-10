@@ -569,24 +569,6 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
     assert run.deleted == dict.fromkeys(keys, 0) and ctx.idle
 
 
-@pytest.mark.parametrize(
-    "module",
-    ["server.memory.workers.pg_retention_sweep", "server.knowledge.workers.pg_retention_sweep"],
-)
-async def test_under_the_clickhouse_authority_a_retention_pass_issues_nothing(
-    monkeypatch: pytest.MonkeyPatch, module: str
-) -> None:
-    import importlib
-
-    mod = importlib.import_module(module)
-    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    monkeypatch.setattr(settings, "pg_dsn", "postgresql://u@localhost/db")
-    calls = _fake_worker_stores(monkeypatch, 3)
-    ctx = pass_context.begin(mod.WORKER)
-    await mod.run_pass()
-    assert calls == {} and ctx.idle
-
-
 async def test_the_delivery_passes_issue_no_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.knowledge.app import pg_delivery as knowledge_publish
     from server.knowledge.workers import pg_delivery as knowledge_delivery

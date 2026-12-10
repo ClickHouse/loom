@@ -10529,6 +10529,7 @@
             "org",
             "namespaces",
             "all",
+            "views",
             "rotate"
            ]
           }
@@ -10617,6 +10618,21 @@
            "type": null,
            "required": false,
            "help": "Every org and namespace: for a deployment whose data belongs to one org",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--views"
+           ],
+           "dest": "views",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Comma-separated views the user reads: memories, memory_history, conversations, agent_events, usage_daily, runs. Without it a new user reads the first five and an existing user keeps its views",
            "metavar": null
           },
           {
@@ -10751,7 +10767,7 @@
        "choices_help": [
         {
          "dest": "grant",
-         "help": "Make the user read exactly this scope, creating it (and printing its password once) when there is none.",
+         "help": "Make the user read exactly this scope through the views named, creating it (and printing its password once) when there is none.",
          "metavar": "grant"
         },
         {
@@ -10761,7 +10777,7 @@
         },
         {
          "dest": "list",
-         "help": "Every granted scope row, by SQL user.",
+         "help": "Every granted scope row, by SQL user, with its views.",
          "metavar": "list"
         }
        ]
@@ -22526,7 +22542,7 @@
     },
     {
      "dest": "sql-access",
-     "help": "Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations and request ledger through the sql_v1_* views.",
+     "help": "Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations, request ledger and runs through the sql_v1_* views.",
      "metavar": "sql-access"
     },
     {

@@ -64,8 +64,8 @@ class MemoryProposalsInput(BaseModel):
 class ProposalAdviceReason(BaseModel):
     # What holds for the proposal: `policy_ready`, `policy_reject`, `contradicts_fact`,
     # `harm_reported`, `usage_unread`, `sensitive`, `checks_required`, `policy_unmet`,
-    # `untested`, `stale`, `source_unavailable` or `same_text_pending`. A client shows a
-    # code it does not know by its title.
+    # `untested`, `stale`, `proposal_changed`, `source_unavailable` or
+    # `same_text_pending`. A client shows a code it does not know by its title.
     code: str
     # The words for it, at most 30 characters.
     title: str
@@ -169,10 +169,17 @@ class MemoryProposal(BaseModel):
     sensitivity: str = ""
     tags: list[str] = Field(default_factory=list)
     created_at: str = ""
-    # Graded runs that relied on it (run.complete memories_used + run.grade).
+    # Graded runs that relied on its current text (run.complete memories_used +
+    # run.grade): the runs that named its key and started at or after that text was
+    # first written.
     graded_passes: int = 0
+    # Failed graded runs that relied on its current text.
     graded_fails: int = 0
+    # The newest grade among the runs of its current text; "" when none counts.
     last_graded_at: str = ""
+    # Graded runs that relied on the key and started before the proposal's current text
+    # was written. They count toward neither `graded_passes` nor `graded_fails`.
+    graded_set_aside: int = 0
     # Self-reported usage (run.complete / memory.outcome counters).
     used_count: int = 0
     harm_count: int = 0

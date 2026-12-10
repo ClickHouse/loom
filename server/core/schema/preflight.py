@@ -31,22 +31,19 @@ TELEMETRY_GRANTS = "CREATE DATABASE, CREATE TABLE, CREATE VIEW, INSERT, SELECT"
 # features of newer servers (the Quantized codec, aiEmbed) are probed where used.
 MIN_VERSION = (26, 4)
 # The grants on loom.* each kind of process needs. A server, whether it
-# migrates or not, sets retention TTLs (ALTER TABLE), compacts (OPTIMIZE) and
-# rebuilds provider tables (CREATE, TRUNCATE, DROP) besides the migrations.
+# migrates or not, sets retention TTLs (ALTER TABLE), compacts (OPTIMIZE),
+# rebuilds provider tables (CREATE, TRUNCATE, DROP) and waits on the spend
+# rollup's refresh for a user erasure (SYSTEM REFRESH VIEW) besides the
+# migrations.
 # ALTER TABLE and ALTER VIEW, not ALTER: from 26.9 the ALTER group holds ALTER
 # HANDLER, which is global only, so `CHECK GRANT ALTER ON loom.*` fails even
 # after GRANT ALL ON loom.*.
 Need = Literal["server", "read"]
 GRANTS: dict[Need, str] = {
     "server": "CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW, "
-    "INSERT, SELECT, OPTIMIZE, TRUNCATE",
+    "INSERT, SELECT, OPTIMIZE, TRUNCATE, SYSTEM REFRESH VIEW",
     "read": "SELECT",
 }
-# A server refreshes the code views with it after a purge, and tolerates a
-# refusal (the scheduled refresh removes the rows anyway). A user erasure waits
-# on the spend rollup's refresh with it: without it every retry fails the same
-# way and the erasure is abandoned. Missing, it is a warning that says so.
-REFRESH_GRANT = "SYSTEM REFRESH VIEW"
 # The system tables the migration runner reads (and the preflight's own): a
 # refused one would fail a migration halfway, so it stops a migrating boot.
 RUNNER_SYSTEM_TABLES = (
@@ -130,8 +127,6 @@ class Server:
     database: bool = True
     # Telemetry tables this user may not read: their views stay empty.
     unreadable: tuple[str, ...] = ()
-    # May not SYSTEM REFRESH VIEW: purged code lingers until the next refresh.
-    no_refresh: bool = False
     # A server that does not migrate and may not read loom_telemetry.*: the
     # schema status and the refresh gauges cannot see the SLI rollup.
     no_telemetry_read: bool = False
@@ -291,7 +286,7 @@ def oldest_version(
 def _require(ch: Client, user: str, grants: str) -> None:
     """Raise, naming only the missing ones, unless `user` holds all of `grants`."""
     if missing := _missing(ch, grants):
-        raise _lacks(user, missing)
+        raise lacks(user, missing)
 
 
 def _missing(ch: Client, grants: str, database: str = "") -> str:
@@ -307,7 +302,7 @@ def _granted(ch: Client, grants: str, database: str = "") -> bool:
     return str(ch.command(f"CHECK GRANT {grants} ON {database}.*")) == "1"
 
 
-def _lacks(user: str, grants: str, database: str = "") -> PreflightError:
+def lacks(user: str, grants: str, database: str = "") -> PreflightError:
     database = database or quote(database_name())
     return PreflightError(
         f"{user!r} is missing {grants} on {database}.*: "
@@ -444,7 +439,6 @@ def check(
 
     # Strict even with nothing pending: the running server uses them too.
     _require(ch, user, GRANTS[need])
-    no_refresh = need == "server" and not _granted(ch, REFRESH_GRANT)
     # A migrating process checks every telemetry grant below.
     no_telemetry_read = (
         need == "server"
@@ -464,7 +458,7 @@ def check(
                 raise error
             later.append(error)
         if missing := _missing(ch, TELEMETRY_GRANTS, quote(telemetry_database())):
-            error = _lacks(user, missing, quote(telemetry_database()))
+            error = lacks(user, missing, quote(telemetry_database()))
             if migrating:
                 raise error
             later.append(error)
@@ -492,7 +486,6 @@ def check(
         lightweight_updates=lightweight,
         database=database or create_database,
         unreadable=unreadable,
-        no_refresh=no_refresh,
         no_telemetry_read=no_telemetry_read,
         next_migration=tuple(later),
     )
@@ -509,13 +502,6 @@ def warnings(server: Server) -> str:
     if server.unreadable:
         tables = ", ".join(f"system.{t}" for t in server.unreadable)
         parts.append(f"may not read {tables}, so the telemetry from these tables stays empty")
-    if server.no_refresh:
-        parts.append(
-            f"may not {REFRESH_GRANT} on {quote(database_name())}.*, so purged code stays in the "
-            "refreshable views until their next scheduled refresh, and user erasures fail at "
-            "agent_events.scrub and are abandoned until an admin grants it; request them again "
-            "after"
-        )
     if server.no_telemetry_read:
         parts.append(
             f"may not SELECT on {quote(telemetry_database())}.*, so /v1/admin/schema.status "
@@ -526,7 +512,6 @@ def warnings(server: Server) -> str:
     line = " | ".join(parts)
     if (
         server.unreadable
-        or server.no_refresh
         or server.no_telemetry_read
         or any(g.needs_admin for g in server.next_migration)
     ):

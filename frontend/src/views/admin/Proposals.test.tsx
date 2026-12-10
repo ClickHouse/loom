@@ -746,10 +746,46 @@ describe("ProposalsPanel", () => {
       "2000-01-01T00:00:00.000Z",
     );
     expect(fact(dialog, "Graded runs")).toHaveTextContent("4 passed · 1 failed");
-    expect(fact(dialog, "Graded runs")).toHaveTextContent("Graded runs relied on this key, not on this exact text.");
     const text = within(dialog).getByText("The complete proposal text");
     const facts = fact(dialog, "Graded runs").closest("dl") as HTMLElement;
     expect(facts.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("the review says the runs started after this text was written", async () => {
+    await show([{ ...P, graded_passes: 4, graded_fails: 1, graded_set_aside: 0 }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("4 passed · 1 failed");
+    expect(runs).toHaveTextContent("Graded runs that started after this text was written.");
+    expect(runs).not.toHaveTextContent("this key");
+    expect(runs).not.toHaveTextContent("set aside");
+  });
+
+  it("the review says no graded run started after this text was written when none did", async () => {
+    await show([{ ...P, graded_passes: 0, graded_fails: 0, graded_set_aside: 0, ready: "" }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("No graded run started after this text was written.");
+    expect(runs).not.toHaveTextContent("passed");
+    expect(runs).not.toHaveTextContent("this key");
+    expect(runs).not.toHaveTextContent("set aside");
+  });
+
+  it.each([
+    [1, "1 earlier run was set aside."],
+    [3, "3 earlier runs were set aside."],
+  ])("runs set aside are counted in the review (%i)", async (setAside, sentence) => {
+    await show([{ ...P, graded_passes: 0, graded_fails: 0, graded_set_aside: setAside, ready: "" }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("No graded run started after this text was written.");
+    expect(runs).toHaveTextContent(sentence);
+    expect(runs).not.toHaveTextContent("passed");
+  });
+
+  it("an answer without the field keeps the old sentence", async () => {
+    await show([{ ...P, graded_passes: 4, graded_fails: 1 }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("Graded runs relied on this key, not on this exact text.");
+    expect(runs).not.toHaveTextContent("this text was written");
+    expect(runs).not.toHaveTextContent("set aside");
   });
 
   it("says no graded run has used the key when none has", async () => {

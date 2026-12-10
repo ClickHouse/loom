@@ -177,6 +177,12 @@ class AdminRoutes:
         """`POST /v1/admin/models` (platform_admin). Save the LLM and embedding setup as the next configuration; an embedding change queues a rebuild of the vector tables."""
         return await self._agent.transport.request_json("POST", "/v1/admin/models", json=body or {})
 
+    async def discard_model_configuration(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/models/discard` (platform_admin). Give up a failed model transition that never replaced a live table, keeping the settings in force."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/models/discard", json=body or {}
+        )
+
     async def reset_model_configuration(self, body: dict[str, Any] | None = None) -> Any:
         """`POST /v1/admin/models/reset` (platform_admin). Go back to the model settings the environment gives."""
         return await self._agent.transport.request_json(
