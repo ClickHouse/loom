@@ -25,6 +25,7 @@ import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
+import { isAvailable } from "./EvidencePanel";
 import { ReachPanel } from "./ReachPanel";
 import { lineageLine, noPublisherLine, signInOff, singleUser, sourceLine, STAYS_DRAFT } from "./revision";
 
@@ -90,13 +91,15 @@ type Served = { key: string } & ({ source: string } | { error: unknown });
  * page read again, the second with the server's refusal. The page hands that refusal back
  * as `refused`, shown under the heading: the focus goes there, and the page scrolls with it.
  * `onMembersClosed` makes the page read again once the members dialog closes: a grant made
- * there may give the draft someone to publish it.
+ * there may give the draft someone to publish it. `evidenceGone` says the usage report
+ * marks the skill's open draft as naming evidence that no longer exists.
  */
 export function ReviewBar({
   namespace,
   detail,
   reviewing,
   refused,
+  evidenceGone,
   onReview,
   onDecided,
   onRefused,
@@ -106,6 +109,7 @@ export function ReviewBar({
   detail: SkillDetail;
   reviewing: boolean;
   refused: unknown;
+  evidenceGone: boolean;
   onReview: (revision: number) => void;
   onDecided: () => void;
   onRefused: (error: unknown) => void;
@@ -166,6 +170,13 @@ export function ReviewBar({
     (compares && servedNow === null ? "Still reading the published revision." : null);
   // Only the draft that waits is sent back, and a service account may send it back.
   const sendBackReason = roleReason ?? stale;
+  // The server refuses a publish of a revision that names evidence which is gone: an entry
+  // it answered as gone, or, for the open draft, the usage report's code, which also
+  // counts the entries this reader is not answered. A warning and no reason: Publish
+  // stays live, and the server is the judge.
+  const evidenceBlocks = (detail.evidence ?? []).some((e) => !isAvailable(e)) || (evidenceGone && waiting);
+  // The server's refusal for evidence says the same in its own words: the fact is said once.
+  const refusedForEvidence = refused instanceof ApiError && refused.detail.reason === "evidence_unavailable";
 
   const publish = async () => {
     if (busy || publishReason) return;
@@ -301,6 +312,12 @@ export function ReviewBar({
                   The Checks tab lists every operation it names.
                 </span>
               }
+            />
+          )}
+          {evidenceBlocks && !refusedForEvidence && (
+            <Alert
+              state="warning"
+              text="This draft cannot be published: evidence it names no longer exists. Save it again without that evidence."
             />
           )}
           <div className="flex flex-wrap items-center gap-2">
