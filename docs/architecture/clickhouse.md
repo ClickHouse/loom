@@ -943,17 +943,16 @@ whose method is `hnsw` that read is the whole pass, and once an hour a read of t
 table's partition metadata.
 
 The worker runs one index engine that any source table can use
-(`server/core/vectors/index/`). The engine takes an `IndexSpec`, the names a plane's
-index goes by: its index, state and source tables, the state table's migration, its
-worker and its two settings, read by name at call time
-(`knowledge_vector_index_max_namespaces_per_org` and
+(`server/core/vectors/index/`). The engine takes an `IndexSpec`: a plane's index and
+state tables, the state table's migration, its worker and its two settings, read at
+call time (`knowledge_vector_index_max_namespaces_per_org` and
 `knowledge_vector_index_min_chunks` for documents). It renders every state statement
-for the spec's state table, and it reaches the plane through two arguments: an
-`IndexStore`, the statements on the source and index tables
-(`server/knowledge/store/vector_index.py` for documents), and `BuildHooks`, the
-erasure steps, the embedder's model and the worker's pass context. The graphs of every
-spec the hooks name share ClickHouse's index cache, and the build's cache check counts
-them all.
+for the spec's state table. The build reaches the plane through a `Plane`: the spec,
+an `IndexStore` with the statements on the source and index tables
+(`server/knowledge/store/vector_index.py` for documents), `BuildHooks` with the
+erasure steps, the embedder's model and the worker's pass context, and the plane's
+own rules: the rows of a fill statement, the spare keys of a search, the key's parse
+and the dead-row bound.
 
 A `build` row says `building`, `ready`, `failed` or `off`, and its `detail` names the
 `reset`, the model and the width it is of. A namespace whose method is `hnsw` is built
