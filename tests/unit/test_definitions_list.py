@@ -407,10 +407,10 @@ async def test_a_source_labelled_high_since_lapses_at_a_record_time(then: dict[s
     served: Decision[MemoryRow] = Decision("value", row=_head(KEY, VALUE))
     assert served.row is not None and served.row.sensitivity == ""
     then["answer"] = lambda _key: past_time.KeyAnswer(served, high=True)
-    [entry] = (await _list_then()).definitions
+    (entry,) = (await _list_then()).definitions
     assert (entry.verdict, entry.lapse_reason) == ("lapsed", "sensitive")
     then["answer"] = lambda _key: past_time.KeyAnswer(served)
-    [entry] = (await _list_then()).definitions
+    (entry,) = (await _list_then()).definitions
     assert (entry.verdict, entry.lapse_reason) == ("governed", None)
 
 

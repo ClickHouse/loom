@@ -82,11 +82,11 @@ async def _list_at(
     of each copy `copy_lapse` passes is read at the bound as a read by key reads it
     (`past_time.read_keys`), so the guards of both apply: the erasure fence, the head
     checks, the retention window, the refusal probe and the label check (a source that
-    is `high` in any version, a later one included, lapses as `sensitive`). A copy a
-    redaction scrubbed is not listed. A copy whose text matches a deletion is listed by
-    its key with no term and no verdict. Under the Postgres authority the read first
-    waits at the barrier `memory.history` waits at. The same functions grade the copies
-    as with no time field, with the bound as now."""
+    is `high` in any version, a later one included, lapses, as `sensitive` when no other
+    reason lapses it first). A copy a redaction scrubbed is not listed. A copy whose text
+    matches a deletion is listed by its key with no term and no verdict. Under the
+    Postgres authority the read first waits at the barrier `memory.history` waits at.
+    The same functions grade the copies as with no time field, with the bound as now."""
     started_s = int(time.time())
     await past_time._admit(org, namespace)
     shared = await past_time.shared_at(

@@ -689,7 +689,7 @@ shared at that record time, from the history of shared copies, and grades each a
 its source as the memory history held it then, with the rules that grade today's list.
 A source labelled `high` in any version is `high` at every record time, as for every
 read of the past, so a definition whose source was labelled `high` after the time asked
-reads `lapsed` with `sensitive` at that time too.
+reads `lapsed` at that time too, with `sensitive` when no other reason lapses it first.
 The coverage block names shared copies and memory at `exact`; a time before the first
 shared version of a definition lists nothing and names `before_retained_history`. A copy
 an erasure
