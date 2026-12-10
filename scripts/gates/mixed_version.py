@@ -83,7 +83,8 @@ it skips with exit 0, or fails with `--require` (CI).
 With `--schema-from-head` this checkout boots first on the empty ClickHouse and the
 base build starts once, on the schema this checkout created: for a published base
 build whose migrations the ClickHouse release under test refuses. That run checks
-that the base build serves beside this checkout, not that it installs.
+that the base build serves beside this checkout, not that it installs or that this
+checkout migrates the schema it creates.
 
     python scripts/gates/mixed_version.py [--base REV] [--schema-from-head] [--keep] [--require]
 """

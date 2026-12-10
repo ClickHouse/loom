@@ -3419,8 +3419,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 ## What checks them
 
-`scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
-once with a Keeper and once without) boots the base build on an empty ClickHouse, then
+`scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
+boots the base build on an empty ClickHouse, then
 this build, which applies its migrations, then the base again on the newer schema, and a
 third process of this build with a changed dashboard bundle and one no-op migration more
 (N+1). It checks:
@@ -3494,8 +3494,9 @@ The CI job runs the gate twice, each on its own empty ClickHouse:
   `--schema-from-head`: this build boots first on the empty ClickHouse and applies its
   migrations, and the published build starts once, on that schema. It checks that the
   published build serves beside this build on this build's schema. It does not check
-  that the published build creates its schema on an empty ClickHouse: the migrations of
-  a published build are fixed, and the ClickHouse release under test can refuse a
+  that the published build creates its schema on an empty ClickHouse, or that this
+  build's migrations apply to a schema the published build created: the migrations of a
+  published build are fixed, and the ClickHouse release under test can refuse a
   statement of theirs.
 
 ### Analyst event storage cutover
