@@ -116,14 +116,14 @@ call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 | `valid_basis`    | On an `as_of` read, how many answers rest on each basis.                               |
 | `summary`        | One sentence that states the above. The MCP result's text starts with it.              |
 
-| Gap reason                | When it is listed                                                                                          |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `before_retained_history` | The record time is older than the oldest version the namespace holds.                                      |
-| `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left. |
-| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                         |
-| `cut`                     | A key has more versions at or below the record time than one read counts.                                  |
-| `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                               |
-| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.      |
+| Gap reason                | When it is listed                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `before_retained_history` | The record time is older than the oldest version the namespace holds.                                                |
+| `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.           |
+| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                   |
+| `cut`                     | No version one read counted decides, and the key has more versions at or below the record time than one read counts. |
+| `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                         |
+| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                |
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp

@@ -295,6 +295,21 @@ async def list_sources(
     return [_source(r) for r in rows]
 
 
+async def reads_through(
+    org: str, namespace: str, connection_ids: list[str], *, ch: _CHClient | None = None
+) -> bool:
+    """Whether an active source of the namespace reads through one of the connections."""
+    if not connection_ids:
+        return False
+    row = await (ch or _default_client()).query_one(
+        f"SELECT 1 AS present FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+        "AND connection_id IN {ids:Array(String)} LIMIT 1",
+        params={"org": org, "ns": namespace, "ids": connection_ids},
+    )
+    return row is not None
+
+
 async def sources_in(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:

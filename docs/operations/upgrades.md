@@ -319,7 +319,10 @@ far it has got, and `is_done` is 1 once it has run.
    `LOOM_PG_PAYLOAD_CLEAR_ENABLED`, no sooner than one clearing horizon after the new
    build serves alone, since the previous build does not stamp a late delivery (rule 43);
    and `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, since the previous build's git jobs
-   could write the mirror's packs through a tier checkout (rule 64).
+   could write the mirror's packs through a tier checkout (rule 64). Save a local
+   embedder in Admin › Models only then as well, when the previous build cannot read
+   one: a process of that build refuses to start on one, and one already running stops
+   applying model changes (rule 177).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
    that moves from a build whose cached `code.ask` answers do not name the memory they
    quoted (one before `086_code_answer_memory_scope.sql`) to one that does, a roll
@@ -533,7 +536,7 @@ far it has got, and `is_done` is 1 once it has run.
     job still configured with `LOOM_CELL` unset; the rotation cuts off any the rollout
     missed before it can write an org's rows
     past attach's last scan. Name the new user with `--ch-allow-user`
-    ([attaching the first cell](./cell-attach.md)).
+    ([attaching a cell](./cell-attach.md)).
 
 19. Moving to a build whose erasure reaches the usage labels' principal and run
     (`120_usage_label_provenance.sql`), a roll forward after a rollback included: once the
@@ -774,7 +777,17 @@ newer build serves alone and the setting is raised
 index takes the same step before a rollback to a build without it: set
 `memory_vector_index_max_namespaces_per_org` to `0`, then run
 `SELECT count() FROM loom.memory_vectors` until it answers 0, with the
-`memory_vector_index` worker running (rule 173). A rollback to a
+`memory_vector_index` worker running (rule 173). Before rolling back to a build that cannot read a local embedder saved in
+Admin › Models, reset the model settings to the environment (Admin › Models, or
+`POST /v1/admin/models/reset`), once any model change in progress has finished: a
+queued, validating, rebuilding or failed change refuses the reset, and a failed one is
+retried (Retry in Admin › Models, or `POST /v1/admin/models/retry`) until it commits. The reset compares the saved model
+with the environment each process started with, not an edited `.env` file. Where that
+environment already names the saved local model and its width (the standalone stack's
+`LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild
+to the environment's embedder, and the rollback waits for it to finish. The reset drops
+the keys saved with the configuration, so the environment's LLM keys apply. Until it
+commits, a process of the previous build refuses to start (rule 177). A rollback to a
 build that does not know a curator's drafted answers is not supported while a
 `curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
 namespace and delete those rows first

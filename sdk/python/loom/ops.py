@@ -249,6 +249,7 @@ OpName = Literal[
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
@@ -716,6 +717,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
@@ -3452,6 +3454,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         1000,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_disconnect": OpSpec(
+        "knowledge.source.worker_disconnect",
+        "KnowledgeSourceWorkerDisconnectInput",
+        "KnowledgeSourceWorkerDisconnectBody",
+        "KnowledgeSourceWorkerDisconnectOutput",
+        True,
+        "viewer",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -11318,6 +11332,7 @@ class CuratorFindings(TypedDict, total=False):
     items: NotRequired[list["CuratorFinding"]]
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
+    citing_unavailable: NotRequired[str]
 
 
 class CuratorFinding(TypedDict, total=False):
@@ -16071,6 +16086,31 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     source_id: Required[str]
     created: NotRequired[bool]
     changed: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerDisconnectInput(TypedDict, total=False):
+    "Disconnect the caller's own worker accounts on one profile of a collection."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerDisconnectBody(TypedDict, total=False):
+    "Disconnect the caller's own worker accounts on one profile of a collection."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerDisconnectOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "unavailable"]]
+    accounts: NotRequired[int]
+    credential: NotRequired[Literal["deleted", "kept", "pending", "none"]]
+    copies: NotRequired[Literal["kept", "none"]]
 
 
 class KnowledgeSourceWorkerEnrollInput(TypedDict, total=False):

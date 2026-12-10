@@ -651,12 +651,14 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     await ir.dim0_with_vector_rows(limit=5, ch=ch)  # type: ignore[arg-type]
     await ir.drift_sample(limit=5, org="o", ch=ch)  # type: ignore[arg-type]
     ch.calls.append((entity_vectors_live_sql(), {"org": "o", "ns": "n", "keys": ["k"]}))
-    # The missing-embedding reconcile excludes `high` rows; both windows.
+    # The missing-embedding reconcile excludes `high` rows: the window and a walk's slice.
     from server.memory import store as memory_repo
+    from server.memory.domain.repair_walk import KeySlice
 
     scan = memory_repo.find_memories_without_embedding_rows
     await scan(batch_size=5, embedding_model="m", since_seconds=600, ch=ch)  # type: ignore[arg-type]
-    await scan(batch_size=5, embedding_model="m", org_filter="o", ch=ch)  # type: ignore[arg-type]
+    key_slice = KeySlice("o", ("n", "a", "-", "-", "k1"), None)
+    await memory_repo.find_orphans_in_slice(batch_size=5, key_slice=key_slice, ch=ch)  # type: ignore[arg-type]
     assert len(ch.calls) == 12
     assert all("sensitivity != 'high'" in sql for sql, _ in ch.calls[-2:])
     for i, (sql, params) in enumerate(ch.calls):

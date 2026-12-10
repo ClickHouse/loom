@@ -178,8 +178,9 @@ class _World:
             raise AuthInsufficientError("a personal signed-in identity is required")
         return auth.org, auth.subject
 
-    def provision(self, *, person_authorization: bool) -> None:
-        """Load a routes file, as a replica does at boot: its own channel to the worker."""
+    def provision(self, *, person_authorization: bool, copies: bool = False) -> None:
+        """Load a routes file, as a replica does at boot: its own channel to the worker.
+        `copies` provisions the snapshot mode beside the live one."""
         from server.knowledge.app import mcp_worker_runtime as runtime
         from server.knowledge.app.mcp_worker_read import WorkerReadChannel
         from server.knowledge.app.mcp_worker_routes import (
@@ -201,7 +202,11 @@ class _World:
         self.channels.append(channel)
         profiles = {
             (self.worker_id, self.org, self.digest): WorkerProfile(
-                self.org, self.digest, frozenset({"live"}), False, person_authorization
+                self.org,
+                self.digest,
+                frozenset({"live", "snapshot"} if copies else {"live"}),
+                False,
+                person_authorization,
             ),
             # Provisioned and approved, with accounts an operator provisions.
             (self.worker_id, self.org, "c" * 64): WorkerProfile(
