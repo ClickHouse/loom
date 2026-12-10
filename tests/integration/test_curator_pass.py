@@ -14,14 +14,18 @@ counted as `draftable`, one that only a user's own document answers is not, and 
 definition draft claims is left to it; no pass writes a fact for any of them. A stored
 request for opinions on chosen proposals is served by the next tick, before its passes:
 its row holds the opinions and the spend, `curator.status` reports its state, and
-`run.list` and `run.get` leave the row out.
+`run.list` and `run.get` leave the row out. `curator.opinions_request` answers the plan
+for chosen proposals and stores nothing, files the request the next tick serves, and
+leaves one row when two are filed at once.
 
 The tick runs in-process, as the supervisor would call it, on the store the server
 under test writes to. It reads every namespace of the store that set a mode, so each
 test asserts on its own org. The mode is set over HTTP; a dead pass's row is planted
 through `ch_client`, since no op writes one. An `assist` tick asks a scripted model in
 place of the deployment's, so no test calls a provider. A request's row is written
-in-process, as its filer writes it: no op of this build files one.
+in-process, by its filer's helpers or by the handler of `curator.opinions_request`: the
+server under test runs without the curator's switch and without a provider, so over
+HTTP the op refuses before it reads a proposal.
 
 The state depends on the deployment's switch, which a server reads at start and CI's
 runs without. `curator.status` is therefore read twice: in-process with the switch on,
@@ -44,15 +48,17 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.errors import OverloadedError, PreconditionFailedError
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.domain.gaps import gap_id, normalize_query
 from server.knowledge.workers import knowledge_gaps
-from server.memory.api.models_curator import CuratorStatusInput
+from server.memory.api.models_curator import CuratorOpinionsRequestInput, CuratorStatusInput
 from server.memory.app import (
     curator_draft_review,
     curator_gates,
     curator_opinions,
     curator_questions,
+    curator_requests,
     curator_status,
     definition_drafts,
 )
@@ -1189,6 +1195,153 @@ async def test_a_worker_stopped_mid_request_stores_no_partial_opinion(
     after = await _opinions(org, team)
     assert (after["request"]["request_id"], after["request"]["state"]) == (later, "done")
     assert _named(after["items"]) == sorted(ids)
+
+
+async def _ask(
+    org: _Org, namespace: str, ids: list[str], monkeypatch: pytest.MonkeyPatch, *, dry_run: bool
+) -> Any:
+    """`curator.opinions_request` as a replica of a deployment with the curator's switch
+    on and a model provider answers it: the handler in-process, on the store the server
+    under test writes to. `_asks` stands in for the provider."""
+    monkeypatch.setattr(settings, "curator_enabled", True)
+    return await curator_requests.handle_curator_opinions_request(
+        CuratorOpinionsRequestInput(
+            org=org.org, namespace=namespace, memory_ids=ids, dry_run=dry_run
+        )
+    )
+
+
+def _request_audits(ch_client: Any, org: _Org, namespace: str) -> list[dict[str, Any]]:
+    """The subject of each audit row a filed request left in the namespace."""
+    rows = ch_client.query(
+        "SELECT subject FROM loom.audit_log WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND event_type = 'curator.opinions_request' ORDER BY ts",
+        parameters={"org": org.org, "ns": namespace},
+    ).result_rows
+    return [json.loads(subject) for (subject,) in rows]
+
+
+async def test_three_chosen_proposals_get_opinions_within_one_tick(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the plan writes a row or an audit row, names another cost than the
+    prompts' at the model's price, or takes longer than the op's budget for 20 ids;
+    when the filed request does not read `queued`; or when the next tick leaves the
+    three proposals without an opinion or the request row without its calls and spend."""
+    per_call = 0.04
+    model = _Model(FITS, cost_usd=per_call, charged_as=PRICED)
+    _asks(monkeypatch, model)
+    monkeypatch.setattr(settings, "llm_model", PRICED)
+    team = await _assist(org)
+    ids = await _proposed(org, team, "rule", 3)
+    # Twenty ids, the most a request names: the three proposals and ids that name none.
+    absent = [str(uuid.uuid4()) for _ in range(17)]
+
+    began = time.monotonic()
+    plan = await _ask(org, team, [*ids, *absent], monkeypatch, dry_run=True)
+    elapsed = time.monotonic() - began
+    budget = OP_BUDGETS_P99_MS["curator.opinions_request"] * settings.latency_budget_multiplier
+    print(f"\ncurator.opinions_request, a plan of 20 ids: {elapsed * 1000:.0f} ms")
+    assert elapsed * 1000 < budget, f"the plan took {elapsed:.3f} s"
+    assert [a.memory_id for a in plan.asked] == ids
+    assert [(p.memory_id, p.memory_key, p.code) for p in plan.passed_over] == [
+        (i, "", "not_pending") for i in absent
+    ]
+    assert (plan.estimate.calls, plan.estimate.priced) == (3, True)
+    assert plan.estimate.usd is not None and plan.estimate.usd > 0
+    assert (plan.request_id, plan.state, plan.starts_within_s) == ("", "", 300)
+    # The plan stored nothing: no request row and no audit row.
+    assert await _requests(org, team) == []
+    assert _request_audits(ch_client, org, team) == []
+
+    sent = await _ask(org, team, ids, monkeypatch, dry_run=False)
+    assert (sent.state, [a.memory_id for a in sent.asked]) == ("queued", ids)
+    queued = await _opinions(org, team)
+    assert (queued["request"]["request_id"], queued["request"]["state"]) == (
+        sent.request_id,
+        "queued",
+    )
+    assert (queued["request"]["asked"], queued["items"]) == (3, [])
+    ((filed_id, status, meta),) = await _requests(org, team)
+    assert (filed_id, status, meta["asked"]) == (sent.request_id, "active", 3)
+    assert [i["memory_id"] for i in meta["ids"]] == ids
+    assert _request_audits(ch_client, org, team) == [
+        {
+            "request_id": sent.request_id,
+            "asked": 3,
+            "passed_over": 0,
+            "estimate_calls": 3,
+            "estimate_usd": sent.estimate.usd,
+            "priced": True,
+        }
+    ]
+    # A second request while the first is open is refused with the first one's id.
+    with pytest.raises(PreconditionFailedError) as refused:
+        await _ask(org, team, ids, monkeypatch, dry_run=True)
+    assert (refused.value.extra["request_id"], refused.value.extra["state"]) == (
+        sent.request_id,
+        "queued",
+    )
+
+    await get_emitter().start()
+    try:
+        tick = await worker.run_pass()
+    finally:
+        await get_emitter().flush_now()
+    assert tick["failed"] == 0 and tick["requests"] >= 1, tick
+    done = await _opinions(org, team)
+    assert _named(done["items"]) == sorted(ids)
+    assert (done["request"]["state"], done["request"]["answered"]) == ("done", 3)
+    assert (done["request"]["calls"], done["request"]["usd"]) == (3, pytest.approx(3 * per_call))
+    ((_, status, meta),) = await _requests(org, team)
+    assert (status, meta["llm_calls"]) == ("completed", 3)
+    assert meta["spend_usd"] == pytest.approx(3 * per_call)
+    assert len(_sent(model, team)) == 3
+    # Each proposal has its opinion now: a plan for the same ids asks about none.
+    again = await _ask(org, team, ids, monkeypatch, dry_run=True)
+    assert (again.asked, [p.code for p in again.passed_over]) == ([], ["has_opinion"] * 3)
+
+
+async def test_two_requests_at_once_write_one_row(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two filings of one namespace sent together. Fails when both are answered
+    `queued`: without the read of the newest request under the namespace's lease the
+    second would write over the first one's row, or beside it."""
+    _asks(monkeypatch, _Model(FITS))
+    monkeypatch.setattr(settings, "llm_model", PRICED)
+    team = await _assist(org)
+    ids = await _proposed(org, team, "rule", 2)
+
+    answers = await asyncio.gather(
+        _ask(org, team, ids[:1], monkeypatch, dry_run=False),
+        _ask(org, team, ids[1:], monkeypatch, dry_run=False),
+        return_exceptions=True,
+    )
+    filed = [a for a in answers if not isinstance(a, Exception)]
+    refused = [a for a in answers if isinstance(a, Exception)]
+    assert len(filed) == 1 and len(refused) == 1, answers
+    (sent,), (other,) = filed, refused
+    assert sent.state == "queued"
+    ((row_id, status, meta),) = await _requests(org, team)
+    assert (row_id, status) == (sent.request_id, "active")
+    assert [i["memory_id"] for i in meta["ids"]] == [a.memory_id for a in sent.asked]
+    assert len(_request_audits(ch_client, org, team)) == 1
+    # The other met the open request, or the lease while the first held it.
+    if isinstance(other, PreconditionFailedError):
+        assert other.extra["request_id"] == sent.request_id
+    else:
+        assert isinstance(other, OverloadedError), other
+        assert other.extra["retry_after_s"] == 5
+    # A retry of it meets the open request.
+    asked_by_other = ids[1:] if [a.memory_id for a in sent.asked] == ids[:1] else ids[:1]
+    with pytest.raises(PreconditionFailedError) as retried:
+        await _ask(org, team, asked_by_other, monkeypatch, dry_run=False)
+    assert (retried.value.extra["request_id"], retried.value.extra["state"]) == (
+        sent.request_id,
+        "queued",
+    )
+    assert len(await _requests(org, team)) == 1
 
 
 QUESTION = "what is the refund window for annual plans"

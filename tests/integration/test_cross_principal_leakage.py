@@ -8072,3 +8072,81 @@ def test_past_time_definitions_non_admin(control_plane_url, ch_client, role: str
         ("known_as_of",),
         _definition_list,
     )
+
+
+def test_a_viewer_a_writer_and_an_admin_of_another_namespace_get_no_plan(
+    control_plane_url, mint_test_token
+) -> None:
+    """`curator.opinions_request` is a namespace administrator's, on the whole
+    namespace. A viewer, a writer, an administrator of another namespace and an
+    administrator whose token reads one user's rows are refused the plan and the
+    request, and no answer names the proposal's key. The other namespace's administrator
+    asking in its own namespace about the proposal's id is answered as for a missing id:
+    `not_pending` with no key, or a refusal that names a prerequisite and no row."""
+    org, ns, other = unique_org("leak-opinions"), "opinions-a", "opinions-b"
+    nonce = _canary()
+    admin = _reader_token(org, [ns], "admin")
+    wrote = _past_own_pace(
+        control_plane_url,
+        admin,
+        "memory.set",
+        {
+            "org": org,
+            "namespace": ns,
+            "agent": "a",
+            "memory_key": f"canary_{nonce}",
+            "value": f"The canary {nonce} sings at noon",
+            "proposed": True,
+        },
+    )
+    assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text
+    memory_id = str(wrote.json()["memory_id"])
+    op, body = "curator.opinions_request", {"org": org, "namespace": ns, "memory_ids": [memory_id]}
+    elsewhere = _reader_token(org, [other], "admin")
+    callers = {
+        "a viewer": _reader_token(org, [ns], "viewer"),
+        "a writer": _reader_token(org, [ns], "writer"),
+        "another namespace's admin": elsewhere,
+        "an admin narrowed to one user": mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["admin"],
+            subject="narrowed-admin",
+            read_scope="own_user",
+            read_user_id="u1",
+        ),
+    }
+    for who, token in callers.items():
+        for dry_run in (True, False):
+            refused = _past_own_pace(control_plane_url, token, op, {**body, "dry_run": dry_run})
+            assert refused.status_code == 403, (who, dry_run, refused.text)
+            assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT", (who, refused.text)
+            assert nonce not in refused.text, (who, refused.text)
+    # The namespace's own administrator is admitted: the plan, or the prerequisite the
+    # deployment lacks.
+    own = _past_own_pace(control_plane_url, admin, op, body)
+    assert own.status_code in {200, 409}, own.text
+    # In its own namespace the other administrator names the id of a row it cannot read.
+    asked = _past_own_pace(
+        control_plane_url,
+        elsewhere,
+        op,
+        {"org": org, "namespace": other, "memory_ids": [memory_id]},
+    )
+    assert nonce not in asked.text, asked.text
+    if asked.status_code == 200:
+        answer = asked.json()
+        assert answer["asked"] == [], answer
+        assert answer["passed_over"] == [
+            {
+                "memory_id": memory_id,
+                "memory_key": "",
+                "code": "not_pending",
+                "title": "Not a pending proposal of this namespace",
+            }
+        ], answer
+    else:
+        assert asked.status_code == 409, asked.text
+        detail = asked.json()["detail"]
+        assert detail["code"] == "PRECONDITION_FAILED" and detail["gate"], detail
+        assert "request_id" not in detail, detail
