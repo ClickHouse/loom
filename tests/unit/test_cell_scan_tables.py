@@ -53,6 +53,7 @@ _DATA_TABLES = frozenset(
         "loom.code_search_memo",
         "loom.code_search_outcome",
         "loom.code_summaries",
+        "loom.code_symbol_corpus_revision",
         "loom.code_symbol_ids",
         "loom.code_symbol_names",
         "loom.code_symbol_stats",
