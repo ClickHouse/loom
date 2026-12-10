@@ -9,13 +9,12 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any
 from uuid import uuid4
 
 from server.auth.grant_claims import account_change, grant_change, to_its_end_within_claims
 from server.core import grant_cache, instances, org_quota, pg
-from server.core.ch import get_client
+from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
 from server.core.grant_sql import LIVE_GRANT
@@ -276,7 +275,6 @@ class _RestoreRun:
     ch: Any
     caller: str
     bindings: tuple[str, ...]
-    created_target: bool = False
 
     @property
     def scope(self) -> tuple[str, str]:
@@ -296,34 +294,28 @@ class _RestoreRun:
         )
 
     async def target(
-        self, *, allow_create: bool = False, setup_plan: dict[str, Any] | None = None
+        self,
+        plan: dict[str, Any] | None,
+        *,
+        allow_create: bool = False,
+        setup_done: bool = True,
     ) -> dict[str, Any] | None:
         org, namespace = self.scope
-        target = await namespaces_repo.fetch_row(org, namespace, ch=self.ch)
+        with own_write_reads():
+            target = await namespaces_repo.fetch_row(org, namespace, ch=self.ch)
         if target is not None:
-            if setup_plan and _owns_incomplete_setup(self, target, setup_plan):
-                return target
-            # The initial request can finish the namespace it was allowed to create.
-            # A later request must pass the same ADMIN check as any existing target.
-            bootstrapped = (
-                self.created_target
-                and target.get("owner_email") == self.caller
-                and target.get("classification", "standard") == "standard"
-                and (
-                    grant := await grants_repo.find_active_grant(
-                        org,
-                        namespace,
-                        registration.admin_grantee(namespace, self.caller),
-                        ch=self.ch,
-                    )
-                )
-                is not None
-                and grant.role == "admin"
+            if plan and _owns_restore_setup(self, target, plan):
+                if not setup_done:
+                    return target
+                # The bound restore may resume while its setup administrator grant is active.
+                grantee = registration.admin_grantee(namespace, self.caller)
+                with own_write_reads():
+                    grant = await grants_repo.find_active_grant(org, namespace, grantee, ch=self.ch)
+                if grant is not None and grant.role == "admin":
+                    return target
+            await _registry.require_admin_of_existing(
+                target, org, namespace, self.caller, visibility=None, owner_may_complete=False
             )
-            if not bootstrapped:
-                await _registry.require_admin_of_existing(
-                    target, org, namespace, self.caller, visibility=None, owner_may_complete=False
-                )
         elif not allow_create:
             raise PreconditionFailedError("The restore target is no longer registered")
         else:
@@ -365,7 +357,7 @@ def _setup_owner(binding: str, caller: str) -> str:
     ).hex()
 
 
-def _owns_incomplete_setup(run: _RestoreRun, target: dict[str, Any], plan: dict[str, Any]) -> bool:
+def _owns_restore_setup(run: _RestoreRun, target: dict[str, Any], plan: dict[str, Any]) -> bool:
     return bool(
         plan.get("setup_owner")
         and run.caller
@@ -473,7 +465,7 @@ async def _setup_target(
         with identity_write(org):
             await run.ch.insert("loom.namespaces", [{**target, "active": True, "updated_at": now}])
         await grant_cache.changed(org)
-    if target is None or _owns_incomplete_setup(run, target, plan):
+    if target is None or _owns_restore_setup(run, target, plan):
         grantee = registration.admin_grantee(namespace, run.caller)
         async with grant_change(org, namespace, grantee):
             prior = await grants_repo.newest_row(org, namespace, grantee, ch=run.ch)
@@ -494,7 +486,7 @@ async def _prepare_restore(
     async with account_change(*run.scope):
         plan = await run.read("plan")
         setup_done = plan is not None and await run.read("setup") is not None
-        await run.target(allow_create=True, setup_plan=None if setup_done else plan)
+        await run.target(plan, allow_create=True, setup_done=setup_done)
         if plan is not None:
             _check_plan(run, plan)
         if (done := await _done_counts(run)) is not None:
@@ -522,7 +514,7 @@ async def _prepare_restore(
     async with account_change(*run.scope):
         plan = await run.read("plan")
         setup_done = plan is not None and await run.read("setup") is not None
-        target = await run.target(allow_create=True, setup_plan=None if setup_done else plan)
+        target = await run.target(plan, allow_create=True, setup_done=setup_done)
         if plan is not None:
             _check_plan(run, plan)
             if setup_done:
@@ -544,7 +536,6 @@ async def _prepare_restore(
             _setup_target(run, target, plan, captured=captured, now=naive_utc_now_seconds()),
             name="namespace.restore.setup",
         )
-        run.created_target = target is None or _owns_incomplete_setup(run, target, plan)
         await run.write("setup", {})
         return plan, None
 
@@ -613,7 +604,7 @@ async def _commit_restore_slice(
     run: _RestoreRun, plan: dict[str, Any], batch: int, start: int, stop: int
 ) -> tuple[int, Any]:
     async with account_change(*run.scope):
-        target = await run.target()
+        target = await run.target(plan)
         assert target is not None
         if not target.get("active"):
             raise PreconditionFailedError("The restore target is no longer active")
@@ -714,7 +705,7 @@ async def _restore_batch(
         ]
         await memory_snapshot.queue_restore_embeddings(targets, plan["mutation"], ch=run.ch)
         async with account_change(*run.scope):
-            await run.target()
+            await run.target(plan)
             if await run.read("embedding", batch) is None:
                 await run.write("embedding", {}, batch=batch)
     return erased
@@ -766,7 +757,7 @@ async def _finish_restore(
     run: _RestoreRun, plan: dict[str, Any], erased: int
 ) -> tuple[bool, dict[str, int]]:
     async with account_change(*run.scope):
-        target = await run.target()
+        target = await run.target(plan)
         if target is None or not target.get("active"):
             raise PreconditionFailedError("The restore target is no longer active")
         if (done := await _done_counts(run)) is not None:
@@ -804,23 +795,20 @@ async def handle_namespace_restore(input: NamespaceRestoreInput) -> NamespaceRes
     _registry.refuse_unwritable_name(input.target_namespace)
     run = _RestoreRun(input, get_client(), _registry.resolve_subject(), _bindings(input))
     plan, done = await _prepare_restore(run)
-    output = partial(
-        NamespaceRestoreOutput,
+    if done is None:
+        assert plan is not None
+        erased = 0
+        step = int(plan["batch_size"])
+        for batch, start in enumerate(range(0, len(input.payload.memories), step)):
+            erased += await _restore_batch(run, plan, batch, start, start + step)
+        restored, counts = await _finish_restore(run, plan, erased)
+    else:
+        restored, counts = False, done
+    return NamespaceRestoreOutput(
         target_namespace=input.target_namespace,
         snapshot_id=input.payload.snapshot_id,
-    )
-    if done is not None:
-        return output(restored=False, counts=done)
-    assert plan is not None
-
-    erased = 0
-    step = int(plan["batch_size"])
-    for batch, start in enumerate(range(0, len(input.payload.memories), step)):
-        erased += await _restore_batch(run, plan, batch, start, start + step)
-    restored, counts = await _finish_restore(run, plan, erased)
-    return output(
         restored=restored,
-        publication_pending=restored
+        publication_pending=plan is not None
         and await memory_snapshot.publication_pending(*run.scope, plan["mutation"]),
         counts=counts,
     )

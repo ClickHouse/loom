@@ -554,7 +554,10 @@ async def test_a_replay_answers_the_counts_of_the_restore_it_repeats(
 
 
 @pytest.mark.asyncio
-async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypatch) -> None:
+@pytest.mark.parametrize("concurrent_finish", [False, True])
+async def test_a_restore_records_itself_after_its_memories_commit(
+    wire, monkeypatch, concurrent_finish: bool
+) -> None:
     """The restore's audit row, which marks it done for a replay, is written once its
     memories are committed, with the counts a replay answers."""
     from server.identity.api.models import _SnapshotMemoryRow
@@ -579,8 +582,12 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
         await before_write()
         order.append(f"memories:{len(rows)}")
 
-    async def _pending(*_args: Any) -> bool:
-        return True
+    pending = True
+    lookups: list[tuple[str, str, str]] = []
+
+    async def _pending(org: str, namespace: str, mutation: str) -> bool:
+        lookups.append((org, namespace, mutation))
+        return pending
 
     async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:
         order.append(f"audit:{subject['counts']}")
@@ -589,6 +596,14 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     monkeypatch.setattr(snapshot_rows, "commit_restore_batch", _insert)
     monkeypatch.setattr(snapshot_rows, "publication_pending", _pending)
     monkeypatch.setattr(_audit, "emit_strict", _record)
+    if concurrent_finish:
+        finish = namespace_snapshot._finish_restore
+
+        async def _finish_after_another_caller(run, plan, erased):
+            await finish(run, plan, erased)
+            return await finish(run, plan, erased)
+
+        monkeypatch.setattr(namespace_snapshot, "_finish_restore", _finish_after_another_caller)
     inp = _restore_input()
     memory = {
         "memory_id": "33333333-3333-3333-3333-333333333333",
@@ -606,10 +621,17 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     payload = inp.payload.model_copy(
         update={"memories": [_SnapshotMemoryRow(**memory)], "memory_count": 1}
     )
-    out = await namespace_snapshot.handle_namespace_restore(
-        inp.model_copy(update={"payload": payload})
-    )
-    assert out.restored is True and out.publication_pending is True
+    request = inp.model_copy(update={"payload": payload})
+    out = await namespace_snapshot.handle_namespace_restore(request)
+    assert out.restored == (not concurrent_finish)
+    assert out.publication_pending
+    replay = await namespace_snapshot.handle_namespace_restore(request)
+    assert not replay.restored and replay.publication_pending
+    pending = False
+    published = await namespace_snapshot.handle_namespace_restore(request)
+    assert not published.restored and not published.publication_pending
+    assert len(lookups) == 3 and all(item == lookups[0] for item in lookups)
+    assert lookups[0][:2] == (ORG, NS) and lookups[0][2]
     counts = {"memories": 1, "types": 0, "grants": 0, "erased_skipped": 0}
     assert order == ["memories:1", f"audit:{counts}"]
 
@@ -753,8 +775,30 @@ async def test_restore_creator_can_finish_grant_after_namespace_insert(
     with pytest.raises(AuthInsufficientError):
         await namespace_snapshot.handle_namespace_restore(inp)
     monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: caller)
+    finish = namespace_snapshot._finish_restore
+
+    async def interrupt_after_setup(*_a: Any, **_k: Any) -> None:
+        raise ConnectionError("response lost after setup")
+
+    monkeypatch.setattr(namespace_snapshot, "_finish_restore", interrupt_after_setup)
+    with pytest.raises(ConnectionError, match="response lost after setup"):
+        await namespace_snapshot.handle_namespace_restore(inp)
+    assert any(row["event"] == "setup" for row in ch.rows_for("loom.namespace_restore_progress"))
+
+    monkeypatch.setattr(namespace_snapshot, "_finish_restore", finish)
+    lookup = namespace_snapshot.grants_repo.find_active_grant
+
+    async def no_active_grant(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(namespace_snapshot.grants_repo, "find_active_grant", no_active_grant)
+    with pytest.raises(AuthInsufficientError):
+        await namespace_snapshot.handle_namespace_restore(inp)
+    monkeypatch.setattr(namespace_snapshot.grants_repo, "find_active_grant", lookup)
+
     result = await namespace_snapshot.handle_namespace_restore(inp)
     assert result.restored
+    assert not (await namespace_snapshot.handle_namespace_restore(inp)).restored
     (admin,) = ch.rows_for("loom.namespace_grants")
     assert (admin["subject"], admin["role"]) == ("owner@x", "admin")
 

@@ -7425,11 +7425,10 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
         )
     )
     try:
-        response = await handle_namespace_restore(
-            NamespaceRestoreInput.model_validate(
-                {"org": org, "target_namespace": ns, "payload": payload}
-            )
+        request = NamespaceRestoreInput.model_validate(
+            {"org": org, "target_namespace": ns, "payload": payload}
         )
+        response = await handle_namespace_restore(request)
         assert response.publication_pending
         assert failed == [1]
         assert interrupted_documents
@@ -7462,6 +7461,8 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
                 break
             await asyncio.sleep(0.5)
         assert owed == 0
+        replay = await handle_namespace_restore(request)
+        assert not replay.restored and not replay.publication_pending
     finally:
         set_current_auth(None)
         await pg.close_pool()
