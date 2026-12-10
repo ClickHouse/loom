@@ -35,7 +35,7 @@ EMBEDDINGS = "loom.memory_embeddings"
 # A stamp this close to the statement's time is left as it is. The row lock of a raise
 # is held through the commit and its standby wait, so raising on every write would
 # commit a namespace's writers one at a time.
-SLACK_S = 1
+SLACK_S = 1  # not a setting: every replica's readers widen their window by the same value
 
 # One statement, its rows locked in byte order, so two writers cannot deadlock over
 # stamps. The freshness check reads without a lock. statement_timestamp(), not now():
