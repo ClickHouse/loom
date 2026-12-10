@@ -33,9 +33,8 @@ SDK_COMMANDS = {
     "or reject a change plan (`loom corrections --help`).",
     "worklist": "Print what waits for a person's decision in a namespace, by kind, and one "
     "kind's rows (`loom worklist --help`).",
-    "memory": "Preview one change over a set of memories, with the pinned and verified rows "
-    "counted, save the rows that would change as a plan file, and apply a plan file; preview "
-    "the merges of an agent's near-duplicates to a file, and merge the clusters named by hash "
+    "memory": "Preview one change over a set of memories and apply a plan file; preview the "
+    "merges of an agent's near-duplicates and merge the clusters named by hash "
     "(`loom memory --help`).",
     "namespace": "List the namespaces you reach and whether each is in your sessions "
     "(`loom namespace --help`).",

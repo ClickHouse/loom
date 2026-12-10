@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -1382,6 +1383,13 @@ def test_out_and_apply_together_are_refused(
     # A file that could not be written is refused before the model calls are paid for.
     code, out, err = _merge(capsys, "--out", str(tmp_path / "absent" / "other.json"))
     assert (code, out) == (1, "") and "does not exist" in err
+    code, out, err = _merge(capsys, "--out", str(tmp_path))
+    assert (code, out) == (1, "") and "cannot be written" in err
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o500)
+    if os.geteuid():  # the superuser writes to a folder of any mode
+        code, out, err = _merge(capsys, "--out", str(locked / "other.json"))
+        assert (code, out) == (1, "") and "cannot be written" in err
     assert wire.calls == [] and not (tmp_path / "other.json").exists()
 
 

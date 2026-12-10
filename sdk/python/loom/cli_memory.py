@@ -747,8 +747,11 @@ def _run_consolidate_preview(args: argparse.Namespace, base_url: str | None) -> 
     if args.only:
         raise ValueError("--only names clusters of --apply <file>")
     # Checked before the model calls are paid for.
-    if not Path(args.out).resolve().parent.is_dir():
+    folder = Path(args.out).resolve().parent
+    if not folder.is_dir():
         raise ValueError(f"--out: the folder of {_line(args.out)} does not exist")
+    if Path(args.out).is_dir() or not os.access(folder, os.W_OK | os.X_OK):
+        raise ValueError(f"--out: {_line(args.out)} cannot be written")
     print(PREVIEW_COST, file=sys.stderr)
     answer = asyncio.run(_consolidate_preview(args, base_url))
     _write_owner_only(args.out, json.dumps(answer, indent=2, ensure_ascii=False) + "\n")
