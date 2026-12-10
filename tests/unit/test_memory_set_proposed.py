@@ -138,6 +138,7 @@ async def test_such_a_proposal_is_listed_and_not_served(
     ch = KeptCH(
         tmp_path,
         ddl("memory"),
+        ddl("memory_versions"),
         ddl("namespaces"),
         ddl("agent_runs"),
         ddl("memory_usage_totals"),

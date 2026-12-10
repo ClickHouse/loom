@@ -16,6 +16,7 @@ from server.core.naming import ANONYMOUS_IDS, named
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.store import steps_memory
 from server.observability import budget, otel_probes
+from server.settings import settings
 
 _MIGRATION = MIGRATIONS_DIR / "170_agent_spend_hourly.sql"
 
@@ -166,7 +167,31 @@ def test_a_failed_latest_refresh_ends_the_wait_and_other_errors_fail_the_step() 
     ch = _ScrubCH(wait_code=steps_memory._REFRESH_FAILED)
     assert asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ch=ch)) == 3
     assert ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly DELETE")
-    ch = _ScrubCH(wait_code=497)  # ACCESS_DENIED: no SYSTEM REFRESH VIEW grant
-    with pytest.raises(DatabaseError):
+    ch = _ScrubCH(wait_code=241)  # MEMORY_LIMIT_EXCEEDED
+    with pytest.raises(DatabaseError, match="Code: 241"):
         asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ch=ch))
     assert not ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly")
+
+
+def test_a_revoked_refresh_grant_fails_the_step_and_names_the_grant() -> None:
+    """Boot refuses without SYSTEM REFRESH VIEW, so a 497 here means it was revoked
+    since: the error names the GRANT and not the erased user or org, the ledger only
+    the class."""
+    from server.erasure.app.saga import _gives_back_attempt
+    from server.erasure.app.saga_steps import ErasureStepError
+
+    ch = _ScrubCH(wait_code=497)
+    with pytest.raises(steps_memory.RefreshGrantMissing) as e:
+        asyncio.run(steps_memory.scrub_events_by_user("org-7f3", "alice", ch=ch))
+    assert isinstance(e.value.__cause__, DatabaseError)
+    assert not ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly")
+    line = str(e.value)
+    assert f"{settings.ch_user!r} is missing SYSTEM REFRESH VIEW on loom.*" in line
+    assert f"GRANT CURRENT GRANTS ON loom.* TO `{settings.ch_user}`" in line
+    assert "alice" not in line
+    assert "org-7f3" not in line
+    step = ErasureStepError("agent_events.scrub", e.value)
+    # The ledger's failure_reason and the erasure.failed audit row.
+    assert str(step) == "agent_events.scrub: RefreshGrantMissing"
+    # The attempt counts: a saga that keeps meeting it is abandoned for a person.
+    assert not _gives_back_attempt(step)

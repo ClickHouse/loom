@@ -10,8 +10,9 @@ memory rows for a check that an op wrote nothing. `minted_identity` gives a test
 fresh org and a writer token for it. `remove_worker_sources` deletes the source
 registry rows a test wrote for a source worker, which the restore drills cannot run
 beside, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
-sends a call again after the namespace's rate limit refuses it. `as_person` runs an
-in-process handler call as a person's token.
+sends a call again after a rate limit refuses it, the namespace's, the org's or the
+credential's, and `past_rate_limit_sync` does so for a blocking client. `as_person`
+runs an in-process handler call as a person's token.
 """
 
 from __future__ import annotations
@@ -38,16 +39,30 @@ _MUTATION_WAIT_S = 120.0
 
 
 async def past_rate_limit(send: Callable[[], Awaitable[httpx.Response]]) -> httpx.Response:
-    """The answer to `send()`. A call the namespace's rate limit refuses (429) waits the
-    time the refusal names and is sent again, twenty sends in all: for a test about
-    something other than the pace of its calls. Any other answer, a twentieth 429
-    included, is returned as it came."""
+    """The answer to `send()`. A call a rate limit refuses (429) waits the time the
+    refusal names and is sent again, twenty sends in all: for a test about something
+    other than the pace of its calls. The refusal may be the namespace's, the org's or
+    the credential's: a call another gate refuses still draws the credential's bucket
+    and, once authorized, the namespace's. Any other answer, a twentieth 429 included,
+    is returned as it came."""
     for _ in range(19):
         r = await send()
         if r.status_code != 429:
             return r
         await asyncio.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
     return await send()
+
+
+def past_rate_limit_sync(send: Callable[[], httpx.Response]) -> httpx.Response:
+    """`past_rate_limit` for a test that sends with a blocking client: the same twenty
+    sends, the same wait, and the same refusals, the namespace's, the org's or the
+    credential's."""
+    for _ in range(19):
+        r = send()
+        if r.status_code != 429:
+            return r
+        time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    return send()
 
 
 def unique_org(label: str) -> str:

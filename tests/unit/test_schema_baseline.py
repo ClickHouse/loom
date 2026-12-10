@@ -229,7 +229,8 @@ def test_the_journal_files() -> None:
         "180_memory_versions_by_key.sql",
         "181_oauth_signin_state_key_limit.sql",
         "182_org_usage_counts_gate.sql",
-        "183_captured_conflict_provenance.sql",
+        "183_sql_runs_view.sql",
+        "184_captured_conflict_provenance.sql",
     ]
 
 

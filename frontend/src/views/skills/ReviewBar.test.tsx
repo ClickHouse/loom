@@ -7,8 +7,10 @@ import {
   getSkill,
   isSingleUser,
   listGrants,
+  skillUsage,
   type MyNamespaceEntry,
   type SkillDetail,
+  type SkillEvidenceEntry,
   type SkillOperation,
   type WhoAmI,
 } from "../../api";
@@ -30,6 +32,7 @@ vi.mock("../../api", async (importOriginal) => ({
   checkSkill: vi.fn(),
   decideSkill: vi.fn(),
   listGrants: vi.fn(),
+  skillUsage: vi.fn(),
   isSingleUser: vi.fn(() => false),
 }));
 
@@ -147,6 +150,7 @@ describe("The decision bar", () => {
       revision_state: "published",
       published_revision: 3,
     });
+    vi.mocked(skillUsage).mockResolvedValue({ window_days: 30, statement: "", skills: [] });
     window.history.replaceState(null, "", "/skills?skill=ns/deploy-notes&revision=3");
   });
   afterEach(() => {
@@ -785,5 +789,129 @@ describe("The decision bar", () => {
       expect(within(decision).queryByText(/Review it as this namespace's own text/)).toBeNull();
       unmount();
     }
+  });
+  const BLOCKED =
+    "This draft cannot be published: evidence it names no longer exists. Save it again without that evidence.";
+  const entry = (position: number, available: boolean): SkillEvidenceEntry => ({
+    position,
+    kind: "memory",
+    namespace: "ns",
+    id: `0b0e7a52-3c1d-4f6e-9a57-00000000000${position}`,
+    available,
+  });
+  /** What `skill.usage` says of the skill. */
+  const usage = (codes: string[]) => ({
+    window_days: 30,
+    statement: "",
+    skills: [
+      {
+        namespace: "ns",
+        name: "deploy-notes",
+        published_revision: 2,
+        published_at: "2026-01-01 01:00:00",
+        fetches: [],
+        stale: codes,
+        statement: "",
+      },
+    ],
+  });
+
+  // Fails if a draft with an entry the server answered as gone shows no warning above the
+  // buttons, if the warning takes Publish away (the server is the judge), or if a draft
+  // whose entries all exist is warned about.
+  it("says a gone entry blocks the publish", async () => {
+    reads(() => ({ ...DRAFT, evidence: [entry(1, true), entry(2, false)], evidence_count: 2 }));
+    const { container } = render(<Skills />);
+    const decision = await bar();
+    const warning = await within(decision).findByText(BLOCKED);
+    expect(warning).toBeVisible();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    expect(warning.compareDocumentPosition(publishButton(decision) as HTMLElement)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+
+    reads(() => ({ ...DRAFT, evidence: [entry(1, true), entry(2, true)], evidence_count: 2 }));
+    render(<Skills />);
+    const clear = await bar();
+    await waitFor(() => expect(live(publishButton(clear))).toBe(true));
+    expect(within(clear).queryByText(BLOCKED)).toBeNull();
+  });
+
+  // Fails if a reviewer who is answered none of the gone entries is not warned from the
+  // usage report's code, or if the code, which speaks of the open draft alone, warns on a
+  // draft a newer revision replaced.
+  it("says so from the usage code when the entry is withheld", async () => {
+    const withheld = { evidence: [], evidence_count: 1, evidence_withheld: true };
+    reads(() => ({ ...DRAFT, ...withheld }));
+    vi.mocked(skillUsage).mockResolvedValue(usage(["draft_evidence_gone"]));
+    render(<Skills />);
+    const decision = await bar();
+    expect(await within(decision).findByText(BLOCKED)).toBeVisible();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    cleanup();
+
+    // Revision 3 is no longer the open draft: the code is about revision 4.
+    reads(() => ({ ...MOVED, ...withheld }));
+    render(<Skills />);
+    const moved = await bar();
+    expect(await within(moved).findByText(/Revision 4 was saved after this one/)).toBeVisible();
+    expect(await screen.findByText("Draft evidence gone")).toBeVisible();
+    expect(within(moved).queryByText(BLOCKED)).toBeNull();
+    cleanup();
+
+    // No code: nothing says the withheld entry is gone.
+    reads(() => ({ ...DRAFT, ...withheld }));
+    vi.mocked(skillUsage).mockResolvedValue(usage([]));
+    render(<Skills />);
+    const quiet = await bar();
+    await waitFor(() => expect(live(publishButton(quiet))).toBe(true));
+    expect(within(quiet).queryByText(BLOCKED)).toBeNull();
+  });
+
+  // Fails if the bar's own warning is drawn beside the server's refusal for evidence (the
+  // fact would be said twice), if Publish is disabled after it, or if the decision is sent
+  // a second time without a press.
+  it("shows the server's refusal once and keeps Publish enabled", async () => {
+    const said =
+      "This revision names evidence that no longer exists (entry 2). Whoever saved it could read every entry then. Ask a contributor (carol, bob) to save the revision again without that evidence, then publish the new revision.";
+    reads(() => ({ ...DRAFT, evidence: [entry(1, true), entry(2, false)], evidence_count: 2 }));
+    const user = userEvent.setup();
+    render(<Skills />);
+    const decision = await bar();
+    expect(await within(decision).findByText(BLOCKED)).toBeVisible();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    const before = vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
+
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: said,
+        detail: { reason: "evidence_unavailable", positions: [2], contributors: ["carol", "bob"] },
+      }),
+    );
+    await user.click(publishButton(decision) as HTMLElement);
+
+    // The server's words, which name the positions, the contributors and what to do.
+    expect(await screen.findByText(/names evidence that no longer exists \(entry 2\)/)).toBeVisible();
+    await waitFor(() =>
+      expect(vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length).toBe(before + 1),
+    );
+    const again = await bar();
+    await waitFor(() => expect(live(publishButton(again))).toBe(true));
+    expect(within(again).getByRole("alert")).toHaveTextContent(/Ask a contributor \(carol, bob\)/);
+    expect(within(again).queryByText(BLOCKED)).toBeNull();
+    expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(1);
+
+    // Any other refusal leaves the bar's warning where it was.
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "this revision was saved by a newer build" }),
+    );
+    await user.click(publishButton(again) as HTMLElement);
+    expect(await screen.findByText(/saved by a newer build/)).toBeVisible();
+    expect(await within(await bar()).findByText(BLOCKED)).toBeVisible();
+    expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(2);
   });
 });

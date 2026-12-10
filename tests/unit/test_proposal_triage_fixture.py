@@ -54,6 +54,7 @@ _BACKED: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         {"created_at": str(_NOW - timedelta(days=STALE_AFTER_DAYS)), "used_count": 0},
         {"used_count": 1},
     ),
+    "proposal_changed": ({"graded_set_aside": 2}, {"graded_set_aside": 0}),
     "source_unavailable": (
         {
             "source": {
@@ -187,6 +188,7 @@ def _listed(**served: Any) -> dict[str, Any]:
         "ready": "",
         "graded_passes": 0,
         "graded_fails": 0,
+        "graded_set_aside": 0,
         "conflict_with": [],
         "harm_count": 0,
         "used_count": 1,
@@ -217,6 +219,7 @@ def _advised(proposal: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]
         checks_held=bool(checks) and checks["required"] and checks["state"] != "satisfied",
         source_unavailable=bool(source) and source["state"] == "unavailable",
         same_text=proposal["same_text_total"] > 0,
+        set_aside=proposal["graded_set_aside"],
     )
     return {**proposal, "advice_reasons": [reason._asdict() for reason in reasons]}
 

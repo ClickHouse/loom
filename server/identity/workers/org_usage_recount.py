@@ -25,7 +25,7 @@ import time
 
 import asyncpg
 
-from server.core import pg, usage_counts
+from server.core import usage_counts
 from server.core.ch import get_client
 from server.observability import metrics
 from server.settings import settings
@@ -45,9 +45,6 @@ _passed_over: dict[tuple[str, str], float] = {}
 
 async def run_pass() -> int:
     """The number of (org, unit) pairs counted."""
-    if not pg.enabled():
-        pass_context.mark_idle()
-        return 0
     with record_pass(WORKER) as rec:
         age_s = await usage_counts.older_build(get_client())
         margin = usage_counts.older_build_margin_s()

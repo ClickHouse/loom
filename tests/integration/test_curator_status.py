@@ -51,6 +51,18 @@ NO_FINDINGS: dict[str, Any] = {
     "partial": None,
     "citing_unavailable": "",
 }
+# No report is open: the counts were read, and each is zero.
+NO_REPORTS: dict[str, Any] = {
+    "missing": 0,
+    "incorrect": 0,
+    "outdated": 0,
+    "oldest_at": None,
+    "documents": [],
+    "not_listed": 0,
+    "unavailable": "",
+}
+# The `flagged` section with no finding, which also carries the open reports.
+NO_FLAGGED: dict[str, Any] = {**NO_FINDINGS, "reports": NO_REPORTS}
 NO_PRIMER = {
     "guide_tokens": 0,
     "guide_budget_tokens": 200,
@@ -238,7 +250,7 @@ async def test_status_needs_admin_and_a_whole_namespace_scope(space: _Namespace)
     out = await space.call("curator.status")
     assert (out["proposals"], out["flagged"], out["stale"]) == (
         NO_PROPOSALS,
-        NO_FINDINGS,
+        NO_FLAGGED,
         NO_FINDINGS,
     )
     below = await space.call("curator.status", token=space.writer, expect=403)
@@ -840,6 +852,125 @@ async def test_a_pin_outside_ascii_spends_the_tokens_of_its_text(space: _Namespa
     assert plain in pack["sections"]["memories"] and cyrillic in pack["sections"]["memories"]
 
 
+async def test_a_report_on_a_shared_memory_is_flagged_until_it_is_resolved(
+    space: _Namespace, mint_test_token: Any
+) -> None:
+    """Fails when an accepted fact with an open `incorrect` report is not listed under
+    `flagged` with the report's id and one report, when a report filed in another
+    namespace or another org is counted, or when the fact stays listed, or the report
+    counted, after the report is resolved."""
+    key = "refund-window"
+    fact = await space.remember(key, "Refunds are accepted for 14 days.")
+    report = {
+        "agent": "bot",
+        "kind": "incorrect",
+        "target_kind": "memory",
+        "target_key": key,
+        "problem": "The window is 30 days since March.",
+    }
+    filed = await space.call("knowledge.reports.submit", report, token=space.writer)
+    report_id = filed["report_id"]
+
+    async def flagged() -> dict[str, Any]:
+        return dict((await space.status("flagged"))["flagged"])
+
+    listed = await flagged()
+    (item,) = listed["items"]
+    assert (item["memory_id"], item["memory_key"]) == (fact["memory_id"], key)
+    assert (item["code"], item["title"]) == ("problem_reported", "Reported incorrect or outdated")
+    assert (item["count"], item["ref"]) == (1, report_id)
+    assert item["apply"]["op"] == "memory.update_by_id"
+    assert item["apply"]["args"]["if_match_sha256"] == await space.served_hash(key)
+    filed_at = listed["reports"]["oldest_at"]
+    assert filed_at is not None and filed_at.endswith("Z")
+    assert listed["reports"] == {**NO_REPORTS, "incorrect": 1, "oldest_at": filed_at}
+    assert "30 days" not in str(listed)
+
+    # The same report in a second namespace of the org, and in a second org.
+    elsewhere = {"namespace": f"{space.ns}-other"}
+    there = space.token("admin", namespace=elsewhere["namespace"])
+    await space.call(
+        "memory.set", {**space.row(key), **elsewhere, "value": "14 days."}, token=there
+    )
+    await space.call("knowledge.reports.submit", {**report, **elsewhere}, token=there)
+    abroad = _Namespace(space.client, mint_test_token)
+    await abroad.remember(key, "Refunds are accepted for 14 days.")
+    await abroad.call("knowledge.reports.submit", report)
+    again = await flagged()
+    assert [(i["count"], i["ref"]) for i in again["items"]] == [(1, report_id)]
+    assert (again["reports"]["incorrect"], again["reports"]["oldest_at"]) == (1, filed_at)
+
+    # A person below a namespace admin reads neither the fact's report nor the counts.
+    await space.call("curator.status", token=space.token("viewer"), expect=403)
+
+    # The fact is corrected and the report resolved with the revision that fixed it.
+    await space.remember(key, "Refunds are accepted for 30 days.")
+    corrected = await space.call("memory.get", {"agent": "bot", "memory_key": key})
+    resolved = await space.call(
+        "knowledge.reports.update",
+        {
+            "report_id": report_id,
+            "action": "resolve",
+            "resolution_revision": str(corrected["version"]),
+        },
+    )
+    assert resolved["state"] == "resolved", resolved
+    assert await flagged() == NO_FLAGGED
+
+
+async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """Fails when a document the namespace holds, deleted or not, is not listed with its
+    open reports, or when the address of a mirrored copy or of a document the namespace
+    never held is in the answer or is not counted as not listed."""
+    held, never_held, mirrored = "wiki://runbook", "wiki://never-held", "drive://plan"
+    await space.call("knowledge.add", {"source_uri": held, "content": "Restart the worker."})
+    copy = f"acl-0123456789abcdef01234567/{uuid.uuid4()}"
+    filed = datetime.now(UTC).replace(tzinfo=None)
+    ch_client.insert(
+        "loom.knowledge_reports",
+        [
+            [space.org, space.ns, report_id, 1, kind, "open", "document", address, at_copy]
+            + ["The steps changed.", reporter, filed + timedelta(seconds=n)]
+            for n, (report_id, kind, address, at_copy, reporter) in enumerate(
+                [
+                    ("rep-own-1", "outdated", held, "", "human:ann"),
+                    ("rep-own-2", "incorrect", held, "", "human:bea"),
+                    ("rep-gone", "incorrect", never_held, "", "human:ann"),
+                    ("rep-copy", "incorrect", mirrored, copy, "human:ann"),
+                ]
+            )
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "report_id",
+            "version",
+            "kind",
+            "state",
+            "target_kind",
+            "target_key",
+            "target_copy",
+            "problem",
+            "reporter",
+            "created_at",
+        ],
+    )
+    for _ in range(2):
+        flagged = (await space.status("flagged"))["flagged"]
+        assert flagged["items"] == []
+        reports = flagged["reports"]
+        assert reports["documents"] == [{"source_uri": held, "count": 2, "ref": "rep-own-2"}]
+        assert (reports["incorrect"], reports["outdated"], reports["not_listed"]) == (3, 1, 2)
+        served = str(flagged)
+        assert not [
+            kept for kept in (never_held, mirrored, copy, "steps changed") if kept in served
+        ]
+        # A deleted document is still one the namespace holds.
+        await space.call("knowledge.delete", {"source_uri": held})
+
+
 async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
     out = await space.status()
     # What the curator needs is listed in every mode, each entry once: the namespace set
@@ -886,19 +1017,19 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
         "next_due_at": None,
         "last_pass": None,
         "proposals": NO_PROPOSALS,
-        "flagged": NO_FINDINGS,
+        "flagged": NO_FLAGGED,
         "stale": NO_FINDINGS,
         "primer": NO_PRIMER,
         "pin": NO_FINDINGS,
         "unpin": NO_FINDINGS,
-        # No opinion is served and none is withheld here.
-        "opinions": {"items": [], "withheld": [], "unavailable": ""},
+        # No opinion is served, none is withheld and no request for opinions is stored.
+        "opinions": {"items": [], "withheld": [], "unavailable": "", "request": None},
         "stewardship": NO_STEWARDSHIP,
         "drafts": NO_DRAFTS,
     }
     # Two sections at the smallest limit: empty lists, and no proposal count.
     one = await space.status("flagged", "stale", limit=1)
-    assert (one["proposals"], one["flagged"], one["stale"]) == (None, NO_FINDINGS, NO_FINDINGS)
+    assert (one["proposals"], one["flagged"], one["stale"]) == (None, NO_FLAGGED, NO_FINDINGS)
     assert (one["primer"], one["pin"], one["unpin"]) == (None, None, None)
     # The budget is a section, left out like any other; the list of what the curator
     # needs comes with every answer.

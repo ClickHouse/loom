@@ -1,9 +1,11 @@
 // The editor of a skill's SKILL.md. It works like an agent's save: it names the revision it
 // opened, and when someone saved in between, their text is shown beside the person's to
 // merge before saving again on top of it. A save stores a draft that waits for review:
-// nothing is published.
+// nothing is published. A revision that names what it was built from shows those entries:
+// a save keeps the ones left checked, and the dialog says which ones it cannot carry.
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   checkSkill,
@@ -14,11 +16,13 @@ import {
   savedAt,
   type SkillCheckResponse,
   type SkillDetail,
+  type SkillEvidence,
+  type SkillEvidenceEntry,
   type SkillFile,
   type SkillNote,
 } from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
-import { toast } from "../../components/Toast";
+import { errorToastMs, toast } from "../../components/Toast";
 import { Alert, Loading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
@@ -26,6 +30,7 @@ import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useIdentity, useStore } from "../../lib/state";
 import { accepts, CheckLists, MAX_FILE_CHARS } from "./CheckFolder";
+import { entriesCount, isAvailable, kindLabel, withheldCount } from "./EvidencePanel";
 import { lowerFirst, reviewLine, revisionLine } from "./revision";
 import { CheckedListing } from "./SessionListing";
 
@@ -42,10 +47,20 @@ description:
 
 `;
 
+/** What a revision names as what it was built from, as its read answered it: the
+ *  revision, the entries in namespaces the reader may read, how many entries the revision
+ *  names in all, and whether an entry was left out of the answer. */
+interface Cited {
+  revision: number;
+  entries: SkillEvidenceEntry[];
+  count: number;
+  withheld: boolean;
+}
+
 /** The revision the text is saved on top of: the skill it was read from (null for a new
  *  one, which no read answered), its number (0 for a skill the namespace does not hold),
- *  who saved it and when, its SKILL.md, and its other files, which a save carries as they
- *  are. */
+ *  who saved it and when, its SKILL.md, its other files, which a save carries as they
+ *  are, and the evidence it names. */
 interface Base {
   name: string | null;
   revision: number;
@@ -53,9 +68,18 @@ interface Base {
   savedAt: string | null;
   content: string;
   files: SkillFile[];
+  cited: Cited;
 }
 
-const NEW: Base = { name: null, revision: 0, author: "", savedAt: null, content: STARTER, files: [] };
+const NEW: Base = {
+  name: null,
+  revision: 0,
+  author: "",
+  savedAt: null,
+  content: STARTER,
+  files: [],
+  cited: { revision: 0, entries: [], count: 0, withheld: false },
+};
 
 function baseOf(detail: SkillDetail): Base {
   const { content, files } = revisionText(detail);
@@ -67,7 +91,23 @@ function baseOf(detail: SkillDetail): Base {
     savedAt: savedAt(detail, revision),
     content,
     files: files.map((f) => ({ path: f.path, text: f.text })),
+    cited: {
+      revision,
+      entries: detail.evidence ?? [],
+      count: detail.evidence_count ?? 0,
+      withheld: detail.evidence_withheld ?? false,
+    },
   };
+}
+
+/** The entries a save names: the ones the revision cites that exist and were left checked.
+ *  Null for a revision that names none: its save sends no evidence. `dropped` holds the
+ *  positions the person unchecked. */
+function keptEvidence(cited: Cited, dropped: ReadonlySet<number>): SkillEvidence[] | null {
+  if (cited.count <= 0) return null;
+  return cited.entries
+    .filter((e) => isAvailable(e) && !dropped.has(e.position))
+    .map((e) => ({ kind: e.kind, namespace: e.namespace, id: e.id }));
 }
 
 /** The server's check of the text now in the editor with the files of `base`, or why
@@ -95,6 +135,8 @@ export function SkillEditor({
   const [text, setText] = useState(name === null ? STARTER : "");
   // The text the editor opened with: anything else is unsent work.
   const [opened, setOpened] = useState(name === null ? STARTER : "");
+  // The positions of the cited entries the person unchecked: the next save leaves them out.
+  const [dropped, setDropped] = useState<ReadonlySet<number>>(new Set());
   const [loadError, setLoadError] = useState<unknown>(null);
   const [missing, setMissing] = useState(false);
   const [checked, setChecked] = useState<Checked | null>(null);
@@ -112,7 +154,11 @@ export function SkillEditor({
     async (signal, live) => {
       if (name === null) return;
       try {
-        const latest = await getLatestSkill({ org, namespace }, name, { includeFiles: true, signal });
+        const latest = await getLatestSkill({ org, namespace }, name, {
+          includeFiles: true,
+          includeEvidence: true,
+          signal,
+        });
         if (!live()) return;
         if (!latest.found || !latest.revision) return setMissing(true);
         const read = baseOf(latest);
@@ -149,8 +195,9 @@ export function SkillEditor({
     };
   }, [org, namespace, base, text]);
 
-  const dirty = base !== null && text !== opened;
-  // Leaving the page with unsent text drops it: the browser asks first.
+  // An entry taken out is unsent work, as typed text is.
+  const dirty = base !== null && (text !== opened || dropped.size > 0);
+  // Leaving the page with unsent work drops it: the browser asks first.
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -163,7 +210,7 @@ export function SkillEditor({
     if (dirty) {
       const discard = await confirmAction({
         title: "Discard changes?",
-        message: "What you typed is not saved.",
+        message: "Your changes are not saved.",
         confirmLabel: "Discard",
         cancelLabel: "Keep editing",
         danger: true,
@@ -185,7 +232,12 @@ export function SkillEditor({
     setRefusals([]);
     setSaveError(null);
     try {
-      const answer = await saveSkill({ org, namespace }, filesOf(base, text), base.revision);
+      // A revision that named evidence is saved with the entries kept, an empty list when
+      // none is; one that named none is saved without the field.
+      const evidence = keptEvidence(base.cited, dropped);
+      const answer = evidence
+        ? await saveSkill({ org, namespace }, filesOf(base, text), base.revision, { evidence })
+        : await saveSkill({ org, namespace }, filesOf(base, text), base.revision);
       if (!mounted.current) return;
       if (answer.conflict) {
         stale.current = true;
@@ -202,11 +254,13 @@ export function SkillEditor({
         const newer = await getSkill(
           { org, namespace },
           { name: answer.name, kind: "team" },
-          { revision: latest, history: true, includeFiles: true },
+          { revision: latest, history: true, includeFiles: true, includeEvidence: true },
         );
         if (!mounted.current) return;
         if (newer.found) {
+          // The entries shown are the newer revision's: the selection starts again from them.
           setBase(baseOf(newer));
+          setDropped(new Set());
           setConflict(answer.name);
         } else {
           // What an earlier conflict showed is no longer the latest revision.
@@ -216,10 +270,14 @@ export function SkillEditor({
         return;
       }
       if ((answer.refusals ?? []).length > 0) return setRefusals(answer.refusals);
-      toast(
-        answer.written ? `Saved revision ${answer.revision} of ${answer.name} as a draft` : "No change to save",
-        "ok",
-      );
+      // A server one release behind stores the revision and none of its evidence.
+      const unrecorded = answer.written && evidence !== null && (answer.ignored_args ?? []).includes("evidence");
+      const saved = `Saved revision ${answer.revision} of ${answer.name} as a draft`;
+      if (unrecorded) {
+        // Two sentences to read: the toast stays as long as a failure's line of that length.
+        const line = `${saved}. This server did not record its evidence: it is one release behind.`;
+        toast(line, "info", { durationMs: errorToastMs(line) });
+      } else toast(answer.written ? saved : "No change to save", "ok");
       // A conflict, or an answer at a revision the editor did not open, is a skill the page
       // has not read.
       onClose(answer.written || stale.current || answer.revision !== base.revision);
@@ -312,6 +370,19 @@ export function SkillEditor({
             {report !== null && <CheckedListing report={report} />}
             {report !== null && <CheckLists report={report} refused="Blocks saving" />}
             {current === null && <Loading label="Checking the text" layout="inline" />}
+            <CitedEvidence
+              cited={base.cited}
+              dropped={dropped}
+              disabled={busy}
+              onToggle={(position, keep) =>
+                setDropped((held) => {
+                  const next = new Set(held);
+                  if (keep) next.delete(position);
+                  else next.add(position);
+                  return next;
+                })
+              }
+            />
             {(refusals.length > 0 || saveError !== null) && (
               <Alert
                 role="alert"
@@ -345,6 +416,67 @@ export function SkillEditor({
         </ModalFooter>
       )}
     </Modal>
+  );
+}
+
+/** Why an entry whose row is gone cannot be kept, after the entry's own words. */
+const GONE_REASON = " gone: a draft cannot cite it";
+
+/** The evidence the revision under the text cites: one checkbox an entry the reader was
+ *  answered, and what a save from here cannot carry. The editor takes entries out and adds
+ *  none. An entry whose row is gone stays in view, unchecked, with why: the server refuses
+ *  a save that cites a row that does not exist. A revision that names none draws nothing. */
+function CitedEvidence({
+  cited,
+  dropped,
+  disabled,
+  onToggle,
+}: {
+  cited: Cited;
+  dropped: ReadonlySet<number>;
+  disabled: boolean;
+  onToggle: (position: number, keep: boolean) => void;
+}) {
+  if (cited.count <= 0) return null;
+  const withheld = cited.withheld ? withheldCount(cited.count, cited.entries.length) : 0;
+  const gone = cited.entries.filter((e) => !isAvailable(e)).length;
+  return (
+    <div className="space-y-2">
+      {cited.entries.length > 0 && (
+        <fieldset className="m-0 min-w-0 space-y-2 border-0 p-0">
+          <legend className="mb-1 p-0 text-sm font-semibold">Evidence this draft cites</legend>
+          {cited.entries.map((entry) => (
+            <Checkbox
+              key={entry.position}
+              checked={isAvailable(entry) && !dropped.has(entry.position)}
+              disabled={disabled || !isAvailable(entry)}
+              onCheckedChange={(c) => onToggle(entry.position, c === true)}
+              // The control's name is the label's words: Click UI names it from a string label only.
+              aria-label={`${kindLabel(entry.kind)} ${entry.namespace} ${entry.id}${isAvailable(entry) ? "" : GONE_REASON}`}
+              label={
+                <span className="wrap-anywhere">
+                  {kindLabel(entry.kind)} <span className="font-mono text-xs">{entry.namespace}</span>{" "}
+                  <span className="font-mono text-xs">{entry.id}</span>
+                  {!isAvailable(entry) && <span className="text-text-muted">{GONE_REASON}</span>}
+                </span>
+              }
+            />
+          ))}
+        </fieldset>
+      )}
+      {withheld > 0 && (
+        <p className="m-0 text-xs text-text-muted">
+          {entriesCount(withheld)} of revision {cited.revision} {withheld === 1 ? "is" : "are"} in namespaces you cannot
+          read. A save from here will not carry {withheld === 1 ? "it" : "them"}.
+        </p>
+      )}
+      {gone > 0 && (
+        <p className="m-0 text-xs text-text-muted">
+          {entriesCount(gone)} no longer {gone === 1 ? "exists" : "exist"}. A save from here will not carry{" "}
+          {gone === 1 ? "it" : "them"}.
+        </p>
+      )}
+    </div>
   );
 }
 
