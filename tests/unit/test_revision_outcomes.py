@@ -705,8 +705,8 @@ def test_a_report_is_tied_by_its_hash_before_its_version() -> None:
     counts = ro.report_counts([A, B], [_report("r-1", version=V2, sha256=H1)])
 
     assert counts.revisions == (
-        ro.RevisionReports(1, 0, ("r-1",), ()),
-        ro.RevisionReports(0, 0, (), ()),
+        ro.RevisionReports(1, 0, ("r-1",), (), 0),
+        ro.RevisionReports(0, 0, (), (), 0),
     )
     assert counts.other == 0
 
@@ -719,7 +719,7 @@ def test_a_report_with_no_matching_hash_is_tied_by_its_version() -> None:
     assert counts.other == 0
     # A revision the record holds by a hashless read of one version is named the same way.
     alone = ro.report_counts([Revision("", (V3,))], [_report("r-2", version=V3)])
-    assert alone.revisions == (ro.RevisionReports(1, 0, ("r-2",), ()),)
+    assert alone.revisions == (ro.RevisionReports(1, 0, ("r-2",), (), 0),)
 
 
 def test_a_report_at_a_version_two_revisions_hold_is_counted_apart() -> None:
@@ -772,6 +772,8 @@ def test_at_most_twenty_ids_are_listed_newest_first() -> None:
     assert named.open == 25
     assert named.ids == tuple(f"r-{n:02d}" for n in range(ro.REPORT_IDS_LISTED))
     assert resolver.resolved == named.ids and ro.REPORT_IDS_LISTED == 20
+    # The count is of every report the revision resolved, not of the ids listed.
+    assert resolver.resolved_count == 25
 
 
 def test_the_resolving_revision_lists_the_report_it_resolved() -> None:
@@ -784,8 +786,8 @@ def test_the_resolving_revision_lists_the_report_it_resolved() -> None:
 
     [named, resolver] = ro.report_counts([A, B], reports).revisions
 
-    assert named == ro.RevisionReports(1, 2, ("r-fixed", "r-elsewhere", "r-open"), ())
-    assert resolver == ro.RevisionReports(0, 0, (), ("r-fixed",))
+    assert named == ro.RevisionReports(1, 2, ("r-fixed", "r-elsewhere", "r-open"), (), 0)
+    assert resolver == ro.RevisionReports(0, 0, (), ("r-fixed",), 1)
     # A version two listed revisions hold marks neither.
     both = [Revision(H1, (V1, V2)), Revision(H2, (V2,))]
     shared = ro.report_counts(both, [_report("r-fixed", sha256=H1, resolved_by=V2)])
@@ -831,22 +833,27 @@ def test_report_fields_are_null_and_no_flag_is_set_without_the_reports() -> None
 
 def test_the_statement_says_the_report_counts() -> None:
     base = _said(None)
-    two = ro.RevisionReports(1, 1, ("r-1", "r-2"), ())
-    one = ro.RevisionReports(1, 0, ("r-1",), ("r-9",))
+    two = ro.RevisionReports(1, 1, ("r-1", "r-2"), (), 0)
+    one = ro.RevisionReports(1, 0, ("r-1",), ("r-9",), 1)
 
     assert _said(two) == base + " 2 problem reports name this revision: 1 open, 1 closed."
     assert _said(one) == (
         base + " 1 problem report names this revision: 1 open, 0 closed."
         " This revision resolved 1 problem report."
     )
-    assert _said(ro.RevisionReports(0, 0, (), ("r-8", "r-9"))) == (
+    assert _said(ro.RevisionReports(0, 0, (), ("r-8", "r-9"), 2)) == (
         base + " This revision resolved 2 problem reports."
     )
+    # Past the ids one revision lists, the statement still counts every report it resolved.
+    listed = tuple(f"r-{n:02d}" for n in range(ro.REPORT_IDS_LISTED))
+    assert _said(ro.RevisionReports(0, 0, (), listed, 25)) == (
+        base + " This revision resolved 25 problem reports."
+    )
     # A revision no report names says nothing of reports.
-    assert _said(ro.RevisionReports(0, 0, (), ())) == base
+    assert _said(ro.RevisionReports(0, 0, (), (), 0)) == base
     failing = ro.run_outcomes(MEMORY, None)._replace(flags=(ro.REPEATED_FAILURES,))
     assert ro.revision_flags(failing, two) == (ro.REPEATED_FAILURES, ro.PROBLEM_REPORTED)
-    assert ro.revision_flags(failing, ro.RevisionReports(0, 0, (), ("r-9",))) == (
+    assert ro.revision_flags(failing, ro.RevisionReports(0, 0, (), ("r-9",), 1)) == (
         ro.REPEATED_FAILURES,
     )
     assert ro.FLAG_TITLES[ro.PROBLEM_REPORTED] == "A problem report names this revision"

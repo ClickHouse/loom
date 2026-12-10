@@ -290,13 +290,14 @@ class ReportRef(NamedTuple):
 
 class RevisionReports(NamedTuple):
     """The problem reports of one listed revision: how many name it, by state, with the
-    ids of up to REPORT_IDS_LISTED of them, and the ids of up to as many it resolved,
-    each list newest filed first."""
+    ids of up to REPORT_IDS_LISTED of them, and how many it resolved with the ids of up
+    to as many of those, each list newest filed first."""
 
     open: int
     closed: int
     ids: tuple[str, ...]
     resolved: tuple[str, ...]
+    resolved_count: int
 
 
 class ReportCounts(NamedTuple):
@@ -364,6 +365,7 @@ def report_counts(
                 closed[at],
                 tuple(ids[at][:REPORT_IDS_LISTED]),
                 tuple(resolved[at][:REPORT_IDS_LISTED]),
+                len(resolved[at]),
             )
             if revision is not None
             else None
@@ -394,8 +396,8 @@ def _report_sentences(reports: RevisionReports | None) -> list[str]:
             f"{counted(named, 'problem report')} {verb} this revision: {reports.open} open,"
             f" {reports.closed} closed."
         )
-    if reports.resolved:
-        parts.append(f"This revision resolved {counted(len(reports.resolved), 'problem report')}.")
+    if reports.resolved_count:
+        parts.append(f"This revision resolved {counted(reports.resolved_count, 'problem report')}.")
     return parts
 
 
