@@ -459,7 +459,8 @@ describe("Recall Lab: the scope picker", () => {
     expect(screen.queryByText(/This server does not take that scope/)).toBeNull();
   });
 
-  // Fails when a dropped namespace is not named, or its note is reworded.
+  // Fails when a dropped namespace is not named, its note is reworded, or the notes are
+  // joined into the sentence.
   it("a degraded answer names the namespace that was not read", async () => {
     searchMemory.mockResolvedValue(
       answer({
@@ -470,11 +471,14 @@ describe("Recall Lab: the scope picker", () => {
     render(<RecallLab />);
     await pick(SECOND);
     ask();
-    expect(
-      within(await region()).getByText(
-        "Part of this answer is missing: memory.search: taken_up_namespace_dropped (billing); rerank: input_order_kept (ReadTimeout)",
-      ),
-    ).toBeInTheDocument();
+    const shown = within(await region());
+    expect(shown.getByText("Part of this answer is missing:")).toBeInTheDocument();
+    // Each note is an item of its own, outside the sentence, since it names an operation.
+    const notes = within(shown.getByRole("list")).getAllByRole("listitem");
+    expect(notes.map((n) => n.textContent)).toEqual([
+      "memory.search: taken_up_namespace_dropped (billing)",
+      "rerank: input_order_kept (ReadTimeout)",
+    ]);
   });
 
   // Fails when an answer that lands after the picker moved is drawn under the new value.

@@ -6,6 +6,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
+import { NameBadge } from "../components/AgentBadge";
 import { GuidanceLabel } from "../components/GuidanceLabel";
 import {
   listMemories,
@@ -22,7 +23,7 @@ import { PageContainer } from "../layout/PageContainer";
 import { MemoryTabs } from "../components/MemoryTabs";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
-import { Chip, ListTime, Loading, PageHeader, TabTrigger, TipTarget } from "../components/ui";
+import { Alert, Chip, ListTime, Loading, PageHeader, SectionHeading, TabTrigger, TipTarget } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar } from "../components/ui/ListToolbar";
 import { displayAgent, previewValue, SENSITIVE_LABEL } from "../lib/format";
@@ -532,7 +533,10 @@ function takenUpRow(hit: SearchHit, i: number): TableRowType {
           </span>
         ),
       },
-      { className: CARD, label: <span className="break-all text-xs">{hit.author || "unknown"}</span> },
+      {
+        className: CARD,
+        label: hit.author ? <NameBadge name={hit.author} /> : <span className="text-xs text-text-muted">unknown</span>,
+      },
       { className: CARD, label: <span className={NUMERIC}>{hit.similarity.toFixed(3)}</span> },
     ],
   };
@@ -551,9 +555,7 @@ function TakenUpHits({ answer, scoresShown }: { answer: TakenUp; scoresShown: bo
   }
   return (
     <section aria-labelledby={headingId} className="mt-6">
-      <h3 id={headingId} className="mb-2 text-sm font-medium text-text">
-        From namespaces you took up
-      </h3>
+      <SectionHeading level={3} id={headingId} label="From namespaces you took up" />
       {[...groups].map(([namespace, hits]) => (
         <div key={namespace} className="mb-3">
           <h4 className="mb-1">
@@ -582,8 +584,16 @@ function TakenUpHits({ answer, scoresShown }: { answer: TakenUp; scoresShown: bo
             : "The search reads the first three namespaces you took up; switch to one to search it."}
         </p>
       )}
+      {/* A note names an operation, so each is a mono item under the line, never part of it. */}
       {answer.degraded.length > 0 && (
-        <p className="mt-2 text-xs text-text-muted">Part of this answer is missing: {answer.degraded.join("; ")}</p>
+        <div className="mt-2 text-xs text-text-muted">
+          <p>Part of this answer is missing:</p>
+          <ul className="break-all font-mono">
+            {answer.degraded.map((note, i) => (
+              <li key={`${i}:${note}`}>{note}</li>
+            ))}
+          </ul>
+        </div>
       )}
     </section>
   );
@@ -1010,12 +1020,13 @@ export function RecallLab() {
             </div>
           )}
           {refusal && (
-            <div
+            <Alert
               role="status"
-              className="mb-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-text-muted"
-            >
-              This server does not take that scope: {errorLine(refusal, { read: true })}
-            </div>
+              state="info"
+              size="small"
+              className="mb-3"
+              text={`This server does not take that scope: ${errorLine(refusal, { read: true })}`}
+            />
           )}
           {loading && <Loading layout="inline" label="Loading scores" className="px-1 mb-2" />}
           {error != null && !loading && (

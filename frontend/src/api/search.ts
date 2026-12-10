@@ -92,8 +92,8 @@ export async function searchMemory(
 ): Promise<{
   results: SearchHit[];
   /** `namespace_scope: "taken_up"` only: up to three hits of the namespaces the caller
-   *  took up, each with its `namespace` and `author`. A server one release behind sends
-   *  none of the next five fields. */
+   *  took up, each with its `namespace` and `author`. A server one release behind refuses
+   *  the scope, so it sends none. */
   taken_up_results?: SearchHit[];
   /** The namespaces read: the addressed one, then each other one whose read completed. */
   namespaces_searched?: string[];
