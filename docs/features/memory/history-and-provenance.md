@@ -325,8 +325,7 @@ on every row from the token and the operation. The `source_class` values are in
 - the `source_resource_id` the writer cited;
 - the conversation `thread_id` and `thread_exists` (false when the namespace does not
   record transcripts, when the transcript is gone, and when the caller's read scope does
-  not read it: a token narrowed to one user reads that user's conversations, and one
-  narrowed to one session reads none);
+  not read it: a token narrowed to one user or one session reads none);
 - the authored links (`memory.link`) touching the row.
 
 The first rule that matches the trace names the kind. The `source` of a listed

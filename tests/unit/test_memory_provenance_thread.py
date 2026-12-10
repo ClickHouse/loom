@@ -42,7 +42,6 @@ class _CH:
     def __init__(self, live: tuple[str, ...] = ()) -> None:
         self.live = live
         self.sql: list[str] = []
-        self.params: list[dict[str, Any]] = []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
         self.sql.append(sql)
@@ -52,7 +51,6 @@ class _CH:
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
         self.sql.append(sql)
-        self.params.append(dict(params or {}))
         if "FROM loom.conversations" in sql:
             assert "tombstoned_at IS NULL" in sql
             return [{"thread_id": t} for t in params["tids"] if t in self.live]
@@ -90,22 +88,23 @@ async def test_an_erased_thread_is_not_live_and_withholds_its_title(provenance: 
     assert out.thread_exists is True and out.thread_title == "the chat"
 
 
-async def test_a_thread_outside_the_callers_read_scope_is_not_live(provenance: Any) -> None:
+@pytest.mark.parametrize(
+    "scope",
+    [
+        ReadFilters(scope="own_user", user_id="u", session_id=None),
+        ReadFilters(scope="own_session", user_id="u", session_id="s1"),
+    ],
+)
+async def test_a_thread_outside_the_callers_read_scope_is_not_live(
+    provenance: Any, scope: ReadFilters
+) -> None:
     """Fails when the transcript link of a conversation is live for a token narrowed to
-    one session, which no conversation row can be kept to, or when a token narrowed to
-    one user reads the thread without its user."""
-    session = ReadFilters(scope="own_session", user_id="u", session_id="s1")
+    one user or to one session, which `conversation.get` refuses, or when such a token
+    sends the thread read."""
     ch = _CH(live=("t-1",))
-    out = await provenance(ch, "conversation:t-1", session)
+    out = await provenance(ch, "conversation:t-1", scope)
     assert out.thread_exists is False and out.thread_title == ""
     assert not any("FROM loom.conversations" in sql for sql in ch.sql)
-
-    user = ReadFilters(scope="own_user", user_id="u", session_id=None)
-    ch = _CH(live=("t-1",))
-    await provenance(ch, "conversation:t-1", user)
-    [at] = [i for i, sql in enumerate(ch.sql) if "FROM loom.conversations" in sql]
-    assert "user_id = {uid:String}" in ch.sql[at]
-    assert {"org": "o", "ns": "n", "uid": "u"}.items() <= ch.params[at].items()
 
 
 async def test_provenance_and_the_listing_answer_the_same_kind(provenance: Any) -> None:

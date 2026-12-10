@@ -552,12 +552,11 @@ exist and one the caller may not read are that one state, and it serves no id, s
 answer confirms neither. A private review candidate is `unavailable` to everyone but the
 namespace's administrators, and a document address that an assigned source's copy holds
 is `unavailable` to every caller. A token narrowed below the namespace is served an id
-only for a conversation of its own user and for a document of the namespace. A `high` row
-lists `source` like any other: an id is never content. When a source read fails, the rows
-of that kind carry the state "" with no id, the answer's `degraded` names
-`sources_unread`, and no advice changes. `source_unavailable` blocks nothing: a proposal
-whose conversation was deleted, or was never recorded, keeps its advice. `count_only`
-reads no source.
+only for a document of the namespace. A `high` row lists `source` like any other: an id is
+never content. When a source read fails, the rows of that kind carry the state "" with no
+id, the answer's `degraded` names `sources_unread`, and no advice changes.
+`source_unavailable` blocks nothing: a proposal whose conversation was deleted, or was
+never recorded, keeps its advice. `count_only` reads no source.
 
 Each listed proposal whose key a [regression suite](../regression-suites.md) covers also
 carries `checks`: the suite, its current revision, the state of the row's stored content
@@ -849,11 +848,13 @@ $ loom proposals show standup_time --namespace platform-team
 standup_time
   proposer        human:alice@example.com
   proposed        2027-01-15 07:30:00.000 (4h ago)
+  source          conversation (unavailable); class extracted
   graded runs     2 pass, 0 fail
   advice          -
     Meets the evidence thresholds
     A conflict is recorded
     Required checks not satisfied
+    Source cannot be read
   contradicts     7 rows: <id>, <id>, <id>, <id>, <id> and 2 more
     read one with: loom call memory.get_by_id memory_id=<id>
   checks          refunds revision 3: missing; 0 passed, 0 failed, 0 unavailable; required

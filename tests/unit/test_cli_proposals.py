@@ -377,7 +377,7 @@ def test_list_prints_no_hash_for_a_sensitive_row(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         f"deploy_window  process:release-bot      3d  2 pass, 1 fail  -  -  -  -  {LISTED}",
-        # The line of a row with no listed hash ends at its checks.
+        # The line of a row with no listed hash ends at its source column.
         "pager_secret   human:alice@example.com  4h  0 pass, 0 fail  -  -  -  -",
         "2 pending",
         "",

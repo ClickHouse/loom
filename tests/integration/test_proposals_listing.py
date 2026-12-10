@@ -291,7 +291,8 @@ async def test_a_source_outside_the_callers_scope_reads_the_same_as_a_deleted_on
     desk: _Desk,
 ) -> None:
     """Fails when a token narrowed to one user can tell, from any field of `source`, a
-    conversation of another user from one that does not exist."""
+    conversation of another user from one that does not exist, or is served the thread
+    of its own user's conversation, which `conversation.get` refuses it."""
     await desk.say("thr-theirs", "Their private planning notes", user="u-2")
     await desk.say("thr-mine", "My own planning notes", user="u-1")
     await desk.propose("names_theirs", "conversation:thr-theirs", user_id="u-1")
@@ -310,8 +311,16 @@ async def test_a_source_outside_the_callers_scope_reads_the_same_as_a_deleted_on
     assert sorted(narrowed) == ["names_mine", "names_nothing", "names_theirs"]
     assert narrowed["names_theirs"]["source"] == narrowed["names_nothing"]["source"]
     assert narrowed["names_theirs"]["source"] == {"source_class": "extracted", **_UNAVAILABLE}
-    # Its own user's conversation is the one reference a narrowed token is served.
-    assert narrowed["names_mine"]["source"]["refs"] == ["thr-mine"]
+    # No conversation op serves a narrowed token, so its own user's thread reads the same.
+    assert narrowed["names_mine"]["source"] == narrowed["names_nothing"]["source"]
+    asked = {"agent": "release-bot", "user_id": "u-1", "memory_key": "names_mine"}
+    assert (await desk.call("memory.provenance", asked))["thread_exists"] is True
+    told = await desk.call("memory.provenance", asked, who="narrowed")
+    assert (told["thread_id"], told["thread_exists"], told["thread_title"]) == (
+        "thr-mine",
+        False,
+        "",
+    )
 
 
 async def test_a_private_candidate_reads_unavailable_to_a_writer(desk: _Desk) -> None:

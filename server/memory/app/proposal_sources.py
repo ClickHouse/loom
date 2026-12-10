@@ -33,7 +33,8 @@ log = logging.getLogger(__name__)
 
 
 async def _conversations(org: str, namespace: str, refs: list[str], scope: ReadFilters) -> set[str]:
-    """The threads with a live message the scope reads, as `conversation.get` reads them."""
+    """The threads that hold a live message. None for a narrowed token, which
+    `conversation.get` refuses."""
     found: set[str] = set()
     for part in ch_params.chunks(refs):
         found |= await conversations.readable_threads(org, namespace, part, scope)

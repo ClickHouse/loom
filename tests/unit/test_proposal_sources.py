@@ -167,20 +167,16 @@ async def test_a_narrowed_token_reads_no_run_learning_or_contrast(
     ]
     assert ch.calls == []
 
-    # A conversation of the token's own user and a document of the namespace are read.
-    read = await _read([_trace("conversation", 1), _trace("document", 1)], _OWN_USER)
-    assert [state for _, _, state in read] == ["readable", "readable"]
-    [threads] = ch.statements(_THREADS)
-    assert "user_id = {uid:String}" in threads.sql and threads.params["uid"] == "u"
-    assert len(ch.statements(_DOCUMENTS)) == 1
+    # A document of the namespace is the one source a narrowed token reads.
+    assert await _read([_trace("document", 1)], scope) == [("document", ("docs/1.md",), "readable")]
+    assert [len(ch.statements(needle)) for needle in _STATEMENTS] == [0, 0, 0, 0, 1]
 
 
-async def test_a_session_narrowed_token_reads_no_conversation(ch: RecordingCH) -> None:
-    """Fails when a token narrowed to one session, which no conversation row can be
-    kept to, sends the thread read or is served a thread."""
-    assert await _read([_trace("conversation", 1)], _OWN_SESSION) == [
-        ("conversation", (), "unavailable")
-    ]
+@pytest.mark.parametrize("scope", [_OWN_USER, _OWN_SESSION])
+async def test_a_narrowed_token_reads_no_conversation(ch: RecordingCH, scope: ReadFilters) -> None:
+    """Fails when a token narrowed to one user or to one session, which
+    `conversation.get` refuses, sends the thread read or is served a thread."""
+    assert await _read([_trace("conversation", 1)], scope) == [("conversation", (), "unavailable")]
     assert ch.statements(_THREADS) == []
     # The whole namespace reads every user's thread: no user predicate.
     await _read([_trace("conversation", 1)])
@@ -377,15 +373,14 @@ _STORED = (
 @needs_clickhouse
 async def test_the_three_statements_find_only_what_the_namespace_holds() -> None:
     """Fails when a statement, run on real rows, misses an id the namespace holds, or
-    finds a tombstoned thread, another user's thread for a narrowed read, a session
-    whose only run is a curator pass's row, or a row of another namespace."""
+    finds a tombstoned thread, a session whose only run is a curator pass's row, or a
+    row of another namespace."""
     ch = LocalCH(*_STORED)
     threads = [_LIVE, _ERASED, _THEIRS_ONLY, "t-elsewhere", "t-never"]
-    assert await conversations_store.live_threads("o", "n", threads, None, ch=ch) == {
+    assert await conversations_store.live_threads("o", "n", threads, ch=ch) == {
         _LIVE,
         _THEIRS_ONLY,
     }
-    assert await conversations_store.live_threads("o", "n", threads, "u", ch=ch) == {_LIVE}
     # The newest version of a candidate's row names its kind.
     candidates = [_ORDINARY, _DRAFT, _ELSEWHERE, _candidate(9)]
     assert await learnings_store.candidate_kinds("o", "n", candidates, ch=ch) == {

@@ -1341,34 +1341,23 @@ async def live_threads(
     org: str,
     namespace: str,
     thread_ids: list[str],
-    user_id: str | None,
     *,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """Those of `thread_ids` that hold a live message in the namespace, and with a
-    `user_id` one of that user's. A deleted or erased thread's tombstoned messages
-    count for nothing. The caller binds a list that fits one parameter."""
+    """Those of `thread_ids` that hold a live message in the namespace. A deleted or
+    erased thread's tombstoned messages count for nothing. The caller binds a list that
+    fits one parameter."""
     if not thread_ids:
         return set()
     ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "tids": thread_ids,
-        "n": len(thread_ids),
-    }
-    own = ""
-    if user_id is not None:
-        own = " AND user_id = {uid:String}"
-        params["uid"] = user_id
     rows = await ch.query_all(
-        f"""
+        """
         SELECT DISTINCT thread_id FROM loom.conversations
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL{own}
-        LIMIT {{n:UInt32}}
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL
+        LIMIT {n:UInt32}
         """,
-        params=params,
+        params={"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)},
     )
     return {str(r["thread_id"]) for r in rows}
 
