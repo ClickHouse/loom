@@ -2023,7 +2023,7 @@ Storage: document originals, per-table retention and warm-tier moves.
 
 ### Retention
 
-Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days.
+Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days, at the first TTL merge of their partition after they expire. A partition takes one at most every merge_with_ttl_timeout: a day on agent_events and agent_events_private, 4 hours by default elsewhere.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |

@@ -465,6 +465,12 @@ The worker leader applies them at boot and
 issues `ALTER TABLE … REMOVE TTL`; none of these tables has a schema TTL. Every window
 defaults to 0 (off).
 
+A TTL deletes in a merge that rewrites the parts holding expired rows, and a partition
+takes one at most every `merge_with_ttl_timeout`. `agent_events`, `agent_events_private`
+and `memory_usage_events` set it to a day (4 hours is the default): their monthly
+partitions are the largest, and a month whose rows expire over 30 days takes about 30
+rewrites rather than about 180. An expired row stays up to a day.
+
 ### Retention stamps
 
 A `multiIf` with a branch per namespace grows with the namespaces that set a window, and

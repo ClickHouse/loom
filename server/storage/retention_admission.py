@@ -22,6 +22,7 @@ import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.core.ch_names import split_table
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.settings import settings
@@ -128,23 +129,28 @@ async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> dat
     reaches the rows written before it on its slowest table, as an estimate; None for no
     change. A lengthening holds the rows at the next reconcile pass. A lowering reaches
     them after the eligibility delay, the table's next restamp run plus one run per
-    share of the org's backlog, and the TTL merge its recalculation schedules."""
+    share of the org's backlog, and the TTL merge its recalculation schedules, within
+    that table's own `merge_with_ttl_timeout`."""
     if not (lowers or lengthens):
         return None
     now = naive_utc_now()
     interval = timedelta(seconds=settings.retention_reconcile_interval_seconds)
     if not lowers:
         return (now + interval).replace(tzinfo=UTC)
-    merge = timedelta(seconds=await _merge_with_ttl_timeout_s(ch))
+    merges = await _merge_with_ttl_timeouts(ch)
     tables = await held_tables(ch)
+    # A table whose clause names each namespace takes it at the next reconcile pass, and
+    # its recalculation follows.
+    latest = max(
+        (now + 2 * interval + merge for table, merge in merges.items() if table not in tables),
+        default=now,
+    )
     if not tables:
-        # The next reconcile pass puts it in the clause, its recalculation follows.
-        return (now + 2 * interval + merge).replace(tzinfo=UTC)
+        return latest.replace(tzinfo=UTC)
     states = await retention_state.table_states(ch)
     lightweight = await retention_state.lightweight_updates(ch)
     backlog = await _org_backlog(ch, org, tables)
     delay = timedelta(seconds=retention_state.eligibility_delay_s())
-    latest = now
     for table in tables:
         state = states.get(table, retention_state.TableState(table))
         rewrite = retention_state.rewrite_path(table, lightweight)
@@ -156,15 +162,33 @@ async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> dat
         first = max(now + delay, state.daily_at + every)
         share = settings.retention_restamp_pairs_per_org
         extra_runs = max(0, math.ceil(backlog.get(table, 1) / share) - 1)
-        latest = max(latest, first + extra_runs * every + interval + merge)
+        latest = max(latest, first + extra_runs * every + interval + merges[table])
     return latest.replace(tzinfo=UTC)
 
 
-async def _merge_with_ttl_timeout_s(ch: Any) -> int:
-    row = await ch.query_one(
-        "SELECT value FROM system.merge_tree_settings WHERE name = 'merge_with_ttl_timeout'"
+# ClickHouse's default, when the server's own cannot be read.
+_MERGE_WITH_TTL_TIMEOUT_S = 14_400
+
+
+async def _merge_with_ttl_timeouts(ch: Any) -> dict[str, timedelta]:
+    """Per table a namespace's retention reaches, the least time between two of its
+    TTL merges: its own `merge_with_ttl_timeout` (a day on the event ledgers), else the
+    server's."""
+    tables = [
+        t.table
+        for t in retention_overrides.TARGETS
+        if retention_overrides.namespace_retention_applies(t.table)
+    ]
+    rows = await ch.query_all(
+        "SELECT name, extract(engine_full, 'merge_with_ttl_timeout = ([0-9]+)') AS own,"
+        " (SELECT value FROM system.merge_tree_settings"
+        " WHERE name = 'merge_with_ttl_timeout') AS server"
+        " FROM system.tables WHERE database = {db:String} AND name IN {names:Array(String)}",
+        {"db": split_table(tables[0])[0], "names": [split_table(t)[1] for t in tables]},
     )
-    return int((row or {}).get("value") or 14_400)
+    own = {f"loom.{r['name']}": int(r["own"]) for r in rows if r["own"]}
+    server = next((int(r["server"]) for r in rows if r["server"]), _MERGE_WITH_TTL_TIMEOUT_S)
+    return {t: timedelta(seconds=own.get(t, server)) for t in tables}
 
 
 async def _org_backlog(ch: Any, org: str, tables: list[str]) -> dict[str, int]:

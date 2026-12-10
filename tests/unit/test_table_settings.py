@@ -57,3 +57,17 @@ def test_the_tables_the_dump_leaves_out_keep_insert_dedup_tokens_too() -> None:
         if window not in body and f"ALTER TABLE loom.{t} MODIFY SETTING {window}" not in sql
     ]
     assert not missing, f"set the window on {missing}"
+
+
+def test_the_ledgers_take_at_most_one_ttl_merge_a_day() -> None:
+    # A TTL merge rewrites what it selects of a month's partition; at the default, 4 h,
+    # a month of expiring rows takes about 180 of them.
+    for name in ("agent_events", "agent_events_private", "memory_usage_events"):
+        assert "merge_with_ttl_timeout = 86400" in _settings(name), name
+    # The usage ledger's one global clause drops whole parts; the event ledgers' clause
+    # names namespaces, so their parts mix rows that expire apart.
+    usage = _settings("memory_usage_events")
+    assert "ttl_only_drop_parts = 1" in usage
+    assert "materialize_ttl_recalculate_only = 1" in usage
+    for name in ("agent_events", "agent_events_private"):
+        assert "ttl_only_drop_parts" not in _settings(name), name

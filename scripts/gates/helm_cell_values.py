@@ -4,10 +4,11 @@ overlays and over the EKS one alone, and check what it configures: with
 `cache.cloneMirrors` false the web pods clone no git mirror and every other Loom pod keeps
 the defaults; the settings file holds the cell's values, each a setting the build has (an
 unknown key would only be logged and ignored), with no bucket until the install names one,
-and the coded vector layout, the codes-first hold and payload clearing, which no other
-overlay sets; the restore runbook's env override of the clearing switch reaches every Loom
-pod; without the value no pod renders the mirror switches; and the chart refuses the value
-without workers pods, and the switches set anywhere beside it.
+and the coded vector layout, the codes-first hold, payload clearing and the event
+ledgers' retention, which no other overlay sets; the restore runbook's env override of
+the clearing switch reaches every Loom pod; without the value no pod renders the mirror
+switches; and the chart refuses the value without workers pods, and the switches set
+anywhere beside it.
 
     python -m scripts.gates.helm_cell_values
 
@@ -65,6 +66,8 @@ CLEARING_SETTINGS = {
 CLEAR_SWITCH = "LOOM_PG_PAYLOAD_CLEAR_ENABLED"
 # `helm test`'s pod: it probes health and runs no Loom process.
 HEALTH_TEST = "Pod/loom-test-health"
+# The event ledgers' retention, in both modes; every other deployment keeps them forever.
+RETENTION_SETTINGS = {"retention_agent_events_days": 90}
 
 
 def pod_env(pod: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
@@ -114,7 +117,9 @@ def check_no_pod_has_mirror_switches(docs: list[dict[str, Any]], what: str) -> N
 
 def check_cell_settings(overlays: tuple[str, ...], *extra: str) -> None:
     settings = yaml.safe_load(cell_settings_file(overlays, *extra))["settings"]
-    for key, want in (CELL_SETTINGS | VECTOR_SETTINGS | CLEARING_SETTINGS).items():
+    for key, want in (
+        CELL_SETTINGS | VECTOR_SETTINGS | CLEARING_SETTINGS | RETENTION_SETTINGS
+    ).items():
         assert settings.get(key) == want, (overlays, key, settings.get(key))
     # 0, its default, derives the horizon from the interval.
     assert "pg_payload_restore_horizon_minutes" not in settings, settings
@@ -125,10 +130,13 @@ def check_cell_settings(overlays: tuple[str, ...], *extra: str) -> None:
 
 
 def check_no_cell_only_settings(overlays: tuple[str, ...], what: str) -> None:
-    """Without the cell overlay no render sets the vector layout, the hold or payload
-    clearing."""
+    """Without the cell overlay no render sets the vector layout, the hold, payload
+    clearing or the ledgers' retention."""
     settings = yaml.safe_load(cell_settings_file(overlays, bucket=""))["settings"] or {}
-    assert not set(settings) & set(VECTOR_SETTINGS | CLEARING_SETTINGS), (what, settings)
+    assert not set(settings) & set(VECTOR_SETTINGS | CLEARING_SETTINGS | RETENTION_SETTINGS), (
+        what,
+        settings,
+    )
 
 
 def check_clearing_stops_on_every_pod() -> None:

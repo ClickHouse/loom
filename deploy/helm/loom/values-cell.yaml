@@ -39,6 +39,11 @@ settingsFile:
   pg_payload_clear_enabled: true
   # The ClickHouse service's backup frequency: never set below it.
   ch_backup_interval_minutes: 1440
+  # One row per op in agent_events and agent_events_private, kept 90 days rather than
+  # forever. No op reads the ledger further back: namespace.audit, namespace.tune, the
+  # mentor and memory.inspect take at most 90 days, the cost roll-up refolds two months,
+  # and cost history stays in agent_cost_rollup_daily, which no retention reaches.
+  retention_agent_events_days: 90
 
 workers:
   enabled: true
