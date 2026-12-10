@@ -743,7 +743,7 @@ async def test_shutdown_drains_share_a_budget_before_retirement(monkeypatch) -> 
     monkeypatch.setattr(instances, "stop", stop)
     monkeypatch.setattr(main, "_shutdown_drains", drains)
     monkeypatch.setattr(boot, "leave_deployment", leave)
-    monkeypatch.setattr(boot, "SHUTDOWN_DRAIN_BUDGET_S", 10.0)
+    monkeypatch.setattr(instances, "SHUTDOWN_DRAIN_BUDGET_S", 10.0)
 
     await main._shut_down(ch, lease, supervisor, emitter)
 

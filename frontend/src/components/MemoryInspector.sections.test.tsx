@@ -529,6 +529,9 @@ describe("MemoryInspector lists the definitions of a definition's name", () => {
     ...over,
   });
   const section = () => screen.queryByRole("heading", { name: "Definitions of this name" });
+  // The section's chunk, its read and two renders: longer than a query's default wait on a
+  // loaded machine.
+  const WAIT = { timeout: 5000 };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -544,7 +547,7 @@ describe("MemoryInspector lists the definitions of a definition's name", () => {
     const inspect = vi.fn();
     useStore.setState({ inspect });
     open("definition/active-user");
-    const other = await screen.findByRole("button", { name: "Open definition/active-user-finance" });
+    const other = await screen.findByRole("button", { name: "Open definition/active-user-finance" }, WAIT);
     expect(vi.mocked(listDefinitionDisputes).mock.calls[0]).toEqual([
       { org: "dev", namespace: "ns" },
       expect.objectContaining({ term: "Active user" }),
@@ -566,8 +569,8 @@ describe("MemoryInspector lists the definitions of a definition's name", () => {
       .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }))
       .mockResolvedValueOnce(answer());
     open("definition/active-user");
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-    await screen.findByRole("button", { name: "Open definition/active-user-finance" });
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }, WAIT));
+    await screen.findByRole("button", { name: "Open definition/active-user-finance" }, WAIT);
     expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
   });
 
@@ -575,8 +578,8 @@ describe("MemoryInspector lists the definitions of a definition's name", () => {
     for (const status of [403, 404]) {
       vi.mocked(listDefinitionDisputes).mockRejectedValueOnce(new ApiError({ status }));
       open("definition/active-user");
-      await screen.findByText("Signed in within 30 days.", { exact: false });
-      await waitFor(() => expect(section()).not.toBeInTheDocument());
+      await screen.findByText("Signed in within 30 days.", { exact: false }, WAIT);
+      await waitFor(() => expect(section()).not.toBeInTheDocument(), WAIT);
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
       cleanup();
     }
@@ -585,8 +588,8 @@ describe("MemoryInspector lists the definitions of a definition's name", () => {
 
   it("shows no section when no other definition holds the name", async () => {
     open("definition/active-user");
-    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(section()).not.toBeInTheDocument());
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(1), WAIT);
+    await waitFor(() => expect(section()).not.toBeInTheDocument(), WAIT);
   });
 
   it("makes no dispute read for a row that is not a namespace-wide definition", async () => {
@@ -600,7 +603,7 @@ describe("MemoryInspector lists the definitions of a definition's name", () => {
     for (const [key, detail] of rows) {
       vi.mocked(getMemory).mockResolvedValueOnce(detail);
       open(key);
-      await screen.findByText("Signed in within 30 days.", { exact: false });
+      await screen.findByText("Signed in within 30 days.", { exact: false }, WAIT);
       expect(section()).not.toBeInTheDocument();
       cleanup();
     }
@@ -611,7 +614,7 @@ describe("MemoryInspector lists the definitions of a definition's name", () => {
     vi.mocked(listDefinitionDisputes).mockResolvedValueOnce(answer({ disputes: [], unread_names: ["active user"] }));
     open("definition/active-user");
     expect(
-      await screen.findByText("Other definitions hold this name; their text was too long to compare here."),
+      await screen.findByText("Other definitions hold this name; their text was too long to compare here.", {}, WAIT),
     ).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "Open in the Review queue" });
     expect(new URL(link.getAttribute("href") ?? "", "http://x").searchParams.get("term")).toBe("Active user");

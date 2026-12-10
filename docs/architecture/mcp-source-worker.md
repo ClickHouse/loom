@@ -66,15 +66,15 @@ contract between the two. Running the worker is in its
 
 The worker contains no Loom server, database client or indexing code. It serves its
 routes on a private Unix socket behind a TLS proxy that admits only the Loom service:
-`POST /v1/live` returns the document, and `POST /v1/check-access` returns its content
-digest and fetch time without the body. Neither read route takes a query string or a
-body. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
+`POST /v1/live` returns the document, `POST /v1/check-access` returns its content
+digest and fetch time without the body, and `POST /v1/list` returns one page of the ids
+and titles an account sees. None of the three takes a query string or a body. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
 returns a signed statement that a connection is provisioned; it takes exactly the body
 `{}` as `application/json` and no query string, and with `enrollment` off the worker
 does not serve it. When a profile carries an authorization block,
 `POST /v1/authorize/start` and `POST /v1/authorize/finish` run a person's own
 authorization and `POST /v1/authorize/revoke` ends it; they take no body and no query
-string, and a worker with no block does not serve them. The worker answers a query string, a body on a read or authorization
+string, and a worker with no block does not serve them. The worker answers a query string, a body on a read, listing or authorization
 route, or a transfer encoding with `400` and `invalid`, and on the enrollment route also
 a body other than `{}`, another content type or a content encoding; the proxy refuses
 most of these first with its own non-JSON error page, whose statuses the
@@ -87,7 +87,9 @@ selected resource, and the worker refuses one whose fields disagree with its own
 identity or the connection record. The grant also carries the namespace, source and
 selection generation, which only the issuer can check: it must check them, the
 selection and the requester's authority before it issues a grant and again before it
-delivers a result. A grant never authorizes a stored write.
+delivers a result. A listing grant names the account in the same way and, in place of
+a source, a selection and a resource, carries the query and the cursor. Each kind of
+grant is refused on the other's routes. A grant never authorizes a stored write.
 
 ## Enrollment
 
@@ -231,14 +233,27 @@ that landed during the read is reported as the refusal it is, not as the upstrea
 it caused. A byte, request, page, count or parser limit ends the read as `unsupported`,
 the deadline as `timeout` and a full read slot as `overloaded`, with no upstream text.
 
+A listing is one more read of the account, under the same record checks, credential,
+deadline, limits and read slots. `list` sends one `resources/list` where the server
+advertises resources and the profile reads by `resources/read`, so that a listed id is
+an id a read takes. `search` calls the one tool the profile's `search` mapping names,
+after the discovery and schema comparison a mapped read makes, with the grant's query
+and cursor. Each call asks for one upstream page and answers the id and the title of
+each row, the next cursor and whether the page is complete: the upstream named no
+further page and no row was left out. A row whose id no selection could name is left
+out without hiding the others. Returned content selects no tool, endpoint or identity.
+The upstream's 403 to a listing call is a plain `denied`: the `upstream_access` reason
+is a verdict about one resource, and a listing names none.
+
 A profile digest covers every parsed field and default, so a worker version that adds a
 profile field or changes a profile default, like a profile edit, can change a profile's
 digest. Each record and grant names one digest, so only the records of a profile whose
 digest changed are rewritten: the old version refuses them as `denied` once rewritten
 and the new one until then, which the README's procedure keeps short by switching
-straight after the rewrite. An absent `authorization` block is not part of a profile's
-digest: only a profile that carries one hashes it, with every field and default, so a
-profile without one has the same digest under a build that knows no block.
+straight after the rewrite. An absent `authorization` block and an absent `search`
+mapping are not part of a profile's digest: only a profile that carries one hashes it,
+with every field and default, so a profile without one has the same digest under a
+build that knows neither.
 
 ## What it does not do
 
@@ -248,4 +263,6 @@ block, at Loom's signed request, and refreshes only a token a person authorized 
 such a block, at that block's token endpoint: it reads no authorization server's
 metadata, registers no client and calls no address a server names. It refreshes no token
 an operator provisioned and none ahead of a read. It does not index,
-store or cache what it reads, and it does not log request or document content.
+store or cache what it reads, and it does not log request or document content. A
+listing is held to the same rule: no page, cursor, query, id or title is stored,
+indexed or logged, and nothing is kept in memory between two calls.

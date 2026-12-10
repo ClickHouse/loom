@@ -42,7 +42,7 @@ from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import Coverage, record_bound_ns
 from server.memory.app import after_write, recall_credit
-from server.memory.app.served_reads import reader
+from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
     DOCUMENT,
     MEMORY,
@@ -494,36 +494,44 @@ def _hit_items(hits: Iterable[Any], namespace: str) -> list[Item]:
     return items
 
 
+def document_item(hit: Any, namespace: str) -> Item | None:
+    """The document chunk a knowledge hit is, at the revision the hit carries, under the
+    namespace that holds the document (`namespace` for a hit that names none). None for
+    a hit with no address."""
+    get = _field(hit)
+    uri, idx = get("source_uri"), get("chunk_idx")
+    holder = str(get("namespace") or namespace)
+    if not uri or not holder:
+        return None
+    return Item(
+        DOCUMENT, holder, str(uri), int(get("revision") or 0), -1 if idx is None else int(idx)
+    )
+
+
 def _document_items(hits: Iterable[Any], namespace: str) -> list[Item]:
-    """The document chunk each knowledge hit is, at the revision the hit carries."""
-    items: list[Item] = []
-    for hit in hits:
-        get = _field(hit)
-        uri, idx = get("source_uri"), get("chunk_idx")
-        if uri:
-            items.append(
-                Item(
-                    DOCUMENT,
-                    str(get("namespace") or namespace),
-                    str(uri),
-                    int(get("revision") or 0),
-                    -1 if idx is None else int(idx),
-                )
-            )
-    return items
+    return [item for hit in hits if (item := document_item(hit, namespace)) is not None]
 
 
 def search_items(input: Any, out: Any) -> list[Item]:
-    """memory.search and memory.ask: the hits the answer returns, a search's taken-up
-    hits with them, each under the namespace that holds it."""
+    """memory.search: the hits the answer returns, its taken-up hits with them, each
+    under the namespace that holds it."""
     return _hit_items([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
 
 
+def ask_items(input: Any, out: Any) -> list[Item]:
+    """memory.ask: the hits the answer returns, and the document passages of the block
+    the model was given (`_knowledge_passages`): none for an answer no model made."""
+    return search_items(input, out) + _document_items(out._knowledge_passages, input.namespace)
+
+
 def brief_items(input: Any, out: Any) -> list[Item]:
-    """memory.brief: the hits its evidence was made from. Its evidence carries no
-    dispute mark, so the other claims of one are no item of it."""
+    """memory.brief: the hits its evidence was made from, and the document passages its
+    ask gave the model. Its evidence carries no dispute mark, so the other claims of one
+    are no item of it."""
     hits = out._evidence_hits
-    return [item for hit in hits if (item := hit_item(hit, input.namespace)) is not None]
+    return [
+        item for hit in hits if (item := hit_item(hit, input.namespace)) is not None
+    ] + _document_items(out._knowledge_passages, input.namespace)
 
 
 def search_query_items(input: Any, out: Any) -> list[Item]:
@@ -538,7 +546,8 @@ def search_query_items(input: Any, out: Any) -> list[Item]:
 def pack_items(input: Any, out: Any) -> list[Item]:
     """context.pack: the rows its `rendered` answer prints (`_served_items`): one a search
     hit was printed from at that hit's version, any other by its key. With them, the
-    other definitions carried by the guidance the pack lists for those rows."""
+    other definitions carried by the guidance the pack lists for those rows, and the
+    document passages its knowledge and stack sections print."""
     return list(out._served_items)
 
 
@@ -555,3 +564,10 @@ def memory_rows(keys_of: Callable[[Any, Any], Iterable[tuple[str, str]]]) -> Ite
         return [Item(MEMORY, namespace, key) for namespace, key in keys_of(input, out)]
 
     return items
+
+
+def stack_items(input: Any, out: Any) -> list[Item]:
+    """memory.stack: the stored rows of its entries, by key, then the document passage
+    of each knowledge entry (`_document`)."""
+    rows = [Item(MEMORY, namespace, key) for namespace, key in stack_keys(input, out)]
+    return rows + [e._document for e in out.entries if e._document is not None]
