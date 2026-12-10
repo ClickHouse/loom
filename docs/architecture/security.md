@@ -349,6 +349,8 @@ restricted namespace out unless the claim names it, for its members too, who fin
 where the deployment sets no default one, is refused naming the code namespaces the
 caller reads in the org the call acts in: the entries `code.repos` lists to it as
 readable (`repos.readable_namespaces`), never one it lists request-only or leaves out.
+The directory is read for that org's entries alone: no statement of the lookup names
+another org's.
 
 So no refusal offers a remedy that would not admit the call, with two windows. The note
 and the join hint read a namespace's kind from this process's snapshot

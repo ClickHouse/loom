@@ -487,3 +487,47 @@ def test_the_listing_decides_the_names_and_keeps_to_one_org(served: Served) -> N
     assert asyncio.run(listing.readable_namespaces(auth, ORG)) == ["code-a", "code-b", "code-c"]
     assert asyncio.run(listing.readable_namespaces(auth, "elsewhere")) == ["code-z"]
     assert asyncio.run(listing.readable_namespaces(auth, "nowhere")) == []
+
+
+# The directory keys of each org's entries, in the order they are configured.
+KEYS = {
+    ORG: [(ORG, "code-b"), (ORG, "code-a"), (ORG, "code-c"), (ORG, "code-sealed")],
+    "elsewhere": [("elsewhere", "code-z")],
+    "nowhere": [],
+}
+
+
+@pytest.mark.parametrize("org", KEYS)
+def test_the_directory_is_read_for_the_entries_of_one_org_only(served: Served, org: str) -> None:
+    """Two orgs have entries and the token reaches both. Reading one org's names sends
+    that org's entries as the `keys` of the directory read and of every other statement
+    that takes keys, and no parameter of any statement holds another org or its entry.
+    An org with no entry is read with no statement."""
+    auth = principal("viewer", org="*", namespaces=("*",))
+    names = asyncio.run(listing.readable_namespaces(auth, org))
+    assert names == sorted(ns for _, ns in KEYS[org] if ns != "code-sealed")
+    if not KEYS[org]:
+        assert served.ch.calls == []
+        return
+    (read,) = served.ch.statements(DIRECTORY_READ)
+    assert read.params["keys"] == KEYS[org]
+    keyed = [s.params["keys"] for s in served.ch.calls if "keys" in s.params]
+    assert len(keyed) > 1 and all(keys == KEYS[org] for keys in keyed)
+    sent = repr([s.params for s in served.ch.calls])
+    for other in KEYS.keys() - {org}:
+        assert other not in sent and not any(ns in sent for _, ns in KEYS[other])
+
+
+@TRANSPORTS
+@TOKENS
+def test_a_refusal_reads_the_directory_for_the_calls_org_only(
+    served: Served, kind: str, token: Token
+) -> None:
+    """The refused call acts in one org: it is told that org's names, and the one
+    directory read it makes names that org's entries alone."""
+    _, body = served.refused(kind, CODE_OP, SEARCH, token("code-a", "code-b"))
+    assert body["namespaces"] == ["code-a", "code-b"]
+    (read,) = served.ch.statements(DIRECTORY_READ)
+    assert read.params["keys"] == KEYS[ORG]
+    sent = repr([s.params for s in served.ch.calls])
+    assert "elsewhere" not in sent and "code-z" not in sent
