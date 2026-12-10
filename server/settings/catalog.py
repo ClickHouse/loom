@@ -6937,10 +6937,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
-    # Up to twenty-one reads, and one more for each further slice of a list of ids or
+    # Up to twenty-four reads, and one more for each further slice of a list of ids or
     # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
     # usage totals and one over its failed runs with the rows they name; the stale links
-    # and a tag read over the namespace's rows; a GROUP BY over the served days of the
+    # and a tag read over the namespace's rows, beside the namespace-wide facts that cite
+    # a document, then the documents their stored citations name and the heads of those
+    # documents; a GROUP BY over the served days of the
     # last 7 days beside one over the namespace's memory receipts of those days, refused
     # past 4,000,000 rows or 1 second, then the rows under the keys it returned, which
     # of the ids are not pinned and the served days of the facts listed for their

@@ -22556,6 +22556,8 @@ pub struct CuratorFindings {
     pub unavailable: String,
     #[serde(default = "default_curator_findings_partial")]
     pub partial: Option<CuratorCode>,
+    #[serde(default = "default_curator_findings_citing_unavailable")]
+    pub citing_unavailable: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79616,6 +79618,9 @@ fn default_curator_findings_unavailable() -> String {
 }
 fn default_curator_findings_partial() -> Option<CuratorCode> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_findings_citing_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_status_output_flagged() -> Option<CuratorFindings> {
     serde_json::from_str("null").expect("schema default")

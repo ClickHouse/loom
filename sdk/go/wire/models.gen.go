@@ -4332,9 +4332,10 @@ type CuratorFinding struct {
 
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings struct {
-	Items       *[]CuratorFinding     `json:"items,omitempty"`
-	Unavailable *string               `json:"unavailable,omitempty"`
-	Partial     Optional[CuratorCode] `json:"partial,omitempty"`
+	Items             *[]CuratorFinding     `json:"items,omitempty"`
+	Unavailable       *string               `json:"unavailable,omitempty"`
+	Partial           Optional[CuratorCode] `json:"partial,omitempty"`
+	CitingUnavailable *string               `json:"citing_unavailable,omitempty"`
 }
 
 // CuratorLastPass is a model used by Loom operations.

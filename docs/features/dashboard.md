@@ -1625,7 +1625,10 @@ items are in each review state and how many have nobody to act, the inbox of the
 not posted, the newest reminder with a link to its task, and a link to the Stewardship
 tab), **Needs a second look**
 (facts reported harmful, or relied on by runs graded fail), **Out of date** (facts whose
-linked code or source document changed), **Startup budget** (the guide and the pinned
+linked code or source document changed, and facts whose cited document holds another
+title or text or was deleted; under the list the card says what lists such a fact and
+that saving the fact's text takes it off, and when those facts could not all be read it
+says that they are not shown), **Startup budget** (the guide and the pinned
 facts, each as a meter against its budget), **Worth pinning** and **Pins to remove**. A
 finding shows why the fact is listed, in the server's words, with the fact's key and the
 count behind the reason. A row of **Worth pinning** also says the days of the last 7 the

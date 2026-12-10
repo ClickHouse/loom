@@ -11318,6 +11318,7 @@ class CuratorFindings(TypedDict, total=False):
     items: NotRequired[list["CuratorFinding"]]
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
+    citing_unavailable: NotRequired[str]
 
 
 class CuratorFinding(TypedDict, total=False):
