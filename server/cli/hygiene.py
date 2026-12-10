@@ -653,13 +653,15 @@ async def _suite_rows_left(ch: Any, org: str, scope: str | Sequence[str], *, res
                     f"{pg_only_since.isoformat()}"
                 )
                 return 1
-            for table, (pg_table, *_) in suite_copies.TABLES.items():
+            for table, spec in suite_copies.TABLES.items():
                 twins = await suite_copies.twin_ids(table, org, namespace, ch=ch)
-                held = await pg_suites.stored_ids(conn, pg_table, org, namespace)
+                held = await pg_suites.stored_ids(conn, spec.pg_table, org, namespace)
                 orphans = sorted(held - twins)
                 if orphans and resume:
-                    deleted = await pg_suites.delete_ids(conn, pg_table, org, namespace, orphans)
-                    print(f"    {pg_table} in {namespace!r} without a twin: deleted {deleted}")
+                    deleted = await pg_suites.delete_ids(
+                        conn, spec.pg_table, org, namespace, orphans
+                    )
+                    print(f"    {spec.pg_table} in {namespace!r} without a twin: deleted {deleted}")
                 else:
                     left += len(orphans)
     print(f"    suite rows without a ClickHouse twin: {left}")

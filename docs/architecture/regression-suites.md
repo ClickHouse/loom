@@ -649,9 +649,9 @@ counts as `pg:loom.suite_revisions`, `pg:loom.suite_result_sets` and
 suite locks exclusive. While a send row of them is live it rolls back and sleeps until
 that row's deadline; the third try that finds one fails the step, and the saga runs it
 again. With none it deletes the three tables' ClickHouse rows, each mutation waited for
-to its end, then their Postgres rows and the send rows, and commits. The transaction's
-idle timeout covers one mutation's whole wait (`erasure_mutation_wait_s`), and it
-writes nothing in Postgres until the mutations are done.
+to its end, then their Postgres rows and the send rows, and commits. The transaction
+sends nothing to Postgres until the three mutations are done, so its idle timeout
+covers the three whole waits (`erasure_mutation_wait_s` each).
 
 A user's erasure deletes the reports the user filed. A case written from one keeps that
 report's id, a digest of 32 hexadecimal characters with no text, in a table with no

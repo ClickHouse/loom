@@ -729,7 +729,7 @@ def test_the_suites_erasure_deletes_both_stores_under_the_locks(
     ]
 
 
-def test_the_suites_erasure_stays_idle_across_a_whole_mutation_wait(
+def test_the_suites_erasure_stays_idle_across_every_mutation_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.erasure.store import mutations
@@ -747,8 +747,9 @@ def test_the_suites_erasure_stays_idle_across_a_whole_mutation_wait(
     monkeypatch.setattr(_EraseConn, "execute", execute)
     asyncio.run(steps_ledgers.delete_knowledge_suites_by_namespace("o", "a"))
     [idle] = [q for q in conn_sql if "idle_in_transaction" in q]
-    # a mutation that takes its whole wait does not end the session under it
-    assert int(idle.rsplit("=", 1)[1]) >= mutations.scoped_delete_bound_s() * 1000 > 3600 * 1000
+    # three mutations that each take their whole wait do not end the session under them
+    waits_ms = len(steps_ledgers._SUITE_TABLES) * mutations.scoped_delete_bound_s() * 1000
+    assert int(idle.rsplit("=", 1)[1]) >= waits_ms > 3 * 3600 * 1000
     assert log[-1] == "commit"
 
 

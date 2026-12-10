@@ -434,7 +434,7 @@ def _insert_sql(table: str) -> str:
     return f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({marks})"
 
 
-def _values(table: str, row: dict[str, Any], copied: bool) -> list[Any]:
+def _values(table: str, row: dict[str, Any], *, copied: bool) -> list[Any]:
     return [*(_stored(row[c]) for c in TABLES[table]), uuid.UUID(str(row["id"])), copied]
 
 
@@ -442,7 +442,7 @@ async def insert(conn: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
     """Insert a write's `rows`, each with its `id`, into `table`, each statement bounded."""
     sql = _insert_sql(table)
     for row in rows:
-        await conn.execute(sql, *_values(table, row, False), timeout=_CLIENT_S)
+        await conn.execute(sql, *_values(table, row, copied=False), timeout=_CLIENT_S)
 
 
 async def copy(conn: Any, table: str, org: str, namespace: str, rows: list[dict[str, Any]]) -> int:
@@ -451,7 +451,7 @@ async def copy(conn: Any, table: str, org: str, namespace: str, rows: list[dict[
     namespace already holds. How many were new."""
     if not rows:
         return 0
-    values = [_values(table, row, True) for row in rows]
+    values = [_values(table, row, copied=True) for row in rows]
     held = await conn.fetch(
         f"SELECT id FROM {table} WHERE org = $1 AND namespace = $2 AND id = ANY($3::uuid[])",
         org,

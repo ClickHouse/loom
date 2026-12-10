@@ -78,9 +78,9 @@ async def tail_namespaces(
     ch = ch or _default_client()
     since = "" if start is None else " AND {stamp} >= {{start:DateTime64(3)}}"
     branches = [
-        f"SELECT DISTINCT org, namespace FROM {table} WHERE id = ''{since.format(stamp=stamp)} "
-        "AND (org, namespace) > ({org:String}, {ns:String})"
-        for table, (_, stamp, *_) in TABLES.items()
+        f"SELECT DISTINCT org, namespace FROM {table} WHERE id = ''"
+        f"{since.format(stamp=spec.stamp)} AND (org, namespace) > ({{org:String}}, {{ns:String}})"
+        for table, spec in TABLES.items()
     ]
     params: dict[str, Any] = {"org": after[0], "ns": after[1], "lim": _PAGE}
     if start is not None:

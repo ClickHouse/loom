@@ -974,10 +974,10 @@ async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None)
     then the send rows, committed. A write sends its insert only after its send row committed
     and a statement of its transaction then answered under the lock, so a send row is
     the only sign of an insert that may still land."""
-    # The saga's reserved long session: no statement timeout. The transaction sits idle
-    # while each ClickHouse delete waits for its mutation, and writes nothing in Postgres
-    # until all three are done.
-    idle_ms = int((erasure_mutations.scoped_delete_bound_s() + 10) * 1000)
+    # The saga's reserved long session: no statement timeout. The transaction sends
+    # nothing to Postgres while the three ClickHouse deletes wait for their mutations,
+    # one after another, so its idle timeout covers all three waits.
+    idle_ms = int((len(_SUITE_TABLES) * erasure_mutations.scoped_delete_bound_s() + 10) * 1000)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
         await pg.lock_suites(conn, org, names, exclusive=True)
