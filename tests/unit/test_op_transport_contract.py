@@ -141,6 +141,11 @@ _BODIES: dict[str, dict[str, Any]] = {
         "name": "probe",
         "connection_id": "00000000-0000-4000-8000-000000000004",
     },
+    # A disconnect names the worker and the profile of the caller's own accounts.
+    "knowledge.source.worker_disconnect": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+    },
     # An upload names the hash of its text and what the text is.
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
 }
