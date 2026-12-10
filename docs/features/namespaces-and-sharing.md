@@ -610,6 +610,22 @@ member's own namespace starts with the team's standing rules without asking for 
   results, which stay as they are
   ([filters and scope](memory/search-and-ask.md#filters-and-scope)). A proposal nobody
   accepted is never answered there, whatever the request's `include_proposed`.
+- **What a pack adds when asked.** A `context.pack` with a `query` and
+  `namespace_scope: "taken_up"` prints those hits in a `taken_up_memories` section after
+  `memories`, one line each: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
+  The namespaces are the first three the caller took up, in the search's order, whether
+  or not they have a guide or a pinned row, so they can differ from the three
+  `other_namespaces` serves; the ones after the third are named in
+  `section_meta.taken_up_memories.namespaces_skipped`. Never printed: a proposal nobody
+  accepted, a duplicate or superseded row, a high-sensitivity row, a transcript row, a
+  row whose current revision is not the one the search read, a copy of a row the pack's
+  own namespace already answered, and a row of a namespace whose own search would
+  abstain. A token narrowed to one user or session gets no section. The section is at
+  most 300 tokens on top of `token_budget` and is never in the stable prefix
+  ([`context.pack`](unified-search.md#contextpack)). A printed row is recorded under its
+  own namespace in the served counters and the read receipts. When the read of what the
+  caller took up fails, the pack's own memories are served and `degraded` names
+  `taken_up_memories_dropped`.
 
 ## Reading a namespace's health
 

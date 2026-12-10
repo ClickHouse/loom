@@ -2736,6 +2736,13 @@ pub enum ContextPackInputReadScope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ContextPackInputNamespaceScope {
+    #[serde(rename = "taken_up")]
+    TakenUp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ContextPackInputMode {
     #[serde(rename = "startup")]
     Startup,
@@ -2864,6 +2871,12 @@ pub struct ContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace_scope: Option<Option<ContextPackInputNamespaceScope>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub mode: Option<ContextPackInputMode>,
@@ -2955,6 +2968,7 @@ impl ContextPackInput {
             top_k: None,
             exclude_keys: None,
             read_scope: None,
+            namespace_scope: None,
             mode: None,
             include_knowledge: None,
             include_conversations: None,
@@ -3026,6 +3040,14 @@ impl ContextPackInput {
     }
     pub fn read_scope(mut self, read_scope: ContextPackInputReadScope) -> Self {
         self.read_scope = Some(read_scope);
+        self
+    }
+    pub fn namespace_scope(mut self, namespace_scope: ContextPackInputNamespaceScope) -> Self {
+        self.namespace_scope = Some(Some(namespace_scope));
+        self
+    }
+    pub fn namespace_scope_null(mut self) -> Self {
+        self.namespace_scope = Some(None);
         self
     }
     pub fn mode(mut self, mode: ContextPackInputMode) -> Self {
