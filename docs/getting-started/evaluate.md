@@ -142,6 +142,16 @@ response.
 [Reuse a SQL lesson across sessions](../use-cases/self-hosted-clickhouse.md#reuse-sql-lessons-across-agent-sessions)
 to check how a fresh client handles a saved predicate after a schema change.
 
+### Namespace health reports
+
+Before you rely on `namespace.audit` and `namespace.validate` to name a misused or
+neglected namespace, read the
+[labelled cases](../features/namespaces-and-sharing.md#labelled-cases): namespaces built
+to a known shape (double-encoded or oversized values, hash-shaped keys, stale or
+conflicting records, an indexing backlog, missing telemetry, and healthy namespaces that
+must raise nothing), the findings each must raise, and the test that scores the two
+reports against those labels.
+
 ### Compare coding agents with and without memory
 
 Replay the same coding tasks with and without access to saved lessons. Grade the

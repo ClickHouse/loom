@@ -753,6 +753,43 @@ Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in
 [history and provenance](memory/history-and-provenance.md).
 
+### Labelled cases
+
+A labelled case is a namespace built through the API and labelled with the findings its
+reports must raise; every other rule must stay quiet on it. The two cases about the
+deployment's own state also write to the store directly, since no caller can cause them.
+The table names the report that computes each finding:
+
+| Case                          | The namespace holds                                                                        | `namespace.audit`             | `namespace.validate`                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------- | -------------------------------------- |
+| `clean`                       | Four plain claims, searched twice.                                                         | none                          | none                                   |
+| `double_encoded`              | The claims and six JSON objects stored as strings: six of ten rows.                        | `double_encoded_values`       | none                                   |
+| `oversized_claim_blob`        | The claims and one long document stored as a single value.                                 | `oversized_values`            | none                                   |
+| `hash_keys`                   | Four short values under hash-shaped keys.                                                  | `hash_keys`                   | none                                   |
+| `valid_typed_records`         | The claims, four JSON records and one procedure.                                           | none                          | none                                   |
+| `intentional_exact_key_reads` | The claims and one procedure read by its key 220 times.                                    | `intentional_exact_key_reads` | none                                   |
+| `stale_records`               | The claims, a verified fact revised after its verification and a fact past its `valid_to`. | none                          | `stale_verification`, `stale_valid_to` |
+| `conflicting_records`         | The claims and two facts that disagree, which the second write flags as a conflict.        | none                          | `conflicted_aging`                     |
+| `delayed_indexing`            | The claims and one row whose embedding call the deployment held.                           | `index_backlog`               | none                                   |
+| `unavailable_telemetry`       | The claims, with none of their writes in the call ledger.                                  | `telemetry_unavailable`       | none                                   |
+
+A `namespace.validate` check is raised when its `count` is above zero. A `namespace.audit`
+finding is raised when its `count` is above zero and its severity is `warning` or worse;
+`telemetry_unavailable`, `index_backlog` and `intentional_exact_key_reads` count at any
+severity. Every case calls `namespace.validate` with `conflict_age_seconds: 0`, so a
+conflict of any age would be reported on any case that held one.
+
+Precision and recall are 1.0 over every rule that ran.
+`tests/integration/test_findings_labeled_cases.py` builds the cases against a running
+server, prints the per-rule table and fails below 1.0:
+
+```bash
+LOOM_BASE_URL=... LOOM_CH_HOST=... pytest -s tests/integration/test_findings_labeled_cases.py
+```
+
+The figures are measured on the stock test providers. They say that each rule fires on
+its case and on no other, not how often a finding on a production namespace is right.
+
 ### The worklist
 
 `namespace.worklist` (viewer) lists what waits for a person's decision in one namespace,
