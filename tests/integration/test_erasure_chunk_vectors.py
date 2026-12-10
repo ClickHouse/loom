@@ -25,7 +25,7 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.app import saga_steps
 from server.erasure.store import census
-from server.erasure.store import steps_chunk_vectors as steps
+from server.erasure.store import steps_index_vectors as steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.knowledge.app import chunk_writes
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -225,8 +225,8 @@ async def test_a_namespace_erasure_deletes_its_index_state_and_no_other() -> Non
     assert ("team", "method") in await _state(org)
     # run again, as a resumed saga does
     await steps.drop_partitions_by_namespace(org, "team")
-    assert await ledger_steps.delete_chunk_vector_state_by_namespace(org, "team") == 1
-    assert await ledger_steps.delete_chunk_vector_state_by_namespace(org, ["team", "gone"]) == 0
+    assert await ledger_steps.delete_index_state_by_namespace(org, "team") == 1
+    assert await ledger_steps.delete_index_state_by_namespace(org, ["team", "gone"]) == 0
 
 
 async def test_a_write_an_erasure_overtook_empties_a_namespace_that_has_no_index() -> None:

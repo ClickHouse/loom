@@ -49,6 +49,7 @@ from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.vector_index import INDEX_SPECS
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -83,7 +84,8 @@ async def _facts(org: str, namespace: str, *, chunks_live: int, memory_bytes: in
         indexed_elsewhere=None if rows is None else len(vi.indexed_namespaces(rows) - {namespace}),
         memory_bytes=memory_bytes,
         other_graph_bytes=await _read(
-            "index graphs", index_state.other_graph_bytes(DOCUMENT_INDEX, org, namespace)
+            "index graphs",
+            index_state.other_graph_bytes(INDEX_SPECS, DOCUMENT_INDEX, org, namespace),
         ),
         cache_bytes=await _read("index cache", index_build.index_cache_bytes()),
     )

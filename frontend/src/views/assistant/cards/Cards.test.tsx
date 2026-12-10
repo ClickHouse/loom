@@ -1656,7 +1656,10 @@ describe("Assistant: review changes", () => {
     await userEvent.click(within(cardOf("namespace.tune")).getByRole("button", { name: "Read again" }));
     const review = screen.getByTestId("assistant-review");
     expect(cardOf("namespace.tune")).toHaveAttribute("aria-busy", "true");
-    expect(within(review).getByText("Register a category for the tag `billing`")).toBeInTheDocument();
+    // The draft's heading; its tick box carries the same title.
+    expect(
+      within(review).getByRole("heading", { name: "Register a category for the tag `billing`" }),
+    ).toBeInTheDocument();
   });
 
   it("says when the drafts cannot be read", async () => {

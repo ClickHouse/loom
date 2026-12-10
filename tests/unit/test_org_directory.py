@@ -391,7 +391,7 @@ class _Cell:
     async def registry_state(self) -> org_replica.RegistryState:
         return org_replica.RegistryState(self.required_at, self.backfilled_at)
 
-    async def now(self) -> datetime:
+    async def cell_now(self) -> datetime:
         return self.clock
 
     async def require(self) -> None:
@@ -418,7 +418,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Cell:
     monkeypatch.setattr(settings, "workers_process", "child")
     monkeypatch.setattr(org_backfill, "ask", fake.ask)
     monkeypatch.setattr(org_backfill, "get_client", lambda: None)
-    for name in ("registry_state", "now", "require", "mark_backfilled", "sync_state"):
+    for name in ("registry_state", "cell_now", "require", "mark_backfilled", "sync_state"):
         monkeypatch.setattr(org_replica, name, getattr(fake, name))
     monkeypatch.setattr(instances, "_live", None)
     monkeypatch.setattr(org_registry, "fence_window", lambda: 30.0)

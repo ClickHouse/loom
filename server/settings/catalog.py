@@ -2543,6 +2543,16 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
+    # Namespaces of one org whose memory search vectors get an HNSW index in
+    # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
+    # copies a vector into it and the index worker drops every partition. Set 0 and
+    # wait for loom.memory_vectors to empty before a rollback to a build without the
+    # index.
+    memory_vector_index_max_namespaces_per_org: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # loom.memory_embeddings rows a namespace must hold before its memory vectors are
+    # indexed: past the largest read set the exact scan was measured at. An indexed
+    # namespace keeps its index until it holds fewer than half as many.
+    memory_vector_index_min_rows: Annotated[int, LIVE] = Field(default=600_000, ge=0)
 
     # ---- knowledge gaps ----
     # Record searches that found nothing and group them daily into knowledge.gaps.list
@@ -3470,8 +3480,9 @@ class MemorySettings(BaseModel):
     namespace_scan_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
     # Vector rows (every memory_embeddings row of the namespace, about two a memory) past
     # which a memory.search or memory.search_trace that reads the whole namespace answers
-    # 422 SCOPE_TOO_LARGE; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only
-    # flags writes and may be set lower.
+    # 422 SCOPE_TOO_LARGE and a search with namespace_scope taken_up that reads its
+    # namespaces whole leaves a taken-up namespace unread; 0 = off. Separate from
+    # `namespace_scan_ceiling_rows`, which only flags writes and may be set lower.
     search_scope_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
     # Seconds each process keeps a namespace's vector row count for the
     # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before
@@ -4807,11 +4818,17 @@ class ObservabilitySettings(BaseModel):
     # Max namespaces `loom.memory.agent_labels_24h` names per probe (top N by
     # label total); the rest sum under `loom.namespace = "other"`. 0 = no cap.
     otel_agent_labels_max_namespaces: int = 20
-    # Seconds between the state probe's whole-table readings (embed backlog,
+    # Seconds between passes of the state probe's census (embed backlog,
     # integrity invariants), taken on the lease holder only. The invariants
-    # read 0 and exist to catch drift, so an hour is enough; each reading is
-    # one FINAL pass over memory, memory_embeddings and entity_vectors.
+    # read 0 and exist to catch drift, so an hour is enough; each pass is one
+    # FINAL pass over memory, memory_embeddings and entity_vectors for one
+    # slice of orgs. The invariant gauges read the sums of the last full
+    # rotation and the embed backlog each org's last reading. A process's
+    # first rotation runs a pass at every state-probe refresh (30 s).
     otel_invariants_probe_s: int = 3600
+    # Registered orgs one census pass reads; an org with no registry row is read
+    # in the slice its name sorts into. 0 = every org in each pass.
+    otel_invariants_orgs_per_pass: Annotated[int, LIVE] = Field(default=200, ge=0)
     # Seconds between retention censuses (`loom.retention.*`: per-org counts
     # over 7- and 45-day windows; one FINAL pass over loom.memory on the lease
     # holder). 0 = every export.
@@ -6100,8 +6117,8 @@ class StorageSettings(BaseModel):
     # Days a memory key and its version history are kept, from the key's first write;
     # 0 = forever. The Postgres authority refuses it.
     retention_memory_days: int = 0
-    # Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority
-    # refuses it.
+    # Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are
+    # kept; 0 = forever. The Postgres authority refuses it.
     retention_memory_embeddings_days: int = 0
     # Days `loom.conversations` rows are kept; 0 = forever.
     retention_conversations_days: int = 0

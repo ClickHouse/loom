@@ -674,6 +674,29 @@ def best_effort(claim: BestEffortClaim) -> Iterator[None]:
         _best_effort_var.reset(token)
 
 
+# not a setting: the `readonly` level at which a statement may still carry its own settings
+_READ_ONLY_WITH_SETTINGS = 2
+
+_stops_when_cut_var: ContextVar[bool] = ContextVar("ch_stops_when_cut", default=False)
+
+
+@contextmanager
+def stops_when_cut() -> Iterator[None]:
+    """Every read statement in this block is sent with `readonly = 2`, so ClickHouse stops
+    it when its task is cancelled. A cancelled task closes the statement's connection, and
+    ClickHouse stops a statement whose client is gone only when the statement is read-only
+    (`cancel_http_readonly_queries_on_client_close`, which the driver sets); any other
+    statement runs on to its class deadline after its slot was released. For a read a
+    caller cuts at a deadline of its own. A statement of a coordination session or of the
+    analyst carries no such setting, and neither does shared work started in the block
+    (`shared_work()`, `shared_context()`): its answer is every request's."""
+    token = _stops_when_cut_var.set(True)
+    try:
+        yield
+    finally:
+        _stops_when_cut_var.reset(token)
+
+
 _bulk_share_var: ContextVar[bool] = ContextVar("ch_bulk_share", default=False)
 
 
@@ -695,15 +718,16 @@ def bulk_share() -> Iterator[None]:
 
 
 def shared_context() -> Context:
-    """A copy of the current context without its `best_effort()` or `bulk_share()` block,
-    for a task whose work outlives the block or is shared beyond it: a load other requests
-    join, a deferred write. Its statements hold none of a best-effort claim's slots, are
-    never refused for them and keep no deadline of the claim's, and take no slot of the
-    pool's share; a `statement_timeout()` around the block (a claim's bound) still
-    applies."""
+    """A copy of the current context without its `best_effort()`, `bulk_share()` or
+    `stops_when_cut()` block, for a task whose work outlives the block or is shared beyond
+    it: a load other requests join, a deferred write. Its statements hold none of a
+    best-effort claim's slots, are never refused for them and keep no deadline of the
+    claim's, take no slot of the pool's share and are sent as any read; a
+    `statement_timeout()` around the block (a claim's bound) still applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
+    ctx.run(_stops_when_cut_var.set, False)
     return ctx
 
 
@@ -711,13 +735,15 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()` and `bulk_share()` blocks, so a refusal is never kept as everyone's
-    answer and the fill never queues behind one request's share."""
+    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, so a refusal is never
+    kept as everyone's answer and the fill never queues behind one request's share."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
+    cut_token = _stops_when_cut_var.set(False)
     try:
         yield
     finally:
+        _stops_when_cut_var.reset(cut_token)
         _bulk_share_var.reset(share_token)
         _best_effort_var.reset(token)
 
@@ -752,6 +778,17 @@ def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
             error_line(e),
         )
     return OverloadedError("ClickHouse is short of memory; retry shortly", retry_after_s=5)
+
+
+def pool_has_room(slots: int) -> bool:
+    """Whether `slots` more statements would each take a pool slot at once: that many are
+    free and no statement waits for one, or the gate is off. For optional work beside a
+    request's own reads, which starts only then: a statement that waits for a slot stands
+    in the queue ahead of the reads sent after it."""
+    limit = int(settings.ch_pool_maxsize)
+    if limit <= 0 or int(settings.ch_pool_wait_ms) <= 0:
+        return True
+    return _POOL_WAITING.count == 0 and limit - _POOL_IN_USE >= slots
 
 
 def pool_reading() -> dict[str, int]:
@@ -826,6 +863,8 @@ def statement_settings(
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
+    if cls == "read" and session is None and _stops_when_cut_var.get():
+        out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
     if session is not None:
         # The first statement of a session creates it and every later one requires it:
         # the flag turns here, as the statement is handed to the driver, so exactly one

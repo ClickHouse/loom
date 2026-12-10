@@ -185,7 +185,8 @@ class ContextPackOutput(BaseModel):
     # `added_chars`, and `left_out`, the listed skills that have no line. The
     # `taken_up_memories` entry, the third section served on top of the budget (at most
     # 300 tokens), carries its own `added_chars`, the `namespaces` of its lines and the
-    # taken-up `namespaces_skipped`, the ones after the third.
+    # taken-up `namespaces_skipped`, the ones after the third and, with no `user_id`, those
+    # of the first three past `search_scope_ceiling_rows`.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # How many sections rendered something.
     section_count: int
