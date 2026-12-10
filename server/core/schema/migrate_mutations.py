@@ -28,7 +28,7 @@ from server.core.ch_names import database, qualify
 from server.core.schema.table_rebuild import table_row
 
 # Seconds after a statement on a replicated or shared table when the runner looks for its
-# mutation; finish() reads once more _GRACE after the last miss.
+# mutation; finish() reads once more _GRACE after the last statement that showed none.
 # not a setting: visibility lag, not a wait an operator tunes
 _LOOKS = (0.0, 0.25, 0.75, 1.75)
 _GRACE = 2.0  # not a setting: as above
