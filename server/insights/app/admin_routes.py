@@ -346,6 +346,8 @@ async def admin_events_tail(
                     "error_code": r["error_code"],
                     "request_id": r["request_id"],
                     "trace_id": r["trace_id"],
+                    "pack_tokens": r["pack_tokens"],
+                    "pack_sections": r["pack_sections"] or None,
                 }
                 for r in rows
             ],

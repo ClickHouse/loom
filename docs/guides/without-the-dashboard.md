@@ -350,10 +350,13 @@ dashboard shows the same report on the **Review queue**'s **Curator** tab.
 ```console
 $ loom curator status --namespace support
 curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 1, primer 1, unpin 1
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 2, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
-flagged: 1
+flagged: 2
+  Reported incorrect or outdated (2): returns-policy (report 7f3c2a9e5b1d4c60)  fix with memory.update_by_id
   Reported harmful (4): refund-window  fix with memory.update_by_id
+  Reported document (1): handbook/returns.md (report 2b8e6d1f0a4c7359)
+reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days
 stale: 1
   Linked code changed: upload-backoff (src/uploads/retry.py::retry_upload)  fix with memory.update_by_id
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
@@ -374,7 +377,14 @@ is due. The next is the namespace's newest pass, when it has one: its run id, it
 start, how it ended and what it counted. Against a server on a build without the state,
 neither line is printed.
 
-Between the two the command prints one line for each thing the namespace's mode needs
+A fact with an open report that it is incorrect or outdated leads the flagged facts,
+with the id of its newest report. Under them the command prints a line for each reported
+document the namespace holds, then the namespace's open reports of each kind with the
+age of the oldest, and a line `reports: 3 reported items are not listed` when some are
+not. Reports the server could not read print `reports: not computed (unreadable)` and no
+count ([the `flagged` section](../architecture/curator.md#flagged)).
+
+Between the state and the newest pass the command prints one line for each thing the namespace's mode needs
 that is not met, with who can change it
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable

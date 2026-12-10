@@ -2162,7 +2162,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "
-        "recent writes and recalls, distinct agents, last activity."
+        "recent writes and recalls, memories served to agents in seven days "
+        "(`served_7d`), distinct agents, last activity."
     ),
     "tracker.item": (
         "The tracker record of up to ten issue/PR numbers: component, "

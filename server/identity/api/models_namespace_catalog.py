@@ -173,6 +173,11 @@ class NamespaceSummaryOutput(BaseModel):
     distinct_agents: int
     # Time of the newest ledger row in the activity window, the same calls left out.
     last_activity_at: datetime | None
+    # Memories this namespace served to agents in the last seven days: one for each
+    # memory an agent's read returned, context packs included. The dashboard's and the
+    # assistant's reads are not counted. Not bound by `activity_seconds`. None when the
+    # read failed or passed its time limit.
+    served_7d: int | None = None
 
 
 # `attribute`: a memory-key attribute (`pet`, `employer`, `pet_name`); with

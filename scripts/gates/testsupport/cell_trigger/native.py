@@ -793,7 +793,7 @@ def _observe_request_phase(function, stage, sample_var, origin, emit, tag):
 HTTP_PHASES = (
     "_begin_request",
     "_extract_auth",
-    "_read_body",
+    "_parse_body",
     "_authorize",
     "_bind_context_and_policy",
     "_stamp_admitted_tenant",
