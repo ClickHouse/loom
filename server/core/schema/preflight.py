@@ -286,7 +286,7 @@ def oldest_version(
 def _require(ch: Client, user: str, grants: str) -> None:
     """Raise, naming only the missing ones, unless `user` holds all of `grants`."""
     if missing := _missing(ch, grants):
-        raise _lacks(user, missing)
+        raise lacks(user, missing)
 
 
 def _missing(ch: Client, grants: str, database: str = "") -> str:
@@ -302,7 +302,7 @@ def _granted(ch: Client, grants: str, database: str = "") -> bool:
     return str(ch.command(f"CHECK GRANT {grants} ON {database}.*")) == "1"
 
 
-def _lacks(user: str, grants: str, database: str = "") -> PreflightError:
+def lacks(user: str, grants: str, database: str = "") -> PreflightError:
     database = database or quote(database_name())
     return PreflightError(
         f"{user!r} is missing {grants} on {database}.*: "
@@ -458,7 +458,7 @@ def check(
                 raise error
             later.append(error)
         if missing := _missing(ch, TELEMETRY_GRANTS, quote(telemetry_database())):
-            error = _lacks(user, missing, quote(telemetry_database()))
+            error = lacks(user, missing, quote(telemetry_database()))
             if migrating:
                 raise error
             later.append(error)

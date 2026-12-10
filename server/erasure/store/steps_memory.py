@@ -6,7 +6,6 @@ evidence, the events scrub and the code index of a code namespace."""
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -17,11 +16,10 @@ from server.core import object_store
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.ch_errors import error_code
-from server.core.ch_names import database, quote
 from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
-from server.core.schema.preflight import ACCESS_DENIED
+from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store.mutations import (
     count_then_mutate,
@@ -56,8 +54,6 @@ from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY
 from server.settings import settings
-
-log = logging.getLogger(__name__)
 
 
 async def purge_code_index_by_namespace(
@@ -207,8 +203,7 @@ _REFRESH_FAILED = 730
 
 
 class RefreshGrantMissing(Exception):
-    """The ClickHouse user lost SYSTEM REFRESH VIEW after boot. The class name is all
-    the erasure ledger keeps; the server log names the GRANT."""
+    """The ClickHouse user lost SYSTEM REFRESH VIEW after boot."""
 
 
 async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
@@ -218,18 +213,10 @@ async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
         await ch.execute("SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh")
     except DatabaseError as e:
         if error_code(e) == ACCESS_DENIED:
-            # Boot checks the grant, so it was revoked since; no user or org in the log.
-            db = quote(database())
-            log.error(
-                "user erasure stopped at agent_events.scrub: the ClickHouse user %r may not "
-                "SYSTEM REFRESH VIEW on %s.*; an admin has to run GRANT CURRENT GRANTS ON "
-                "%s.* TO `%s`, and the server refuses to boot until then",
-                settings.ch_user,
-                db,
-                db,
-                settings.ch_user,
-            )
-            raise RefreshGrantMissing from e
+            # Boot checks the grant, so it was revoked since. The message names the
+            # GRANT, not the erased user or org; the ledger keeps only the class name.
+            reason = lacks(settings.ch_user, "SYSTEM REFRESH VIEW").reason
+            raise RefreshGrantMissing(reason) from e
         if error_code(e) != _REFRESH_FAILED:
             raise
     # The refresh may have committed on another replica: count with sequential

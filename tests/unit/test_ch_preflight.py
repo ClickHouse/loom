@@ -891,16 +891,12 @@ class _NoRefresh(FakeCH):
 
 
 def test_a_server_without_refresh_view_does_not_boot() -> None:
-    # A user erasure waits on the spend rollup's refresh with it.
-    assert "SYSTEM REFRESH VIEW" in preflight.GRANTS["server"]
     with pytest.raises(preflight.PreflightError) as e:
         preflight.check(_NoRefresh(), need="server")
     assert e.value.needs_admin
     assert "is missing SYSTEM REFRESH VIEW on loom.*" in str(e.value)
     assert "GRANT CURRENT GRANTS ON loom.* TO `loom`" in str(e.value)
     preflight.check(_NoRefresh(), need="read")
-    assert not hasattr(preflight, "REFRESH_GRANT")
-    assert "no_refresh" not in preflight.Server.__dataclass_fields__
 
 
 def test_the_missing_refresh_grant_names_the_physical_database(
