@@ -2,16 +2,20 @@
 the text is read after the page is located, by the located row. `order` names the end of
 the queue the listing and its page start from. Each row names the source its writer
 stated and whether the caller can still read it, and the other keys whose pending
-proposal holds the same text."""
+proposal holds the same text. A cursor reads a queue past the scan cap a page at a time,
+each pending proposal once, while proposals are filed and decided."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Sequence
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from typing import Any
 
 import httpx
@@ -68,11 +72,15 @@ async def test_each_page_carries_the_previews_of_its_own_rows(
         assert every["total"] == 3
         assert {p["memory_key"]: p["value_preview"] for p in every["proposals"]} == previews
 
+        # Newest first; the proposals written within one second go by id.
+        assert _in_written_order(every["proposals"][::-1], list(_TEXTS))
         # A page of one or two rows from the newest end, each with its own text.
         for limit in (1, 2):
             page = await post("memory.proposals", {**scope, "limit": limit})
             assert page["total"] == 3
-            assert [p["memory_key"] for p in page["proposals"]] == list(_TEXTS)[::-1][:limit]
+            assert [p["memory_key"] for p in page["proposals"]] == [
+                p["memory_key"] for p in every["proposals"][:limit]
+            ]
             for p in page["proposals"]:
                 assert p["value_preview"] == previews[p["memory_key"]]
 
@@ -100,8 +108,8 @@ async def test_order_oldest_lists_the_longest_waiting_first(
             answer: dict[str, Any] = r.json()
             return answer
 
-        # Written within a second or so: `created_at` counts seconds, and the writes'
-        # versions order the ones it ties.
+        # Written within a second or so: `created_at` counts seconds, and the ids order
+        # the ones it ties.
         for key in written:
             wrote = await post(
                 "memory.set",
@@ -123,10 +131,9 @@ async def test_order_oldest_lists_the_longest_waiting_first(
         await eventually(every_proposal_listed, description="the three proposals listed")
 
         oldest = await post("memory.proposals", {**scope, "order": "oldest"})
-        assert [p["memory_key"] for p in oldest["proposals"]] == written
+        assert _in_written_order(oldest["proposals"], written)
         assert oldest["total"] == 3 and "ignored_args" not in oldest
         newest = await post("memory.proposals", {**scope, "order": "newest"})
-        assert [p["memory_key"] for p in newest["proposals"]] == written[::-1]
         # The same rows either way, and the default is the newest end.
         assert newest["proposals"] == oldest["proposals"][::-1]
         assert (await post("memory.proposals", scope))["proposals"] == newest["proposals"]
@@ -144,6 +151,26 @@ async def test_order_oldest_lists_the_longest_waiting_first(
             "/v1/memory.proposals", json={**scope, "order": "key"}, headers=headers
         )
         assert unknown.status_code == 422, unknown.text
+
+
+def _in_written_order(proposals: list[dict[str, Any]], written: list[str]) -> bool:
+    """Whether `proposals`, listed oldest first, hold each key of `written` once, by
+    `created_at`, and those written in different seconds in the order written. Within
+    one second the listing goes by id, which no write order names."""
+    place = {key: n for n, key in enumerate(written)}
+    return (
+        sorted(p["memory_key"] for p in proposals) == sorted(written)
+        and all(
+            a["created_at"] < b["created_at"]
+            or (a["created_at"] == b["created_at"] and a["memory_id"] != b["memory_id"])
+            for a, b in pairwise(proposals)
+        )
+        and all(
+            place[a["memory_key"]] < place[b["memory_key"]]
+            for a, b in pairwise(proposals)
+            if a["created_at"] != b["created_at"]
+        )
+    )
 
 
 class _Desk:
@@ -647,11 +674,14 @@ async def test_a_key_filter_still_names_the_other_key(desk: _Desk) -> None:
     """Fails when a listing narrowed to one key of a pair, which returns no row of the
     other key, does not name that key, or when a proposal of another text is marked."""
     await _propose_a_pair(desk)
+    pair = {"refund_window": "refund_window_copy", "refund_window_copy": "refund_window"}
     for narrowed in ({"memory_keys": ["refund_window"]}, {"prefix": "refund_window", "limit": 1}):
         answer = await desk.call("memory.proposals", {"order": "oldest", **narrowed})
         [row] = answer["proposals"]
-        assert row["memory_key"] == "refund_window", narrowed
-        assert _same_text(row) == (["refund_window_copy"], 1), narrowed
+        # The key filter returns the key named; the page of one, either key of the pair,
+        # as two proposals written within one second go by id.
+        assert row["memory_key"] in (["refund_window"] if "memory_keys" in narrowed else pair)
+        assert _same_text(row) == ([pair[row["memory_key"]]], 1), narrowed
         assert _reasons(row)[-1] == "same_text_pending" and "degraded" not in answer
         assert row["advice_reasons"][-1]["title"] == "Same text also proposed"
     alone = (await desk.listed())["standup_time"]
@@ -671,8 +701,11 @@ async def test_a_pair_split_by_the_limit_is_named_on_both_rows(desk: _Desk) -> N
             "memory.proposals", {"prefix": "refund_window", "order": order, "limit": 1}
         )
         [pages[order]] = answer["proposals"]
-    assert pages["oldest"]["memory_key"] == "refund_window"
-    assert pages["newest"]["memory_key"] == "refund_window_copy"
+    # The two ends of a queue of two are its two rows, whichever second each was written in.
+    assert {pages["oldest"]["memory_key"], pages["newest"]["memory_key"]} == {
+        "refund_window",
+        "refund_window_copy",
+    }
     assert _same_text(pages["oldest"]) == ([pages["newest"]["memory_key"]], 1)
     assert _same_text(pages["newest"]) == ([pages["oldest"]["memory_key"]], 1)
 
@@ -764,3 +797,251 @@ async def test_a_queue_at_the_scan_cap_with_one_text_lists_five_keys_and_the_tot
     assert p95 <= budget, (
         f"a page of 500 took {p95 * 1000:.0f} ms at p95, budget {budget * 1000:.0f} ms"
     )
+
+
+# ---------------------------------------------------------------- the cursor
+
+_QUEUE = 2500
+_PAGE = 50
+_MEMORY_COLUMNS = [
+    "org",
+    "namespace",
+    "agent",
+    "memory_id",
+    "memory_key",
+    "memory_type",
+    "value",
+    "status",
+    "actor",
+    "content_sha256",
+    "created_at",
+    "version",
+]
+
+
+def _seed_queue(ch_client: Any, desk: _Desk, keys: list[str], *, ready: Sequence[str] = ()) -> None:
+    """A pending proposal under each key of `keys`, written straight to the store as no
+    op writes thousands inside a test's time: 25 to a `created_at` second, so every page
+    of 50 ends inside a second and the next starts by id; the first key is the newest. Each
+    key of `ready` is relied
+    on by two graded runs that passed, which is the default policy's threshold."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    version = int(now.timestamp() * 1_000_000_000)
+    ch_client.insert(
+        "loom.memory",
+        [
+            [desk.org, desk.namespace, "release-bot", str(uuid.uuid4()), key, "lesson"]
+            + [json.dumps(f"What the team agreed about {key}"), "proposed", "process:seed"]
+            + [uuid.uuid4().hex * 2, now - timedelta(seconds=3600 + i // 25), version + i]
+            for i, key in enumerate(keys)
+        ],
+        column_names=_MEMORY_COLUMNS,
+    )
+    if ready:
+        ch_client.insert(
+            "loom.agent_runs",
+            [
+                [desk.org, desk.namespace, "release-bot", f"run-{n}", "completed"]
+                + [list(ready), "pass", now, version + n]
+                for n in range(2)
+            ],
+            column_names=["org", "namespace", "agent", "run_id", "status"]
+            + ["memories_used", "grade", "graded_at", "version"],
+        )
+
+
+async def _counted(desk: _Desk, n: int) -> None:
+    """Waits until the namespace counts `n` pending proposals."""
+
+    async def counted() -> bool:
+        return (await desk.call("memory.proposals", {"count_only": True}))["total"] == n
+
+    await eventually(counted, max_wait=60, description=f"{n} pending proposals counted")
+
+
+async def _pages(desk: _Desk, asked: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each answer of a listing read until one carries no cursor."""
+    answers: list[dict[str, Any]] = []
+    cursor = ""
+    for _ in range(4 * _QUEUE // _PAGE):
+        answer = await desk.call("memory.proposals", asked | ({"cursor": cursor} if cursor else {}))
+        assert "ignored_args" not in answer
+        answers.append(answer)
+        cursor = answer["next_cursor"]
+        if not cursor:
+            return answers
+    raise AssertionError("the listing never ended")
+
+
+def _keys(answers: list[dict[str, Any]]) -> list[str]:
+    return [p["memory_key"] for answer in answers for p in answer["proposals"]]
+
+
+async def test_paging_reads_every_pending_proposal_once_past_the_scan_cap(
+    desk: _Desk, ch_client: Any
+) -> None:
+    """Fails when a key of a queue of 2,500, which is past the scan cap, is missing from
+    the pages of 50 or listed twice, in either order, with or without `only`."""
+    assert _QUEUE > settings.memory_proposals_scan_cap
+    keys = [f"queue_{i:04d}" for i in range(_QUEUE)]
+    # A hundred ready keys, all among the newest 500: from the oldest end the first
+    # locate, of 2,000, keeps no ready row.
+    ready = keys[:500:5]
+    _seed_queue(ch_client, desk, keys, ready=ready)
+    await _counted(desk, _QUEUE)
+
+    listed = {}
+    for order in ("newest", "oldest"):
+        answers = await _pages(desk, {"order": order, "limit": _PAGE})
+        listed[order] = _keys(answers)
+        assert Counter(listed[order]) == Counter(keys), order
+        assert all(len(a["proposals"]) == _PAGE for a in answers), order
+        # Each call locates up to the scan cap from its position on.
+        assert answers[0]["total"] == settings.memory_proposals_scan_cap
+        assert answers[-1]["total"] == _PAGE
+    assert listed["newest"] == listed["oldest"][::-1]
+    # Second after second: the oldest page holds the 25 keys of the two oldest seconds.
+    assert set(listed["oldest"][:_PAGE]) == set(keys[-_PAGE:])
+
+    for order in ("newest", "oldest"):
+        answers = await _pages(desk, {"order": order, "limit": _PAGE, "only": "ready"})
+        assert Counter(_keys(answers)) == Counter(ready), order
+        assert all(p["ready"] == "accept" for a in answers for p in a["proposals"]), order
+    # From the oldest end the first 2,000 located hold no ready row: an empty answer
+    # that carries a cursor, then the ready rows a page at a time.
+    assert [len(a["proposals"]) for a in answers] == [0, _PAGE, _PAGE]
+
+
+async def test_a_decision_between_two_pages_repeats_and_skips_nothing(desk: _Desk) -> None:
+    """Fails when a rejection of a row of the first page, made before the second is
+    read, moves the rows under the cursor: a pending row is skipped or listed twice."""
+    keys = [f"between_{i}" for i in range(5)]
+    for key in keys:
+        await desk.propose(key, "")
+    await _counted(desk, len(keys))
+    first = await desk.call("memory.proposals", {"order": "oldest", "limit": 2})
+    rejected = first["proposals"][0]
+    decided = await desk.call(
+        "memory.proposal_decide",
+        {
+            "memory_keys": [rejected["memory_key"]],
+            "decision": "reject",
+            "approved_sha256": {rejected["memory_key"]: rejected["content_sha256"]},
+        },
+        who="admin",
+    )
+    assert decided["decided"] == 1, decided
+    await _counted(desk, len(keys) - 1)
+    rest = await _pages(desk, {"order": "oldest", "limit": 2, "cursor": first["next_cursor"]})
+    assert Counter(_keys([first, *rest])) == Counter(keys)
+    assert [len(a["proposals"]) for a in rest] == [2, 1]
+    # A cursor of the other order, or one sent with a count, reads nothing.
+    for other in ({"order": "newest"}, {"count_only": True}):
+        r = await past_rate_limit(
+            lambda other=other: desk.client.post(
+                "/v1/memory.proposals",
+                json={**desk.scope, "order": "oldest", "cursor": first["next_cursor"], **other},
+                headers={"Authorization": f"Bearer {desk.tokens['writer']}"},
+            )
+        )
+        assert r.status_code == 422, r.text[:300]
+
+
+async def test_a_pair_on_two_pages_is_named_on_both(desk: _Desk) -> None:
+    """Fails when two keys that hold one text, read on two pages of one row, do not each
+    name the other."""
+    await _propose_a_pair(desk)
+    first, second = await _pages(desk, {"prefix": "refund_window", "limit": 1})
+    [one], [two] = first["proposals"], second["proposals"]
+    assert {one["memory_key"], two["memory_key"]} == {"refund_window", "refund_window_copy"}
+    assert _same_text(one) == ([two["memory_key"]], 1)
+    assert _same_text(two) == ([one["memory_key"]], 1)
+    assert (first["total"], second["total"]) == (2, 1)
+
+
+async def test_paging_while_proposals_are_filed_and_decided(desk: _Desk, ch_client: Any) -> None:
+    """Fails when a proposal that stays pending while four writers file proposals and two
+    deciders reject others is missing from the pages of 50 or listed twice, when a page
+    late in the queue sends more statements than the first, or when a page is over the
+    op's budget at the 95th percentile."""
+    stay = [f"stay_{i:04d}" for i in range(_QUEUE)]
+    leave = [f"leave_{i:02d}" for i in range(20)]
+    # The rows to reject lie among the others, at every part of the queue.
+    keys = [
+        key
+        for i, key in enumerate(stay)
+        for key in ([leave[i // 125], key] if i % 125 == 0 else [key])
+    ]
+    _seed_queue(ch_client, desk, keys)
+    await _counted(desk, len(keys))
+    hashes = {
+        p["memory_key"]: p["content_sha256"]
+        for p in (await desk.call("memory.proposals", {"memory_keys": leave, "limit": 500}))[
+            "proposals"
+        ]
+    }
+    assert sorted(hashes) == leave
+
+    async def file(writer: int) -> None:
+        for i in range(5):
+            await desk.propose(f"filed_{writer}_{i}", "")
+
+    async def decide(decider: int) -> None:
+        for key in leave[decider::2]:
+            await desk.call(
+                "memory.proposal_decide",
+                {"memory_keys": [key], "decision": "reject", "approved_sha256": {key: hashes[key]}},
+                who="admin",
+            )
+
+    took: list[float] = []
+    requests: list[str] = []
+    listed: list[str] = []
+
+    async def read() -> None:
+        cursor = ""
+        for _ in range(4 * _QUEUE // _PAGE):
+            started = time.perf_counter()
+            r = await past_rate_limit(
+                lambda at=cursor: desk.client.post(
+                    "/v1/memory.proposals",
+                    json={**desk.scope, "limit": _PAGE} | ({"cursor": at} if at else {}),
+                    headers={"Authorization": f"Bearer {desk.tokens['writer']}"},
+                )
+            )
+            took.append(time.perf_counter() - started)
+            assert r.status_code == 200, r.text[:400]
+            requests.append(r.headers["X-Request-Id"])
+            listed.extend(p["memory_key"] for p in r.json()["proposals"])
+            cursor = r.json()["next_cursor"]
+            if not cursor:
+                return
+        raise AssertionError("the listing never ended")
+
+    await asyncio.gather(read(), *(file(w) for w in range(4)), *(decide(d) for d in range(2)))
+    counts = Counter(listed)
+    assert not [key for key in stay if counts[key] != 1], "a pending proposal missing or twice"
+    assert max(counts.values()) == 1, "a proposal listed twice"
+
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+
+    def statements(request: str) -> int:
+        [(n,)] = ch_client.query(
+            "SELECT count() FROM system.query_log WHERE type = 'QueryFinish'"
+            " AND position(log_comment, {rid:String}) > 0",
+            parameters={"rid": request},
+        ).result_rows
+        return int(n)
+
+    # The last full page stands 2,400 proposals into the queue.
+    first, late = statements(requests[0]), statements(requests[_QUEUE // _PAGE - 2])
+    assert 0 < late <= first, f"a late page sent {late} statements, the first {first}"
+    p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
+    budget = OP_BUDGETS_P99_MS["memory.proposals"] * settings.latency_budget_multiplier / 1000
+    print(
+        f"\nmemory.proposals, {len(took)} pages of {_PAGE} of {len(keys)} proposals while 20 are"
+        f" filed and 20 rejected: p50 {sorted(took)[len(took) // 2] * 1000:.0f} ms,"
+        f" p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms;"
+        f" statements a page: first {first}, late {late}"
+    )
+    assert p95 <= budget, f"a page took {p95 * 1000:.0f} ms at p95, budget {budget * 1000:.0f} ms"

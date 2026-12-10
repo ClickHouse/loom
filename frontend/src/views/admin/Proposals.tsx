@@ -24,11 +24,13 @@ import { callReason } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useRowNav } from "../../lib/useRowNav";
 import { useRowSelection } from "../../lib/useRowSelection";
+import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { actorKind, actorName } from "../../lib/tasks";
 import { toast, toastError } from "../../components/Toast";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
 import { Alert } from "../../components/ui/Alert";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { Chip } from "../../components/ui/Chip";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
@@ -76,6 +78,10 @@ const ORDERS: { value: ProposalOrder; label: string }[] = [
 ];
 // A server a release behind lists the newest first whatever order it is asked for.
 const ORDER_IGNORED = "Oldest first is not available on this deployment yet.";
+// A server a release behind answers its first page again for a cursor.
+const CURSOR_IGNORED = "More proposals wait. This deployment lists only the first page for now.";
+// The most proposals one read of the model's opinions names (`curator.status`).
+const OPINION_IDS_MAX = 100;
 
 /** The complete row of a proposal once it is read, and why it cannot be shown. */
 interface Read {
@@ -122,13 +128,22 @@ const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "
 /** Facts on trial (written with `proposed=true`) and how the runs that relied on each
  *  went: a row's key opens its review, which accepts it to serve it by default or rejects
  *  it to retire it. The address names the proposal under review (`?key=`). The toolbar's
- *  toggle lists the newest or the oldest end of the queue. A caller who can decide ticks
- *  rows and rejects or accepts them in one batch, from a plan that shows what is sent. */
+ *  toggle lists the newest or the oldest end of the queue, and Load more under the table
+ *  reads the page after the rows listed. A caller who can decide ticks rows and rejects or
+ *  accepts them in one batch, from a plan that shows what is sent. */
 export function ProposalsPanel() {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
   const [rows, setRows] = useState<MemoryProposal[] | null>(null);
+  // The first answer's count of the queue; once Load more reaches the end, the rows read.
   const [total, setTotal] = useState(0);
+  // The cursor of the page after the rows listed; "" when the queue ended.
+  const [cursor, setCursor] = useState("");
+  // A Load more answer came from a server that ignored the cursor.
+  const [cursorIgnored, setCursorIgnored] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  // The Load more read that is out, which the next first page abandons.
+  const moreRead = useRef<AbortController | null>(null);
   // Whether the list answer says the server could not read the suite checks.
   const [unreadChecks, setUnreadChecks] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
@@ -196,12 +211,40 @@ export function ProposalsPanel() {
     setOrder(next);
   };
 
+  // What the deployment's model answered about the rows listed, by proposal: one read
+  // beside each page's, for a role that reaches the curator's report. Any other role makes
+  // no call, and a read that fails leaves the page's rows without the line. The lines on
+  // screen stay until the read answers, so a row changes height once when the list is read
+  // again.
+  const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
+  const [opinions, setOpinions] = useState<Map<string, OpinionOnProposal>>(new Map());
+  const readOpinions = (page: MemoryProposal[], signal: AbortSignal) => {
+    const ids = page.map((p) => p.memory_id).slice(0, OPINION_IDS_MAX);
+    // The page's rows take what this read answers; the rows of other pages keep theirs.
+    const land = (read: Map<string, OpinionOnProposal>) =>
+      setOpinions((held) => {
+        const next = new Map(held);
+        for (const id of ids) next.delete(id);
+        for (const [id, opinion] of read) next.set(id, opinion);
+        return next;
+      });
+    if (!readsOpinions || ids.length === 0) return;
+    curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
+      .then((r) => !signal.aborted && land(opinionsByProposal(r)))
+      .catch(() => !signal.aborted && land(new Map()));
+  };
+
   // A decision holds every row until the list is read again.
   const [reading, setReading] = useState(false);
+  // The first page: a change of order, a decision and Retry read it again, which drops the
+  // rows Load more appended and the cursor.
+  const [firstPage, setFirstPage] = useState<MemoryProposal[] | null>(null);
   useAbortableEffect(
     (signal, live) => {
       setError(null);
       setReading(true);
+      moreRead.current?.abort();
+      setLoadingMore(false);
       listProposals(scope, { order, signal })
         .then((r) => {
           if (!live()) return;
@@ -213,7 +256,10 @@ export function ProposalsPanel() {
             return;
           }
           setRows(r.proposals);
+          setFirstPage(r.proposals);
           setTotal(r.total);
+          setCursor(r.next_cursor ?? "");
+          setCursorIgnored(false);
           setUnreadChecks(checksUnread(r.degraded));
           setListed(order);
         })
@@ -223,22 +269,55 @@ export function ProposalsPanel() {
     [identity.org, identity.namespace, reload, order],
   );
 
-  // What the deployment's model answered about the rows listed, by proposal: one read
-  // beside the list's, for a role that reaches the curator's report. Any other role makes
-  // no call, and a read that fails leaves the rows without the line. The lines on screen
-  // stay until the read answers, so a row changes height once when the list is read again.
-  const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
-  const [opinions, setOpinions] = useState<Map<string, OpinionOnProposal>>(new Map());
+  // The opinions of the first page. A first page with no row, and a role that reads none,
+  // hold no line.
   useAbortableEffect(
-    (signal, live) => {
-      const ids = (rows ?? []).map((p) => p.memory_id);
-      if (!readsOpinions || ids.length === 0) return void setOpinions(new Map());
-      curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
-        .then((r) => live() && setOpinions(opinionsByProposal(r)))
-        .catch(() => live() && setOpinions(new Map()));
+    (signal) => {
+      if (!readsOpinions || !firstPage?.length) return void setOpinions(new Map());
+      readOpinions(firstPage, signal);
     },
-    [rows, readsOpinions],
+    [firstPage, readsOpinions],
   );
+
+  // The last page removes Load more, which held the focus: the panel takes it.
+  const markShown = useLastPageFocus({
+    loading: loadingMore,
+    more: cursor !== "",
+    rows: () => [],
+    fallback: () => panel.current,
+  });
+  // The page after the rows listed, from the end they came from. Its rows are appended; a
+  // read that fails keeps the rows and the button. While the first page is read again the
+  // cursor on screen is the one that read is about to replace.
+  const loadMore = async () => {
+    if (!cursor || loadingMore || reading) return;
+    const ctl = new AbortController();
+    moreRead.current = ctl;
+    markShown([]);
+    setLoadingMore(true);
+    try {
+      const r = await listProposals(scope, { order: listed, cursor, signal: ctl.signal });
+      if (ctl.signal.aborted) return;
+      // A server a release behind names the cursor among the inputs it ignored and answers
+      // its first page again: none of it is appended, and the list says it is cut.
+      if (r.ignored_args?.includes("cursor")) {
+        setCursor("");
+        setCursorIgnored(true);
+        return;
+      }
+      const read = (rows?.length ?? 0) + r.proposals.length;
+      setRows((held) => [...(held ?? []), ...r.proposals]);
+      setCursor(r.next_cursor ?? "");
+      // The queue ended: its count is the rows read.
+      if (!r.next_cursor) setTotal(read);
+      if (checksUnread(r.degraded)) setUnreadChecks(true);
+      readOpinions(r.proposals, ctl.signal);
+    } catch (e) {
+      if (!ctl.signal.aborted) toastError("Couldn't load more proposals", e, { read: true });
+    } finally {
+      if (!ctl.signal.aborted) setLoadingMore(false);
+    }
+  };
 
   // The key the address names, as the panel opens and as Back or Forward lands on it.
   const [linked, setLinked] = useState(() => ({ key: urlParam("key") }));
@@ -509,14 +588,16 @@ export function ProposalsPanel() {
           <ListToolbar
             label="Proposal count and selection"
             search={false}
-            // A cut list says how much of the whole it shows, and from which end. A failed
-            // read shows no row to count.
+            // A cut list says how much of the whole it shows, and from which end; past the
+            // count the first answer read, that more wait. A failed read shows no row to count.
             count={
               error || rows === null
                 ? undefined
                 : total > rows.length
                   ? `the ${listed} ${rows.length.toLocaleString()} of ${counted(total)}`
-                  : counted(rows.length)
+                  : cursor
+                    ? `the ${listed} ${counted(rows.length)}, more below`
+                    : counted(rows.length)
             }
             selection={
               selecting
@@ -545,9 +626,10 @@ export function ProposalsPanel() {
                 selected={order}
                 onClick={(value) => reorder(value === "oldest" ? "oldest" : "newest")}
               />
-              {/* Mounted empty, so the line is announced when the toggle goes back. */}
+              {/* Mounted empty, so the line is announced when the toggle goes back, and when
+                  a page asked by its cursor is not served. */}
               <span role="status" className="whitespace-nowrap text-xs text-text-muted">
-                {orderIgnored && ORDER_IGNORED}
+                {orderIgnored ? ORDER_IGNORED : cursorIgnored && CURSOR_IGNORED}
               </span>
             </div>
           </ListToolbar>
@@ -626,6 +708,14 @@ export function ProposalsPanel() {
                   ],
                 }))}
               />
+            </div>
+          )}
+          {/* Outside the rows' one tab stop: the button is a stop of its own. */}
+          {!error && cursor && (
+            <div className="mt-3">
+              <BusyButton type="secondary" htmlType="button" busy={loadingMore} onClick={() => void loadMore()}>
+                Load more
+              </BusyButton>
             </div>
           )}
         </>

@@ -1521,6 +1521,13 @@ The Proposals tab's toolbar lists the queue **Newest first** or **Oldest first**
 proposals that waited longest. It counts the list, and says which end it shows when the list
 is cut ("the oldest 100 of 140 proposals"). A server a release behind lists the newest first
 only: the toggle goes back to **Newest first** and says the other order is not available.
+The list holds the first 100 proposals of that end. While more wait, **Load more** under
+the table reads the next 100 and appends them; past the count the first read took, the
+toolbar says "the newest 300 proposals, more below". A change of order and a decision read
+the first page again. A server a release behind serves the first page only: the tab
+appends nothing and says "More proposals wait. This deployment lists only the first page
+for now." A key that two proposals hold on two pages is not shown as shared until both
+pages are loaded, and a batch that names it leaves that key undecided.
 For an administrator of the namespace each row has a checkbox, except
 a sensitive row and a row whose key another listed proposal holds, which say why and are
 decided from their own review. While rows are selected the toolbar holds **Reject…** and
