@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 
 # Every table that holds a copy of a source table's vectors under the index.
-INDEX_TABLES: tuple[str, ...] = ("chunk_vectors",)
+INDEX_TABLES: tuple[str, ...] = ("chunk_vectors", "memory_vectors")
 INDEX_COLUMN = "embedding"
 INDEX_NAME = "embedding_hnsw"
 

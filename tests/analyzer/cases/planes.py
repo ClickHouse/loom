@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as _dt
 import importlib
 import inspect
+import math
 import sys
 import types
 import typing
@@ -748,7 +749,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     # What the op that sets a namespace's method writes, and reads before it does.
     await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
     await V.live_chunks(ORG, NS, model="m", ch=ch)
-    await S.other_graph_bytes(DOCS, ORG, NS, ch=ch)
+    await S.other_graph_bytes((DOCS,), DOCS, ORG, NS, ch=ch)
     await V.oldest_clickhouse_version(ch=ch)
 
 
@@ -813,7 +814,72 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.held_keys(ORG, NS, model="m", keys=[own, ("doc://b", 1, 2)], ch=ch)
     await V.orphans(ch=ch)
     await instances.read_below(ch, 155)
-    await steps_ledgers.delete_chunk_vector_build_row(ORG, NS, ch=ch)
+    await steps_ledgers.delete_index_build_row(ORG, NS, ch=ch)
+
+
+# The memory index's reads find one partition and one index row, so each statement
+# after them renders; the delete's poll finds it done.
+_MEMORY_INDEX_ROWS = rows_by_substring(
+    {
+        "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b", "scope": "agent"}],
+        "uniqExact(toString(scope)": [{"n": 1, "keys": 1, "dead": 0}],
+        "is_done = 0": [],
+        "system.mutations": [
+            {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
+        ],
+        "FROM system.parts": [
+            {
+                "partition_id": "0a1b",
+                "parts": 1,
+                "n": 1,
+                "estimate": 1,
+                "graph_bytes": 0,
+                "disk_bytes": 0,
+            }
+        ],
+    }
+)
+
+
+async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of the memory index: its writes and purge request, the
+    selection's count, the build's walk, counts and checks, and the reads of a stored
+    vector's candidates. The cap axis turns the index on, so the state writes render."""
+    from server.core.vectors.index import state as S
+    from server.erasure.store import steps_ledgers
+    from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
+    from server.memory.store import vector_index as V
+
+    await V.insert_index_rows([], ch=ch)
+    # The org's state as a write read it: the namespace has an index, so it takes one.
+    S._cache[(MEMORY_INDEX, ORG)] = (
+        math.inf,
+        S._State([{"namespace": NS, "slot": "method", "value": "hnsw"}], frozenset({NS}), 8),
+    )
+    await S.request_purge(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
+    S.forget(MEMORY_INDEX, ORG)
+    await S.write_size(MEMORY_INDEX, ORG, NS, detail='{"rows": 1}', actor="process:x", ch=ch)
+    await S.other_graph_bytes(INDEX_SPECS, MEMORY_INDEX, ORG, NS, ch=ch)
+    await V.sizes(min_rows=10, ch=ch)
+    start = '["agent", "a", "-", "-", "k"]'
+    span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
+    await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
+    await V.missing(ORG, NS, **span, ch=ch)
+    await V.fill(ORG, NS, **span, rows=10, ch=ch)
+    await V.counts(ORG, NS, model="m", after="", upto=start, ch=ch)
+    await V.counts(ORG, NS, model="m", after=start, upto=None, ch=ch)
+    await V.parts(ORG, NS, model="m", ch=ch)
+    await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
+    await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
+    own = ("agent", "a", "-", "-", "k", 1)
+    read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
+    read.update(candidate_list=256, seconds=60)
+    await V.candidates_of_stored(ORG, NS, **read, ch=ch)
+    await V.nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    await V.exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
+    await V.held_keys(ORG, NS, model="m", keys=[own], ch=ch)
+    await V.orphans(ch=ch)
+    await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
 
 
 # The candidate statement finds one index row, so the keyed read renders.
@@ -2268,6 +2334,13 @@ def cases() -> list[Case]:
             _vector_index_build,
             {},
             _INDEX_BUILD_ROWS,
+        ),
+        Case(
+            "memory_vector_index",
+            "server.memory.store.vector_index",
+            _memory_vector_index,
+            {"memory_vector_index_max_namespaces_per_org": (4,)},
+            _MEMORY_INDEX_ROWS,
         ),
         Case(
             "vector_index_read",
