@@ -1832,6 +1832,8 @@ adds `select_sequential_consistency = 1` where it matters:
   ([storage authority](storage-authority.md#search)). A write is also known through
   `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
   the server's clock, before it answers.
+- **A `facts.traverse` of a namespace whose graph was written** within the same window
+  walks under `sequential_reads()` and is not kept in the walk memo.
 
 The scope is a context variable, so spawned tasks inherit it.
 

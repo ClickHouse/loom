@@ -801,13 +801,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   another (`tests/unit/test_search_barrier.py`). A `memory.search` with
   `namespace_scope: taken_up` captures the addressed namespace alone: a revision of a
   taken-up namespace that is not yet published is not found, and a write stamp of one does
-  not make the search read sequentially. A taken-up hit is judged by the validation rule below, and one that fails it
-  is dropped with no refill and no count in `stale_dropped`. Writes committed after the
-  capture do not move the barrier: it promises coverage through it, not a snapshot across
-  the two stores. A `memory.delete_version` check waits the same way for its own key's rows
-  alone ([lifecycle](memory-architecture.md#lifecycle)): one pass over the namespace's owed
-  deliveries through the same index, each matched to its revision by primary key, lists the
-  key's owed revisions; the wait then reads and claims only those, by primary key.
+  not make the search read sequentially. A taken-up hit is judged by the validation rule
+  below, and one that fails it is dropped with no refill and no count in `stale_dropped`.
+  Writes committed after the capture do not move the barrier: it promises coverage through
+  it, not a snapshot across the two stores. A `memory.delete_version` check waits the same
+  way for its own key's rows alone ([lifecycle](memory-architecture.md#lifecycle)): one pass
+  over the namespace's owed deliveries through the same index, each matched to its revision
+  by primary key, lists the key's owed revisions; the wait then reads and claims only those,
+  by primary key.
 - **Write stamp.** `loom.namespace_write_stamps` holds, per namespace, when it last
   received ClickHouse rows, on the Postgres clock every replica shares
   (`server/core/write_stamps.py`). The transaction that clears a delivery's memory row or
