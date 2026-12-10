@@ -1,7 +1,8 @@
 """The build of a namespace's vector index: what one pass decides and does, for any
 source table. A plane hands it a `Plane`: its `IndexSpec`, its `IndexStore` (the
-statements on its source and index tables) and its `BuildHooks` (the erasure steps,
-the embedder's model and the worker's pass context, none of which core may import).
+statements on its source and index tables), its `BuildHooks` (the erasure steps, the
+embedder's model and the worker's pass context, none of which core may import) and its
+own rules: the batch size, the spare keys of a search, its key and its dead-row bound.
 
 Writes keep an index complete from the moment a namespace's method is `hnsw`. The
 build copies what was there before, waits until ClickHouse's merges have built the
@@ -108,24 +109,6 @@ class IndexStore(Protocol):
     """The statements the build sends on a plane's source and index tables. A walk
     moves along the store's cursor, a string the store orders rows by."""
 
-    def batch_rows(self) -> int:
-        """The rows one fill statement copies, about."""
-        ...
-
-    def spare_keys(self) -> int:
-        """The keys a reader of the candidates takes beyond its page."""
-        ...
-
-    def parse_key(self, raw: Any) -> Key:
-        """A key as a `build` row's `detail` holds it, read back."""
-        ...
-
-    def worn(self, counts: dict[str, int], state: IndexState) -> bool:
-        """Whether the index is to be built again from an empty partition, from the
-        counts of the last walk (`COUNT_NAMES`): a key held twice, or dead rows past
-        the plane's bound."""
-        ...
-
     async def batch_end(
         self, org: str, namespace: str, *, model: str, after: str, rows: int
     ) -> tuple[str, bool]: ...
@@ -197,8 +180,6 @@ class BuildHooks:
     note_failure: Callable[[BaseException, str], None]
     resume_cursor: Callable[[], str]
     set_cursor: Callable[[str], None]
-    # Every index the deployment declares: their graphs share ClickHouse's index cache.
-    index_specs: tuple[IndexSpec, ...]
 
 
 @dataclass(frozen=True)
@@ -208,6 +189,16 @@ class Plane:
     spec: IndexSpec
     store: IndexStore
     hooks: BuildHooks
+    # The rows one fill statement copies, about.
+    batch_rows: int
+    # The keys a reader of the candidates takes beyond its page.
+    spare_keys: int
+    # A key as a `build` row's `detail` holds it, read back.
+    parse_key: Callable[[Any], Key]
+    # Whether the index is to be built again from an empty partition, from the counts
+    # of the last walk (`COUNT_NAMES`): a key held twice, or dead rows past the
+    # plane's bound.
+    worn: Callable[[dict[str, int], IndexState], bool]
 
 
 @dataclass
@@ -259,23 +250,17 @@ def _ready_graphs(spec: IndexSpec, states: Sequence[IndexState]) -> dict[tuple[s
 
 
 async def read_pass(plane: Plane, states: Sequence[IndexState]) -> Pass:
-    """The pass's own reads: the fleet, the serving model, the declared width and the
-    graphs of every other index the deployment declares, which share ClickHouse's index
-    cache with this one. Raises when one cannot be read, so the pass writes no stamp."""
+    """The pass's own reads: the fleet, the serving model and the declared width.
+    Raises when one cannot be read, so the pass writes no stamp."""
     spec = plane.spec
     below_age_ms, below_live = await instances.read_below(get_client(), spec.migration)
-    graphs = _ready_graphs(spec, states)
-    for other in plane.hooks.index_specs:
-        if other != spec and not index_state.disabled(other):
-            with own_write_reads():
-                graphs.update(_ready_graphs(other, await index_state.build_states(other)))
     return Pass(
         plane=plane,
         model=plane.hooks.model(),
         width=await index_state.declared_width(spec),
         below_age_ms=below_age_ms,
         below_live=below_live,
-        ready_graphs=graphs,
+        ready_graphs=_ready_graphs(spec, states),
     )
 
 
@@ -431,7 +416,7 @@ async def _walk(turn: _Turn, value: str, *, count: bool = False) -> bool | None:
     store = turn.plane.store
     org, namespace = turn.scope
     while not env.spent():
-        batch = store.batch_rows()
+        batch = turn.plane.batch_rows
         after = str(d.get(_CURSOR) or "")
         upto, last = await store.batch_end(org, namespace, model=env.model, after=after, rows=batch)
         if upto:
@@ -531,7 +516,7 @@ async def _settle(turn: _Turn) -> str:
     if parts["estimate"] >= vi.RESCORING_BOUND_ROWS or env.spent():
         return await turn.write(vi.BUILDING)
     counts = _counted(d)
-    if turn.plane.store.worn(counts, turn.state):
+    if turn.plane.worn(counts, turn.state):
         return await turn.begin()
     graphs = parts["graph_bytes"] + sum(
         size for graph, size in env.ready_graphs.items() if graph != turn.graph
@@ -563,7 +548,7 @@ async def _sample(turn: _Turn) -> tuple[list[Key], int, int]:
     sample, with nothing found yet."""
     env, store = turn.env, turn.plane.store
     org, namespace = turn.scope
-    left, hits, wanted = vi.kept_sample(turn.detail.pop(_RECALL, None), store.parse_key)
+    left, hits, wanted = vi.kept_sample(turn.detail.pop(_RECALL, None), turn.plane.parse_key)
     # The sample is a row per index row and the read counts a key once: a key the
     # index holds twice is twice among the kept keys.
     if left and await store.held_keys(org, namespace, model=env.model, keys=left) == len(set(left)):
@@ -598,7 +583,7 @@ async def _recall(turn: _Turn) -> float | None:
             count=vi.CANDIDATE_COUNT,
             candidate_list=vi.SEARCH_CANDIDATE_LIST,
             seconds=vi.VERIFY_READ_SECONDS,
-            keys=vi.RECALL_NEIGHBOURS + store.spare_keys(),
+            keys=vi.RECALL_NEIGHBOURS + turn.plane.spare_keys,
         )
         exact = await store.exact_neighbours(
             org, namespace, model=env.model, dim=env.width, of=own, count=vi.RECALL_NEIGHBOURS
@@ -634,7 +619,7 @@ async def _audited(turn: _Turn) -> str:
     copied and the dead rows it counted."""
     d = turn.detail
     counts = _counted(d)
-    if turn.plane.store.worn(counts, turn.state):
+    if turn.plane.worn(counts, turn.state):
         return await turn.begin()
     d.update(missing=turn.copied, dead=counts["dead"])
     for key in _PROGRESS_KEYS:

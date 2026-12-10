@@ -8,54 +8,36 @@ from __future__ import annotations
 from server.core.vectors.index import build
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
+from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.workers import pass_context
 
 WORKER = DOCUMENT_INDEX.worker
-MAX_PASS_SECONDS = build.MAX_PASS_SECONDS
-
-
-async def _drop(org: str, namespace: str) -> None:
-    await saga_steps.drop_chunk_vectors_of_build(org, namespace)
-
-
-async def _delete_build_row(org: str, namespace: str) -> None:
-    await saga_steps.delete_chunk_vector_build_row(org, namespace)
 
 
 def _model() -> str:
     return get_embedder().model_name
 
 
-def _check_stop() -> None:
-    pass_context.check_stop()
-
-
-def _note_failure(exc: BaseException, what: str) -> None:
-    pass_context.note_failure(exc, what)
-
-
-def _resume_cursor() -> str:
-    return pass_context.resume_cursor()
-
-
-def _set_cursor(value: str) -> None:
-    pass_context.set_cursor(value)
-
-
-# Each hook looks its step up when it runs, so a test that replaces the step reaches it.
 HOOKS = build.BuildHooks(
-    drop=_drop,
-    delete_build_row=_delete_build_row,
+    drop=saga_steps.drop_chunk_vectors_of_build,
+    delete_build_row=saga_steps.delete_chunk_vector_build_row,
     model=_model,
-    check_stop=_check_stop,
-    note_failure=_note_failure,
-    resume_cursor=_resume_cursor,
-    set_cursor=_set_cursor,
-    index_specs=(DOCUMENT_INDEX,),
+    check_stop=pass_context.check_stop,
+    note_failure=pass_context.note_failure,
+    resume_cursor=pass_context.resume_cursor,
+    set_cursor=pass_context.set_cursor,
 )
-DOCUMENTS = build.Plane(DOCUMENT_INDEX, repo, HOOKS)
+DOCUMENTS = build.Plane(
+    DOCUMENT_INDEX,
+    repo,
+    HOOKS,
+    batch_rows=docs.FILL_BATCH_ROWS,
+    spare_keys=docs.CANDIDATE_SPARE_KEYS,
+    parse_key=docs.parse_key,
+    worn=docs.worn,
+)
 
 
 async def run_once() -> dict[str, int]:

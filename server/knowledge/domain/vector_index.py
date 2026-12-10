@@ -11,15 +11,15 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
 from server.core.vectors.index.domain import READY_AT, IndexSpec, IndexState
+from server.settings import settings
 
 DOCUMENT_INDEX: Final = IndexSpec(
     index_table="loom.chunk_vectors",
     state_table="loom.chunk_vector_state",
-    source_table="loom.chunks",
     migration=155,  # tests/unit/test_vector_index_state.py ties it to the file
     worker="knowledge_vector_index",
-    cap_setting="knowledge_vector_index_max_namespaces_per_org",
-    min_rows_setting="knowledge_vector_index_min_chunks",
+    cap=lambda: settings.knowledge_vector_index_max_namespaces_per_org,
+    min_rows=lambda: settings.knowledge_vector_index_min_chunks,
 )
 
 # Provisional, until a measurement on a corpus of production size pins them.

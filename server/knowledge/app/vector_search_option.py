@@ -73,8 +73,8 @@ async def _facts(org: str, namespace: str, *, chunks_live: int, memory_bytes: in
     version = await _read("ClickHouse version", repo.oldest_clickhouse_version())
     return rules.Facts(
         namespace_is_reserved=is_reserved_name(namespace),
-        max_namespaces=index_state.cap(DOCUMENT_INDEX),
-        min_chunks=index_state.min_rows(DOCUMENT_INDEX),
+        max_namespaces=settings.knowledge_vector_index_max_namespaces_per_org,
+        min_chunks=settings.knowledge_vector_index_min_chunks,
         fleet_ready=await fleet_at(get_client(), DOCUMENT_INDEX.migration),
         clickhouse_version=version,
         clickhouse_release=preflight.version_key(version or "")[:2],
@@ -204,8 +204,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         await index_state.request_reset(DOCUMENT_INDEX, org, [namespace], vi.RESET_SET, actor=actor)
     if not again:
         await index_state.write_method(DOCUMENT_INDEX, org, namespace, input.method, actor=actor)
-    index_state.forget(
-        DOCUMENT_INDEX, org
-    )  # the answer and this process's next search read the rows
+    # The answer and this process's next search read the rows.
+    index_state.forget(DOCUMENT_INDEX, org)
     index = await _held(org, namespace)
     return VectorSearchSetOutput(**await _status(org, namespace, index), changed=True)

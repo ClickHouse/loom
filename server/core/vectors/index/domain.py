@@ -35,24 +35,23 @@ from typing import Any, Final, NamedTuple
 
 @dataclass(frozen=True)
 class IndexSpec:
-    """The names one plane's index goes by. The build reads the two settings by name at
-    call time, as a LIVE setting is read, so core needs no import of the plane."""
+    """The names one plane's index goes by, and its two settings, which core reads
+    through the spec at call time, as a LIVE setting is read."""
 
-    # The index table, the state table and the table the index copies, each `loom.`-qualified.
+    # The index table and the state table, each `loom.`-qualified.
     index_table: str
     state_table: str
-    source_table: str
     # The migration that creates the state table. A build that reports it writes an
     # index row with every source row of a namespace whose method is `hnsw` and runs
     # the erasure step that resets the index.
     migration: int
     # The worker that builds the index, as its registry row names it.
     worker: str
-    # The settings catalog fields of the plane: the namespaces of one org that may hold
-    # an index (0 turns the index off for the deployment), and the rows a namespace
-    # holds before an index is worth building.
-    cap_setting: str
-    min_rows_setting: str
+    # The plane's settings: the namespaces of one org that may hold an index (0 turns
+    # the index off for the deployment), and the rows a namespace holds before an
+    # index is worth building.
+    cap: Callable[[], int]
+    min_rows: Callable[[], int]
 
     @property
     def index_name(self) -> str:

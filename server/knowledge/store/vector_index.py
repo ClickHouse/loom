@@ -23,9 +23,7 @@ from server.core.vectors.index.domain import (
     FILL_TIME_LIMIT_SECONDS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
-    IndexState,
 )
-from server.knowledge.domain import vector_index as vi
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX, INDEX_COLUMNS
 from server.knowledge.store.chunks import SERVED_SQL
@@ -469,26 +467,6 @@ async def held_keys(
         HELD_KEYS, {"org": org, "ns": namespace, "model": model, "keys": list(keys)}
     )
     return int((row or {}).get("n") or 0)
-
-
-def batch_rows() -> int:
-    """The chunk rows one fill statement copies, about."""
-    return vi.FILL_BATCH_ROWS
-
-
-def spare_keys() -> int:
-    """The keys a reader of the candidates takes beyond its page."""
-    return vi.CANDIDATE_SPARE_KEYS
-
-
-def parse_key(raw: Any) -> vi.Key:
-    """A chunk key as a `build` row's `detail` holds it."""
-    return vi.parse_key(raw)
-
-
-def worn(counts: dict[str, int], state: IndexState) -> bool:
-    """The document index's bound on dead rows and keys held twice (`vi.worn`)."""
-    return vi.worn(counts, state)
 
 
 def _key(row: dict[str, Any]) -> tuple[str, int, int]:

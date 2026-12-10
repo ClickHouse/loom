@@ -74,7 +74,6 @@ from server.core.vectors.index.domain import (
 from server.core.vectors.index.domain import (
     indexed_namespaces as indexed_in,
 )
-from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -248,25 +247,11 @@ def sql(spec: IndexSpec) -> StateSql:
     )
 
 
-# --- The settings the spec names ---
-
-
-def cap(spec: IndexSpec) -> int:
-    """The namespaces of one org that may hold an index: the spec's cap setting."""
-    return int(getattr(settings, spec.cap_setting))
-
-
-def min_rows(spec: IndexSpec) -> int:
-    """The rows a namespace holds before an index is worth building: the spec's
-    min-rows setting."""
-    return int(getattr(settings, spec.min_rows_setting))
-
-
 def disabled(spec: IndexSpec) -> bool:
     """Whether the index is turned off for the deployment (the spec's cap is 0). No
     writer then writes an index row and no search reads an index, whatever a `method`
     row says, and the index build drops every partition."""
-    return cap(spec) == 0
+    return spec.cap() == 0
 
 
 # --- The statements ---

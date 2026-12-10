@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,6 @@ from server.core.schema import vector_index_ddl
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.erasure.app import saga_steps
 from server.erasure.store import steps_chunk_vectors
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain import vector_index as docs
@@ -334,8 +334,14 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> _CH:
         client.calls.append(("delete", "build row", {"org": org, "ns": namespace}, {}))
         client.rows.pop((org, namespace), None)
 
-    monkeypatch.setattr(saga_steps, "delete_chunk_vector_build_row", delete_build_row)
+    hooks = replace(build.HOOKS, delete_build_row=delete_build_row)
+    monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, hooks=hooks))
     return client
+
+
+def _batch(monkeypatch: pytest.MonkeyPatch, rows: int) -> None:
+    """Fill statements of `rows` chunk rows."""
+    monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, batch_rows=rows))
 
 
 def _drops(ch: _CH) -> int:
@@ -576,7 +582,7 @@ async def test_a_newer_reset_ends_the_walk_before_the_next_batch(
 ) -> None:
     """The state is read again before each batch: an erasure's reset written during
     the first batch stops the walk, and the row is not written again."""
-    monkeypatch.setattr(docs, "FILL_BATCH_ROWS", 2)
+    _batch(monkeypatch, 2)
     ch.add(1, 2, 3)
     ch.method(vi.HNSW)
     ch.begun()
@@ -601,7 +607,7 @@ async def test_a_newer_reset_ends_the_walk_before_the_next_batch(
 async def test_the_walk_writes_the_cursor_and_the_fill_start_before_each_batch(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(docs, "FILL_BATCH_ROWS", 4)
+    _batch(monkeypatch, 4)
     ch.add(1, 2, 3, 4, 5)
     ch.method(vi.HNSW)
     ch.begun()
@@ -627,7 +633,7 @@ async def test_the_walk_writes_the_cursor_and_the_fill_start_before_each_batch(
 async def test_a_pass_out_of_budget_resumes_from_the_cursor(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(docs, "FILL_BATCH_ROWS", 2)
+    _batch(monkeypatch, 2)
     ch.add(1, 2, 3)
     ch.method(vi.HNSW)
     ch.begun()
@@ -650,7 +656,7 @@ async def test_an_address_with_more_chunks_than_a_batch_is_copied_in_several_sta
     """A batch ends on an address, so one document can hold more chunks than a batch.
     No statement copies more than a batch of rows: the same range is walked again
     until it lacks nothing, and only then does the cursor move."""
-    monkeypatch.setattr(docs, "FILL_BATCH_ROWS", 2)
+    _batch(monkeypatch, 2)
     ch.chunks[SCOPE] = dict.fromkeys(_doc(1, chunks=5) + _doc(2), True)
     ch.method(vi.HNSW)
     ch.begun()
@@ -678,7 +684,7 @@ async def test_no_fill_starts_once_the_method_row_is_gone(
     drop. The walk reads the state before each fill statement, so none starts for a
     namespace with no `method` row; the sweep drops what an earlier one copied, and
     the next sweep deletes the `build` row the walk left."""
-    monkeypatch.setattr(docs, "FILL_BATCH_ROWS", 2)
+    _batch(monkeypatch, 2)
     ch.add(1, 2, 3)
     ch.method(vi.HNSW)
     ch.begun()
@@ -1128,11 +1134,11 @@ def test_a_pass_and_the_wait_after_it_end_inside_a_stamps_freshness() -> None:
     row = next(w for w in registry._WORKERS if w.name == build.WORKER)
     assert row.cadence_seconds() == engine.PASS_INTERVAL_SECONDS
     deadline = registry.pass_deadline_seconds(build.WORKER)
-    assert deadline == build.MAX_PASS_SECONDS
-    assert build.MAX_PASS_SECONDS + row.cadence_seconds() < vi.STAMP_FRESH_SECONDS
+    assert deadline == engine.MAX_PASS_SECONDS
+    assert engine.MAX_PASS_SECONDS + row.cadence_seconds() < vi.STAMP_FRESH_SECONDS
     longest = max(vi.FILL_TIME_LIMIT_SECONDS, repo.FILL_SECONDS, vi.VERIFY_READ_SECONDS)
-    assert build.MAX_PASS_SECONDS + row.cadence_seconds() + longest <= vi.STAMP_FRESH_SECONDS
-    assert engine.PASS_BUDGET_SECONDS + longest < build.MAX_PASS_SECONDS
+    assert engine.MAX_PASS_SECONDS + row.cadence_seconds() + longest <= vi.STAMP_FRESH_SECONDS
+    assert engine.PASS_BUDGET_SECONDS + longest < engine.MAX_PASS_SECONDS
 
 
 async def test_a_stale_index_takes_its_turn_after_the_fresh_ones(ch: _CH) -> None:
@@ -1315,7 +1321,7 @@ async def test_a_stale_catch_up_cut_by_the_budget_counts_every_row_it_copied(
     in the next pass, and is followed by another from the first address: the index is
     `ready` only after a walk that copied nothing, and its audit row counts the rows
     of every walk since the last one."""
-    monkeypatch.setattr(docs, "FILL_BATCH_ROWS", 2)
+    _batch(monkeypatch, 2)
     ch.add(1, 2)
     ch.method(vi.HNSW)
     ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)
@@ -1354,7 +1360,7 @@ async def test_a_catch_up_walk_that_ended_after_its_second_fill_is_walked_again(
     count the walk began with. A pass that ends right after a walk's second fill
     leaves a row with the first fill's count, so the next pass, which finds nothing
     missing from the cursor on, walks again from the first address before `ready`."""
-    monkeypatch.setattr(docs, "FILL_BATCH_ROWS", 2)
+    _batch(monkeypatch, 2)
     ch.add(1, 2)
     ch.method(vi.HNSW)
     ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)
@@ -1420,7 +1426,7 @@ async def test_the_audit_counts_the_index_one_batch_of_addresses_at_a_time(
     """No statement counts the whole partition: the walk counts the index rows of
     each batch it passes, and after the last address that holds a chunk every row
     that follows, where the rows of a deleted document lie."""
-    monkeypatch.setattr(docs, "FILL_BATCH_ROWS", 4)
+    _batch(monkeypatch, 4)
     ch.add(*range(1, 11))
     ch.method(vi.HNSW)
     ch.ready(audited_at=3601)
@@ -1602,7 +1608,7 @@ async def test_the_worker_issues_only_inserts_and_partition_drops_on_the_index_t
     """Over a whole life (build, audit, rebuild, turning off, the sweep) every
     statement that changes `loom.chunk_vectors` is the fill's `INSERT` or the erasure
     step's `DROP PARTITION ID`: never a row delete, a mutation or a merge request."""
-    monkeypatch.setattr(docs, "FILL_BATCH_ROWS", 2)
+    _batch(monkeypatch, 2)
     ch.add(1, 2, 3, 4, 5)
     ch.method(vi.HNSW)
     await _until(ch, vi.READY)
@@ -2024,21 +2030,21 @@ def test_the_state_read_computes_every_age_and_a_write_carries_the_times(
 
     states = {s.namespace: s for s in map(vi.index_state, ch.run(S.build_states))}
     assert set(states) == {"docs", "erased"}
-    docs = states["docs"]
-    assert (docs.method, docs.build, docs.reset_pending) == (vi.HNSW, vi.BUILDING, False)
-    assert 99_000 <= docs.method_age_ms < 160_000 and 0 <= docs.build_age_ms < 60_000
-    assert docs.reset > 0
-    assert {k: v for k, v in docs.detail.items() if k not in engine._TIMES} == {"phase": "fill"}
-    assert set(docs.ages_ms) == {vi.STARTED_AT, vi.DROPPED_AT}
-    assert 0 <= docs.ages_ms[vi.DROPPED_AT] <= docs.ages_ms[vi.STARTED_AT] < 60_000
-    assert vi.FILL_STARTED_AT in docs.detail  # carried: the drop of an erasure waits on it
+    held = states["docs"]
+    assert (held.method, held.build, held.reset_pending) == (vi.HNSW, vi.BUILDING, False)
+    assert 99_000 <= held.method_age_ms < 160_000 and 0 <= held.build_age_ms < 60_000
+    assert held.reset > 0
+    assert {k: v for k, v in held.detail.items() if k not in engine._TIMES} == {"phase": "fill"}
+    assert set(held.ages_ms) == {vi.STARTED_AT, vi.DROPPED_AT}
+    assert 0 <= held.ages_ms[vi.DROPPED_AT] <= held.ages_ms[vi.STARTED_AT] < 60_000
+    assert vi.FILL_STARTED_AT in held.detail  # carried: the drop of an erasure waits on it
     wait = ch.run(S.fill_wait, org="o", ns=["docs"])
     assert 60_000 < int(wait[0]["wait_ms"]) <= 120_000
     erased = states["erased"]
     assert (erased.method, erased.build, erased.reset_pending) == ("", "", True)
     assert erased.detail == {} and erased.ages_ms == {}
     one = vi.index_state(ch.run(S.build_state, org="o", ns="docs")[0])
-    assert (one.reset, one.detail) == (docs.reset, docs.detail)
+    assert (one.reset, one.detail) == (held.reset, held.detail)
     assert ch.run(S.build_state, org="o", ns="none") == []
     # A write with nothing kept clears the times.
     ch.run(S.write_build, **write, value="off", detail="{}", keep=[], stamp=[])
