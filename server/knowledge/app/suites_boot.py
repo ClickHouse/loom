@@ -130,7 +130,8 @@ async def _drop_rows_erased_in_clickhouse(ch: Any) -> None:
     dropped = 0
     after = ("", "")
     while (named := await pg_suites.next_namespace(after)) is not None:
-        org, namespace = after = named
+        after = named
+        org, namespace = named
         async with pg.transaction() as conn:
             await conn.execute(
                 f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"

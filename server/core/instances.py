@@ -304,8 +304,7 @@ async def read_recent(
     return [dict(r) for r in rows]
 
 
-# A live process as `read_below` counts it and `live_below` names it.
-_LIVE_BELOW = "stopped = 0 AND heartbeat_at > now64(3) - toIntervalMillisecond({live:UInt32})"
+_LIVE = "stopped = 0 AND heartbeat_at > now64(3) - toIntervalMillisecond({live:UInt32})"
 
 
 async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
@@ -316,7 +315,7 @@ async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
     row = await ch.query_one(
         f"""
         SELECT dateDiff('millisecond', max(heartbeat_at), now64(3)) AS newest_age_ms,
-               countIf({_LIVE_BELOW}) AS live
+               countIf({_LIVE}) AS live
         FROM {TABLE}
         WHERE schema_version < {{migration:UInt32}}
         """,
@@ -335,7 +334,7 @@ async def live_below(ch: Any, migration: int) -> list[dict[str, Any]]:
         f"""
         SELECT deployment, label, host, schema_version
         FROM {TABLE}
-        WHERE schema_version < {{migration:UInt32}} AND {_LIVE_BELOW}
+        WHERE schema_version < {{migration:UInt32}} AND {_LIVE}
         ORDER BY deployment, label, host
         LIMIT 10
         """,

@@ -152,8 +152,9 @@ def key_of(table: str, row: dict[str, Any]) -> tuple[Any, ...]:
 async def twin_ids(
     table: str, org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> set[str]:
-    """The id of every row `table` holds in the namespace: its own, or for a row sent
-    with none the id its copy has, read a page at a time (`tail_page`)."""
+    """The id of every row `table` holds in the namespace: its own id, read in one
+    pass; for a row sent with none, the id its copy has, derived a page at a time
+    (`tail_page`)."""
     ch = ch or _default_client()
     with sequential_reads():
         rows = await ch.query_all(
