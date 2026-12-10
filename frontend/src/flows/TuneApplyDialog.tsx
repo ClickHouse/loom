@@ -5,6 +5,7 @@ import { DiffView } from "../components/DiffView";
 import { Alert } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { humanizeError } from "../lib/errorWords";
+import { randomId } from "../views/assistant/conversations";
 
 /** The targets `namespace.tune_apply` writes, as the dialog says them. */
 const TARGET_WORDS = { "namespace.guide": "Namespace guide", "namespace.category": "Category" } as const;
@@ -41,7 +42,7 @@ export function TuneApplyDialog({
   onApplied: (results: TuneApplyResult[]) => void;
   onClose: () => void;
 }) {
-  const [key] = useState(() => crypto.randomUUID());
+  const [key] = useState(randomId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

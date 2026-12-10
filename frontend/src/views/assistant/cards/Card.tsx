@@ -322,7 +322,18 @@ export function Card({ turn }: { turn: Turn }) {
         <CardBoundary key={card.readAt}>
           <CardLinked.Provider value={linked}>
             <CardSection.Provider value={{ prefix: head, level: SECTION_LEVEL }}>
-              <Body turn={turn} card={card} gate={gate} head={head} onReadAgain={() => reread()} />
+              <Body
+                turn={turn}
+                card={card}
+                gate={gate}
+                head={head}
+                // The read replaces the body, and with it the button pressed: the heading,
+                // which stays, takes the focus first.
+                onReadAgain={() => {
+                  document.getElementById(head)?.focus();
+                  reread();
+                }}
+              />
             </CardSection.Provider>
           </CardLinked.Provider>
         </CardBoundary>

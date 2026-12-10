@@ -211,8 +211,12 @@ describe("the tune card's apply", () => {
   it("applies the ticked drafts in one call", async () => {
     serve[APPLY] = () => ({ results: [result(BILLING, {}), GUIDE_APPLIED] });
     const card = await openTune();
+    // With nothing ticked the button stays focusable and says why it does nothing.
     const apply = within(card).getByRole("button", { name: "Apply selected (0)" });
-    expect(apply).toBeDisabled();
+    expect(apply).toHaveAttribute("aria-disabled", "true");
+    expect(apply).toHaveAccessibleDescription("Tick a draft to apply.");
+    await userEvent.click(apply);
+    expect(screen.queryByRole("dialog")).toBeNull();
     const dialog = await review(card, BILLING, GUIDE);
     expect(within(dialog).getByText("Apply 2 drafts to team?")).toBeInTheDocument();
     // Nothing is sent before the confirm.
@@ -231,7 +235,19 @@ describe("the tune card's apply", () => {
       ["consumer", "max_category_proposals", "min_rows", "namespace", "org", "proposals"].sort(),
     );
     expect(sent[0].body).toMatchObject({ org: "dev", namespace: "team" });
-    expect(sent[0].key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sent[0].key).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("makes its key without randomUUID, which a page outside a secure context lacks", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto), randomUUID: undefined });
+    serve[APPLY] = () => ({ results: [result(BILLING, {})] });
+    const card = await openTune();
+    const dialog = await review(card, BILLING);
+    expect(within(dialog).getByText("Apply 1 draft to team?")).toBeInTheDocument();
+    await confirm(dialog);
+    await waitFor(() => expect(sentTo(APPLY)).toHaveLength(1));
+    expect(sentTo(APPLY)[0].key).toMatch(/^[0-9a-f]{32}$/);
+    expect(await within(draftOf(card, BILLING)).findByText("Applied")).toBeInTheDocument();
   });
 
   it("sends the inputs the drafts were read with", async () => {
@@ -297,7 +313,10 @@ describe("the tune card's apply", () => {
     expect(within(alerts).getByText("Failed")).toBeInTheDocument();
     expect(within(alerts).getByText("The category could not be registered.")).toBeInTheDocument();
     expect(tickBox(card, ALERTS)).not.toBeChecked();
-    expect(within(card).getByRole("button", { name: "Apply selected (0)" })).toBeDisabled();
+    // The dialog hands the focus back to its opener, which nothing ticked leaves focusable.
+    const apply = within(card).getByRole("button", { name: "Apply selected (0)" });
+    expect(apply).toHaveAttribute("aria-disabled", "true");
+    await waitFor(() => expect(apply).toHaveFocus());
     expect(await axeViolations(card)).toEqual([]);
   });
 
@@ -323,6 +342,8 @@ describe("the tune card's apply", () => {
     await waitFor(() => expect(within(card).queryByText("No longer proposed")).toBeNull());
     expect(tickBox(card, BILLING)).not.toBeChecked();
     expect(tickBox(card, GUIDE)).not.toBeChecked();
+    // The pressed button left with the drafts it stood in: the card's heading holds the focus.
+    expect(within(card).getByRole("heading", { level: 3 })).toHaveFocus();
   });
 
   it("undoes a guide draft with its previous text and the answer's revision", async () => {
@@ -457,7 +478,7 @@ describe("the tune card's apply", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const sent = sentTo(APPLY);
     expect(sent).toHaveLength(2);
-    expect(sent[0].key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sent[0].key).toMatch(/^[0-9a-f]{32}$/);
     expect(sent[1].key).toBe(sent[0].key);
     expect(sent[1].body).toEqual(sent[0].body);
     const billing = draftOf(card, BILLING);

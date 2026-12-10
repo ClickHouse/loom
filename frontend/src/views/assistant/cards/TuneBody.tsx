@@ -125,16 +125,17 @@ export function TuneBody({
     const r = outcomes[p.id];
     if (!r) return null;
     const changed = r.status === "refused" || r.status === "not_proposed";
+    const undoOf = r.status === "applied" && !undone.has(p.id) ? r.undo : null;
     return (
       <div className="space-y-1" data-testid="tune-outcome" data-status={r.status}>
         <p className="text-sm font-medium text-text">{undone.has(p.id) ? "Undone" : STATUS_WORDS[r.status]}</p>
         {r.detail && <p className="text-xs text-text-muted break-words">{r.detail}</p>}
-        {r.status === "applied" && r.undo && !undone.has(p.id) && (
+        {undoOf && (
           <Unavailable reason={guideReason}>
             <Button
               type="secondary"
               htmlType="button"
-              onClick={() => void undo(p, r.undo?.expected_revision ?? 0)}
+              onClick={() => void undo(p, undoOf.expected_revision)}
               aria-label={`Undo ${p.title}`}
             >
               Undo
@@ -192,13 +193,10 @@ export function TuneBody({
               {applyReason}
             </span>
           )}
-          <Unavailable reason={applyReason}>
-            <Button
-              type="primary"
-              htmlType="button"
-              disabled={!applyReason && selected.length === 0}
-              onClick={() => setReviewing(true)}
-            >
+          {/* Never disabled: with nothing ticked it keeps the focus the dialog hands back
+              after an apply. Secondary: the panel's one primary is the composer's Ask. */}
+          <Unavailable reason={applyReason ?? (selected.length === 0 ? "Tick a draft to apply." : null)}>
+            <Button type="secondary" htmlType="button" onClick={() => setReviewing(true)}>
               {`Apply selected (${selected.length})`}
             </Button>
           </Unavailable>
