@@ -170,31 +170,92 @@ def _idempotency_over_mcp(c: httpx.Client, mint: Any, calls: _Calls) -> None:
 
 
 def _rate_limited(base_url: str, mint: Any, calls: _Calls) -> None:
-    """Past knowledge.add's burst (10 per namespace), only the calls served are billed."""
-    org, ns = unique_org("meter-rl"), f"rl-{uuid.uuid4().hex[:8]}"
+    """Past knowledge.add's burst (10 per namespace), only the calls served are billed,
+    over HTTP (a 429) and MCP (RATE_LIMITED), each in a namespace of its own."""
+    org = unique_org("meter-rl")
     token = mint(org=org)
 
-    async def flood() -> list[int]:
-        async with httpx.AsyncClient(base_url=base_url, timeout=30.0, headers=_headers(token)) as c:
-            sent = [
-                c.post(
-                    "/v1/knowledge.add",
-                    json={
-                        "org": org,
-                        "namespace": ns,
-                        "content": "x",
-                        "source_uri": f"src://{i}",
-                        "tags": [],
-                    },
-                )
-                for i in range(40)
-            ]
-            return [r.status_code for r in await asyncio.gather(*sent)]
+    def add(ns: str, i: int) -> dict[str, Any]:
+        return {"org": org, "namespace": ns, "content": "x", "source_uri": f"src://{i}", "tags": []}
 
-    statuses = asyncio.run(flood())
+    def mcp(ns: str, i: int) -> dict[str, Any]:
+        arguments = {"op": "knowledge.add", "arguments": add(ns, i)}
+        return {
+            "jsonrpc": "2.0",
+            "id": uuid.uuid4().hex,
+            "method": "tools/call",
+            "params": {"name": "loom_op", "arguments": arguments},
+        }
+
+    async def flood() -> tuple[list[int], list[dict[str, Any]]]:
+        http_ns, mcp_ns = (f"rl-{uuid.uuid4().hex[:8]}" for _ in range(2))
+        async with httpx.AsyncClient(base_url=base_url, timeout=60.0, headers=_headers(token)) as c:
+            over_http = [c.post("/v1/knowledge.add", json=add(http_ns, i)) for i in range(40)]
+            over_mcp = [c.post("/mcp", json=mcp(mcp_ns, i)) for i in range(40)]
+            http_answers = await asyncio.gather(*over_http)
+            mcp_answers = await asyncio.gather(*over_mcp)
+        assert all(r.status_code == 200 for r in mcp_answers), mcp_answers
+        return [r.status_code for r in http_answers], [r.json() for r in mcp_answers]
+
+    statuses, answers = asyncio.run(flood())
     # Any other refusal (a store short of memory under the flood) bills nothing either.
     assert 429 in statuses, statuses
-    calls.expected["rate_limited"] = (org, {"requests.write": statuses.count(200)})
+    assert "RATE_LIMITED" in [_mcp_code(a) for a in answers], answers
+    served = statuses.count(200) + sum(_mcp_ok(a) for a in answers)
+    calls.expected["rate_limited"] = (org, {"requests.write": served})
+
+
+def _handler_refused(c: httpx.Client, mint: Any, calls: _Calls) -> None:
+    """A call admitted and then answered 4xx by its handler (a source no namespace holds)
+    bills nothing; the write beside it shows the org's calls were metered."""
+    org, ns = unique_org("meter-4xx"), "n"
+    token = mint(org=org)
+    r = c.post("/v1/memory.set", json=_set(org, ns, "k", "v"), headers=_headers(token))
+    assert r.status_code == 200, r.text
+    missing = {"org": org, "namespace": ns, "name": "missing"}
+    r = c.post("/v1/knowledge.source.inspect", json=missing, headers=_headers(token))
+    assert r.status_code == 404 and r.json()["detail"]["code"] == "SOURCE_NOT_FOUND", r.text
+    inspect = {"op": "knowledge.source.inspect", "arguments": missing}
+    assert _mcp_code(_mcp(c, token, "loom_op", inspect)) == "SOURCE_NOT_FOUND"
+    calls.expected["handler_4xx"] = (org, {"requests.write": 1})
+
+
+def _marked(c: httpx.Client, mint: Any, calls: _Calls) -> None:
+    """A request marked private (it read a connected source's registration) is billed,
+    though its ledger row goes to the private event table and not through the emitter."""
+    from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+    from server.knowledge.store import sources
+
+    org, ns = unique_org("meter-marked"), "team"
+    source = KnowledgeSource(
+        org=org,
+        namespace=ns,
+        name="notes",
+        kind="gdrive",
+        source_id=str(uuid.uuid4()),
+        access=MIRRORED_ACCESS,
+        credential_mode="connected",
+        owner_subject="someone-else",
+    )
+
+    async def register() -> None:
+        from server.core.ch import CHClient
+
+        ch = CHClient()
+        await ch.connect()
+        try:
+            await sources.insert_source(source, ch=ch)
+        finally:
+            await ch.disconnect()
+
+    asyncio.run(register())
+    token = mint(org=org)
+    listed = {"org": org, "namespace": ns}
+    r = c.post("/v1/knowledge.source.list", json=listed, headers=_headers(token))
+    assert r.status_code == 200 and r.json().get("mirrored") is True, r.text
+    answer = _mcp(c, token, "loom_op", {"op": "knowledge.source.list", "arguments": listed})
+    assert _mcp_ok(answer), answer
+    calls.expected["marked"] = (org, {"requests.read": 2})
 
 
 def _read_scope_refused(c: httpx.Client, mint: Any, calls: _Calls) -> None:
@@ -218,6 +279,8 @@ def _policy_refused(c: httpx.Client, mint: Any, calls: _Calls) -> None:
     mode = c.post("/v1/policy.list", json={"org": org, "namespace": ns}, headers=_headers(admin))
     assert mode.status_code == 200, mode.text
     if mode.json()["mode"] != "enforce":
+        # CI runs this file on a server that enforces (`.github/workflows/ci.yml`).
+        assert os.environ.get("LOOM_POLICY_MODE") != "enforce", "the server does not enforce"
         calls.skipped["policy"] = "the server's policy_mode is not enforce"
         return
     rule = {
@@ -289,13 +352,15 @@ def calls(control_plane_url: str) -> Iterator[_Calls]:
             json={"name": "usage_meter_flush_interval_s", "value": _INTERVAL_S},
             headers=admin,
         )
-        assert r.status_code == 200, r.text
-        overrides_adopted_sync()
-        adopted = time.monotonic()
         try:
+            assert r.status_code == 200, r.text
+            overrides_adopted_sync()
+            adopted = time.monotonic()
             _idempotency_over_http(c, _mint, done)
             _idempotency_over_mcp(c, _mint, done)
             _rate_limited(control_plane_url, _mint, done)
+            _handler_refused(c, _mint, done)
+            _marked(c, _mint, done)
             _read_scope_refused(c, _mint, done)
             _policy_refused(c, _mint, done)
             _other_org_refused(c, _mint, done)
@@ -332,6 +397,8 @@ _CASES = [
     "idempotency_http",
     "idempotency_mcp",
     "rate_limited",
+    "handler_4xx",
+    "marked",
     "read_scope",
     "policy",
     "other_org_caller",

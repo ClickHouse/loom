@@ -84,6 +84,12 @@ final flush that fails or runs out of that time counts what it held in
 the lost totals per meter; a `loom` command exports no metrics, so for it that line is the
 record.
 
+A flush that timed out, was cancelled or failed after sending its rows may still have
+landed: ClickHouse keeps an insert it received when the client stops waiting. So the ERROR
+line ends `unless process <uuid> has rows at version <n>`, the last flush the process sent,
+and billing adds the line's totals only when `loom.usage_meter` has no row for that process
+at that version. Version 0 means no flush was sent, and its totals are always added.
+
 A ClickHouse restore brings the meter back to the backup's moment. Flushes landed after that
 are gone for every key no running process changes again, so the days between the backup and
 the restore are short in the meter and are not invoiced from it alone.

@@ -346,6 +346,26 @@ async def test_a_failed_final_flush_counts_its_increments_lost(
     assert counts.lost == [("final_flush", 3)]
 
 
+async def test_the_lost_line_names_the_version_that_may_have_landed(
+    today: list[date], counts: _Counts, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed insert may have reached ClickHouse: billing checks that version's rows."""
+    ch = _CH()
+    usage_meter.add("acme", "requests.read", 1)
+    assert await usage_meter.flush(ch)  # version 1 lands
+    usage_meter.add("acme", "requests.read", 1)
+    ch.fail = True
+    with caplog.at_level(logging.ERROR, logger=usage_meter.log.name):
+        await usage_meter.drain(ch)  # version 2 is sent and fails
+        usage_meter.add("acme", "requests.read", 1)
+        usage_meter._give_up()  # no flush sent for this one
+    process = usage_meter._process()
+    assert [r.getMessage().rsplit(", ", 1)[1] for r in caplog.records] == [
+        f"unless process {process} has rows at version 2",
+        f"unless process {process} has rows at version 0",
+    ]
+
+
 async def test_a_final_flush_that_hangs_is_cut_and_counted_lost(
     today: list[date],
     counts: _Counts,

@@ -29,16 +29,20 @@ invoice built from it is short. `reason` says how:
 
 - `final_flush`: the process's last flush, at shutdown or exit, failed or ran out of
   time. Its log has one `usage_meter: final flush failed` line with the lost totals per
-  meter and the number of (org, day) keys.
+  meter, the number of (org, day) keys, the process and the version of the last flush it
+  sent. That flush may have landed anyway: ClickHouse keeps an insert it received after
+  the process stopped waiting.
 - `dropped_day`: the process's clock went back across midnight, to a day whose totals it had
   already landed and dropped; the increment was refused rather than restarting that day's
   total from zero.
 
-First step: for `final_flush`, the process's log just before the ERROR line: a
+First step: for `final_flush`, the process's log just before the ERROR line. A
 `usage_meter: final flush timed out after 5 s` WARNING means ClickHouse did not answer in
-time, else the line names the error. Then the same ClickHouse checks as LoomMeterUnlanded,
-at the time the process stopped. For `dropped_day`, the host's clock sync. The ERROR line
-is what billing adjusts by.
+time; `usage_meter: flush of … keys failed` or `usage_meter: final flush could not run`
+names the error; no line before it means the shutdown's own budget cancelled the flush.
+Then the same ClickHouse checks as LoomMeterUnlanded, at the time the process stopped. For
+`dropped_day`, the host's clock sync. Billing adjusts by the ERROR line
+([billing](billing.md#what-can-be-lost)).
 
 ## LoomMeterNoOrgSpend
 
