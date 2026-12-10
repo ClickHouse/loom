@@ -632,10 +632,18 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "issuers, org patterns, store ids); no tenant data."
     ),
     "loom.orgs": (
-        "the cell's replica of each org's registry row (its state); no memory content, "
-        "and no process of this cell writes it."
+        "the cell's replica of each org's row in the router's org directory (state, display "
+        "name, origin, version); no memory content; only the cell's org directory sync "
+        "worker writes it. Move class: fenced."
     ),
-    "loom.org_registry_state": "when this cell's org registry became required; no tenant data.",
+    "loom.org_sync_state": (
+        "the org directory sync worker's place in the router's feed; no tenant data. Move "
+        "class: the cell's."
+    ),
+    "loom.org_registry_state": (
+        "when this cell's org registry became required and was backfilled; no tenant data. "
+        "Move class: the cell's."
+    ),
     "loom.cell_readers": (
         "each process's last read of the cell state and the org change it had applied; "
         "no tenant data; swept a day after the process stops reading."

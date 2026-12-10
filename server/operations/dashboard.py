@@ -191,6 +191,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
+    # ---- a platform's own administration
+    dict.fromkeys(
+        ("org.create", "org.get", "org.list", "org.update"),
+        "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
+        "router; a self-hosted dashboard has no org directory to show",
+    ),
     # ---- a chat client's own feature
     dict.fromkeys(
         (

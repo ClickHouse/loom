@@ -138,8 +138,8 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `capture_generation_io` | `bool \| None` | Whether prompt/completion text goes to Langfuse; None inherits the server default. |
 | `coverage_sweep` | `bool \| None` | Forces the extraction coverage sweep on or off; None lets the density gates decide. |
 | `consolidation_enabled` | `bool \| None` | True when background `memory.consolidate` runs on this namespace. |
-| `daily_cost_cap_usd` | `float \| None` | Upstream spend cap per rolling 24 hours, in USD; 0 inherits the global cap. |
-| `daily_user_cost_cap_usd` | `float \| None` | Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default. |
+| `daily_cost_cap_usd` | `float \| None` | Upstream spend cap over the current hour and the 24 before it, in USD; 0 inherits the global cap. |
+| `daily_user_cost_cap_usd` | `float \| None` | Separate daily cap for each named user_id, USD; 0 inherits the server default. |
 | `budget_alert_inbox` | `str \| None` | Task inbox owned by this namespace for budget warnings; empty disables them. |
 | `reminder_inbox` | `str \| None` | Task inbox owned by this namespace that receives its weekly reminder; empty for none. |
 | `conflict_threshold` | `float \| None` | Cosine at which a write is flagged `conflicted`; None inherits the server threshold. |
@@ -420,7 +420,7 @@ Create a shared memory workspace within an org; caller becomes admin.
 | `coverage_sweep` | `bool \| None` | `None` | The extraction coverage sweep per namespace. |
 | `consolidation_enabled` | `bool \| None` | `None` | background memory.consolidate |
 | `daily_cost_cap_usd` | `float \| None` | `None` | 0.0 inherits the global cap. |
-| `daily_user_cost_cap_usd` | `float \| None` | `None` | Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default. |
+| `daily_user_cost_cap_usd` | `float \| None` | `None` | Separate daily cap for each named user_id, USD; 0 inherits the server default. |
 | `budget_alert_inbox` | `str \| None` | `None` | Existing task inbox owned by this namespace for budget warnings; empty disables them. |
 | `reminder_inbox` | `str \| None` | `None` | Task inbox owned by this namespace that receives its weekly reminder, where every reader of the inbox sees how much waits and which accounts should act; empty turns the reminder off and None, the default, keeps the stored inbox. |
 | `conflict_threshold` | `float \| None` | `None` | Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD. |
