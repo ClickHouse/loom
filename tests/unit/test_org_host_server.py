@@ -108,6 +108,7 @@ def _bearer(token: str) -> dict[str, str]:
         ({"mcp_auth_mode": "open"}, "needs authentication on every transport"),
         ({"public_base_url": ""}, "needs LOOM_PUBLIC_BASE_URL"),
         ({"public_base_url": f"https://loom.{SUFFIX}"}, f"covers loom.{SUFFIX}"),
+        ({"public_base_url": f"http://loom.{SUFFIX}:7777"}, f"covers loom.{SUFFIX}"),
         ({"oauth_issuer": f"https://sso.{SUFFIX}"}, f"covers sso.{SUFFIX}"),
         ({"org_host_suffix": "localhost"}, "is not a DNS name"),
         ({"org_host_suffix": f"{SUFFIX}:7777"}, "is not a DNS name"),
@@ -448,6 +449,7 @@ def test_an_org_host_takes_the_port_the_deployment_is_served_on(
     monkeypatch.setattr(settings, "public_base_url", "http://loom.local:7777")
     monkeypatch.setattr(settings, "org_host_suffix", "orgs.local")
     assert org_host.origin("acme") == "http://acme.orgs.local:7777"
+    assert org_host.org_of("loom.local") == org_host.org_of("loom.local:7777") == ""
     c = TestClient(_app(), base_url="http://acme.orgs.local", follow_redirects=False)
     meta = c.get("/.well-known/oauth-authorization-server").json()
     assert meta["issuer"] == "http://acme.orgs.local:7777"

@@ -132,17 +132,12 @@ class MachineLogin(httpx.Auth):
         if not self._token_endpoint:
             url = f"{self.server}/.well-known/oauth-authorization-server"
             what = f"bot {self.profile!r}: server metadata"
-            try:
-                r = httpx.get(url, timeout=30.0)
-            except httpx.RequestError as e:
-                raise BackendUnavailable(f"{what}: {e}") from e
+            r = _sent(lambda: httpx.get(url, timeout=30.0), what)
             # An org host hands sign-in to the deployment's own host, whose token endpoint
             # is the one a bot signs for; it still takes the grant itself.
             own = _handed_to(r)
             endpoint = (
-                f"{own.rstrip('/')}/oauth/token"
-                if own
-                else _answer(lambda: r, what).get("token_endpoint")
+                f"{own.rstrip('/')}/oauth/token" if own else _body(r, what).get("token_endpoint")
             )
             if not isinstance(endpoint, str) or not endpoint:
                 raise AuthInvalid(f"{what}: no token_endpoint")
@@ -212,13 +207,21 @@ class MachineLogin(httpx.Auth):
 
 
 def _answer(send: Callable[[], httpx.Response], what: str) -> dict[str, Any]:
-    """The JSON object `send` answers, {} for any other body (a proxy's page).
-    Unreachable, busy or away (Keeper, the CI issuer) is retryable; any
-    answer other than 200 is a refusal."""
+    """The JSON object `send` answers (`_sent`, `_body`)."""
+    return _body(_sent(send, what), what)
+
+
+def _sent(send: Callable[[], httpx.Response], what: str) -> httpx.Response:
+    """`send`'s answer; an unreachable server is retryable."""
     try:
-        r = send()
+        return send()
     except httpx.RequestError as e:
         raise BackendUnavailable(f"{what}: {e}") from e
+
+
+def _body(r: httpx.Response, what: str) -> dict[str, Any]:
+    """The JSON object `r` holds, {} for any other body (a proxy's page). Busy or away
+    (Keeper, the CI issuer) is retryable; any answer other than 200 is a refusal."""
     try:
         body = r.json()
     except ValueError:

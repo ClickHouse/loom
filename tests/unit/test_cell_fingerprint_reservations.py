@@ -221,8 +221,9 @@ def test_the_router_takes_only_its_own_org_host_suffix() -> None:
         [with_suffix("other.example.test")], "orgs.example.test"
     )
     assert "not the router's" in fingerprints.suffix_refusal([with_suffix("orgs.example.test")], "")
-    # A suffix the directory holds already is never refused, so a cell whose suffix the
-    # router changed or cleared still updates, to an empty suffix or any other field.
+    # A value the directory holds already is not refused, and a new value carries the
+    # router's suffix or none, so a cell whose suffix the router changed or cleared can
+    # still drop it.
     taken = with_suffix("orgs.example.test")
     for router in ("", "other.example.test"):
         assert fingerprints.suffix_refusal([taken, with_suffix("")], router, held=[taken]) == ""

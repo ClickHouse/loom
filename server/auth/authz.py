@@ -847,7 +847,11 @@ async def _check_delegated(
                 and await _for_wording(_creator_join_admits_member(auth, org, namespace))
             ):
                 raise _refused(
-                    denied, org, namespace, hint=_access_hint(auth, org, namespace, reader=True)
+                    denied,
+                    org,
+                    namespace,
+                    hint=_access_hint(auth, org, namespace, reader=True),
+                    auth=auth,
                 )
             raise PermissionError(denied)
     grant = await _grant()
@@ -866,7 +870,11 @@ async def _check_delegated(
             and await _for_wording(_creator_join_admits_member(auth, org, namespace))
         )
         raise _refused(
-            denied, org, namespace, hint=_access_hint(auth, org, namespace, reader=reader)
+            denied,
+            org,
+            namespace,
+            hint=_access_hint(auth, org, namespace, reader=reader),
+            auth=auth,
         )
     # The creator is a member already: raising their grant is the remedy.
     raise PermissionError(
@@ -1164,6 +1172,7 @@ def _scoped_refusal(
             org,
             namespace,
             hint=_access_hint(auth, org, namespace, reader=True),
+            auth=auth,
         )
     live = rank_role(cap) if cap is not None else None
     if cap is not None and own is not None and (live is None or live < required_role):
@@ -1181,6 +1190,7 @@ def _scoped_refusal(
             hint=_access_hint(auth, org, namespace, reader=False)
             if live is None and own.value >= required_role.value
             else "",
+            auth=auth,
         )
     if own is None and auth.effective_role(org, namespace) is not None:
         member_repo = member_write and _is_code_namespace(org, namespace)
@@ -1502,8 +1512,8 @@ def _refused(
     namespace: str,
     *,
     hint: str,
+    auth: AuthorizationClaims,
     noted: bool = False,
-    auth: AuthorizationClaims | None = None,
 ) -> PermissionError:
     """The refusal for a namespace-bound check. On a repository namespace the refusal also
     says how to get in: the join IS the read, so "no access" on a code namespace is an

@@ -486,9 +486,10 @@ its fingerprint carries as `org_host_suffix`. Every process of the cell runs a b
 serves org hosts first: an older one answers an org host as its own host, without the
 narrowing. The update is refused while the cell's org backfill has not closed
 (`backfilled_at`, [Backfill and the required registry](#backfill-and-the-required-registry)),
-since an org with no row would answer 421 on its host. The router refuses a suffix other
-than its own that an update or an attach brings in, never one its directory holds already,
-so after the router's suffix changes or is cleared a cell still updates, to no suffix too.
+since an org with no row would answer 421 on its host. The router does not refuse a
+fingerprint its directory holds already, and a new one an update or an attach brings in
+must carry the router's suffix or none, so after the router's suffix changes or is cleared
+a cell can still drop its suffix.
 
 ## SCIM and sign-in across cells
 

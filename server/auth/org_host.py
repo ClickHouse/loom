@@ -39,6 +39,12 @@ def suffix() -> str:
     return normalise_host(settings.org_host_suffix) if settings.org_host_suffix else ""
 
 
+def _name(host: str) -> str:
+    """`host` without its port: the port is the deployment's, not the org's, and a proxy
+    may pass the Host without it."""
+    return urlsplit(f"//{normalise_host(host)}").hostname or ""
+
+
 def org_of(host_header: str) -> str | None:
     """The org a request's Host names: '' for a host that is no org host (the deployment's
     own host, or any host outside the suffix, served as before), the org for an org host
@@ -49,10 +55,8 @@ def org_of(host_header: str) -> str | None:
     under = suffix()
     if not under:
         return ""
-    host = normalise_host(host_header)
-    # The port is the deployment's, not the org's: a proxy may pass the Host without it.
-    name = urlsplit(f"//{host}").hostname or ""
-    if host == normalise_host(settings.public_base_url) or not name.endswith(f".{under}"):
+    name = _name(host_header)
+    if name == _name(settings.public_base_url) or not name.endswith(f".{under}"):
         return ""
     label = name.removesuffix(f".{under}")
     # A label with a dot, an invalid or a reserved name has no org host, as behind a router.
@@ -93,10 +97,10 @@ def settings_problem() -> str:
             "LOOM_ORG_HOST_SUFFIX needs authentication on every transport "
             "(LOOM_MCP_AUTH_MODE not open)"
         )
-    public = normalise_host(settings.public_base_url)
+    public = _name(settings.public_base_url)
     if not public:
         return "LOOM_ORG_HOST_SUFFIX needs LOOM_PUBLIC_BASE_URL with a valid host"
-    for host in (public, normalise_host(settings.oauth_issuer)):
+    for host in (public, _name(settings.oauth_issuer)):
         if host == under or host.endswith(f".{under}"):
             return f"LOOM_ORG_HOST_SUFFIX covers {host}"
     return ""
