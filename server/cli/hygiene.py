@@ -609,7 +609,7 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
         return 1
     print(f"  {row['id']} {org}/{row['scope_type']} completed")
     with erasure_mutations.recorded_scope(row["requested_at"]):
-        # With the scope's mirrors, as the saga erased them; neither check depends on the
+        # With the scope's mirrors, as the saga erased them; no check depends on the
         # purge mode.
         async with erased_scope(org, scope_type, scope_value, ch=ch) as scope:
             links = await _orphan_row_links_left(ch, org, scope_type, scope, cut, resume=resume)
