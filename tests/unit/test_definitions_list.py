@@ -369,6 +369,8 @@ async def test_a_copy_that_lapses_alone_reads_no_source_at_a_record_time(
     monkeypatch.setattr(past_time, "shared_fenced", lambda *_a: answers(False))
     monkeypatch.setattr(past_time, "_shared_refused", lambda *_a: answers(set()))
     monkeypatch.setattr(past_time, "read_keys", read_keys)
+    # A day past the bound, so the bound is settled whatever the host clock reads.
+    monkeypatch.setattr(definitions, "utc_now", lambda: NOW.replace(tzinfo=UTC) + timedelta(days=1))
 
     async def listed() -> Any:
         return await definitions.handle_memory_definitions_list(
