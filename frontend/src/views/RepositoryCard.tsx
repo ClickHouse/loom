@@ -28,7 +28,7 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Select } from "@clickhouse/click-ui/Select";
 import { SplitButton } from "../components/ui/SplitButton";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
-import type { CodeRepoSummary } from "../api";
+import type { CodeRepoSummary, WhoAmI } from "../api";
 import { absoluteTime, fmtInt, listTime, parseChTime } from "../lib/format";
 import { BUILDING_STAGES, stageLabel } from "../lib/codeStage";
 import { commits, freshness, type FreshTone } from "../lib/codeFreshness";
@@ -63,6 +63,7 @@ import { RepoDocsList } from "./RepoDocs";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
+import { hasAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
 
 // Loaded with an opened card: the Library loads it too, so it is a chunk of its own.
@@ -216,6 +217,7 @@ function TipBadge({ text, state, tip }: { text: string; state: BadgeState; tip: 
 const STATE_META: Record<TrackerNamespaceState, { word: string; icon: IconName }> = {
   member: { word: "reading", icon: "check" },
   pending: { word: "requested", icon: "clock" },
+  held: { word: "joined, not readable", icon: "lock" },
   open: { word: "", icon: "plus" },
   approval: { word: "", icon: "lock" },
   closed: { word: "closed", icon: "lock" },
@@ -225,6 +227,7 @@ const STATE_META: Record<TrackerNamespaceState, { word: string; icon: IconName }
 const HINT: Record<TrackerNamespaceState, string> = {
   member: "You read this — Open it",
   pending: "Waiting for a maintainer — Withdraw request",
+  held: "Your own grant, which does not let this token read here — Leave ends it",
   open: "Not joined — Join (open: instant, read-only)",
   approval: "Not joined — Request access (a maintainer approves)",
   closed: "Not joinable — a maintainer adds readers directly",
@@ -234,7 +237,7 @@ const HINT: Record<TrackerNamespaceState, string> = {
 /** The accessible name's standing part: "reading" · "requested" · "not joined, join" · … */
 function standingWord(st: TrackerNamespaceState): string {
   const verb = verbForState(st);
-  if (st === "member" || st === "pending") return STATE_META[st].word;
+  if (st === "member" || st === "pending" || st === "held") return STATE_META[st].word;
   if (verb) return `not joined, ${verb.toLowerCase()}`;
   return STATE_META[st].word || st;
 }
@@ -246,6 +249,7 @@ function StandingChip({
   disabled,
   onClick,
   extraTip,
+  hint = HINT[st],
 }: {
   name: string;
   mono?: boolean;
@@ -253,10 +257,12 @@ function StandingChip({
   disabled: boolean;
   onClick?: () => void;
   extraTip?: string;
+  /** In place of the state's own hint, where the row says more. */
+  hint?: string;
 }) {
   const meta = STATE_META[st];
   const label = meta.word ? `${name} · ${meta.word}` : name;
-  const tip = `${HINT[st]}${extraTip ? ` · ${extraTip}` : ""}`;
+  const tip = `${hint}${extraTip ? ` · ${extraTip}` : ""}`;
   return (
     <Chip
       label={label}
@@ -270,6 +276,8 @@ function StandingChip({
     />
   );
 }
+
+const TOKEN_SCOPE_HINT = "Restricted, and this token does not name it";
 
 /** A branch chip (the repository detail's branch switcher): member → Open, open/approval
  *  → the request dialog, pending → withdraw. A chip never joins directly. */
@@ -297,6 +305,7 @@ export function BranchChip({
       disabled={busy}
       onClick={onClick}
       extraTip={`${b.repo} @ ${b.branch}`}
+      hint={b.unreadable_reason === "token_scope" && st === "closed" ? TOKEN_SCOPE_HINT : undefined}
     />
   );
 }
@@ -405,7 +414,11 @@ const BRANCH_HEADERS = [
   { label: "Access", width: "104px" },
   { label: <span className="sr-only">Actions</span>, width: "52px" },
 ];
-const ACCESS_WORD: Partial<Record<TrackerNamespaceState, string>> = { member: "Reading", pending: "Requested" };
+const ACCESS_WORD: Partial<Record<TrackerNamespaceState, string>> = {
+  member: "Reading",
+  pending: "Requested",
+  held: "Not readable",
+};
 
 // While a write is out, a second one waits for it: every item is disabled.
 function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean): RowMenuItem[] {
@@ -415,13 +428,15 @@ function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean): Ro
     items.push({ label: "Open", icon: "arrow-right", onSelect: () => actions.onOpen(b) });
     const refresh = actions.onRefresh;
     if (refresh) items.push({ label: "Refresh", icon: "refresh", onSelect: () => refresh(b) });
-    if (leavable(b)) items.push({ label: "Leave", icon: "cross", onSelect: () => actions.onLeave(b) });
     if (waiting(b)) items.push({ label: "Withdraw request", icon: "clock", onSelect: () => actions.onCancel(b) });
   } else if (st === "open") items.push({ label: "Join", icon: "users", onSelect: () => actions.onJoin(b) });
   else if (st === "approval")
     items.push({ label: "Request access", icon: "lock", onSelect: () => actions.onRequest(b, "viewer") });
   else if (st === "pending")
     items.push({ label: "Withdraw request", icon: "clock", onSelect: () => actions.onCancel(b) });
+  // A grant of the caller's own, whatever it admits: a delegated token's own grant its gate
+  // ignores is still the token's to end.
+  if (leavable(b)) items.push({ label: "Leave", icon: "cross", onSelect: () => actions.onLeave(b) });
   const reindex = actions.onReindex;
   if (reindex && st === "member" && b.my_role === "admin")
     items.push({ label: "Re-index after a commit…", icon: "history", onSelect: () => reindex(b) });
@@ -524,10 +539,14 @@ function RecordFacetLine({
   actions: RecordActionProps;
 }) {
   const f = r.freshness;
-  // A leave ends a grant of the caller's own, never a role read through its creator; a
-  // request of its own may wait beside that role, which Withdraw ends.
-  const leaving = r.joined.filter((n) => n.ns.member_role !== "");
+  // A leave ends a grant of the caller's own, never a role read through its creator, in any
+  // scope: a delegated token's own grant its gate ignores too. A request of its own may wait
+  // beside a role read through its creator, which Withdraw ends.
+  const leaving = r.namespaces.filter((n) => n.ns.member_role !== "");
   const waiting = r.joined.filter((n) => n.ns.member_role === "" && n.ns.pending_role !== "");
+  // "tracker" names the one scope read when it is the line's one button; else each is named.
+  const named = r.joined.length > 1 || leaving.length + waiting.length > 1;
+  const word = (n: RecordNamespace) => (named || n.state !== "member" ? n.label : RECORD_NOUN);
   return (
     <>
       <div className="text-xs text-text-muted tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
@@ -578,7 +597,7 @@ function RecordFacetLine({
               onClick={() => actions.onLeave(n)}
               disabled={busy}
             >
-              Leave · {r.joined.length > 1 ? n.label : RECORD_NOUN}
+              Leave · {word(n)}
             </Button>
           ))}
           {waiting.map((n) => (
@@ -589,7 +608,7 @@ function RecordFacetLine({
               onClick={() => actions.onCancel(n)}
               disabled={busy}
             >
-              Withdraw request · {r.joined.length > 1 ? n.label : RECORD_NOUN}
+              Withdraw request · {word(n)}
             </Button>
           ))}
         </div>
@@ -686,6 +705,11 @@ function Settings({
 // The row
 // ---------------------------------------------------------------------------
 
+/** Whether anything on the card can be requested, which the restricted sentence explains. */
+function requestable(card: CardModel): boolean {
+  return (card.code?.joinable.length ?? 0) > 0 || !!card.record?.namespaces.some((n) => n.state === "approval");
+}
+
 /** Line 2: "3 branches · 31,539 files · indexed 2h ago · you read 2 of 3"; a record-only
  *  row: "22,579 issues · 65,328 PRs · not joined". */
 export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
@@ -699,12 +723,18 @@ export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
     if (c.head.indexed_at && c.head.git_head) parts.push(`indexed ${listTime(c.head.indexed_at)}`);
     if (c.joinedCount > 0) parts.push(`you read ${c.joinedCount} of ${n}`);
     else if (c.pendingCount > 0) parts.push(`${c.pendingCount} branch${c.pendingCount === 1 ? "" : "es"} requested`);
-    else parts.push("not joined");
+    // Held only when nothing is left to join, so the line never contradicts a Join.
+    else parts.push(c.joinable.length === 0 && c.branches.some(leavable) ? STATE_META.held.word : "not joined");
   } else if (card.record) {
     const r = card.record;
     if (r.freshness) parts.push(`${fmtInt(r.freshness.issues)} issues`, `${fmtInt(r.freshness.prs)} PRs`);
     else if (r.unconfigured) parts.push(`${RECORD_NOUN}: no credential`);
-    parts.push(r.joined.length > 0 ? "reading" : r.pending.length > 0 ? "requested" : "not joined");
+    const held =
+      r.namespaces.some((n) => n.state === "held") &&
+      !r.namespaces.some((n) => n.state === "open" || n.state === "approval");
+    parts.push(
+      r.joined.length > 0 ? "reading" : r.pending.length > 0 ? "requested" : held ? STATE_META.held.word : "not joined",
+    );
   }
   return parts.join(" · ");
 }
@@ -721,7 +751,12 @@ interface MenuEntry {
 
 /** The split button's menu: what can be done to each branch (or tracker scope), then the
  *  repository's own verbs. */
-function actionMenu(card: CardModel, code: CodeActions, record: RecordActionProps): MenuEntry[][] {
+function actionMenu(
+  card: CardModel,
+  code: CodeActions,
+  record: RecordActionProps,
+  whoami: WhoAmI | null,
+): MenuEntry[][] {
   const each: MenuEntry[] = [];
   const all: MenuEntry[] = [];
   const c = card.code;
@@ -739,11 +774,15 @@ function actionMenu(card: CardModel, code: CodeActions, record: RecordActionProp
         label: `${openable === 0 ? "Request access to" : "Join"} all ${c.joinable.length} branches`,
         onSelect: () => code.onJoinAll(c.branches),
       });
-    const leaving = c.joined.filter(leavable);
+    const leaving = c.branches.filter(leavable);
     if (leaving.length > 1)
       all.push({ label: `Leave all ${leaving.length} branches`, onSelect: () => code.onLeaveAll(c.branches) });
     if (c.branches.length > 1) all.push({ label: "Choose branches…", onSelect: () => code.onManage(c) });
-    if (!c.maintained && !c.branches.some(waiting) && branchState(c.primary) !== "closed")
+    // A delegated token's own admin grant counts only on a restricted repository and within
+    // an admin claim; elsewhere its gate reads its creator's alone. A held trunk already has
+    // its own grant, and what refuses it a raise does not change.
+    const asks = !whoami?.delegated || (c.restricted && hasAdminClaim(whoami) && branchState(c.primary) !== "held");
+    if (asks && !c.maintained && !c.branches.some(waiting) && branchState(c.primary) !== "closed")
       all.push({ label: "Request maintainer access", onSelect: () => code.onRequest(c.primary, "admin") });
   } else if (card.record) {
     for (const n of card.record.namespaces) {
@@ -789,8 +828,16 @@ function RowAction({
   code: CodeActions;
   record: RecordActionProps;
 }) {
+  const whoami = useStore((s) => s.whoami);
   const primary = primaryAction(card);
-  if (!primary) return null;
+  if (!primary) {
+    // No verb, but a held branch can still be left; a card of closed branches has nothing.
+    if (!card.code?.branches.some(leavable)) return null;
+    const rest = actionMenu(card, code, record, whoami).flat();
+    return rest.length ? (
+      <RowMenu name={card.repo} items={rest.map((m) => ({ label: m.label, onSelect: m.onSelect, disabled: busy }))} />
+    ) : null;
+  }
   if (primary.verb === "Withdraw request") {
     return (
       <span className="inline-flex items-center gap-1">
@@ -811,7 +858,7 @@ function RowAction({
       else record.onRequest(r);
     }
   };
-  const groups = actionMenu(card, code, record);
+  const groups = actionMenu(card, code, record, whoami);
   const items = (g: MenuEntry[]) => g.map((m) => ({ label: m.label, onClick: m.onSelect }));
   return (
     <span className="repo-action">
@@ -942,7 +989,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                 </Suspense>
               </FacetRow>
             )}
-            {card.restricted && card.joinedCount === 0 && card.pendingCount === 0 && (
+            {card.restricted && card.joinedCount === 0 && card.pendingCount === 0 && requestable(card) && (
               <p className="text-xs text-text-muted">{RESTRICTED_SENTENCE}</p>
             )}
           </div>
