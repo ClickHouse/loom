@@ -77,6 +77,7 @@ _PROFILE_TABLES = (
     ddl("memory_chunks"),
     ddl("memory_code_links"),
     ddl("shared"),
+    ddl("shared_versions"),
 )
 
 
