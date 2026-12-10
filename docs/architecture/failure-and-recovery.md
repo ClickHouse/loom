@@ -65,8 +65,12 @@ No request waits unboundedly on a shared resource unless a setting turns its bou
   wait for one of 4 slots of their own.
 - **Rate limits:** 429 `RATE_LIMITED` with `Retry-After`. Over MCP the transport waits once
   for a short hint (`LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`) and re-checks.
-- **Query embedding:** `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) per attempt, retried
-  `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES` times (1), then 503 `EMBED_TIMEOUT`.
+- **Search embeddings:** `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) per attempt on every
+  embed a search makes, retried `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES` times (1). Then the
+  query embed answers 503 `EMBED_TIMEOUT`, and a sub-query, set-expansion phrase, entity
+  boost or date-difference operand drops its leg and says so in `degraded`.
+- **Search reranker:** `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S` (8 s) for the whole call, of
+  every reranker kind; past it the search keeps its input order and says so in `degraded`.
 - **Telemetry queues:** the `agent_events` emitter (10,000 rows) and the events stream
   (20,000) drop and count rows when full (`dropped_queue_full`, `dropped_flush_failed`),
   logging the first drop and every 1000th. Delivery is at most once.

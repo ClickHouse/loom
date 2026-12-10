@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -519,3 +520,99 @@ async def test_a_single_unpinned_row_makes_no_reranker_call(
     await ranking._run_external_rerank(ctx)
     assert called == [] and "external_rerank_used" not in ctx.actual_work
     assert not any(k.startswith("rerank_") for h in (pinned, other) for k in h.score_components)
+
+
+@pytest.fixture
+def stalled(monkeypatch: pytest.MonkeyPatch):
+    """Every reranker kind configured, each one's call never answering, and a 0.05 s
+    reranker timeout."""
+    from server.memory.app import rerank as rerank_mod
+    from server.observability import degradations, provider_health
+    from server.settings import settings
+
+    async def _never(*_a: Any, **_k: Any) -> Any:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 0.05)
+    monkeypatch.setattr(
+        type(settings), "rerank_endpoint_map", lambda self: {"ops": "https://rerank.example"}
+    )
+    monkeypatch.setenv("COHERE_API_KEY", "key")
+    monkeypatch.setattr(rerank_mod, "_post", _never)
+    monkeypatch.setattr(
+        "server.llm.client.get_llm_client", lambda: SimpleNamespace(complete=_never)
+    )
+    provider_health.reset()
+    degradations.begin()
+    yield
+    provider_health.reset()
+
+
+def _failing() -> dict[str, bool]:
+    from server.observability import provider_health
+
+    return {k: v["failing"] for k, v in provider_health.status()["providers"].items()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "label"), [("ops", "rerank"), ("builtin:cohere", "rerank:cohere")]
+)
+async def test_a_stalled_reranker_keeps_the_input_order_within_its_timeout(
+    stalled, monkeypatch: pytest.MonkeyPatch, endpoint: str, label: str
+) -> None:
+    """The timeout covers the whole call, connect included, and reads in `degraded` and
+    provider health as that reranker's own failure does; its next answer clears it."""
+    import httpx
+
+    from server.memory.app import rerank as rerank_mod
+    from server.observability import degradations
+
+    ctx = _ctx([_hit("user_name", 0.40), _hit("user_editor", 0.37)])
+    ctx.endpoint = endpoint
+    async with asyncio.timeout(1):
+        await ranking._run_external_rerank(ctx)
+    assert [(h.memory_key, h.rank_score) for h in ctx.all_hits] == [
+        ("user_name", 0.40),
+        ("user_editor", 0.37),
+    ]
+    assert degradations.current() == [f"{label}: input_order_kept (TimeoutError)"]
+    assert _failing() == {label: True}
+
+    async def _answers(url: str, body: Any, headers: Any) -> httpx.Response:
+        return httpx.Response(
+            200, json={"ranked": [], "results": []}, request=httpx.Request("POST", url)
+        )
+
+    monkeypatch.setattr(rerank_mod, "_post", _answers)
+    await ranking._run_external_rerank(ctx)
+    assert _failing() == {label: False}
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_llm_reranker_keeps_the_input_order_within_its_timeout(stalled) -> None:
+    """The LLM client keeps its own health: the cut call sets no reranker health entry."""
+    from server.observability import degradations
+
+    ctx = _ctx([_hit("user_name", 0.40), _hit("user_editor", 0.37)])
+    async with asyncio.timeout(1):
+        await ranking._run_external_rerank(ctx)
+    assert [h.memory_key for h in ctx.all_hits] == ["user_name", "user_editor"]
+    assert degradations.current() == ["rerank:openai: input_order_kept (TimeoutError)"]
+    assert _failing() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_identity_still_fails_the_search(
+    stalled, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.llm import customer
+
+    async def _refused() -> Any:
+        raise customer.ModelCallsDisabled("model calls are switched off for org 'o'")
+
+    monkeypatch.setattr(customer, "require", _refused)
+    ctx = _ctx([_hit("user_name", 0.40), _hit("user_editor", 0.37)])
+    ctx.endpoint = "ops"
+    with pytest.raises(customer.ModelCallsDisabled):
+        await ranking._run_external_rerank(ctx)

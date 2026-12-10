@@ -3,6 +3,7 @@ chronological sort, and the external rerank."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import cast
@@ -17,8 +18,10 @@ from server.memory.app.search.scoring import (
     _effective_arm_boosts,
     _record_rerank_trail,
 )
+from server.memory.domain.rerank_names import BUILTIN_OPENAI
 from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK, hit_sort_key
 from server.observability import degradations
+from server.settings import BUILTIN_COHERE, settings
 
 log = logging.getLogger(__package__)
 
@@ -182,12 +185,27 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
         )
         for h in rest
     ]
-    reranked = await rerank(
-        endpoint=ctx.endpoint,
-        prompt_template=ctx.prompt_template,
-        query=input.query,
-        candidates=candidates,
-    )
+    timeout_s = settings.memory_search_rerank_timeout_s
+    try:
+        # The reranker's whole wait: the identity check, the connect and the reply.
+        async with asyncio.timeout(timeout_s):
+            reranked = await rerank(
+                endpoint=ctx.endpoint,
+                prompt_template=ctx.prompt_template,
+                query=input.query,
+                candidates=candidates,
+            )
+    except TimeoutError as e:
+        log.warning("memory.search rerank exceeded %ss; keeping the input order", timeout_s)
+        # Under the label the reranker's own failures use, so its next success clears it.
+        if ctx.endpoint.startswith(BUILTIN_OPENAI):
+            # The LLM client keeps its own health, and no success clears this label.
+            degradations.partial("rerank:openai", "input_order_kept", e)
+        elif ctx.endpoint.startswith(BUILTIN_COHERE):
+            degradations.note("rerank:cohere", "input_order_kept", e)
+        else:
+            degradations.note("rerank", "input_order_kept", e)
+        reranked = candidates
     # Candidates map back to their hits by identity: extraction writes a key once per
     # session, so a key names several hits.
     hit_of = {id(c): h for c, h in zip(candidates, rest, strict=True)}

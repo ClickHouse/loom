@@ -8,6 +8,7 @@ from typing import Any
 from server.core.ch import get_client
 from server.core.vectors.private_first import each
 from server.core.vectors.search_settings import vector_search_settings
+from server.memory.app.search.embed import _bounded_query_embed
 from server.observability import degradations
 from server.observability.otel import traced
 
@@ -22,6 +23,7 @@ async def _ann_entity_boosts(
     user_id: str | None,
     query_entities: list[str],
     embedder: Any,
+    actual_work: dict[str, Any] | None = None,
 ) -> dict[tuple[str, str], float]:
     """Compute per-(namespace, memory_key) entity-boost via ANN over entity_vectors.
 
@@ -43,7 +45,7 @@ async def _ann_entity_boosts(
     max_pairs = int(_s.memory_search_entity_boost_max_pairs)
 
     async def _one_entity(entity: str) -> list[tuple[str, str, float]]:
-        emb = await embedder.embed(entity)
+        emb = await _bounded_query_embed(embedder, entity, actual_work)
         # Two stages, because `loom.entity_vectors` stores one row per
         # (entity_text, memory_key) EDGE with the entity's vector copied onto
         # every edge. A flat `ORDER BY distance LIMIT 20` therefore returns 20

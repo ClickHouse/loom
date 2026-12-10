@@ -25,13 +25,16 @@ log = logging.getLogger(__package__)
 async def _bounded_query_embed(
     embedder: Any, text: str, actual_work: dict[str, Any] | None = None
 ) -> list[float]:
-    """The query vector, within `memory_search_embed_bound_s` per attempt.
+    """The vector of `text` within `memory_search_embed_bound_s` per attempt, for every
+    embed a search makes: the query, a sub-query, a set-expansion phrase, an entity, a date
+    operand.
 
     The provider client allows 20 s per request and three retries, which is right for a write
     and wrong for a read the agent is waiting on (a single slow embed can take nearly the whole
     search's wall time). A timed-out attempt is cancelled (the request with it) and retried up
-    to `memory_search_embed_bound_retries` times; then the search answers 503 `EMBED_TIMEOUT`
-    so the caller retries instead of waiting. A bound of 0 keeps the unbounded call."""
+    to `memory_search_embed_bound_retries` times; then it raises `EmbedTimeoutError`: the
+    query embed answers it as a 503 so the caller retries instead of waiting, and a side leg
+    drops. A bound of 0 keeps the unbounded call."""
     from server.settings import settings as _s
 
     bound = float(_s.memory_search_embed_bound_s)

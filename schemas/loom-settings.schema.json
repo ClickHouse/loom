@@ -5490,12 +5490,12 @@
         "memory_search_embed_bound_retries": {
           "default": 1,
           "type": "integer",
-          "description": "Retries of a query embedding after a timed-out first attempt, each bounded by `memory_search_embed_bound_s`."
+          "description": "Retries of a search's embed after a timed-out first attempt, each bounded by `memory_search_embed_bound_s`."
         },
         "memory_search_embed_bound_s": {
           "default": 2.5,
           "type": "number",
-          "description": "Per-attempt bound (seconds) on the query embedding; after the retries the search answers 503 EMBED_TIMEOUT. 0 = unbounded."
+          "description": "Per-attempt bound (seconds) on every embed a search makes. After the retries the query embed answers 503 EMBED_TIMEOUT, and a side leg's embed (sub-query, set-expansion phrase, entity boost, date-difference operand) drops its leg. 0 = unbounded."
         },
         "memory_search_entity_boost_max_pairs": {
           "default": 400,
@@ -5759,7 +5759,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds memory.search's reranker endpoint (a named endpoint of rerank_endpoints_json, or builtin:cohere) may take to answer; past it the search keeps its input order and says so in `degraded`. builtin:openai is an LLM call and waits llm_request_timeout_s."
+          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere or builtin:openai) may take, from the identity check and the connect to the reply; past it the search keeps its input order and says so in `degraded`."
         },
         "memory_search_sensitivity_demote": {
           "default": 0.1,
