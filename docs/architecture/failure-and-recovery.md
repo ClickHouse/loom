@@ -249,6 +249,16 @@ supervisor runs them. Procedures are in [deployment](../operations/deployment.md
 | Retrieval and storage      | ClickHouse compute, memory and storage                     | Rows scanned per tenant read; merge pressure under ingest                 |
 | Providers                  | Provider quota and batch sizes                             | Provider rate limits; `loom.embed.pending` shows the embedding backlog    |
 
+Those tiers hold in both deployment modes. A ClickHouse-only deployment, the default for
+smaller deployments, scales by ClickHouse compute, memory and storage and by more web
+replicas; past one ClickHouse service and one worker supervisor its next step is the move
+to the Postgres authority, which lands with `loom authority migrate --apply`, not available
+in this build ([authority migration](authority-migration.md#status)). Under the Postgres
+authority with a router, a deployment also grows by cells: each cell is a whole deployment
+with its own Postgres and ClickHouse, and a later cell places its own configured, JIT and
+end-user orgs ([cells](cells.md#a-later-cells-attach)); created orgs stay on the first
+cell.
+
 ### Web tier
 
 | Knob                             | Effect                                                                                                                                                                                                                                       |
@@ -523,14 +533,15 @@ server:
 
 ### What to scale
 
-| Signal                                                          | Scale                                                     |
-| --------------------------------------------------------------- | --------------------------------------------------------- |
-| Web CPU high, request p99 rising, ClickHouse answering fast     | Web replicas or `LOOM_WEB_WORKERS`                        |
-| `loom.ch.pool.waiters` and `OVERLOADED` rising, ClickHouse fast | `LOOM_CH_POOL_MAXSIZE`, or more replicas                  |
-| `BACKEND_TIMEOUT` and slow `system.query_log` entries           | ClickHouse compute, or smaller namespaces per read        |
-| `loom.embed.pending` rising                                     | Embedder throughput (provider quota)                      |
-| `loom.worker.consecutive_failures` or pass durations growing    | The workers container's CPU and memory                    |
-| Merge pressure, memory errors under ingest                      | ClickHouse compute and memory, or lower write concurrency |
+| Signal                                                                                      | Scale                                                                                                                               |
+| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Web CPU high, request p99 rising, ClickHouse answering fast                                 | Web replicas or `LOOM_WEB_WORKERS`                                                                                                  |
+| `loom.ch.pool.waiters` and `OVERLOADED` rising, ClickHouse fast                             | `LOOM_CH_POOL_MAXSIZE`, or more replicas                                                                                            |
+| `BACKEND_TIMEOUT` and slow `system.query_log` entries                                       | ClickHouse compute, or smaller namespaces per read                                                                                  |
+| `loom.embed.pending` rising                                                                 | Embedder throughput (provider quota)                                                                                                |
+| `loom.worker.consecutive_failures` or pass durations growing                                | The workers container's CPU and memory                                                                                              |
+| Merge pressure, memory errors under ingest                                                  | ClickHouse compute and memory, or lower write concurrency                                                                           |
+| A cell's Postgres connections or storage near its budget (Postgres authority with a router) | Limit or close the cell as [the connection budget](../operations/postgres.md#when-a-cell-nears-its-budget) says, then attach a cell |
 
 The metrics are described in [monitoring](../operations/monitoring.md).
 
@@ -550,6 +561,13 @@ The metrics are described in [monitoring](../operations/monitoring.md).
 - **Namespace size drives read latency**, because vector reads scan the namespace's rows
   with no vector index.
 - **Single-node ClickHouse OSS** has no replication and no failover.
+- **A ClickHouse-only deployment** has one ClickHouse service and no cells; the move to the
+  Postgres authority, after which cells apply, needs `loom authority migrate --apply`,
+  which this build does not have ([authority migration](authority-migration.md#status)).
+- **The first cell takes every created org** (`org.create`, self-service sign-up) under the
+  Postgres authority with a router, so it is limited with headroom, never closed, and no
+  org moves between cells once placed
+  ([connection budget](../operations/postgres.md#when-a-cell-nears-its-budget)).
 
 ## Knowledge restore
 

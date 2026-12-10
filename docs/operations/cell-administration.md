@@ -8,9 +8,9 @@ ClickHouse connection, server profile, or root signing secret.
 Every cell must be serving and enforced. A cell closed to placements remains a target. An
 attaching cell, unsupported server, changed deployment, missing key or incomplete automation
 registration refuses the run, and the command names a cell that is not serving or has no
-automation bot. A first cell serves once its attach finishes; a later cell stays `attaching`
-and blocks every run until `loom cell remove`, run with that cell's own settings, takes it
-out of the directory ([cell
+automation bot. A cell serves once its attach finishes ([attaching a cell](cell-attach.md));
+a cell that never attaches blocks every run until `loom cell remove`, run with that cell's
+own settings, takes it out of the directory ([cell
 control](cell-control.md#clear-a-registered-unattached-cells-state)).
 
 ## Prepare credentials
@@ -30,13 +30,13 @@ arguments, the cell's public origin, both private key files and any `--ca-file` 
 then does it claim the cell's current directory registration, which rotates the control
 generation, and prove both keys through the cell's public authentication and
 bot-registration endpoints before writing the public pair. Neither private key is sent to
-the router. A later cell, which stays `attaching`, can provision while it holds no
+the router. A prepared later cell can provision before its attach begins, while it holds no
 placements. Its local first row and both accepted fingerprints must match the registration,
 and its local mode row must hold `recording` or `enforced` (a later cell reads as enforced
 with either), with distinct published main and probe origins and a serving, enforced first
 cell. Incomplete preparation refuses; provisioning changes nothing but the control
 generation, the public pair and their audit rows. The fleet administration command still
-requires every cell serving and enforced. While the cell stays `attaching`, every read of
+requires every cell serving and enforced. Until the cell's attach finishes, every read of
 the recorded pair refuses: the cell's own administration read answers 503 and the operator
 point read 409 `CELL_NOT_READY`, so the pair shows only in the command's answer and the
 directory's `administration` audit row.

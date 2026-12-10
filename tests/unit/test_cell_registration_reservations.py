@@ -20,16 +20,10 @@ class _ReservationConnection(_DirectoryConnection):
         self.reg = reg
         self.reservations = reservations
         self.reservation_reads = 0
-        self.placed = None
+        self.placed = {}  # org -> cell
         self.placement_reads = []
 
     async def fetchrow(self, sql, *args):
-        if sql == (
-            "SELECT org, cell FROM loom_router.placements WHERE org = ANY($1::text[]) "
-            "ORDER BY org LIMIT 1"
-        ):
-            self.placement_reads.append(args)
-            return self.placed
         if sql == "SELECT cell, state FROM loom_router.cells WHERE is_first":
             assert args == ()
             return {"cell": "first", "state": "serving"}
@@ -60,6 +54,14 @@ class _ReservationConnection(_DirectoryConnection):
         return None
 
     async def fetch(self, sql, *args):
+        if sql.startswith("SELECT n.org AS name, p.org, p.cell"):  # the spellings read
+            self.placement_reads.append(args)
+            return [
+                {"name": name, "org": org, "cell": cell}
+                for org, cell in sorted(self.placed.items())
+                for name in args[0]
+                if org.lower() == name.lower()
+            ]
         if sql == "SELECT cell, bucket_prefix FROM loom_router.cells WHERE bucket = $1":
             assert args == (self.reg.bucket,)
             return []
@@ -210,22 +212,47 @@ async def test_later_registration_audits_its_root_secret_fingerprint(monkeypatch
     assert args[1]["keys_fp"] == "keys-eu-2" and args[1]["fingerprints_written"] is True
 
 
+@pytest.mark.parametrize(
+    "placed,why",
+    [
+        ({"globex": "first"}, "org 'globex' is placed in cell 'first'"),
+        ({"partner": "first"}, "org 'partner' is placed in cell 'first'"),
+        ({"Globex": "first"}, "configured org 'globex' is another spelling of org 'Globex'"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_later_registration_refuses_a_configured_org_placed_in_another_cell(monkeypatch):
-    """`loom cell update` refuses such an org, so the pair that names it never registers."""
+async def test_later_registration_refuses_an_org_attach_would_refuse(monkeypatch, placed, why):
+    """Attach refuses a configured or exact end-user org placed in another cell, and
+    another spelling of a configured org, so the pair that names one never registers."""
     reg, rows, _ = _scenario("disjoint")
     reg.current_fp["fields"]["configured_orgs"] = ["acme", "globex"]
+    reg.current_fp["fields"]["end_user_orgs"] = ["partner", "target-*"]
     conn = _ReservationConnection(reg, rows)
-    conn.placed = {"org": "globex", "cell": "first"}
+    conn.placed = placed
 
     @contextlib.asynccontextmanager
     async def connection(**_kwargs):
         yield conn
 
     monkeypatch.setattr(directory, "_connection", connection)
-    refusal = await directory.refusal_before_probe(reg)
-    assert refusal == "org 'globex' is placed in cell 'first'"
-    with pytest.raises(directory.OperatorRefused, match="is placed in cell 'first'"):
+    assert await directory.refusal_before_probe(reg) == why
+    with pytest.raises(directory.OperatorRefused, match=why):
         await directory.register(reg)
-    assert conn.placement_reads == [(["acme", "globex"],)] * 2
+    assert conn.placement_reads == [(["acme", "globex", "partner"],)] * 2
     assert conn.writes == []
+
+
+@pytest.mark.asyncio
+async def test_later_registration_takes_another_spelling_of_an_end_user_org(monkeypatch):
+    """`place()` skips such an end-user org at its first sign-in, so it does not refuse."""
+    reg, rows, _ = _scenario("disjoint")
+    reg.current_fp["fields"]["end_user_orgs"] = ["partner"]
+    conn = _ReservationConnection(reg, rows)
+    conn.placed = {"Partner": "first"}
+
+    @contextlib.asynccontextmanager
+    async def connection(**_kwargs):
+        yield conn
+
+    monkeypatch.setattr(directory, "_connection", connection)
+    assert await directory.refusal_before_probe(reg) == ""

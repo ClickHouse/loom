@@ -40,7 +40,8 @@
 - `POST /cells/v1/operator/cells/<cell>/restore-read`: `loom cell restore` reads bounded,
   audited pages of the cell's permanent placements;
 - `POST /cells/v1/operator/cells/<cell>/attach/begin`, `.../attach/place`,
-  `.../attach/enforced` and `.../attach/serving`: the first cell's attach, in that order;
+  `.../attach/enforced` and `.../attach/serving`: a cell's attach, in that order (a later
+  cell's directory mode is `enforced` from registration);
 - `POST /cells/v1/operator/cells/<cell>/configuration`: reserve or narrow the cell's
   configuration after store proof, with the claimed generation and exact observed pair;
 - `DELETE /cells/v1/operator/cells/<cell>`: `loom cell remove` removes the row of a cell
@@ -1188,7 +1189,7 @@ class Router:
 
     async def attach_serving(self, request: Request) -> JSONResponse:
         """`attach/serving {deployment_id, nonces}`: once the probe and the upstream check
-        pass again, mark the first cell `serving` with the issuers its fingerprints accept;
+        pass again, mark the cell `serving` with the issuers its fingerprints accept;
         a `serving` cell answers 200 at once."""
         body = await self._operator_body(request)
         if isinstance(body, JSONResponse):

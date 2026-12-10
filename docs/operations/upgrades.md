@@ -533,7 +533,7 @@ far it has got, and `is_done` is 1 once it has run.
     job still configured with `LOOM_CELL` unset; the rotation cuts off any the rollout
     missed before it can write an org's rows
     past attach's last scan. Name the new user with `--ch-allow-user`
-    ([attaching the first cell](./cell-attach.md)).
+    ([attaching a cell](./cell-attach.md)).
 
 19. Moving to a build whose erasure reaches the usage labels' principal and run
     (`120_usage_label_provenance.sql`), a roll forward after a rollback included: once the
