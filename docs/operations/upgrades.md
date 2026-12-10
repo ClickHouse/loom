@@ -931,8 +931,9 @@ shipped indexes with no shipment half applied: that build answers from the index
 saying that one is. Set `LOOM_CODE_PATHS_APPLY_ENABLED=false` on every process, which
 stops the `code_paths_apply` worker and refuses uploads with `SHIPMENTS_OFF`. Then read
 `code.index_status` for each entry another Loom instance indexes:
-`state.index_shipment_unfinished` is empty when no shipment is half applied. While it
-names a batch, turn the setting on again until `code.paths_status` says `applied` for
+`state.index_shipment_unfinished` is empty when no shipment is half applied. When the
+map has no `index_shipment` row for an entry that has a head, its state could not be
+read on that call: ask again. While it names a batch, turn the setting on again until `code.paths_status` says `applied` for
 that batch (ship a complete snapshot first when it says `failed`), then off again, and
 roll back after that. A replica of the older build that is live earlier keeps every
 ready batch waiting, neither applied nor failed, and a batch whose apply has begun still

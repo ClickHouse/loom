@@ -688,6 +688,13 @@ async def test_a_commit_is_unknown_when_the_state_read_fails(
         assert out.fast_tier_lag == -1  # not the lag the cached status counted
         [row] = [t for t in out.tier_health if t.tier == "ingest"]
         assert row.lag_commits == -1  # the tier that advances the head, alike
+        # the full map leaves out the kept shipment rows, which would pass for current
+        whole = await index_status.handle_code_index_status(
+            CodeIndexStatusInput(org=ORG, namespace=NS)
+        )
+        shipped_rows = {"index_shipment", "index_shipment_unfinished", "index_shipment_chain"}
+        assert whole.state and not shipped_rows & set(whole.state)
+        assert whole.state["git_head"]["value"] == a and whole.fast_tier_lag == -1
     finally:
         index_status.reset_repo_status_cache()
 

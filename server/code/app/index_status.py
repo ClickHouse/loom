@@ -38,7 +38,9 @@ from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.repos import externally_indexed
 from server.code.domain.index.state import (
+    SHIPMENT_CHAIN_KEY,
     SHIPMENT_KEY,
+    SHIPMENT_UNFINISHED_KEY,
     IndexState,
     shipment_unfinished,
     shown_detail,
@@ -770,6 +772,9 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     unknown_lag = shipment_unfinished(state, external=external) or (external and read is None)
     if external and read is not None:
         _fresh_shipped_heads(st, read, entry)
+    elif external:  # unread: the kept shipment rows would pass for current ones
+        drop = (SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY, SHIPMENT_CHAIN_KEY)
+        st.state = {k: v for k, v in st.state.items() if k not in drop}
     if unknown_lag:
         # this call's read, whatever the cached status counted; unread: not known either
         _set_fast_lag(st, -1)
