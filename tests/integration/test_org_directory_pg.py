@@ -1,5 +1,5 @@
 """The org directory against real Postgres (server/router/orgs.py, router migration 006,
-Postgres migration 027): the feed in commit order, whatever build writes a placement; the
+Postgres migration 028): the feed in commit order, whatever build writes a placement; the
 seed; the name lock; create, its replay and its refusals; backfill of case variants an
 attach placed; the per-cell credentials; and a cell's sync worker writing loom.orgs, which
 the gate reads, under the version guard. The first cell's org ops reach the router's
