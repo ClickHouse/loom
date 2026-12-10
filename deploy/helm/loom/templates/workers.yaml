@@ -37,12 +37,12 @@ spec:
   revisionHistoryLimit: 5
   # OrderedReady waits for every pod to be ready, and after a publish no old pod is.
   podManagementPolicy: Parallel
-  # Highest ordinal first, each new pod ready before the next goes: a claim is never on
-  # two nodes.
+  # Highest ordinal first, each new pod ready before the next goes: a claim is never on two
+  # nodes.
   updateStrategy:
     type: RollingUpdate
-  # A scale-down or the StatefulSet's deletion (workers off, uninstall) deletes the
-  # claims: they hold org repositories and transfer scratch that nothing else sweeps.
+  # A scale-down or the StatefulSet's deletion (workers off, uninstall) deletes the claims:
+  # they hold org repositories and transfer scratch that nothing else sweeps.
   persistentVolumeClaimRetentionPolicy:
     whenScaled: Delete
     whenDeleted: Delete
@@ -79,10 +79,9 @@ spec:
     spec:
       {{- include "loom.podCommon" (dict "root" .) | nindent 6 }}
       {{- if .Values.topologySpread.enabled }}
-      # Leader and standby in different zones, then on different nodes. A claim is
-      # zonal: the spread places it when it is first bound, its volume after that, so
-      # the zone is a preference, or a pod whose claim sits in the crowded zone stays
-      # Pending.
+      # Leader and standby in different zones, then on different nodes. A zonal claim fixes
+      # its pod's zone once bound, and the spread does not count that, so the zone stays a
+      # preference: a strict one could leave a pod Pending.
       topologySpreadConstraints:
         - maxSkew: {{ .Values.topologySpread.zoneSkew }}
           topologyKey: topology.kubernetes.io/zone

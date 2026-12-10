@@ -131,8 +131,8 @@ must not start again on the cell: `loom doctor` names such a process.
 
 ## The chart's workers StatefulSet
 
-On the [Helm chart](./kubernetes.md#separate-workers) the workers run as a StatefulSet,
-each pod on a claim of its own. The upgrade from a chart that ran them as a Deployment:
+On the [Helm chart](./kubernetes.md#separate-workers) the workers run as a StatefulSet, each
+pod on a claim of its own. The upgrade from a chart that ran them as a Deployment:
 
 - Helm deletes the workers Deployment and creates the StatefulSet under the same name,
   without waiting for its pods. The old leader stops and gives up the lease while the new
@@ -141,13 +141,14 @@ each pod on a claim of its own. The upgrade from a chart that ran them as a Depl
   lease throughout ([rolling upgrades](../architecture/rolling-upgrades.md), rule 6).
 - A `workers.cache` value is refused: move it to `workers.claim` (`storageClassName`,
   `size`). An upgrade with `--reuse-values` keeps no `workers.claim` and no
-  `podSecurityContext.fsGroupChangePolicy`: upgrade with `--reset-then-reuse-values`, or
-  set both. Either flag also keeps a `workers.cache` the release was installed with (an
-  earlier `values-eks.yaml` set one) under the new `-f` files: add
-  `--set workers.cache=null`.
+  `podSecurityContext.fsGroupChangePolicy`: upgrade with `--reset-then-reuse-values`, or set
+  both. Both flags keep a `workers.cache` the release was installed with (an earlier
+  `values-eks.yaml` set one), and `--reuse-values` keeps it even past
+  `--set workers.cache=null`: upgrade such a release with
+  `--reset-then-reuse-values --set workers.cache=null`.
 - `values-eks.yaml` now runs two workers pods of 13 CPUs and 64Gi, each on a 1Ti claim
-  ([on EKS](./kubernetes.md#on-eks)): give the node pool room for them first, or the
-  pods stay `Pending`.
+  ([on EKS](./kubernetes.md#on-eks)): give the node pool room for them first, or the pods
+  stay `Pending`.
 - With `workers.claim.storageClassName` unset the claims take the cluster's default
   StorageClass. On a cluster without one they stay `Pending`, no workers pod starts, and
   Helm still reports the upgrade done: name a class first.
@@ -155,16 +156,16 @@ each pod on a claim of its own. The upgrade from a chart that ran them as a Depl
   ([the workers' claims](./kubernetes.md#the-workers-claims)).
 - With `workers.replicaCount: 1` every later rollout stops the workers while the pod is
   replaced: run 2.
-- With `postgres.connectionBudget` set, this upgrade also counts the workers
-  Deployment's figure ([connection budget](./postgres.md#connection-budget)).
-- A workers claim the operator made for the Deployment stays where it is: the chart did
-  not create it and does not delete it. Once the StatefulSet's pods are ready it is
-  unused, and it still holds mirrors and transfer scratch: delete it.
+- With `postgres.connectionBudget` set, this upgrade also counts the workers Deployment's
+  figure ([connection budget](./postgres.md#connection-budget)).
+- A workers claim the operator made for the Deployment stays where it is: the chart did not
+  create it and does not delete it. Once the StatefulSet's pods are ready it is unused, and
+  it still holds mirrors and transfer scratch: delete it.
 
-A `helm rollback` to a revision before this chart creates the Deployment again and
-deletes the StatefulSet, and with it every workers claim. The rolled-back pods start on
-their pod-lived cache, and the next upgrade makes new claims, which clone again. No data
-is lost: a claim holds only what a pod derives again from the remotes and ClickHouse
+A `helm rollback` to a revision before this chart creates the Deployment again and deletes
+the StatefulSet, and with it every workers claim. The rolled-back pods start on their
+pod-lived cache, and the next upgrade makes new claims, which clone again. No data is lost:
+a claim holds only what a pod derives again from the remotes and ClickHouse
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 9).
 
 ## Upgrade procedure

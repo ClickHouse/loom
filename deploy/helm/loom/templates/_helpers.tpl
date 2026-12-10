@@ -227,7 +227,7 @@ LOOM_PUBLIC_BASE_URL: {{ required "publicBaseUrl is required" .Values.publicBase
 LOOM_OAUTH_ISSUER: {{ .Values.publicBaseUrl | quote }}
 {{- end }}
 {{- if .Values.workers.cache }}
-{{- fail "workers.cache is replaced by workers.claim (storageClassName, size): the workers keep their cache on a claim per pod. An upgrade that reuses the release's values keeps it: add --set workers.cache=null" }}
+{{- fail "workers.cache is replaced by workers.claim (storageClassName, size): the workers keep their cache on a claim per pod. --reuse-values keeps it: upgrade with --reset-then-reuse-values --set workers.cache=null" }}
 {{- end }}
 {{- if and .Values.ingress.enabled (eq .Values.trustedProxies "127.0.0.1") }}
 {{- fail "ingress.enabled needs trustedProxies: the ingress controller's or balancer's source range, or every client shares one sign-in limit" }}
@@ -440,7 +440,6 @@ old: {{ $old }}
 extra: {{ $extra }}
 leftover: {{ $leftover }}
 stsSeen: {{ not (empty $set) }}
-stsReplicas: {{ $stsReplicas }}
 stsPod: {{ $stsPod }}
 keep: {{ $keep }}
 bare: {{ $bare | quote }}

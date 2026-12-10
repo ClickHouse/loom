@@ -76,14 +76,14 @@ postgres:
   # Connections the budget keeps for operator commands (`kubectl exec ... loom ...`).
   operatorReserve: 16
   # For a render that cannot read the cluster (helm template, Argo CD): the sum of the
-  # running Deployments' loom.clickhouse.com/pg-connections annotations (the web one,
-  # and a workers Deployment while one still runs), which the upgrade's old pods can
-  # still open. "" = the new web figure.
+  # running Deployments' loom.clickhouse.com/pg-connections annotations (the web one, and a
+  # workers Deployment while one still runs), which the upgrade's old pods can still open.
+  # "" = the new web figure.
   previousConnections: ""
 
-# Private deployment-identity listener on web Deployment and workers StatefulSet pods.
-# 0 disables it; otherwise a whole number from 1 to 65535, except the HTTP port 7777.
-# Configure only here, including when external envFrom sources are used.
+# Private deployment-identity listener on the web and workers pods. 0 disables it; otherwise
+# a whole number from 1 to 65535, except the HTTP port 7777. Configure only here, including
+# when external envFrom sources are used.
 cellProbe:
   port: 0
 
@@ -252,8 +252,8 @@ nodeSelector:
 tolerations: []
 priorityClassName: ""
 
-# Spread pods over zones and nodes; off with topologySpread.enabled=false. The workers
-# pods always schedule anyway: a bound claim fixes their zone.
+# Spread pods over zones and nodes; off with topologySpread.enabled=false. The workers pods
+# always schedule anyway: a bound claim fixes their zone.
 topologySpread:
   enabled: true
   zoneSkew: 1
@@ -278,12 +278,12 @@ securityContext:
   capabilities:
     drop: [ALL]
 
-# A web pod's cache at /app/var: git mirrors, the Go module cache and lock files.
-# Every pod rebuilds it (mirrors are cloned again), so it is lost with the pod.
-# emptyDir counts against node storage and evicts the pod past sizeLimit; ephemeral
-# gives each pod its own volume from a StorageClass. Size it for full clones of every
-# indexed repository plus the Go module cache; the pod that runs an instance transfer
-# holds its bundle twice. The workers pods keep theirs on `workers.claim`.
+# A web pod's cache at /app/var: git mirrors, the Go module cache and lock files. Every pod
+# rebuilds it (mirrors are cloned again), so it is lost with the pod. emptyDir counts
+# against node storage and evicts the pod past sizeLimit; ephemeral gives each pod its own
+# volume from a StorageClass. Size it for full clones of every indexed repository plus the
+# Go module cache; the pod that runs an instance transfer holds its bundle twice. The
+# workers pods keep theirs on `workers.claim`.
 cache:
   volume: emptyDir
   sizeLimit: 20Gi
@@ -325,10 +325,10 @@ sandbox:
 mustMatchChange:
   publish: ""
 
-# Separate background-workers StatefulSet (LOOM_SERVES_TRAFFIC=false). Off: the
-# web pods elect one leader that runs the workers in a child process. With `enabled`
-# off the chart switches the compiler tiers off on the web pods unless env, extraEnv
-# or settingsFile turns one on (docs/operations/kubernetes.md#compiler-tiers).
+# Separate background-workers StatefulSet (LOOM_SERVES_TRAFFIC=false). Off: the web pods
+# elect one leader that runs the workers in a child process. With `enabled` off the chart
+# switches the compiler tiers off on the web pods unless env, extraEnv or settingsFile turns
+# one on (docs/operations/kubernetes.md#compiler-tiers).
 workers:
   enabled: false
   # One leader runs the workers; a second pod is a warm standby that takes the
@@ -349,14 +349,14 @@ workers:
   # workers runs 1); 0 = half the node's CPUs, which the memory limit rarely covers.
   scipClangJobs: 4
   # Each workers pod's claim at /app/var: git mirrors, a checkout and build tree per
-  # compiler tier, the Go module cache and instance transfer scratch. It outlives
-  # rollouts and is deleted with its pod's ordinal on a scale-down, or with the
-  # StatefulSet. Fixed at install: an upgrade that changes it fails (Forbidden), so
-  # grow a claim by editing its PVC (cache-<release>-workers-<n>) on a StorageClass
-  # with allowVolumeExpansion (docs/operations/kubernetes.md#the-workers-claims).
+  # compiler tier, the Go module cache and instance transfer scratch. It outlives rollouts
+  # and is deleted with its pod's ordinal on a scale-down, or with the StatefulSet. Fixed at
+  # install: an upgrade that changes it fails (Forbidden), so grow a claim by editing its
+  # PVC (cache-<release>-workers-<n>) on a StorageClass with allowVolumeExpansion
+  # (docs/operations/kubernetes.md#the-workers-claims).
   claim:
-    # "" = the cluster's default StorageClass: without one the claims stay Pending and
-    # no workers pod starts.
+    # "" = the cluster's default StorageClass: without one the claims stay Pending and no
+    # workers pod starts.
     storageClassName: ""
     size: 100Gi
   # Postgres sizes of each workers process: a workers pod, or with `enabled` false
