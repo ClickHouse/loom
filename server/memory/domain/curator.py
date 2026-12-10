@@ -206,13 +206,6 @@ def stored_mode(raw: object) -> str:
 MODE_FINDINGS = "findings"
 MODE_ASSIST = "assist"
 
-# What a pass stores of the namespace's open problem reports beside the `flagged` count:
-# the reported facts that count holds, and the open reports of each kind.
-REPORTS_MISSING = "reports_missing"
-REPORTS_INCORRECT = "reports_incorrect"
-REPORTS_OUTDATED = "reports_outdated"
-PASS_REPORT_COUNTS = (PROBLEM_REPORTED, REPORTS_MISSING, REPORTS_INCORRECT, REPORTS_OUTDATED)
-
 # The reads of a `findings` pass, one after the other: each step is the sections it
 # counts together. `primer` and `unpin` share one read of the pinned facts.
 PASS_STEPS: tuple[tuple[Section, ...], ...] = (

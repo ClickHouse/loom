@@ -416,8 +416,6 @@ async def count_sections(
     """What a scheduled pass stores of each of `sections`: the number of findings the
     section lists, at most `limit` (the pending proposals for `proposals`, 1 for a
     `primer` over a startup budget), and the code of a section that cannot be computed.
-    With `flagged` it also answers the reported facts that count holds and the open
-    reports of each kind (`_report_counts`).
     The sections are read one after the other, and no fact a section lists is returned."""
     out: dict[str, tuple[int, str]] = {}
     if "proposals" in sections:
@@ -427,7 +425,6 @@ async def count_sections(
         if name in sections:
             found = await read(org, ns, limit)
             out[name] = (len(found.listed), found.unavailable)
-            out |= _report_counts(found)
     primer, unpin = await _pinned(
         org, ns, limit, primer="primer" in sections, unpin="unpin" in sections
     )
@@ -451,24 +448,6 @@ async def _proposals(org: str, ns: str) -> CuratorProposals:
         decided_7d=decided,
         over_scan_cap=queue["pending"] > settings.memory_proposals_scan_cap,
     )
-
-
-def _report_counts(found: _Section) -> dict[str, tuple[int, str]]:
-    """What a pass stores of the open reports a `flagged` section carries: the reported
-    facts its cut list holds, or the code that says why it lists none, and the open
-    reports of each kind unless they were not read. Nothing for any other section."""
-    reports = found.reports
-    if reports is None:
-        return {}
-    reported = sum(f.code == codes.PROBLEM_REPORTED for f in found.listed)
-    out = {codes.PROBLEM_REPORTED: (reported, found.unavailable or reports.unavailable)}
-    if reports.unavailable != codes.UNREADABLE:
-        out |= {
-            codes.REPORTS_MISSING: (reports.missing, ""),
-            codes.REPORTS_INCORRECT: (reports.incorrect, ""),
-            codes.REPORTS_OUTDATED: (reports.outdated, ""),
-        }
-    return out
 
 
 async def _reported(org: str, ns: str, limit: int) -> tuple[list[_Listed], CuratorReports]:
@@ -812,13 +791,7 @@ def _flagged_findings(
     findings = _findings(org, ns, section, revisions)
     if findings is None or section is None:
         return None
-    return CuratorFlagged(
-        items=findings.items,
-        unavailable=findings.unavailable,
-        partial=findings.partial,
-        citing_unavailable=findings.citing_unavailable,
-        reports=section.reports,
-    )
+    return CuratorFlagged(**dict(findings), reports=section.reports)
 
 
 def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApply | None:

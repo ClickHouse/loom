@@ -707,11 +707,7 @@ A pass is a row of `loom.agent_runs`, whose key is `(org, namespace, run_id)`:
 | `metadata`                          | `mode`, `outcome`, `counts` by section, `unavailable` by section, `duration_ms`, `findings_stored`, and in `assist` mode the keys below. Under 6,000 characters at the largest. |
 | `version`                           | 4 × 10^18 plus the server's nanosecond clock.                                                                                                                                   |
 
-`counts` holds one number a section: the pending proposals, the findings a list section holds (at most 20), and 1 for a `primer` over a startup budget. A section that cannot be computed has its code in `unavailable` and no count.
-
-A pass that counted the `flagged` section adds four entries beside the sections' own: `problem_reported`, the reported facts among the section's 20 findings, and `reports_missing`, `reports_incorrect` and `reports_outdated`, the namespace's open reports of each kind. Each is a number or, when it was not computed, a code in `unavailable` under the same name: the three kinds say `unreadable` when the report read failed, and `problem_reported` says the section's code or the reports' one (`too_large`, `unreadable`). They are numbers only: no report id, key or address.
-
-The metadata of a pass in `findings` mode holds no key, no value, no memory id and no question, because `run.get` and `run.list` serve the row to every viewer of the namespace, while the findings themselves need the admin role.
+`counts` holds one number a section: the pending proposals, the findings a list section holds (at most 20), and 1 for a `primer` over a startup budget. A section that cannot be computed has its code in `unavailable` and no count. The metadata of a pass in `findings` mode holds no key, no value, no memory id, no question and no count of the namespace's open reports, because `run.get` and `run.list` serve the row to every viewer of the namespace, while the findings themselves and the open reports need the admin role.
 
 `findings_stored` is true on the row a pass closed after it stored [the finding counts](#the-finding-counts); a row a later tick closed as `abandoned` says false. The metadata holds none of those counts: they include worklist kinds only an admin lists.
 
@@ -1064,7 +1060,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - `server/memory/store/curator.py`: the statements of the sections, and `SCAN_CAP`.
 - `server/memory/store/receipt_reads.py` (`broad_readers`, `BREADTH_MAX_ROWS`, `BREADTH_MAX_SECONDS`) and `server/memory/app/receipt_reads.py` (`broad_readers`): the breadth read of the `pin` section, its bounds and its window. `server/memory/app/served_reads.py` (`RECALL_OPS`): the operations it counts.
 - `server/memory/store/reads.py` (`statuses_by_ids`): the current status of each id with a harm report.
-- `server/knowledge/app/report_counts.py` (`open_report_counts`, `reported_targets`): the open reports of the `flagged` section. `server/memory/app/curator_status.py` (`_reported`) and `server/memory/store/curator.py` (`rows_by_identity`): the facts they name. `server/memory/domain/curator.py` (`PROBLEM_REPORTED`, `PASS_REPORT_COUNTS`): the code, and the entries a pass keeps.
+- `server/knowledge/app/report_counts.py` (`open_report_counts`, `reported_targets`): the open reports of the `flagged` section. `server/memory/app/curator_status.py` (`_reported`) and `server/memory/store/curator.py` (`rows_by_identity`): the facts they name. `server/memory/domain/curator.py` (`PROBLEM_REPORTED`): the code.
 - `server/memory/domain/curator.py`: the section names, the codes and their titles, the thresholds of the pin findings (`PIN_MIN_DAYS`, `PIN_WINDOW_DAYS`, `PIN_MIN_READERS`, `UNPIN_UNUSED_DAYS`), the code and title of a pin section that counted no readers (`BREADTH_UNREAD`) and the order pins over the budget are lifted in (`over_budget`).
 - `server/memory/domain/context_layout.py`: the startup budgets, the token estimate (`tokens_of`) and the guide's item in the startup context (`guide_item`).
 - `server/identity/app/namespace_guide.py` (`current_guide`): the guide the primer measures.
@@ -1116,7 +1112,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - The operation writes no row and calls no model.
 - A statement reads one namespace, and no answer holds a value: a value is read only to hash it or to measure its length.
 - A list is whole or absent: a section that could be cut answers `too_large`. Two sections say what they leave out and keep the rest: `pin`, whose readers could not be counted, says so in `partial` and lists the facts of the day rule, and `stale`, whose citing facts were not all judged, says so in `citing_unavailable` and lists its stale links and tagged facts.
-- A reported fact is the accepted row at the agent, user, session and key its report names, in the namespace the call reads. What the answer and a pass row hold of a report is its id and counts: no problem, correction or reason, and no address of a mirrored copy.
+- A reported fact is the accepted row at the agent, user, session and key its report names, in the namespace the call reads. What the answer holds of a report is its id and counts: no problem, correction or reason, and no address of a mirrored copy. A pass row holds nothing of a report.
 - Open reports that were not read are said as `unreadable`, never as 0.
 - `readers` and `sessions` are counts for every caller: no field, line or log names a reader, a token or a session. An erased reader's receipts leave the record by its erasure step, and the next answer counts without them.
 - A write named in `apply` that changes or re-writes a fact's content carries the content hash a read of the fact served when the report ran, and a fact with no such hash names no such write.

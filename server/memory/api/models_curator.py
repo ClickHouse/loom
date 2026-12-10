@@ -554,10 +554,7 @@ class CuratorLastPass(BaseModel):
     duration_ms: int
     # The mode the pass ran in; '' for a row whose metadata cannot be read.
     mode: str
-    # What the pass counted, by section; a section it did not count has no entry. With
-    # `flagged` it also holds `problem_reported`, the reported facts that count holds,
-    # and `reports_missing`, `reports_incorrect` and `reports_outdated`, the open reports
-    # of each kind; one the pass did not read has no entry.
+    # What the pass counted, by section; a section it did not count has no entry.
     counts: dict[str, int] = Field(default_factory=dict)
     # How the model work of the pass ended: `ok`; `not_called` for a pass that made no
     # call, and for every pass outside `assist` mode; `no_provider` when the deployment

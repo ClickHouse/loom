@@ -1080,9 +1080,9 @@ filed, and the reported documents the namespace holds, each with its address, it
 and its newest report's id. A document has no write to run: open its report and correct
 the document at its source. `not_listed` counts the reported items the answer does not
 list, such as a report on a deleted fact or on a mirrored copy. Reports that could not be
-read answer `unavailable: "unreadable"` and no count, and the command prints
-`reports: not computed (unreadable)`. Resolving or dismissing a report takes its fact or
-document off the list
+read answer `unavailable: "unreadable"` with every count 0, which is not a count of none,
+and the command prints `reports: not computed (unreadable)`. Resolving or dismissing a
+report takes its fact or document off the list
 ([the `flagged` section](../../architecture/curator.md#flagged)).
 
 ```console
