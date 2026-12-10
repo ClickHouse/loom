@@ -242,7 +242,8 @@ def test_graded_runs_cannot_automatically_accept_a_proposal(
         return ["p1"]
 
     async def heads(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return []
+        # The pending row of `p1` is read, so the policy judges the key.
+        return [{"memory_key": "p1"}]
 
     async def counts(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return {"p1": p.GradedCounts(passes=20, fails=0)}

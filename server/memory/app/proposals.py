@@ -658,7 +658,9 @@ async def apply_policy(
     so a key that several pending proposals hold is left to a person. The
     failed runs are those of a proposal's current text, as `memory.proposals`
     counts them (`text_floors`); a history that cannot be read raises, and
-    nothing is rejected. Returns what was rejected; nothing under `manual`."""
+    nothing is rejected. A key whose pending row the capped read did not answer
+    is not judged at this grade. Returns what was rejected; nothing under
+    `manual`."""
     import server.memory.store as memory_repo
 
     if ch is None:
@@ -677,12 +679,13 @@ async def apply_policy(
         org, namespace, proposed, cap=settings.memory_proposals_scan_cap, ch=ch
     )
     floors = await text_floors(ch, org, namespace, heads)
+    # The read of the pending rows is capped. A key with no row in its answer has no known
+    # text: counted without a floor, the fails of text it replaced would reject it.
+    judged = sorted({str(h["memory_key"]) for h in heads})
     # The owner's rule judges for the namespace, whatever scope the grading request reads.
-    counts = await graded_counts(ch, org, namespace, proposed, WHOLE_NAMESPACE, floors=floors)
+    counts = await graded_counts(ch, org, namespace, judged, WHOLE_NAMESPACE, floors=floors)
     rejected = [
-        key
-        for key in proposed
-        if policy_verdict(policy, counts.get(key, GradedCounts())) == "reject"
+        key for key in judged if policy_verdict(policy, counts.get(key, GradedCounts())) == "reject"
     ]
     if not rejected:
         return []

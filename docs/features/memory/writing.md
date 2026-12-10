@@ -479,7 +479,9 @@ nothing, and a key that never held other text has no floor, so every graded run 
 it counts. A version's write time holds whole seconds, and a run that started in the
 floor's second counts. When several pending proposals share a key, the latest floor among
 them decides for the key. The policy's rejection reads the same counts: a rewritten
-proposal is not rejected for the failed runs of the text it replaced. A history that
+proposal is not rejected for the failed runs of the text it replaced. A grade whose keys
+hold more pending proposals than `LOOM_MEMORY_PROPOSALS_SCAN_CAP` judges only the keys
+whose pending proposal it read, and leaves the others to a later grade. A history that
 cannot be read fails the listing and rejects nothing. A server a release behind counts
 every graded run that named the key and answers no `graded_set_aside`; a client tells the
 two apart by that field.

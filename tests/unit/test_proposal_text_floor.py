@@ -286,3 +286,52 @@ async def test_the_policy_rejection_reads_the_same_counts(
     assert rejected == [
         ("steady", "reject", proposals.GradedCounts(fails=2, last_graded_at=_GRADED))
     ]
+
+
+@needs_clickhouse
+async def test_the_policy_judges_no_key_whose_pending_row_the_capped_read_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two proposals with two failed runs each under `reject_after_fails: 2`; the capped
+    read of the pending rows answers one of them. Fails when the key it left out, whose
+    fails all predate its current text, is counted with no floor and rejected."""
+    import server.memory.store as memory_repo
+
+    decided: list[list[str]] = []
+
+    async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
+        return ProposalPolicy(mode="auto", reject_after_fails=2)
+
+    async def _decide(_org: str, _ns: str, keys: list[str], decision: str, **_k: Any) -> Any:
+        decided.append(keys)
+        return [proposals.DecideResult(key, True, "rejected") for key in keys]
+
+    async def _one_head(_org: str, _ns: str, keys: list[str], **_k: Any) -> list[dict[str, Any]]:
+        assert sorted(keys) == ["left_out", "read"]
+        return [_pending("read", _A)]
+
+    monkeypatch.setattr(proposals, "policy_for", _policy)
+    monkeypatch.setattr(proposals, "decide", _decide)
+    monkeypatch.setattr(memory_repo, "pending_heads_by_keys", _one_head)
+    ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("agent_runs"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
+        "memory_key, value, status, content_sha256, version) VALUES "
+        + ", ".join([_proposed("left_out", _B, 2), _proposed("read", _A, 1)]),
+        _versions(
+            _version("left_out", 1, _A, 10),
+            _version("left_out", 2, _B, 30),
+            _version("read", 1, _A, 10),
+        ),
+        _runs(
+            _run("r1", "left_out", "fail", 20),
+            _run("r2", "left_out", "fail", 25),
+            _run("r3", "read", "fail", 20),
+            _run("r4", "read", "fail", 25),
+        ),
+    )
+    rejected = await proposals.apply_policy("o", "n", ["left_out", "read"], ch=ch)
+    assert decided == [["read"]]
+    assert [key for key, _, _ in rejected] == ["read"]

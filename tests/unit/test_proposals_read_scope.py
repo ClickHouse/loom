@@ -152,11 +152,15 @@ async def test_the_policy_counts_the_whole_namespace(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals, "proposal_keys_among", _proposed)
     monkeypatch.setattr(proposals, "decide", _decide)
-    # The policy reads the pending rows of the key and their history: there are none.
+    # The policy reads the pending row of the key, which it judges, and its history: the
+    # key never held other text, so every run counts.
     ch = LocalCH(
         ddl("memory"),
         ddl("memory_versions"),
         ddl("agent_runs"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
+        "memory_key, value, status, content_sha256, version) VALUES ('o', 'n', 'a', '-', '-', "
+        f"'00000000-0000-0000-0000-000000000001', 'trial', 'a fact', 'proposed', '{'a' * 64}', 1)",
         _runs(_run("r1", "u", "s1", "fail"), _run("r2", "v", "s1", "fail")),
     )
     with acting_as(principal("admin", org="o", namespaces=("n",), read_user_id="u")):
