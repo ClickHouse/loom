@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 DEFAULT_BASE_URL = "http://localhost:7777"
 # Where the local token lives, as help text prints it.
@@ -98,6 +98,36 @@ def agent_mode(env: Mapping[str, str] | None = None) -> bool:
         environ.get("LOOM_CLIENT_ID")
         and (environ.get("LOOM_WORKLOAD_TOKEN") or environ.get("LOOM_WORKLOAD_TOKEN_FILE"))
     )
+
+
+# What a call that declared no session protection says after an answer of `denied` or
+# `unavailable`.
+UNDECLARED_HINT = (
+    "This call declared no session protection (its output is not a terminal, it runs as a "
+    "workload agent, or LOOM_SESSION_PROTECTION holds another value). A host that enforces "
+    "session protection sets LOOM_SESSION_PROTECTION=v1."
+)
+
+
+def declares(env: Mapping[str, str] | None = None, stdout: TextIO | None = None) -> bool:
+    """Whether this call declares session protection: the promise that text of a private
+    source reaches nothing the client sends later on its own.
+
+    A non-empty `LOOM_SESSION_PROTECTION` is the calling host's decision and decides
+    alone: exactly `v1` declares and any other value does not. Without it, standard
+    output at a terminal declares, since a person reads it and the process ends with
+    nothing left to send; a workload agent and a piped or redirected standard output do
+    not. Standard error and standard input do not count, and an output that cannot be
+    asked does not declare."""
+    chosen = _env(env).get("LOOM_SESSION_PROTECTION", "")
+    if chosen:
+        return chosen == "v1"
+    out = sys.stdout if stdout is None else stdout
+    try:
+        terminal = out.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+    return terminal is True and not agent_mode(env)
 
 
 def resolve_token(
@@ -186,6 +216,8 @@ def _headers(token: str) -> dict[str, str]:
     h = {"Content-Type": "application/json"}
     if token:
         h["Authorization"] = f"Bearer {token}"
+    if declares():
+        h["X-Loom-Session-Protection"] = "v1"
     return h
 
 
