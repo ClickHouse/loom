@@ -190,7 +190,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             stage = st.state.get(STAGE_KEY) or {}
             members = repo_members(cfg.org, cfg.repo, every)
             trunk_ns = members[0].namespace if members else ""
-            my_role = _my_role(auth, state, key)
+            my_role = _my_role(auth, state, key, readable=True)
             out.append(
                 CodeRepoSummary(
                     org=st.org,
@@ -241,7 +241,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     join_policy=state.policies[key],
                     classification="restricted" if restricted else "standard",
                     my_status=_my_status(auth, state, key),
-                    my_role=_my_role(auth, state, key),
+                    my_role=_my_role(auth, state, key, readable=False),
                     source=cfg.source,
                     indexer=cfg.indexer,
                     has_maintainer=has_maintainer,
@@ -275,17 +275,20 @@ def _my_status(auth: Any, state: _DirectoryState, key: tuple[str, str]) -> str:
     return ((state.own_standing or {}) if delegated else state.standing).get(key, "none")
 
 
-def _my_role(auth: Any, state: _DirectoryState, key: tuple[str, str]) -> str:
+def _my_role(auth: Any, state: _DirectoryState, key: tuple[str, str], *, readable: bool) -> str:
     """`my_role`: the caller's role on the entry as the listing read it (`state.roles`); a
-    delegated token's, as its gate admits it (`authz.delegated_role`) under the gate's own
-    classification (`is_restricted_cached`, the snapshot the gate read), not the directory
-    row this listing read, which may restrict the entry before that snapshot does."""
+    delegated token's, as its gate admits it: none where the gate refused the read, which
+    it may do before reading the classification, and elsewhere `authz.delegated_role` under
+    the classification the gate read (`is_restricted_cached`), not the directory row this
+    listing read, which may restrict the entry before that snapshot does."""
     from server.auth.authz import delegated_role, grant_role
     from server.identity.app.namespace_classification import is_restricted_cached
 
     role = state.roles.get(key, "")
     if not getattr(auth, "creator", ""):
         return role
+    if not readable:
+        return ""
     held = delegated_role(
         auth,
         key[0],

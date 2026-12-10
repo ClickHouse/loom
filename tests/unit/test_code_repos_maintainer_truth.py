@@ -635,10 +635,15 @@ async def test_a_delegated_token_lists_its_own_standing_and_the_role_its_gate_ad
 
     def listed(key: str, auth: AuthInfo = token) -> tuple[str, str]:
         k = (ORG, key)
-        return repos_mod._my_status(auth, state, k), repos_mod._my_role(auth, state, k)
+        return repos_mod._my_status(auth, state, k), repos_mod._my_role(
+            auth, state, k, readable=True
+        )
 
     # The creator's admin, within a writer claim; no grant of the token's own to leave.
     assert listed(MASTER) == ("none", "writer")
+    # Where the gate refused the read (it may refuse before reading the classification,
+    # whose snapshot is then cold), it admits the token at no role.
+    assert repos_mod._my_role(token, state, (ORG, MASTER), readable=False) == ""
     assert listed(BRANCH) == ("none", "")
     # The token's own grant, which a leave ends, admits nothing where the creator holds none.
     assert listed(LOWER) == ("member", "")
