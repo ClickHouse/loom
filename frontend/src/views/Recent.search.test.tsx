@@ -338,6 +338,48 @@ describe("Recent search with one key written by two sessions", () => {
     expect(applyMemories).not.toHaveBeenCalled();
   });
 
+  // Fails when a hit of a namespace where the server decides (a `*` claim that names no
+  // grant there) is called refused without the server being asked.
+  it("previews a foreign hit whose namespace's role the server decides", async () => {
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({
+      entries: opts?.contains || (id as { namespace: string }).namespace !== "bob" ? [] : [away],
+      total: 1,
+      today: 1,
+      truncated: false,
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    vi.mocked(applyMemories).mockResolvedValueOnce({
+      dry_run: true,
+      matched: 1,
+      applied: 0,
+      would_apply: 1,
+      refused: 0,
+      noop: 0,
+      failed: 0,
+      truncated: false,
+      rows: [{ memory_key: "deploy_note", status: "would_apply", version_text: "2", detail: "" }],
+    });
+    useStore.setState({
+      whoami: { ...admin, roles: [], namespaces: ["*"] },
+      myNamespaces: [row("alice", "writer")],
+    });
+    await search();
+    await userEvent.click(await screen.findByLabelText("Select deploy_note"));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete 1 memory" }, { timeout: 5000 });
+    fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "stale" } });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    expect(await within(dialog).findByText("Will delete")).toBeInTheDocument();
+    expect(applyMemories).toHaveBeenCalledExactlyOnceWith(
+      { org: "dev", namespace: "bob" },
+      expect.objectContaining({ agent: "claude-desktop", target: { keys: ["deploy_note"] }, dry_run: true }),
+    );
+  });
+
   it("keeps both rows of the key on screen and gives the guidance to the ranked one only", async () => {
     // Both rows hold the typed word, so both stay; only session one's was ranked.
     const both = [written("one"), written("two")];

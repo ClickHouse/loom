@@ -581,14 +581,18 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   };
 
   // Opens the review on the ticked rows, each under its own writer in the namespace it was
-  // read in. A row that names no writer to act as, or sits in another namespace whose role
-  // cannot write, is listed there and sent in no call.
+  // read in. A row that names no writer to act as, or sits in another namespace where the
+  // role is known to fall short of writing, is listed there and sent in no call. Where the
+  // role there is not known, or the server decides, the row is sent and the server answers.
   const openReview = (action: ApplyAction) => {
     const rows: ReviewRow[] = [];
     for (const id of selected) {
       const entry = rowById(id);
       if (!entry) continue;
-      const refused = rowReason("memory.apply", entry);
+      const away = entry.namespace && entry.namespace !== identity.namespace ? entry.namespace : null;
+      const refused =
+        away &&
+        needsLine("memory.apply", { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, away) }, whoami, away);
       const writer = refused ? null : actionIdentity(entry);
       rows.push({
         id,
