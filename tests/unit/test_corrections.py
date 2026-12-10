@@ -1451,6 +1451,118 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
     assert (params["org"], params["ns"], params["ids"]) == (ORG, NS, ids)
 
 
+class _NoClickHouse:
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise AssertionError("ClickHouse was read")
+
+
+def test_the_live_versions_read_postgres_under_the_postgres_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import pg_memory, reads
+
+    mid = str(uuid.UUID(int=1))
+    scope = ReadFilters(scope="own_user", user_id="u", session_id=None)
+    asked: list[tuple[list[str], Any]] = []
+
+    async def live_versions(org: str, ns: str, ids: list[str], *, scope: Any) -> dict[str, int]:
+        asked.append((ids, scope))
+        return {mid: 8}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "live_versions_by_ids", live_versions)
+    found = asyncio.run(reads.versions_by_ids(ORG, NS, [mid], scope=scope, ch=_NoClickHouse()))
+    assert found == {mid: 8}
+    assert asked == [([mid], scope)]
+
+
+def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    async def no_postgres(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Postgres was read")
+
+    for name in ("fetch", "fetchrow", "execute"):
+        monkeypatch.setattr(pg, name, no_postgres)
+    mid = str(uuid.UUID(int=1))
+
+    class _Ch:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"id": mid, "newest": 7, "deleted": 0, "lapsed": 0}]
+
+    assert not pg.enabled()
+    found = asyncio.run(reads.versions_by_ids(ORG, NS, [mid], scope=WHOLE_NAMESPACE, ch=_Ch()))
+    assert found == {mid: 7}
+
+
+def test_a_stage_read_from_postgres_is_unchanged_when_clickhouse_lags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a stage reads a memory row from Postgres; the revision
+    it is compared with now comes from Postgres too, not from ClickHouse, which still
+    holds the version before it."""
+    from server.core import pg
+    from server.memory.store import pg_memory, reads
+
+    mid = str(uuid.UUID(int=1))
+    ref = f"memory:{mid}"
+    head = {
+        "org": ORG,
+        "namespace": NS,
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "memory_key": "k",
+        "memory_id": mid,
+        "memory_type": "semantic",
+        "value": "v",
+        "version": 8,
+        "confidence": 1.0,
+        "pinned": False,
+        "created_at": datetime(2026, 1, 1),
+    }
+    newest: dict[str, int] = {mid: 8}
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+        record = {"folded_evidence": None, "folded_recall": None, "folded_recalled_at": None}
+        return {**record, "row": pg_memory.encode_row(head)}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [
+            {"memory_id": uuid.UUID(m), "version": v, "lapsed": False} for m, v in newest.items()
+        ]
+
+    class _Lagging:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"id": mid, "newest": 7, "deleted": 0, "lapsed": 0}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(reads, "_default_client", _Lagging)
+    scope = {"org": ORG, "namespace": NS}
+
+    async def served(own: bool) -> dict[str, Any]:
+        read = await report_refs._read(scope, ref, admin=False, person="u")
+        assert read is not None
+        entry = {"ref": ref, "kind": "memory", "revision": read.revision, "sha256": read.sha256}
+        now = await report_refs.revisions_now(scope, [ref], admin=False, person="u")
+        return rules.shown(entry, now[ref], own=own)
+
+    assert asyncio.run(served(own=True))["changed_since"] is False
+    newest[mid] = 9  # revised in Postgres after the stage read it
+    assert asyncio.run(served(own=True))["changed_since"] is True
+    newest.clear()  # deleted in Postgres
+    blanked = asyncio.run(served(own=False))
+    assert (blanked["ref"], blanked["revision"], blanked["changed_since"]) == ("", 0, None)
+
+
 def test_the_local_single_user_opens_as_you(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a call without a token on a single-user server only this machine
     reaches cannot open a correction, or the row names someone else than `human:you`;
