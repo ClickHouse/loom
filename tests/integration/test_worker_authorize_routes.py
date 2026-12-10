@@ -15,7 +15,7 @@ import json
 import logging
 import ssl
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from http.cookies import SimpleCookie
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -72,8 +72,8 @@ class _Worker:
         self.codes: list[str] = []
         # How many more calls of a path answer 429.
         self.overloaded: dict[str, int] = {}
-        # Run when a call is answered 429, before the caller can ask again.
-        self.when_overloaded: Callable[[], object] = lambda: None
+        # Awaited when a call is answered 429, before the caller can ask again.
+        self.when_overloaded: Callable[[], Awaitable[None]] | None = None
         self.drops_after_redeeming = False
         # How long a request is in service, so that requests made at once overlap.
         self.service_seconds = 0.0
@@ -84,7 +84,10 @@ class _Worker:
         self.peak = max(self.peak, self.inflight)
         try:
             await asyncio.sleep(self.service_seconds)
-            return self._answer(request)
+            answer = self._answer(request)
+            if answer.status_code == 429 and self.when_overloaded:
+                await self.when_overloaded()
+            return answer
         finally:
             self.inflight -= 1
 
@@ -93,7 +96,6 @@ class _Worker:
         self.calls.append(path)
         if self.overloaded.get(path):
             self.overloaded[path] -= 1
-            self.when_overloaded()
             return _json({"status": "overloaded"}, 429)
         claims = jwt.decode(
             request.headers["authorization"].removeprefix("Bearer "),
@@ -335,6 +337,16 @@ class _World:
             response.headers.get("set-cookie", ""),
         )
 
+    async def erasure_starts(self, conn: Connection) -> None:
+        """An unfinished erasure of the collection, as the ledger records one."""
+        await conn.execute(
+            "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
+            "VALUES ($1, $2, 'namespace', $3, now())",
+            self.org,
+            uuid4(),
+            self.namespace,
+        )
+
     async def entry(self, state: str) -> dict[str, Any] | None:
         """The live pending entry of `state`, read by a store object of its own."""
         from server.auth.oauth_store import ClickHouseStore, token_id
@@ -522,13 +534,7 @@ async def test_standing_lost_between_start_and_finish_links_nothing_and_calls_no
     if lost == "role":
         world.members.discard("alice")
     elif lost == "erasure":
-        await pg_conn.execute(
-            "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
-            "VALUES ($1, $2, 'namespace', $3, now())",
-            world.org,
-            uuid4(),
-            world.namespace,
-        )
+        await world.erasure_starts(pg_conn)
     elif lost == "generation":
         # Still approved for a live read, under a later generation than the entry's.
         changed = await world.approve(
@@ -545,14 +551,29 @@ async def test_standing_lost_between_start_and_finish_links_nothing_and_calls_no
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["role", "erasure", "store"])
 async def test_standing_lost_while_an_overloaded_worker_is_asked_again_hands_over_no_code(
-    world: _World, pg_conn: Connection
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, lost: str
 ) -> None:
+    from server.core.pg import PgPoolBusyError
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    def busy(_account: object) -> None:
+        raise PgPoolBusyError("no pooled connection")
+
+    async def loses_standing() -> None:
+        if lost == "role":
+            world.members.discard("alice")
+        elif lost == "erasure":
+            await world.erasure_starts(pg_conn)
+        else:  # the ledger cannot be read, which refuses as an erasure does
+            monkeypatch.setattr(accounts, "owner_transaction", busy)
+
     alice = world.person("alice")
     state, cookie = await world.started(alice)
     world.worker.overloaded = {_FINISH: 1}
-    # The role is removed while the finish waits to ask the worker again.
-    world.worker.when_overloaded = lambda: world.members.discard("alice")
+    # Standing is lost while the finish waits to ask the worker again.
+    world.worker.when_overloaded = loses_standing
     assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
     assert world.worker.calls == [_START, _FINISH]
     assert world.worker.codes == [] and await world.accounts(pg_conn) == {}

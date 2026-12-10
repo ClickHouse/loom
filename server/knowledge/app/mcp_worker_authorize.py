@@ -275,12 +275,24 @@ async def finish(
         return Finished("connected", namespace, spent=True)
 
 
+async def _still_current(authority: EnrollmentAuthority, account: enrollment.AccountKey) -> bool:
+    """Whether the caller may still connect `account` under the approval the authority
+    read: the member, the routes file and the approval, then the erasure ledger."""
+    if not await authority.is_current(None):
+        return False
+    # The erasure ledger and the approval row, read in one transaction of the account
+    # store: the check outside it does not see an erasure that has started.
+    async with enrollment.owner_transaction(account) as conn:
+        return await authority.is_current(conn)
+
+
 async def _link(
     auth: AuthInfo, entry: dict[str, Any], subject: str, code: str, arrived: float
 ) -> bool:
-    """Hand the code to the worker and link the account it stored. False, before any
-    call to the worker, when the caller's standing or the approval changed since the
-    start."""
+    """Hand the code to the worker and link the account it stored. The caller's
+    standing, the approval and the erasure ledger are read before each call that
+    carries the code: when one changed since the start no such call is made, and this
+    returns False or raises."""
     key = approvals.ApprovalKey(
         entry["org"], entry["namespace"], UUID(entry["worker_id"]), entry["profile_digest"]
     )
@@ -295,11 +307,6 @@ async def _link(
     account = enrollment.AccountKey(
         key.org, key.namespace, subject, key.worker_id, key.profile_digest, connection_id
     )
-    # The erasure ledger and the approval row, read in one transaction of the account
-    # store: the check outside it does not see an erasure that has started.
-    async with enrollment.owner_transaction(account) as conn:
-        if not await authority.is_current(conn):
-            return False
     route = authority.route
     binding = AuthorizationBinding(
         key.org, subject, key.worker_id, key.profile_digest, UUID(entry["nonce"]), connection_id
@@ -307,8 +314,9 @@ async def _link(
     until = arrived + _FINISH_SECONDS
 
     async def hand_over() -> bytearray:
-        # A retry may have waited out a revocation: the code goes only to a current caller.
-        if not await authority.is_current(None):
+        # A retry may have waited out a revocation or the start of an erasure: the code
+        # goes only to a current caller.
+        if not await _still_current(authority, account):
             raise EnrollmentRefused()
         grant = issue_authorization_grant(
             binding,
