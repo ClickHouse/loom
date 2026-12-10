@@ -853,6 +853,9 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
         elif mine(window):
             # The server refused turns of it: too little is left, so it is not marked.
             if n == len(windows):
+                code = write([last])  # stored, unmarked: it waits for the turns that follow
+                if code != 0:
+                    return code
                 break
             if can_carry(mine(window)):
                 carry = window

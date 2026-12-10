@@ -353,6 +353,7 @@ class _FakeServer:
         # What conversation.get reports; conversation.import refuses an older turn.
         self.retention_cutoff: str | None = None
         self.tombstoned: set[str] = set()  # this importer's deleted msg_ids
+        self.refuse: set[str] = set()  # msg_ids the import refuses, unknown to conversation.get
         self.asked: list[int] = []  # how many msg_ids each deleted-turn check named
         self.imported_extraction = True  # memory_extract_declared_source_class
         self.clock = 0  # enqueued_at of the next batch, in minutes after the fixture's day
@@ -391,7 +392,7 @@ class _FakeServer:
                 return _resp({"stored": False, "reason": self.import_reason})
             cutoff = self.retention_cutoff
             expired = cutoff and body.get("ts", "") < cutoff.replace("Z", "+00:00")
-            if expired or body["msg_id"] in self.tombstoned:
+            if expired or body["msg_id"] in self.tombstoned | self.refuse:
                 return _resp({"stored": False, "reason": "deleted"})
             mine = self.stored.setdefault(body["agent"], [])
             if body["msg_id"] in mine:
@@ -1197,6 +1198,19 @@ def test_windows_too_big_to_carry_are_marked_not_chained(
 
     assert _run(monkeypatch, "--yes") == 0
     assert len(server.imports) == imports
+    assert server.extracts == []
+
+
+def test_a_closing_reply_is_stored_when_the_server_refuses_an_earlier_turn(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server refuses the prompt while the closing reply is fine: what is left is
+    too little to extract, but the reply is stored, unmarked, and nothing is queued."""
+    _long_session(tmp_path, 2)
+    server.refuse = {"t000"}
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.stored["ingest-cli"] == ["t001"]
+    assert server.metadata["t001"] == {}
     assert server.extracts == []
 
 
