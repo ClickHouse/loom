@@ -699,7 +699,8 @@ is read, and a pass that stops there publishes nothing, also when no path is lef
 retire. The cursor stays at the list's first line. The paths to retire
 are the live ones the whole list lacks, so the next pass reads the list again from that
 line with a whole budget, and a list that one pass cannot read inside its budget is
-never applied.
+never applied. A pass whose budget has ended writes no head: it is asked once more
+after every read and round of a batch, right before the batch is published.
 
 Each path snapshot is merged by the key-diffs `ingest_file` writes through
 (`ingest_reconcile.py`, `ingest_chunks.py`), in snapshot mode: the records are the

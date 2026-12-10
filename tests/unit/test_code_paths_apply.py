@@ -585,11 +585,12 @@ async def test_the_list_of_live_paths_is_read_under_the_pass_budget_a_part_at_a_
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A long list spans parts. The pass is asked before the list, each time the next
-    line starts in another part, and once the list is read. Its budget ends between the
-    list's two parts: the batch is not published, and it keeps nothing of the part it
-    read. The next pass reads the list again from its first line, with a whole budget,
-    since the paths to retire are the live ones the whole list lacks. With the budget
-    it needs, a snapshot is applied in one pass, as it was."""
+    line starts in another part, once the list is read, and before the batch is
+    published. Its budget ends between the list's two parts: the batch is not
+    published, and it keeps nothing of the part it read. The next pass reads the list
+    again from its first line, with a whole budget, since the paths to retire are the
+    live ones the whole list lacks. With the budget it needs, a snapshot is applied in
+    one pass, as it was."""
     records = [_file(f"src/f{i}.py", f"f{i}") for i in range(4)]
     paths = [r.path for r in records]
     listed = [fmt.LivePaths(live_paths=paths[:2]), fmt.LivePaths(live_paths=paths[2:])]
@@ -607,7 +608,7 @@ async def test_the_list_of_live_paths_is_read_under_the_pass_budget_a_part_at_a_
         return await ends(run)
 
     monkeypatch.setattr(apply._Run, "pass_ends", pass_ends)
-    assert await _apply(env, _id(1)) == "applied" and asked == [0, 1, 2, 3]  # one pass
+    assert await _apply(env, _id(1)) == "applied" and asked == [0, 1, 2, 3, 3]  # one pass
 
     asked.clear()
     env.clock.allow(2)  # the round of the records, and the list's first part
@@ -619,7 +620,7 @@ async def test_the_list_of_live_paths_is_read_under_the_pass_budget_a_part_at_a_
 
     asked.clear()
     env.clock.allow(float("inf"))
-    assert await _apply(env, _id(2)) == "applied" and asked == [1, 1, 2, 3]
+    assert await _apply(env, _id(2)) == "applied" and asked == [1, 1, 2, 3, 3]
     assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"][0] == B
 
 
@@ -663,6 +664,38 @@ async def test_a_snapshot_is_not_published_by_a_pass_whose_budget_ended_inside_i
     assert await _apply(env, _id(2)) == "applied"
     assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"] == (B, "snapshot")
     assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == paths
+
+
+async def test_a_snapshot_is_not_published_by_a_pass_whose_budget_ended_in_its_live_path_read(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list is read within the budget, which then ends while the entry's live paths
+    are read to find the ones the list lacks. None is to retire, so no round asks the
+    pass again: it is asked before the batch is published, and stops there. The head is
+    not written and the state goes on naming the batch. The next pass reads the list and
+    the live paths again, with a whole budget, and publishes the snapshot."""
+    paths = ["src/f0.py", "src/f1.py"]
+    held = [_file(p, f"f{i}", commit=A) for i, p in enumerate(paths)]
+    assert await _apply(env, _ship(env, 1, held, commit_sha=A)) == "applied"
+    snapshot = _ship(env, 2, [_file(p, f"f{i}", commit=B) for i, p in enumerate(paths)])
+    live, reads = env.store.live_path_set, []
+
+    async def ends_as_it_reads(org: str, ns: str) -> Any:
+        reads.append(ns)
+        env.clock.allow(0)
+        return await live(org, ns)
+
+    with monkeypatch.context() as spent:
+        spent.setattr(env.store, "live_path_set", ends_as_it_reads)
+        assert await _apply(env, snapshot) == "partial"
+    assert reads == [NS]
+    batch = env.store.batch(snapshot)
+    assert (batch["status"], batch["paths_applied"]) == ("pending", 2)
+    assert _mark(env) == (snapshot, C) and env.store.state_of(ORG, NS)["git_head"][0] == A
+
+    env.clock.allow(float("inf"))
+    assert await _apply(env, snapshot) == "applied"
+    assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"] == (C, "snapshot")
 
 
 async def test_a_delta_applies_only_on_its_base_and_a_complete_snapshot_at_any_head(

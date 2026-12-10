@@ -852,6 +852,11 @@ async def _apply(run: _Run) -> Outcome:
     for phase in (_apply_records, _retire_unlisted):
         if why_stopped := await phase(run):
             return why_stopped
+    # A pass whose budget has ended writes no head, whatever read used it up: the next
+    # pass reads what is left of the batch again (for a complete snapshot, the list and
+    # the live paths) and publishes with a whole budget.
+    if why_stopped := await run.pass_ends():
+        return why_stopped
     if await erasing.being_erased(run.org, run.ns):
         return "waiting"  # no state row is written under a purge
     await _finish(run)
