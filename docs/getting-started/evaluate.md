@@ -148,7 +148,7 @@ Before you rely on `namespace.audit` and `namespace.validate` to name a misused 
 neglected namespace, read the
 [labelled cases](../features/namespaces-and-sharing.md#labelled-cases): namespaces built
 to a known shape (double-encoded or oversized values, hash-shaped keys, stale or
-conflicting records, an indexing backlog, missing telemetry, and healthy namespaces that
+conflicting facts, an indexing backlog, missing telemetry, and healthy namespaces that
 must raise nothing), the findings each must raise, and the test that scores the two
 reports against those labels.
 

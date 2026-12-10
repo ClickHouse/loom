@@ -766,7 +766,7 @@ The table names the report that computes each finding:
 | `double_encoded`              | The claims and six JSON objects stored as strings: six of ten rows.                        | `double_encoded_values`       | none                                   |
 | `oversized_claim_blob`        | The claims and one long document stored as a single value.                                 | `oversized_values`            | none                                   |
 | `hash_keys`                   | Four short values under hash-shaped keys.                                                  | `hash_keys`                   | none                                   |
-| `valid_typed_records`         | The claims, four JSON records and one procedure.                                           | none                          | none                                   |
+| `valid_typed_records`         | The claims, four JSON objects stored as objects and one procedure.                         | none                          | none                                   |
 | `intentional_exact_key_reads` | The claims and one procedure read by its key 220 times.                                    | `intentional_exact_key_reads` | none                                   |
 | `stale_records`               | The claims, a verified fact revised after its verification and a fact past its `valid_to`. | none                          | `stale_verification`, `stale_valid_to` |
 | `conflicting_records`         | The claims and two facts that disagree, which the second write flags as a conflict.        | none                          | `conflicted_aging`                     |

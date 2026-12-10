@@ -103,6 +103,15 @@ class _Ns:
             == 0
         )
 
+    async def last_write_aged(self) -> bool:
+        """ClickHouse's clock is past the second of the namespace's newest write."""
+        return bool(
+            self.count(
+                "SELECT max(updated_at) < now() FROM loom.memory "
+                "WHERE org = {org:String} AND namespace = {ns:String}"
+            )
+        )
+
     def count(self, sql: str, **params: Any) -> int:
         rows = self.ch.query(sql, parameters={"org": ORG, "ns": self.name, **params}).result_rows
         return int(rows[0][0])
@@ -181,18 +190,14 @@ async def conflicting_records(ns: _Ns) -> None:
     )
     assert second["conflict_verdict"] == "conflict", second
 
-    async def counted() -> int:
-        """The rows the conflict rule counts at age zero, once it counts the pair."""
-        n = ns.count(
+    async def flagged() -> int:
+        """The namespace's rows flagged as conflicting."""
+        return ns.count(
             "SELECT count() FROM loom.memory FINAL WHERE org = {org:String} "
-            "AND namespace = {ns:String} AND tombstoned_at IS NULL "
-            "AND status = 'conflicted' AND updated_at < now()"
+            "AND namespace = {ns:String} AND tombstoned_at IS NULL AND status = 'conflicted'"
         )
-        return n if n >= 2 else 0
 
-    # updated_at is whole seconds, a flag keeps the row's own and the rule's comparison is
-    # strict: a report in the second of the last write would not count that row.
-    n = await eventually(counted, description="the rule counts both facts")
+    n = await eventually(flagged, description="the pair is flagged")
     assert n == 2, f"{n} rows are flagged as conflicting: only the pair may be"
 
 
@@ -302,6 +307,11 @@ async def test_labeled_cases_score_full_precision_and_recall(
                 # Audit once every row is embedded: a row the worker has not reached yet is
                 # an indexing backlog, which only the delayed case is labelled with.
                 await eventually(ns.all_embedded, description=f"{case}: rows embedded")
+            # updated_at is whole seconds and the conflict rule compares with a strict `<`:
+            # a report in the second of a case's last write would not count that row.
+            await eventually(
+                ns.last_write_aged, description=f"{case}: the last write's second has passed"
+            )
             audit = await ns.op("namespace.audit", {"window_seconds": 3600})
             # At age zero a conflict of any age is counted, on whichever case holds one.
             validate = await ns.op("namespace.validate", {"conflict_age_seconds": 0})
