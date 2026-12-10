@@ -588,7 +588,7 @@ async def test_a_nested_request_takes_no_slot_and_reserves_no_bytes() -> None:
 
 
 def test_a_nested_request_takes_no_tenant_slot(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda: 1)
+    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda org: 1)
     with tenant_slots.hold("acme"):
         # The answer's tool call, which the middleware marks nested: not refused.
         with admission.admitted(admission.Admission(nested=True)), tenant_slots.hold("acme"):

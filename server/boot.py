@@ -773,8 +773,8 @@ _OVERRIDES_ADOPTED = False
 
 async def adopt_runtime_overrides() -> None:
     """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget,
-    setting and org-limit overrides."""
-    from server.core import org_quota, runtime_overrides, settings_overrides
+    setting, org-limit and org in-flight overrides."""
+    from server.core import org_quota, runtime_overrides, settings_overrides, tenant_slots
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
 
@@ -783,6 +783,7 @@ async def adopt_runtime_overrides() -> None:
     get_overrides().adopt(snapshot)
     settings_overrides.adopt(snapshot)
     org_quota.adopt(snapshot)
+    tenant_slots.adopt(snapshot)
 
 
 def start_transfer_scratch_sweep() -> asyncio.Task[None]:

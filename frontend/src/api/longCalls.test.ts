@@ -35,8 +35,22 @@ describe("calls that run long server-side", () => {
     const { target: _filter, limit: _cap, ...stated } = EXPIRE;
     const rows = [{ memory_key: "notes/a", version: "1790000000000000001" }];
     await applyMemories({ org: "acme", namespace: "team" }, { ...stated, target: { rows }, dry_run: false });
+    // The write of a reviewed delete of one writer's rows, with its idempotency key.
+    await applyMemories(
+      { org: "acme", namespace: "team" },
+      {
+        agent: "bot",
+        user_id: "u1",
+        session_id: "-",
+        action: "delete",
+        reason: "old notes",
+        target: { rows },
+        dry_run: false,
+      },
+      { idempotencyKey: "k:0" },
+    );
     const bounds = timeout.mock.calls.map(([ms]) => ms);
-    expect(bounds.filter((ms) => ms === LONG_CALL_MS)).toHaveLength(5);
+    expect(bounds.filter((ms) => ms === LONG_CALL_MS)).toHaveLength(6);
     expect(bounds).not.toContain(60_000);
   });
 

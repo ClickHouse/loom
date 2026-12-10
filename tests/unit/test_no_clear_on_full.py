@@ -154,6 +154,8 @@ UNBOUNDED: dict[str, str] = {
     "server/core/settings_overrides.py::_warned": _CODE_KEYED,
     "server/core/tenant_slots.py::_IN_FLIGHT": _PER_ORG,
     "server/core/tenant_slots.py::_VECTOR_SCANS": _PER_ORG,
+    "server/core/tenant_slots.py::_inflight_overrides": _CODE_KEYED,
+    "server/core/tenant_slots.py::_unusable": _CODE_KEYED,
     "server/core/vectors/patch_parts.py::_cache": "code-keyed: one reading per table",
     "server/core/vectors/index/state.py::_cache": _PER_ORG,
     "server/core/vectors/index/state.py::_fleet": "code-keyed: one beat per index spec",

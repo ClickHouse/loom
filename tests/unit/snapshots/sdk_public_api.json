@@ -2952,6 +2952,9 @@
             "sso_unlink": [
               "body"
             ],
+            "tenant_inflight_set": [
+              "body"
+            ],
             "tenant_quota_set": [
               "body"
             ],
