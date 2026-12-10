@@ -692,7 +692,13 @@ inflated only when a line needs it. A round is up to `LOOM_CODE_INGEST_ROUND_FIL
 records or 16 MiB of lines, read and written through one `RoundReads`, and the cursor
 moves after the round's rows are written. A round holds a path once: a record of a path
 it already holds starts the next round. A pass starts no round after three quarters of
-its 15 minutes; the next pass continues at the cursor.
+its 15 minutes; the next pass continues at the cursor. The list of live paths that ends
+a complete snapshot is read under the same budget: the pass is asked before the list's
+first line and whenever the next line starts in another part, and a pass that stops
+there publishes nothing. The cursor stays at the list's first line. The paths to retire
+are the live ones the whole list lacks, so the next pass reads the list again from that
+line with a whole budget, and a list that one pass cannot read inside its budget is
+never applied.
 
 Each path snapshot is merged by the key-diffs `ingest_file` writes through
 (`ingest_reconcile.py`, `ingest_chunks.py`), in snapshot mode: the records are the

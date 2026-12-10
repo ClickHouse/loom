@@ -525,7 +525,7 @@ async def test_a_complete_snapshot_retires_the_paths_it_does_not_list(
 
     # the next complete snapshot holds one path: the five others are retired, two a round
     batch_id = _ship(env, 2, first[:1], commit_sha=B)
-    env.clock.allow(3)  # the round of records, then two rounds of retiring
+    env.clock.allow(4)  # the round of records, the list, then two rounds of retiring
     assert await _apply(env, batch_id) == "partial"
     assert len(env.store.live("code_files", ORG, NS)) == 2
     batch = env.store.batch(batch_id)
@@ -549,6 +549,78 @@ async def test_a_complete_snapshot_retires_the_paths_it_does_not_list(
         "VALIDATION_FAILED: the batch lists 0 live paths and holds 2 path records"
     )
     assert len(env.store.live("code_files", ORG, NS)) == 2
+
+
+@pytest.mark.parametrize("left", ["no path to retire", "a path to retire"])
+async def test_a_snapshot_is_not_published_by_a_pass_whose_budget_ended_before_its_list(
+    env: Any, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    """A complete snapshot ends with the list of its live paths, which is read once its
+    records are applied. The pass is asked before that read as before a round. Its
+    budget ends with the last round of records: the list is not read, nothing is
+    retired, the head is not written and the state goes on naming the batch. The next
+    pass reads the list and finishes. A snapshot that retires no path is the case no
+    round's own check stops: it was read and published by the pass whose budget ended."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    held = [_file("src/a.py", "f", commit=A)]
+    if left == "a path to retire":
+        held.append(_file("src/old.py", "g", commit=A))
+    assert await _apply(env, _ship(env, 1, held, commit_sha=A)) == "applied"
+
+    snapshot = _ship(env, 2, [_file("src/a.py", "f", "h", commit=B)], commit_sha=B)
+    env.clock.allow(2)  # the round of its record, and the read that finds the records' end
+    assert await _apply(env, snapshot) == "partial"
+    batch = env.store.batch(snapshot)
+    assert (batch["status"], batch["paths_applied"]) == ("pending", 1)
+    assert _mark(env) == (snapshot, B) and env.store.state_of(ORG, NS)["git_head"][0] == A
+    assert len(env.store.live("code_files", ORG, NS)) == len(held)
+
+    env.clock.allow(float("inf"))
+    assert await _apply(env, snapshot) == "applied"
+    assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"][0] == B
+    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/a.py"]
+
+
+async def test_the_list_of_live_paths_is_read_under_the_pass_budget_a_part_at_a_time(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A long list spans parts. The pass is asked before the list and each time the next
+    line starts in another part, and not at the body's end. Its budget ends between the
+    list's two parts: the batch is not published, and it keeps nothing of the part it
+    read. The next pass reads the list again from its first line, with a whole budget,
+    since the paths to retire are the live ones the whole list lacks. With the budget
+    it needs, a snapshot is applied in one pass, as it was."""
+    records = [_file(f"src/f{i}.py", f"f{i}") for i in range(4)]
+    paths = [r.path for r in records]
+    listed = [fmt.LivePaths(live_paths=paths[:2]), fmt.LivePaths(live_paths=paths[2:])]
+    body = [list(fmt.encode_lines(records)), *([line] for line in fmt.encode_lines(listed))]
+    payloads = [p for lines in body for p in fmt.slice_parts(lines, fmt.MAX_PART_CHARS)]
+    assert len(payloads) == 3  # the records, then each line of the list in a part of its own
+    for n in (1, 2):
+        head = kit.header(_cfg(), total_parts=3, paths=4, commit_sha=A if n == 1 else B)
+        env.store.stage(_id(n), head, payloads, at=n)
+    asked: list[int] = []  # the part the next line starts in, each time the pass is asked
+    ends = apply._Run.pass_ends
+
+    async def pass_ends(run: Any) -> Any:
+        asked.append(run.body.part)
+        return await ends(run)
+
+    monkeypatch.setattr(apply._Run, "pass_ends", pass_ends)
+    assert await _apply(env, _id(1)) == "applied" and asked == [0, 1, 2]  # one pass
+
+    asked.clear()
+    env.clock.allow(2)  # the round of the records, and the list's first part
+    assert await _apply(env, _id(2)) == "partial" and asked == [0, 1, 2]
+    batch = env.store.batch(_id(2))
+    assert (batch["status"], batch["paths_applied"]) == ("pending", 4)
+    assert batch["cursor"].startswith("1:0:")  # at the list's first line, as the round left it
+    assert _mark(env) == (_id(2), B) and env.store.state_of(ORG, NS)["git_head"][0] == A
+
+    asked.clear()
+    env.clock.allow(float("inf"))
+    assert await _apply(env, _id(2)) == "applied" and asked == [1, 1, 2]
+    assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"][0] == B
 
 
 async def test_a_delta_applies_only_on_its_base_and_a_complete_snapshot_at_any_head(

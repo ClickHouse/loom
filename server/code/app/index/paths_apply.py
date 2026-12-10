@@ -144,6 +144,11 @@ class _Body:
         """Where the next line starts."""
         return self._pushed[1] if self._pushed else f"{self._part}:{self._offset}"
 
+    @property
+    def part(self) -> int:
+        """The part the next line starts in: the number of parts at the body's end."""
+        return int(self.cursor.partition(":")[0])
+
     def push_back(self, line: bytes, at: str) -> None:
         """Give back a line read from `at`: the next `line` returns it again."""
         self._pushed = (line, at)
@@ -591,34 +596,45 @@ async def _apply_records(run: _Run) -> Outcome | None:
 # ---------------------------------------------------------------------------
 
 
-async def _listed_paths(run: _Run) -> set[str]:
-    """The paths the lines after the path records list. Every one of those lines is a
-    list of live paths, and only a complete snapshot has any."""
+async def _listed_paths(run: _Run) -> tuple[set[str], Outcome | None]:
+    """(the paths the lines after the path records list, why the pass stops before it
+    has read them all). Every one of those lines is a list of live paths, and only a
+    complete snapshot has any. The pass is asked as before a round of records
+    (`pass_ends`): before the list's first line, and again whenever the next line
+    starts in another part. A pass that stops here keeps nothing of the list. The paths
+    to retire are the live ones the whole list lacks, so the next pass reads it again
+    from its first line, with a whole budget."""
     listed: set[str] = set()
-    number = run.header.paths
-    while (line := await run.body.line()) is not None:
+    number, part = run.header.paths, -1
+    while True:
+        at = run.body.part
+        if run.header.complete and at != part and at < run.header.total_parts:
+            if why := await run.pass_ends():
+                return listed, why
+            part = at
+        if (line := await run.body.line()) is None:
+            return listed, None
         number += 1
         record = _checked(line, number, run)
         if not isinstance(record, LivePaths) or not run.header.complete:
             raise ValidationError("only the live paths of a complete snapshot follow its records")
         listed.update(record.live_paths)
-    return listed
 
 
 async def _retire_unlisted(run: _Run) -> Outcome | None:
     """A complete snapshot: tombstone every live path of the entry it does not list, in
     rounds. The cursor stays at the list, so a pass that continues reads it again and
-    finds fewer paths to retire. None once none is left; else why the pass stops. The
-    batch is taken by now (`_apply_records`), so the list is read from parts no upload
-    replaces. A snapshot that holds no record is named (`_name`) before its first round
-    here.
+    finds fewer paths to retire. None once none is left; else why the pass stops, while
+    it reads the list (`_listed_paths`) or before a round. The batch is taken by now
+    (`_apply_records`), so the list is read from parts no upload replaces. A snapshot
+    that holds no record is named (`_name`) before its first round here.
 
     The list is held to the records first, by their number and by the digest the cursor
     carries: a list that names another path than a record would retire the path that
     record wrote and keep one the snapshot does not hold."""
-    listed = await _listed_paths(run)
-    if not run.header.complete:
-        return None
+    listed, why = await _listed_paths(run)
+    if why or not run.header.complete:
+        return why
     if len(listed) != run.header.paths:
         raise ValidationError(
             f"the batch lists {len(listed)} live paths and holds {run.header.paths} path records"
