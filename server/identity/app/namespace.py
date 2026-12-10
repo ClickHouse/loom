@@ -887,23 +887,19 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
 
 
 def _delegated_role(
-    auth: Any, org: str, namespace: str, *, creator: str, own: str, restricted: bool
+    auth: Any, org: str, namespace: str, *, creator_role: str, own_role: str, restricted: bool
 ) -> str:
     """A delegated token's `my_role`: the role its gate admits it at, from its creator's
-    active role and its own (`authz.delegated_role`); "" for none. A namespace is code as
-    the gate counts one, by its configured entry (`authz._is_code_namespace`), not by the
-    directory row's kind, which `namespace.register` sets for any name."""
+    active role and its own (`authz.delegated_role`); "" for none."""
     from server.auth.authz import delegated_role, grant_role
-    from server.auth.directory import directory
 
     role = delegated_role(
         auth,
         org,
         namespace,
-        creator=grant_role(creator),
-        own=grant_role(own),
+        creator=grant_role(creator_role),
+        own=grant_role(own_role),
         restricted=restricted,
-        code=directory().code_entry(org, namespace) is not None,
     )
     return "" if role is None else role.name.lower()
 
@@ -990,10 +986,12 @@ async def handle_namespace_browse(
     # its leave or withdraw its own, so both are read.
     creator = auth.creator if auth is not None else ""
     who = creator or resolve_subject(None)
-    mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, who) if who else {}
-    own = mine
     if creator and auth is not None and auth.subject != creator:
-        own = await _my_standing(input.org, auth.subject)
+        gate_standing, own_standing = await asyncio.gather(
+            _my_standing(input.org, creator), _my_standing(input.org, auth.subject)
+        )
+    else:
+        gate_standing = own_standing = await _my_standing(input.org, who) if who else {}
     # To a caller with no grant or request there, `namespace.join` answers a closed row as
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),
@@ -1002,7 +1000,9 @@ async def handle_namespace_browse(
         where.append(
             "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
         )
-        params["closed_shown"] = sorted(set(mine) | set(own)) if input.include_closed else []
+        params["closed_shown"] = (
+            sorted(set(gate_standing) | set(own_standing)) if input.include_closed else []
+        )
     # the restricted names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)
@@ -1058,19 +1058,24 @@ async def handle_namespace_browse(
         out: list[_BrowseEntry] = []
         for r in rows:
             policy = _jp.effective_join_policy(r)
-            standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
-            is_code = str(r.get("kind") or "memory") == "code"
-            status, held = own.get(r["namespace"], ("none", ""))
+            standing: tuple[_Standing, str] = gate_standing.get(r["namespace"], ("none", ""))
+            status, own_role = own_standing.get(r["namespace"], ("none", ""))
             role = standing[1]
+            # With the restrictions unread, the gate classifies nothing, so admits no role.
             if creator:
-                role = _delegated_role(
-                    auth,
-                    input.org,
-                    r["namespace"],
-                    creator=role,
-                    own=held,
-                    restricted=hidden is None or r["namespace"] in hidden,
+                role = (
+                    ""
+                    if hidden is None
+                    else _delegated_role(
+                        auth,
+                        input.org,
+                        r["namespace"],
+                        creator_role=standing[1],
+                        own_role=own_role,
+                        restricted=r["namespace"] in hidden,
+                    )
                 )
+            is_code = str(r.get("kind") or "memory") == "code"
             try:  # a label: none until the registry is read and skipped entries are known
                 cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None
             except RegistryUnread:

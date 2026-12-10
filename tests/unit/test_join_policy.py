@@ -344,7 +344,8 @@ def test_browse_lists_a_delegated_token_s_role_as_its_gate_admits_it(
     configured repository wherever the creator's grant is (a code read needs that grant
     alone), but not on a `code` row with no configured entry, which the gate does not count
     as code; on a restricted repository only where the claim names it, at the lower of
-    the creator's grant and the token's own."""
+    the creator's grant and the token's own; none where the restrictions are unread. Its
+    standing is its own grant or request."""
     import asyncio
 
     from server.auth.directory import directory
@@ -371,11 +372,15 @@ def test_browse_lists_a_delegated_token_s_role_as_its_gate_admits_it(
         "('o', 'code-cfg', 'alice', 'admin', 'active', now(), 'ann', 1), "
         "('o', 'code-bare', 'alice', 'admin', 'active', now(), 'ann', 1), "
         "('o', 'code-r', 'alice', 'admin', 'active', now(), 'ann', 1), "
-        "('o', 'code-r', 'tok', 'viewer', 'active', now(), 'ann', 1)",
+        "('o', 'code-r', 'tok', 'viewer', 'active', now(), 'ann', 1), "
+        "('o', 'mem', 'tok', 'viewer', 'pending', now(), 'tok', 1)",
     )
 
     async def _restricted(*_a: Any) -> set[str]:
         return {"code-r"}
+
+    async def _unread(*_a: Any) -> None:
+        return None
 
     async def _no_guides(*_a: Any) -> dict[str, Any]:
         return {}
@@ -394,19 +399,24 @@ def test_browse_lists_a_delegated_token_s_role_as_its_gate_admits_it(
         directory(), "code_entry", lambda org, ns: object() if ns in configured else None
     )
 
-    def roles(*named: str) -> dict[str, str]:
+    def listed(*named: str) -> dict[str, tuple[str, str]]:
         token = principal(
             "viewer", org="o", subject="tok", namespaces=("team-a", *named), creator="alice"
         )
         with acting_as(token):
             body = NamespaceBrowseInput(org="o", limit=100)
-            return {
-                r.namespace: r.my_role
-                for r in asyncio.run(ns_app.handle_namespace_browse(body)).rows
-            }
+            rows = asyncio.run(ns_app.handle_namespace_browse(body)).rows
+            return {r.namespace: (r.my_status, r.my_role) for r in rows}
 
-    assert roles() == {"mem": "", "code-cfg": "viewer", "code-bare": "", "code-r": ""}
-    assert roles("code-r")["code-r"] == "viewer"
+    assert listed() == {
+        "mem": ("pending", ""),
+        "code-cfg": ("none", "viewer"),
+        "code-bare": ("none", ""),
+        "code-r": ("member", ""),
+    }
+    assert listed("code-r")["code-r"] == ("member", "viewer")
+    monkeypatch.setattr(ns_app, "_restricted_names", _unread)
+    assert {role for _, role in listed("code-r").values()} == {""}
 
 
 @pytest.mark.asyncio

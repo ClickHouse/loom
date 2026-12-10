@@ -407,8 +407,8 @@ class NamespaceBrowseInput(BaseModel):
     # At most this many rows, most members first.
     limit: int = Field(default=50, ge=1, le=500)
     # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
-    # where the caller holds a grant or request (a delegated token, it or its creator), or
-    # to a flat admin.
+    # where the caller, or a delegated token's creator, holds a grant or request, or to a
+    # flat admin.
     include_closed: bool = False
     # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
     # lists every kind.
