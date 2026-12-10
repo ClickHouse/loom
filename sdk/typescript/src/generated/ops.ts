@@ -13476,6 +13476,7 @@ export interface SkillGetInput {
   revision?: number;
   history?: boolean;
   known_as_of?: string | null;
+  include_evidence?: boolean;
 }
 
 export interface SkillBinding {
@@ -13506,6 +13507,14 @@ export interface SkillOpenDraft {
   author?: string;
   source_class?: string;
   saved_at?: string | null;
+}
+
+export interface SkillEvidenceEntry {
+  position: number;
+  kind: string;
+  namespace: string;
+  id: string;
+  available: boolean;
 }
 
 export interface SkillHistoryEntry {
@@ -13546,6 +13555,9 @@ export interface SkillGetOutput {
   no_publisher?: string;
   forked?: boolean;
   forked_from?: SkillForkedFrom | null;
+  evidence_count?: number;
+  evidence?: SkillEvidenceEntry[];
+  evidence_withheld?: boolean;
   history?: SkillHistoryEntry[];
   recorded_at?: string | null;
   since?: "" | "current" | "changed" | "deleted";

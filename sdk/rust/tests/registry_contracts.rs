@@ -15402,6 +15402,21 @@ fn skill_get() {
         "skill.get:forked_from"
     );
     assert_eq!(
+        encoded["evidence_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.get:evidence_count"
+    );
+    assert_eq!(
+        encoded["evidence"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.get:evidence"
+    );
+    assert_eq!(
+        encoded["evidence_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.get:evidence_withheld"
+    );
+    assert_eq!(
         encoded["history"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.get:history"

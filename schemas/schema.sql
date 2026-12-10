@@ -4110,7 +4110,7 @@ CREATE TABLE IF NOT EXISTS loom.oauth_signin_state
     `value` String,
     `expires_at` UInt32
 )
-ENGINE = KeeperMap('/loom/oauth_signin_state', 500000)
+ENGINE = KeeperMap('/loom/oauth_signin_state', 2000000)
 PRIMARY KEY claim_key;
 
 -- loom.oauth_state

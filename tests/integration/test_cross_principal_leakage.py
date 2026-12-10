@@ -5433,6 +5433,149 @@ def test_a_viewers_skill_usage_names_no_draft_and_no_unpublished_revision(
         assert not any(s in refused.text for s in (nonce, live["content_sha256"]))
 
 
+def _cited_skill(base: str, mint_test_token: Any, label: str) -> dict[str, Any]:
+    """An org with a skill's namespace and a namespace that holds a canary memory and
+    a run. The author writes both namespaces; revision 1 of the skill is published by a
+    person who administers the skill's namespace alone. The org, the two namespaces,
+    the skill's name, the ids of the memory and the run, the nonce, and the tokens."""
+    org, tag = unique_org(label), uuid.uuid4().hex[:8]
+    home, cited, name, nonce = f"skills-{tag}", f"journal-{tag}", f"notes-{tag}", _canary()
+    author = mint_test_token(org=org, namespaces=[home, cited], roles=["writer"], subject="sa:w")
+    reviewer = mint_test_token(
+        org=org,
+        namespaces=[home],
+        roles=["admin"],
+        subject="reviewer@example.test",
+        is_service_account=False,
+    )
+
+    def ok(token: str, op: str, namespace: str, **body: Any) -> dict[str, Any]:
+        r = _post(base, token, op, {"org": org, "namespace": namespace, **body})
+        assert r.status_code == 200, f"{op}: {r.text[:300]}"
+        return r.json()
+
+    memory = {"agent": "a", "memory_key": "k", "memory_type": "semantic", "value": f"gate {nonce}"}
+    memory_id = ok(author, "memory.set", cited, **memory)["memory_id"]
+    run_id = ok(author, "run.begin", cited, agent="a", goal=f"answer {nonce}")["run_id"]
+    text = f"---\nname: {name}\ndescription: Deploys.\n---\n\nRoll back with the last tag.\n"
+    live = ok(author, "skill.save", home, files=[{"path": "SKILL.md", "text": text}])
+    assert live["written"] is True, live
+    approved = {"revision": live["revision"], "approved_sha256": live["content_sha256"]}
+    ok(reviewer, "skill.decide", home, name=name, decision="publish", **approved)
+    return {
+        "org": org,
+        "home": home,
+        "cited": cited,
+        "name": name,
+        "memory_id": memory_id,
+        "run_id": str(run_id),
+        "nonce": nonce,
+        "author": author,
+        "reviewer": reviewer,
+        "ok": ok,
+        "text": text,
+    }
+
+
+def test_skill_get_withholds_evidence_of_a_namespace_the_caller_cannot_read(
+    control_plane_url, mint_test_token
+) -> None:
+    """A draft cites a memory and a run of a second namespace. Its author, who reads
+    both namespaces, is answered both entries. A writer and an administrator of the
+    skill's namespace alone are answered the count and that entries were withheld, and
+    no id, namespace or position of one. A principal outside the namespace and one of
+    another org are answered nothing of the skill."""
+    s = _cited_skill(control_plane_url, mint_test_token, "skill-evidence-leak")
+    org, home, cited, name, ok = s["org"], s["home"], s["cited"], s["name"], s["ok"]
+    entries = [
+        {"kind": "memory", "namespace": cited, "id": s["memory_id"]},
+        {"kind": "run", "namespace": cited, "id": s["run_id"]},
+    ]
+    draft = ok(
+        s["author"],
+        "skill.save",
+        home,
+        files=[{"path": "SKILL.md", "text": s["text"] + "A second cut.\n"}],
+        expected_revision=1,
+        evidence=entries,
+    )
+    assert draft["written"] is True, draft
+    asked = {"name": name, "revision": 2, "include_evidence": True}
+    secrets = (cited, s["memory_id"], s["run_id"], s["nonce"])
+
+    # Positive control: the author is answered both entries, each available.
+    seen = ok(s["author"], "skill.get", home, **asked)
+    assert seen["evidence"] == [
+        {"position": position, **entry, "available": True}
+        for position, entry in enumerate(entries, 1)
+    ]
+    assert (seen["evidence_count"], seen["evidence_withheld"]) == (2, False)
+
+    here = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject="sa:h")
+    for who, token in (("writer", here), ("admin", s["reviewer"])):
+        got = ok(token, "skill.get", home, **asked)
+        assert got["found"] is True, who
+        assert (got["evidence_count"], got["evidence"], got["evidence_withheld"]) == (
+            2,
+            [],
+            True,
+        ), who
+        assert not any(secret in json.dumps(got) for secret in secrets), who
+
+    # A reader below writer is answered no draft, with the flag as without it.
+    viewer = mint_test_token(org=org, namespaces=[home, cited], roles=["viewer"], subject="sa:v")
+    hidden = ok(viewer, "skill.get", home, **asked)
+    assert hidden == ok(viewer, "skill.get", home, name="no-such-skill", include_evidence=True)
+    assert hidden["found"] is False and hidden["evidence_count"] == 0
+
+    outsider = mint_test_token(org=org, namespaces=[cited], roles=["admin"], subject="sa:o")
+    foreign = mint_test_token(
+        org=unique_org("skill-evidence-other"), namespaces=[home, cited], roles=["admin"]
+    )
+    for who, token in (("outsider", outsider), ("foreign", foreign)):
+        r = _post(control_plane_url, token, "skill.get", {"org": org, "namespace": home, **asked})
+        assert r.status_code in (200, 403, 404), f"{who}: {r.status_code} {r.text[:200]}"
+        assert not any(secret in r.text for secret in (s["memory_id"], s["run_id"], s["nonce"]))
+        assert r.status_code != 200 or r.json()["found"] is False, who
+
+
+def test_skill_usage_tells_a_viewer_nothing_of_a_blocked_draft(
+    control_plane_url, mint_test_token
+) -> None:
+    """A draft cites a memory that is then deleted. A writer of the skill's namespace
+    is told the draft is blocked. A viewer of both namespaces, who could read the
+    memory itself, is answered the published revision alone: no code, no sentence of
+    the draft and no id."""
+    s = _cited_skill(control_plane_url, mint_test_token, "skill-blocked-leak")
+    org, home, cited, name, ok = s["org"], s["home"], s["cited"], s["name"], s["ok"]
+    draft = ok(
+        s["author"],
+        "skill.save",
+        home,
+        files=[{"path": "SKILL.md", "text": s["text"] + "A second cut.\n"}],
+        expected_revision=1,
+        evidence=[{"kind": "memory", "namespace": cited, "id": s["memory_id"]}],
+    )
+    assert draft["written"] is True, draft
+    ok(s["author"], "memory.delete", cited, agent="a", memory_key="k")
+
+    def blocked() -> bool:
+        # The report's reads are not sequential: a replica may answer a moment behind.
+        [skill] = ok(s["author"], "skill.usage", home)["skills"]
+        return skill["stale"] == ["draft_evidence_gone"]
+
+    # Positive control: the writer's report names the blocked draft.
+    wait_until(blocked, description="the writer's report to name the blocked draft")
+
+    viewer = mint_test_token(org=org, namespaces=[home, cited], roles=["viewer"], subject="sa:v")
+    report = ok(viewer, "skill.usage", home)
+    [seen] = report["skills"]
+    assert (seen["name"], seen["published_revision"], seen["stale"]) == (name, 1, [])
+    secrets = ("evidence", "draft", s["memory_id"], draft["content_sha256"], s["nonce"])
+    assert not any(secret in json.dumps(report["skills"]) for secret in secrets)
+    assert "evidence" not in report["statement"]
+
+
 # ---------------------------------------------------------------- reads of another time
 #
 # memory.get, memory.get_by_id and memory.bulk_get with a time field answer from the
