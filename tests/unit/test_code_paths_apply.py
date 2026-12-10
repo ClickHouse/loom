@@ -520,7 +520,8 @@ async def test_the_counts_of_a_snapshot_of_the_head_s_own_commit_are_published_a
 ) -> None:
     """The counts a batch publishes are keyed by the entry's watermarks and its shipment
     marks: a complete snapshot of the commit the index is at publishes under another key
-    than the one before, so no reader keeps the counts of the rows it replaced."""
+    than the one before, so no reader keeps the counts of the rows it replaced. They are
+    counted sequentially consistent."""
     records = [_file("src/a.py", "f")]
     assert await _apply(env, _ship(env, 1, records)) == "applied"
     assert await _apply(env, _ship(env, 2, records)) == "applied"
@@ -528,6 +529,9 @@ async def test_the_counts_of_a_snapshot_of_the_head_s_own_commit_are_published_a
     assert first[0] == first[1] and second[0] == second[1]
     assert first[0].startswith(C) and second[0].startswith(C)
     assert first[0].endswith(f"|{_id(1)}|") and second[0].endswith(f"|{_id(2)}|")
+    # counted sequentially, as the state the key is made from: a replica behind the
+    # batch's last round would count without its rows
+    assert env.store.refreshed_sequentially == [True] * 4
 
 
 async def test_a_complete_snapshot_retires_the_paths_it_does_not_list(

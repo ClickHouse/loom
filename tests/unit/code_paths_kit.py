@@ -18,6 +18,7 @@ from server.code.domain.extract.extractor_stamp import (
 )
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index.repos import RepoConfig
+from server.core.ch import sequential_reads_active
 
 ORG, NS = "acme", "code-x"
 COMMIT, BASE, TIP = "c" * 40, "b" * 40, "d" * 40
@@ -325,6 +326,7 @@ class MemoryStore:
         self.ledger: dict[str, int] = {}  # merge commit -> merge time
         self.refreshed: list[str] = []
         self.fingerprints: list[str] = []
+        self.refreshed_sequentially: list[bool] = []
         self.fail_inserts_into = ""  # a table whose next insert raises
 
     # -- the index tables ------------------------------------------------------------
@@ -433,11 +435,13 @@ class MemoryStore:
 
     async def refresh_table_counts(self, org: str, ns: str, *, fingerprint: str) -> dict[str, int]:
         self.refreshed.append("table_counts")
+        self.refreshed_sequentially.append(sequential_reads_active())
         self.fingerprints.append(fingerprint)
         return {}
 
     async def refresh_coverage(self, org: str, ns: str, *, fingerprint: str) -> Any:
         self.refreshed.append("coverage")
+        self.refreshed_sequentially.append(sequential_reads_active())
         self.fingerprints.append(fingerprint)
         return {}, None, None
 

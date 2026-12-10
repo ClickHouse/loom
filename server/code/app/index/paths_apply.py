@@ -702,14 +702,17 @@ async def _refresh_counts(run: _Run) -> None:
     """Publish the table counts and the coverage of the rows the batch moved, as the
     ingest pass does after its commits, under the key a reader of an entry another Loom
     instance indexes holds them by: its watermarks and its shipment marks, read now.
-    Never fatal: both are cache rows."""
+    The state and the counts are read sequentially consistent. Never fatal: both are
+    cache rows."""
     from server.code.store.index import counts_fingerprint
 
     for refresh in (run.repo.refresh_table_counts, run.repo.refresh_coverage):
         try:
+            # the counts too: a replica behind the last round would publish them without it
             with sequential_reads():
                 state = await run.repo.all_state(run.org, run.ns)
-            await refresh(run.org, run.ns, fingerprint=counts_fingerprint(state, shipped=True))
+                fingerprint = counts_fingerprint(state, shipped=True)
+                await refresh(run.org, run.ns, fingerprint=fingerprint)
         except Exception as e:  # noqa: BLE001 — never fail an apply over a cache row
             logger.warning("paths apply: %s of %s failed: %s", refresh.__name__, run.cfg.label, e)
 
