@@ -674,6 +674,36 @@ def test_tenant_quota_set_stores_no_unenforced_limit_under_the_postgres_authorit
     org_quota.reset()
 
 
+def test_tenant_inflight_set_writes_the_override_through_and_applies_it_here(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org's own request cap reaches every process through loom.runtime_overrides;
+    this process applies it at once, and a clear restores the formula."""
+    from server.core import tenant_slots
+
+    monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 4})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "org": "acme", "per_process": 4, "previous": None}
+    assert persisted == [("tenant.inflight", ("acme",), {"per_process": 4})]
+    assert write_tags == ["admin.tenant_inflight_set"]
+    assert tenant_slots.inflight_cap("acme") == 4
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "clear": True})
+    assert r.status_code == 200 and r.json()["previous"] == 4
+    assert persisted[-1] == ("tenant.inflight", ("acme",), None)
+    assert tenant_slots.own_inflight_cap("acme") is None
+    for bad in (
+        {"org": "acme", "per_process": 0},
+        {"org": "acme", "per_process": 100_001},
+        {"org": "acme", "per_process": 2.5},
+        {"org": "acme"},
+        {"org": "acme", "per_process": 5, "clear": True},
+        {"org": "", "per_process": 5},
+    ):
+        assert client.post("/v1/admin/tenant_inflight.set", json=bad).status_code == 422
+    assert len(persisted) == 2
+
+
 def test_an_invalid_value_is_refused_before_it_is_stored(client: TestClient) -> None:
     """A stored override binds every process and outlives restarts."""
     r = client.post("/v1/admin/budget.set", json={"op": "memory.set", "budget_ms": -5})
@@ -691,6 +721,7 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     and this process applies nothing."""
     from server import settings as settings_mod
     from server.core import runtime_overrides as ro
+    from server.core import tenant_slots
     from server.core.errors import register_exception_handler
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
@@ -714,6 +745,9 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     assert ("ns-ro", "memory") not in get_limiter()._ns_overrides
     r = client.post("/v1/admin/budget.set", json={"op": "memory.ro", "budget_ms": 5})
     assert r.status_code == 409 and get_overrides().get("memory.ro") is None
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme-ro", "per_process": 2})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "OVERRIDE_NOT_STORED"
+    assert tenant_slots.own_inflight_cap("acme-ro") is None
 
 
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:

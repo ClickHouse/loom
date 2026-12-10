@@ -1,17 +1,28 @@
 """One org may have at most its share of LOOM_TENANT_MAX_CONCURRENT_REQUESTS
 running in a process, never fewer than LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS, and
 at most its share of LOOM_TENANT_MAX_CONCURRENT_HELD held calls: a slot is
-released however the call ends, and a held call takes no request slot."""
+released however the call ends, and a held call takes no request slot. An org's own
+request cap (a `tenant.inflight` runtime override) replaces the formula on every
+process."""
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from contextlib import ExitStack
+from typing import Any
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from server import boot
 from server.auth.jwt import AuthInfo
-from server.core import admission, tenant_slots
+from server.core import admission, org_quota, pg, ratelimit, settings_overrides, tenant_slots
+from server.core import runtime_overrides as ro
 from server.core.errors import RateLimitedError
+from server.insights.app.admin_routes import admin_router
+from server.observability import budgets
 from server.operations.base import Role
 from server.settings import settings
 from server.tasks.api.ops_task import OPERATIONS as TASK_OPERATIONS
@@ -74,9 +85,9 @@ def test_the_request_cap_keeps_mains_figure_on_one_replica(monkeypatch: pytest.M
     monkeypatch.setattr(settings, "tenant_min_in_flight_per_process", 16)
     for workers, cap in ((1, 256), (4, 64), (8, 32)):
         _processes(monkeypatch, 1, workers)
-        assert tenant_slots.inflight_cap() == cap
+        assert tenant_slots.inflight_cap("acme") == cap
     _processes(monkeypatch, 2, 8)
-    assert tenant_slots.inflight_cap() == 16
+    assert tenant_slots.inflight_cap("acme") == 16
 
 
 def test_at_320_processes_an_org_keeps_16_requests_per_process(
@@ -87,7 +98,7 @@ def test_at_320_processes_an_org_keeps_16_requests_per_process(
     monkeypatch.setattr(settings, "tenant_max_concurrent_requests", 256)
     monkeypatch.setattr(settings, "tenant_min_in_flight_per_process", 16)
     _processes(monkeypatch, 40, 8)
-    assert tenant_slots.inflight_cap() == 16
+    assert tenant_slots.inflight_cap("acme") == 16
     with ExitStack() as running:
         for _ in range(16):
             running.enter_context(gates.tenant_slot(_auth(), _TARGET))
@@ -98,7 +109,7 @@ def test_at_320_processes_an_org_keeps_16_requests_per_process(
 
 def test_zero_turns_the_cap_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "tenant_max_concurrent_requests", 0)
-    assert tenant_slots.inflight_cap() == 0
+    assert tenant_slots.inflight_cap("acme") == 0
     with gates.tenant_slot(_auth(), _TARGET), gates.tenant_slot(_auth(), _TARGET):
         with gates.tenant_slot(_auth(), _TARGET):
             pass
@@ -210,3 +221,118 @@ def test_with_no_request_cap_a_long_poll_still_counts_against_the_held_cap(
                     tenant_slots.to_request()  # back to no request count at all
                     assert tenant_slots._IN_FLIGHT == {} and "other" not in tenant_slots._HELD
     assert tenant_slots._HELD == {"acme": 64} and tenant_slots._IN_FLIGHT == {}
+
+
+class _OverridesTable:
+    """loom.runtime_overrides, counting every statement sent to it."""
+
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+        self.statements = 0
+        self.clock = 10**18
+
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+        self.statements += 1
+        self.clock += 1
+        return {"v": self.clock}
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+        self.statements += 1
+        for r in rows:
+            self.rows[(r["kind"], r["key"])] = r
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.statements += 1
+        return list(self.rows.values())
+
+
+def _another_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forget what this process holds of the overrides, as a process that did not
+    serve the admin call."""
+    monkeypatch.setattr(ro, "_own", {})
+    monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
+
+
+def test_an_override_caps_a_claim_only_org_on_every_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse-only: an org that exists only as a token claim gets its own request cap
+    through /v1/admin/tenant_inflight.set. Another process adopts it on its next refresh,
+    the org's third request there gets 429 with no statement sent, its held cap does not
+    move, and a clear restores the formula's cap."""
+    monkeypatch.setattr(settings, "tenant_max_concurrent_requests", 256)
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    # The other overrides the boot step adopts: put back when the test ends.
+    monkeypatch.setattr(settings_overrides, "_adopted", False)
+    monkeypatch.setattr(org_quota, "_limits", {})
+    monkeypatch.setattr(ratelimit, "_limiter", ratelimit.Limiter())
+    monkeypatch.setattr(budgets, "_overrides", budgets.BudgetOverrides())
+    table = _OverridesTable()
+    monkeypatch.setattr(ro, "_default_client", lambda: table)
+    _another_process(monkeypatch)
+    app = FastAPI()
+    app.include_router(admin_router)
+    client = TestClient(app)
+
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "claimed", "per_process": 2})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "org": "claimed", "per_process": 2, "previous": None}
+    _another_process(monkeypatch)
+    asyncio.run(boot.adopt_runtime_overrides())
+    assert tenant_slots.inflight_cap("claimed") == 2
+    assert tenant_slots.inflight_cap("other") == 256
+    held = tenant_slots.held_cap()
+
+    before = table.statements
+    with tenant_slots.hold("claimed"), tenant_slots.hold("claimed"):
+        with pytest.raises(RateLimitedError), tenant_slots.hold("claimed"):
+            pass
+        with tenant_slots.hold("other"):
+            pass
+    assert table.statements == before
+    assert tenant_slots.held_cap() == held
+
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "claimed", "clear": True})
+    assert r.status_code == 200 and r.json()["previous"] == 2 and r.json()["per_process"] is None
+    _another_process(monkeypatch)
+    asyncio.run(boot.adopt_runtime_overrides())
+    assert tenant_slots.inflight_cap("claimed") == 256
+    assert tenant_slots._IN_FLIGHT == {}
+
+
+def test_an_override_sets_the_cap_where_the_formula_has_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With tenant_max_concurrent_requests 0 no org is capped, but an org with its own cap
+    is held to it."""
+    monkeypatch.setattr(settings, "tenant_max_concurrent_requests", 0)
+    monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
+    tenant_slots.adopt({ro.TENANT_INFLIGHT: {("acme",): {"per_process": 1}}})
+    assert tenant_slots.inflight_cap("acme") == 1 and tenant_slots.inflight_cap("other") == 0
+    with tenant_slots.hold("acme"):
+        with pytest.raises(RateLimitedError), tenant_slots.hold("acme"):
+            pass
+    assert tenant_slots._IN_FLIGHT == {}
+
+
+def test_an_unusable_override_is_skipped_with_one_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
+    monkeypatch.setattr(tenant_slots, "_unusable", set())
+    snapshot: ro.Snapshot = {
+        ro.TENANT_INFLIGHT: {
+            ("good",): {"per_process": 3},
+            ("zero",): {"per_process": 0},
+            ("float",): {"per_process": 2.5},
+            ("text",): "3",
+            ("two", "parts"): {"per_process": 3},
+        }
+    }
+    with caplog.at_level(logging.WARNING, logger="loom.tenant_slots"):
+        tenant_slots.adopt(snapshot)
+        tenant_slots.adopt(snapshot)
+    assert tenant_slots._inflight_overrides == {"good": 3}
+    assert len(caplog.records) == 4

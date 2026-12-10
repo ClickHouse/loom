@@ -5,7 +5,9 @@ hold a slot from a call's early rate charge until it ends (`hold`); a route outs
 registry that does comparable work (an upload) holds one around its own. A slot is of the
 kind the request holds in the process pools (`server.core.admission`): a held call (a stream
 route, an assistant answer, a long-poll moved by `hold_long_poll`) counts against the held
-cap, so agents waiting on their inboxes never take their org's request slots.
+cap, so agents waiting on their inboxes never take their org's request slots. An org's own
+request cap, a `tenant.inflight` runtime override (/v1/admin/tenant_inflight.set), replaces
+the formula for that org on every process; its held cap stays the formula's.
 
 Each org's requests scanning memory vectors in this process, capped the same way at its
 share of LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS (`vector_scan`). A request holds one slot while
@@ -25,13 +27,17 @@ it run uncounted."""
 from __future__ import annotations
 
 import contextvars
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from server.core import admission
+from server.core import runtime_overrides as ro
 from server.core.errors import RateLimitedError
 from server.settings import settings
+
+log = logging.getLogger("loom.tenant_slots")
 
 # Requests each org has running in this process (org -> count).
 _IN_FLIGHT: dict[str, int] = {}
@@ -40,6 +46,10 @@ _HELD: dict[str, int] = {}
 # Requests each org has scanning memory vectors in this process (org -> count).
 _VECTOR_SCANS: dict[str, int] = {}
 _SCANNING = "requests scanning memory vectors"
+# org -> its own request cap per process, from loom.runtime_overrides.
+_inflight_overrides: dict[str, int] = {}
+# Override keys already reported as unusable: said once each.
+_unusable: set[tuple[str, ...]] = set()
 
 
 class _RequestScans:
@@ -71,10 +81,47 @@ def _share(configured: int) -> int:
     return max(1, configured // effective_divisor(shared=False))
 
 
-def inflight_cap() -> int:
-    """This process's share of LOOM_TENANT_MAX_CONCURRENT_REQUESTS, at least
-    LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS; 0 = no cap. The floor bounds only how many run
-    at once: the org and subject rate tiers bound their rate across the deployment."""
+def adopt(snapshot: ro.Snapshot) -> None:
+    """Take the orgs' own request caps of a `runtime_overrides.load()` snapshot; a row that
+    is not `{"per_process": n}` with n >= 1 for one org is skipped with one warning."""
+    global _inflight_overrides
+    caps: dict[str, int] = {}
+    for key, value in snapshot.get(ro.TENANT_INFLIGHT, {}).items():
+        try:
+            (org,) = key
+            n = value["per_process"]
+            if type(n) is not int or n < 1:
+                raise ValueError(f"{value!r}")
+        except (TypeError, ValueError, KeyError) as e:
+            if key not in _unusable:
+                _unusable.add(key)
+                log.warning("tenant.inflight override %r is not usable (%s); skipped", key, e)
+            continue
+        caps[org] = n
+    _inflight_overrides = caps
+
+
+def set_inflight_cap(org: str, per_process: int) -> None:
+    _inflight_overrides[org] = per_process
+
+
+def clear_inflight_cap(org: str) -> None:
+    _inflight_overrides.pop(org, None)
+
+
+def own_inflight_cap(org: str) -> int | None:
+    """The org's own request cap, or None when the formula applies."""
+    return _inflight_overrides.get(org)
+
+
+def inflight_cap(org: str) -> int:
+    """`org`'s own request cap when an override sets one. Else this process's share of
+    LOOM_TENANT_MAX_CONCURRENT_REQUESTS, at least LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS;
+    0 = no cap. The floor bounds only how many run at once: the org and subject rate tiers
+    bound their rate across the deployment."""
+    own = _inflight_overrides.get(org)
+    if own is not None:
+        return own
     share = _share(int(settings.tenant_max_concurrent_requests))
     return max(int(settings.tenant_min_in_flight_per_process), share) if share else 0
 
@@ -156,12 +203,12 @@ def hold(org: str | None) -> Iterator[None]:
         # A held call (a stream route, an assistant answer) counts against the held cap.
         inside = admission.current()
         held = inside is not None and inside.slot == admission.HELD
-        counts, cap = (_HELD, held_cap()) if held else (_IN_FLIGHT, inflight_cap())
         # A request made inside an admitted one (`admission.Admission.nested`) runs in the
         # outer request's slot and takes none of its own.
         if not org or (inside is not None and inside.nested):
             yield
             return
+        counts, cap = (_HELD, held_cap()) if held else (_IN_FLIGHT, inflight_cap(org))
         # With no cap the org is counted nowhere, but the slot is still set, so a long-poll
         # that `to_held` moves counts against the held cap.
         counted = counts if cap > 0 else None

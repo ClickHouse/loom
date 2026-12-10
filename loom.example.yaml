@@ -5701,7 +5701,7 @@ settings:
   # Requests one org may have in flight at once, deployment-wide. Each process holds its
   # share (divided by replicas × web workers), never below
   # tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED. 0 = no cap.
-  # [restart]
+  # An org's own cap (/v1/admin/tenant_inflight.set) replaces it. [restart]
   # tenant_max_concurrent_requests: 256
 
   # The fewest requests one org may have in flight in each process, whatever the share

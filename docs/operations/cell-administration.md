@@ -235,3 +235,20 @@ lowering them moves waiting agents into the request pools rather than failing th
 An org's request share per process is never below `LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS`
 (16), so across a large cell one org can have up to 16 × processes requests in flight;
 its org and credential rate buckets bound how fast it sends them.
+
+### Set one org's request cap
+
+`POST /v1/admin/tenant_inflight.set` with `{"org": "acme", "per_process": 4}` holds one org
+to its own request cap on every process of the cell, in place of the share above;
+`{"org": "acme", "clear": true}` removes it. `per_process` is 1 to 100,000. Run it on the
+cell that holds the org, with that cell's platform-admin token: a cell refuses an org it
+does not hold. The route stores the cap in `loom.runtime_overrides`, applies it in the
+process that answered, and every other process adopts it within
+`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (10 s). An org that exists only as a token claim
+takes a cap too. The held share is not overridden: it bounds the org's load on the
+shared ClickHouse. A refused write answers 409 `OVERRIDE_NOT_STORED` and no process
+changes.
+
+During a rolling upgrade a server of the previous release answers 404 and keeps the share
+for the org, so set the cap once every server runs the new release. Moving an org to
+another cell or importing it does not carry its cap: set it again there.
