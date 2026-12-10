@@ -167,14 +167,15 @@ def _carries_state(address: str, state: str) -> bool:
 async def start(auth: AuthInfo, body: StartBody, *, arrived: float) -> Started | None:
     """Start the caller's authorization on the profile, or None, which says nothing of
     why and stores nothing. `arrived` is the loop time the request came in."""
-    with private_work():
-        try:
+    # The handlers are outside the private scope, which drops every log record.
+    try:
+        with private_work():
             return await _start(auth, body, arrived)
-        except (EnrollmentRefused, WorkerReadRefused, ValidationError):
-            return None
-        except Exception as e:  # noqa: BLE001 — a store failure answers the one word a refusal does
-            log.warning("source worker authorization not started: %s", type(e).__name__)
-            return None
+    except (EnrollmentRefused, WorkerReadRefused, ValidationError):
+        return None
+    except Exception as e:  # noqa: BLE001 — a store failure answers the one word a refusal does
+        log.warning("source worker authorization not started: %s", type(e).__name__)
+        return None
 
 
 async def _start(auth: AuthInfo, body: StartBody, arrived: float) -> Started | None:
@@ -254,10 +255,7 @@ async def finish(
             return Finished("declined", namespace)
         try:
             linked = await _link(auth, entry, subject, code, arrived)
-        except (EnrollmentRefused, WorkerReadRefused, ValidationError):
-            linked = False
-        except Exception as e:  # noqa: BLE001 — failure text must not carry the code
-            log.warning("source worker authorization not finished: %s", type(e).__name__)
+        except Exception:  # noqa: BLE001 — any failure links nothing, and its text may carry the code
             linked = False
         if not linked:
             return Finished("unavailable", namespace)
@@ -307,6 +305,9 @@ async def _link(
     until = arrived + _FINISH_SECONDS
 
     async def hand_over() -> bytearray:
+        # A retry may have waited out a revocation: the code goes only to a current caller.
+        if not await authority.is_current(None):
+            raise EnrollmentRefused()
         grant = issue_authorization_grant(
             binding,
             "authorize_finish",

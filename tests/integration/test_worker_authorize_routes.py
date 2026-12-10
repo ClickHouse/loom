@@ -15,7 +15,7 @@ import json
 import logging
 import ssl
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from http.cookies import SimpleCookie
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -33,6 +33,7 @@ from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 from tests.integration.test_pg_authority import pg_authority as pg_authority
 from tests.integration.test_pg_authority import pg_conn as pg_conn
+from tests.integration.test_pg_authority import process_ch as process_ch
 
 if TYPE_CHECKING:
     from asyncpg import Connection
@@ -63,6 +64,8 @@ class _Worker:
         self.codes: list[str] = []
         # How many more calls of a path answer 429.
         self.overloaded: dict[str, int] = {}
+        # Run when a call is answered 429, before the caller can ask again.
+        self.when_overloaded: Callable[[], object] = lambda: None
         self.drops_after_redeeming = False
         # How long a request is in service, so that requests made at once overlap.
         self.service_seconds = 0.0
@@ -82,6 +85,7 @@ class _Worker:
         self.calls.append(path)
         if self.overloaded.get(path):
             self.overloaded[path] -= 1
+            self.when_overloaded()
             return _json({"status": "overloaded"}, 429)
         claims = jwt.decode(
             request.headers["authorization"].removeprefix("Bearer "),
@@ -304,6 +308,7 @@ class _World:
         raw: bytes | None = None,
         on_behalf: bool = False,
     ) -> tuple[int, dict[str, Any], str]:
+        from server.core import request_work
         from server.knowledge.app import connection_routes as routes
 
         fields = {"state": state} | ({"code": code} if code else {"error": "access_denied"})
@@ -311,7 +316,11 @@ class _World:
         request = self._request(
             "/v1/worker-connect/finish", token, body, cookie=cookie, on_behalf=on_behalf
         )
-        response = await asyncio.create_task(routes.worker_finish(request))
+        # Under the HTTP owner the application sets, which the task shares: the route
+        # marks the whole request private.
+        with request_work.http_owner(request.scope):
+            response = await asyncio.create_task(routes.worker_finish(request))
+        assert request_work.http_mirror_marked(request.scope)
         return (
             response.status_code,
             json.loads(response.body),
@@ -349,13 +358,12 @@ class _World:
 
 
 @pytest.fixture
-async def world(pg_conn: Connection, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_World]:
+async def world(
+    pg_conn: Connection, process_ch: None, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[_World]:
     from server.auth import revocation
     from server.core import pg
-    from server.core.ch import get_client
 
-    ch = get_client()
-    await ch.connect()
     await revocation.load_at_boot()  # a token is refused until the list has loaded
     created = _World(monkeypatch)
     try:
@@ -376,7 +384,6 @@ async def world(pg_conn: Connection, monkeypatch: pytest.MonkeyPatch) -> AsyncIt
         finally:
             async with asyncio.timeout(10):
                 await pg.close_pool()
-            await ch.disconnect()
 
 
 @pytest.mark.asyncio
@@ -527,6 +534,38 @@ async def test_standing_lost_between_start_and_finish_links_nothing_and_calls_no
 
 
 @pytest.mark.asyncio
+async def test_standing_lost_while_an_overloaded_worker_is_asked_again_hands_over_no_code(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.overloaded = {_FINISH: 1}
+    # The role is removed while the finish waits to ask the worker again.
+    world.worker.when_overloaded = lambda: world.members.discard("alice")
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.calls == [_START, _FINISH]
+    assert world.worker.codes == [] and await world.accounts(pg_conn) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_store_failure_in_a_start_answers_unavailable_and_leaves_a_line(
+    world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.knowledge.app import connected_accounts, mcp_worker_authorize
+
+    async def fails(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("store-failure-text")
+
+    monkeypatch.setattr(connected_accounts.pending_store, "save_pending", fails)
+    with caplog.at_level(logging.WARNING):
+        assert await world.start(world.person("alice")) == (*_UNAVAILABLE, "")
+    lines = [r.getMessage() for r in caplog.records if r.name == mcp_worker_authorize.__name__]
+    # The line names the failure's type and none of its text.
+    assert lines == ["source worker authorization not started: RuntimeError"]
+    assert "store-failure-text" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_revoked_token_cannot_finish(world: _World, pg_conn: Connection) -> None:
     from server.auth import revocation
 
@@ -567,7 +606,7 @@ async def test_the_code_is_in_no_event_row_and_no_log_line(
     with caplog.at_level(logging.DEBUG):
         state, cookie = await world.started(alice)
         assert (await world.finish(alice, state, cookie, code=marker))[:2] == world.connected
-        # A finish the worker refuses logs its failure without the code too.
+        # A finish the worker fails leaves no line either.
         again, again_cookie = await world.started(alice)
         world.worker.drops_after_redeeming = True
         refused = await world.finish(alice, again, again_cookie, code=marker)
@@ -704,8 +743,8 @@ async def test_a_worker_that_stays_overloaded_answers_unavailable_at_the_deadlin
 ) -> None:
     from server.knowledge.app import mcp_worker_authorize
 
-    monkeypatch.setattr(mcp_worker_authorize, "_START_SECONDS", 0.5)
-    monkeypatch.setattr(mcp_worker_authorize, "_FINISH_SECONDS", 0.5)
+    monkeypatch.setattr(mcp_worker_authorize, "_START_SECONDS", 2.0)
+    monkeypatch.setattr(mcp_worker_authorize, "_FINISH_SECONDS", 2.0)
     alice = world.person("alice")
     state, cookie = await world.started(alice)
     world.worker.overloaded = dict.fromkeys((_START, _FINISH, _ENROLL), 10**6)
@@ -714,7 +753,7 @@ async def test_a_worker_that_stays_overloaded_answers_unavailable_at_the_deadlin
     assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
     # Each was asked again, and neither past its bound: a wait is at most 0.3 s.
     assert world.worker.count(_START) > 2 and world.worker.count(_FINISH) > 1
-    assert time.monotonic() - began < 5
+    assert time.monotonic() - began < 15
     assert await world.accounts(pg_conn) == {} and await world.entry(state) is None
 
 

@@ -534,9 +534,11 @@ A worker call or a link that answers `overloaded` is made again with a fresh gra
 a random wait of 100 to 300 ms, until 10 seconds after a start arrived and 30 seconds
 after a finish arrived; past that the answer is `unavailable`. The repeat is safe: the
 worker refuses `overloaded` before it writes, and its finish answers `ok` for a binding
-whose token it already stored. A deployment with no routes file, without the Postgres
-knowledge authority, with authentication off or with mirrored sources off answers
-`unavailable` to a start and has no entry for a finish to find.
+whose token it already stored. A finish checks the caller and the approval again before
+each grant that carries the code, so a role removed during a wait hands over no code. A
+deployment with no routes file, without the Postgres knowledge authority, with
+authentication off or with mirrored sources off answers `unavailable` to a start and has
+no entry for a finish to find.
 
 The worker refreshes a token that is about to expire at the profile's reviewed token
 endpoint when a read loads it. A refresh rewrites the token record alone: the binding

@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from server.core.diagnostics import private_work
 from server.knowledge.app.mcp_worker_authority import CurrentConnection
-from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+from server.knowledge.app.mcp_worker_read import AuthorizationOperation, WorkerReadRefused
 from server.knowledge.domain.mcp_worker_source import ReaderConnection
 
 _Identity = Annotated[str, StringConstraints(min_length=1, max_length=255)]
@@ -122,7 +122,7 @@ class AuthorizationBinding:
 
 def issue_authorization_grant(
     binding: AuthorizationBinding,
-    operation: Literal["authorize_start", "authorize_finish"],
+    operation: AuthorizationOperation,
     *,
     issuer: str,
     key: Ed25519PrivateKey,
