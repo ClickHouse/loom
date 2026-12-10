@@ -1091,10 +1091,12 @@ def render_plan(
     return "\n".join(_shown(line) for line in lines)
 
 
-def render_saved(answer: dict[str, Any], expected: int) -> str:
-    """The answer of `skill.save` as text."""
+def render_saved(answer: dict[str, Any], expected: int, *, findings: bool = True) -> str:
+    """The answer of `skill.save` as text. A save that wrote prints the findings of its
+    answer first, unless the caller prints them itself (`findings=False`)."""
     name = f"{answer.get('namespace')}/{answer.get('name')}"
     if answer.get("written"):
+        found = (answer.get("findings") or []) if findings else []
         line = (
             f"saved {name} revision {answer.get('revision')} as a draft "
             f"(content_sha256 {answer.get('content_sha256')})"
@@ -1102,7 +1104,8 @@ def render_saved(answer: dict[str, Any], expected: int) -> str:
         waits = no_publisher_line(answer.get("no_publisher"), answer.get("namespace")) or (
             "Waits for an administrator other than its author, signed in as a person."
         )
-        return f"{_shown(line)}\n{_shown(waits)}"
+        lines = [*(_note_line("finding", f) for f in found), line, waits]
+        return "\n".join(_shown(printed) for printed in lines)
     elif answer.get("conflict"):
         current = answer.get("current") or {}
         line = (

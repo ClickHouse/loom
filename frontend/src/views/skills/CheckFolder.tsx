@@ -5,9 +5,10 @@ import { useEffect, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { checkSkill, type SkillCheckResponse, type SkillFile, type SkillNote, type SkillOperation } from "../../api";
-import { Alert, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../../components/ui";
+import { Alert, ExternalLink, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { callReason } from "../../lib/callReason";
+import { docsUrl } from "../../lib/docsLinks";
 import { humanizeError } from "../../lib/errorWords";
 import { hiddenFolder } from "../../lib/folderUpload";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
@@ -254,8 +255,15 @@ export function CheckLists({ report, refused = "Refused" }: { report: SkillCheck
  *  under a page's own section. */
 type ListLevel = 3 | 4;
 
+/** The section of docs/features/skills.md that says what to do about a finding, by the
+ *  finding's code: its anchor on that page. A code without a section has no entry. */
+export const FINDING_DOCS: Record<string, string> = {
+  literal_namespace: "name-the-namespace-in-a-skill",
+  unknown_argument: "an-argument-the-operation-does-not-take",
+};
+
 /** One list of the server's notes: each is its sentence, which names the file and the line,
- *  and the rule's code. */
+ *  and the rule's code, then a link to the code's docs section when it has one. */
 export function Notes({
   label,
   notes,
@@ -277,6 +285,14 @@ export function Notes({
           {notes.map((n, i) => (
             <li key={`${n.code}:${n.path}:${n.line}:${i}`} className="wrap-anywhere">
               {n.message} <span className="font-mono text-xs text-text-muted">{n.code}</span>
+              {Object.hasOwn(FINDING_DOCS, n.code) && (
+                <>
+                  {" "}
+                  <ExternalLink size="sm" href={docsUrl("features/skills.md", FINDING_DOCS[n.code])}>
+                    What to do
+                  </ExternalLink>
+                </>
+              )}
             </li>
           ))}
         </ul>
