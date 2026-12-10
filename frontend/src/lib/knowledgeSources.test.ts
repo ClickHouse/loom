@@ -105,10 +105,15 @@ describe("syncBadge", () => {
     expect(line("quota")).toBe("Stopped early (quota); continues at the next sync pass.");
     expect(cutLine(sync({ status: "ok" }))).toBe("");
     expect(cutLine(sync({ status: "ok", cut_reason: "" }))).toBe("");
-    // The three continuations: a due time, an assigned source without one, any other source.
+    // The three continuations: the end of a rate limit's back-off, an assigned source
+    // cut any other way, any other source.
+    const limited = sync({ status: "failed", cut_reason: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
+    expect(cutLine(limited, "worker")).toBe("Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.");
     const partial = sync({ status: "importing", cut_reason: "reader_bound" });
+    // A partial listing is due at once, so the server answers the time of the list call:
+    // that is no time the turn goes on at.
     expect(cutLine({ ...partial, next_due_at: "2026-03-01T12:30:00+00:00" }, "worker")).toBe(
-      "Stopped at the reader's own limit before the end of the listing; continues at Mar 1, 2026, 12:30 UTC.",
+      "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",
     );
     expect(cutLine(partial, "worker")).toBe(
       "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",

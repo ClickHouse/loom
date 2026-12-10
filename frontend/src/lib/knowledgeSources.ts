@@ -544,14 +544,16 @@ const CUT_LINE: Record<string, string> = {
 };
 
 /** What stopped the last turn short and when it goes on; "" when nothing did. A later
- *  server may send a word this dashboard does not know, which is shown as it is. An
- *  assigned source goes on at its next due time, or at its worker's next turn when the
- *  server names none; every other source at the next sync pass. */
+ *  server may send a word this dashboard does not know, which is shown as it is. Only a
+ *  rate limit has a time to wait for, the end of its back-off: a source cut any other
+ *  way is due at once, and the server then answers the time of the list call as its
+ *  `next_due_at`. So an assigned source goes on at its worker's next turn, and every
+ *  other source at the next sync pass. */
 export function cutLine(sync: KnowledgeSourceSync, credentialMode?: string): string {
   const word = sync.cut_reason;
   if (!word) return "";
   const what = CUT_LINE[word] ?? `Stopped early (${word})`;
-  const next = listTimeTitle(sync.next_due_at);
+  const next = word === "rate_limited" ? listTimeTitle(sync.next_due_at) : "";
   const then = next
     ? `continues at ${next}`
     : credentialMode === "worker"
