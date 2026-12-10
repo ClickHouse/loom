@@ -104,14 +104,14 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
             include_proposed=bool(getattr(q, "include_proposed", False)),
         ),
     ]
+    if q.reviewed_only:
+        where.append(attested_copy_sql("e"))
     # Private is per-agent; shared rows carry sentinel agent='_shared', so the
     # scope filter alone is right for shared reads. Wildcard `*` AND the `-`
     # identity sentinel (the default when no agent is set) both drop the
     # per-agent filter for cross-agent search — `-` is never a stored agent
     # value, so filtering on it returns zero real rows (same convention as
     # memory.list).
-    if q.reviewed_only:
-        where.append(attested_copy_sql("e"))
     if q.scope == "private" and q.agent not in ("*", "-"):
         where.append("e.agent = {agent:String}")
         params["agent"] = q.agent

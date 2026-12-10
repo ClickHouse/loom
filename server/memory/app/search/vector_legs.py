@@ -47,6 +47,11 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
     from server.memory.app.retrieval import SearchQuery
 
     input = ctx.input
+    # Under `reviewed_only` a record or a chunk is never served, and one in the read's
+    # window would take the place of a row the review check has yet to judge: no record
+    # leg runs, and chunk hits leave before the cut (`cap_chunk_share` at zero), after a
+    # long row's own chunks folded onto it.
+    reviewed_only = bool(getattr(input, "reviewed_only", False))
     return SearchQuery(
         org=input.org,
         namespace=ns,
@@ -60,7 +65,9 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         search_mode=input.search_mode,
         alpha=input.alpha,
         include_top_n_unmatched=input.include_top_n_unmatched,
-        execution_planes=list(ctx.search_plan.planes),
+        execution_planes=[
+            p for p in ctx.search_plan.planes if not (reviewed_only and p == "record")
+        ],
         graph_expanded=ctx.graph_expanded_by_ns.get(ns, []),
         triple_matched_keys=ctx.triple_matched_by_ns.get(ns, []),
         query_anchor_iso=ctx.query_anchor_iso,
@@ -80,7 +87,7 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         reinforcement_half_life_days=_reinforcement_half_life(input),
         reinforcement_half_life_use_scale=_reinforcement_half_life_use_scale(input),
         recency_pool_weight=_recency_pool_weight(input),
-        chunk_max_share=getattr(input, "chunk_max_share", None),
+        chunk_max_share=0.0 if reviewed_only else getattr(input, "chunk_max_share", None),
     )
 
 

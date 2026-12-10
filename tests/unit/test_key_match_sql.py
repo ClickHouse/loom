@@ -157,3 +157,31 @@ def test_a_key_is_weighed_by_its_stems_inverse_frequency_in_both_statements(tmp_
     pooled = run([], component, {**params, "pool_keys": list(_KEYS)}, path=tmp_path)
     assert wide == expected
     assert {r["memory_key"]: r["strength"] for r in pooled} == expected
+
+
+def test_both_statements_run_the_arms_own_where_under_reviewed_only() -> None:
+    """The arm's where-builder names columns of the alias `e`, and the component statement
+    reads a column list: a column the builder names and the list leaves out fails here."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.sql import _key_match_where
+
+    attested = _row("s1").replace("version)", "version, verified)").replace(", 1)", ", 1, 1)")
+    setup = _setup(attested, _row("s2", "worktree_task_user"))
+    params = {**_params(per_key=3, limit=10), "model": "m"}
+    request = MemorySearchInput(org="o", namespace="n", query="q", reviewed_only=True)
+    where = " AND ".join(_key_match_where(request, params))
+    assert "e.verified = 1" in where
+    pool = {**params, "pool_keys": ["user_task_worktree", "worktree_task_user"]}
+    assert [r["memory_key"] for r in run(setup, key_match_sql(where), params)] == [
+        "user_task_worktree"
+    ]
+    assert [r["memory_key"] for r in run(setup, key_match_component_sql(where), pool)] == [
+        "user_task_worktree"
+    ]
+    # without the field both keys are scored: the predicate did the narrowing
+    plain = " AND ".join(
+        _key_match_where(request.model_copy(update={"reviewed_only": False}), params)
+    )
+    both = ["user_task_worktree", "worktree_task_user"]
+    assert [r["memory_key"] for r in run(setup, key_match_sql(plain), params)] == both
+    assert [r["memory_key"] for r in run(setup, key_match_component_sql(plain), pool)] == both

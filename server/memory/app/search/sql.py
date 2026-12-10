@@ -252,6 +252,8 @@ def key_match_component_sql(where_sql: str) -> str:
                    user_id, session_id, created_at, valid_at, temporal_anchor, invalid_at,
                    -- liveness window (`_live_window_where`)
                    expires_at, valid_to,
+                   -- `reviewed_only` narrowing (`_attested_where`)
+                   verified,
                    arrayMap(t -> stem(t, 'en'),
                             {KEY_PARTS}) AS key_stems,
                    arrayCount(t -> has({{stems:Array(String)}}, t), key_stems) AS matched,

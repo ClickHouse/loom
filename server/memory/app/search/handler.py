@@ -213,6 +213,8 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
 
 async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
     input, caller_hyde_explicit, _top_k_ceiling, search_budget = await _resolve_search_input(input)
+    # A namespace default may have set `bodies`: the settled request is refused as the sent one is.
+    review_filter.refuse_combinations(input)
     # The org's scan share is checked before the model calls below.
     tenant_slots.check_vector_scan(input.org)
 
@@ -398,7 +400,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             final_hits,
             _namespaces_searched,
             _unit_bodies,
-            # Computed over rows the review check did not read: not served under the filter.
+            # No computed leg runs under the filter (`_floor_and_computed_evidence`). The
+            # last guard for the aggregate, as `keep_stamped` is for the hits: one a stage
+            # returns anyway is computed over rows the review check did not read.
             None if input.reviewed_only else derived_aggregate,
             calibration,
             abstain_verdict,
@@ -422,8 +426,8 @@ async def _verdict(
     ctx.pool_degraded = degradations.current()
     final_hits, guidance_dropped = await _select_served_hits(ctx, final_hits)
     if ctx.input.reviewed_only:
-        # Last of the steps that settle the served rows: a row that joined after the
-        # review check (computed evidence, a later stage's) is not served or parked.
+        # Last of the steps that settle the served rows: a row a stage added after the
+        # review check is not served or parked.
         served = len(final_hits)
         final_hits = review_filter.keep_stamped(ctx, final_hits)
         guidance_dropped = guidance_dropped or len(final_hits) < served

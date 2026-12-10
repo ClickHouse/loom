@@ -611,6 +611,7 @@ _HARD_FILTERS = (
     "tags",
     "scope",
     "legs",
+    "reviewed_only",
 )
 
 

@@ -244,17 +244,25 @@ not tell these rows apart; the filter does.
 The filter runs on the ranked pool before the page is cut, so the page fills with
 reviewed rows from below the unfiltered cut, and the pool is widened by
 `LOOM_MEMORY_SEARCH_QUALITY_POOL_MULTIPLIER` (once, with or without `quality_filter`).
-Hits that are not memory rows are not served: chunks, session digests, entity
-summaries, observations, computed rows, `derived_aggregate` and promoted shared rows. A
+Hits that are not memory rows are not served: chunks, records, session digests, entity
+summaries, observations, computed rows, `derived_aggregate` and promoted shared rows.
+Chunks and records hold no place in the pool either: no record is read, and a chunk
+leaves each namespace's pool before it is cut, after the chunks of a long row's own
+value are folded onto that row. A
 governed definition is served when its namespace-wide source row passes the rule.
 `taken_up_results` holds reviewed rows only. `retrieval_work.review_filter_dropped`
 counts the rows the filter dropped. The filter fails closed: when the read of the
 rows' current state fails, the search serves none of them and `degraded` names
-`review_check_rows_dropped`.
+`review_check_rows_dropped`. A search that finds nothing under the filter records no
+[knowledge gap](../../architecture/knowledge-gaps.md): rows nobody reviewed may answer
+the query.
 
 A request that combines the field with `as_of`, `known_as_of`, `recent_first`,
 `anchor_first`, `bodies` `unit` or `source`, or `legs` without `memory` answers 422
-`VALIDATION_FAILED`, naming the field. A server that does not know `reviewed_only`
+`VALIDATION_FAILED`, naming the field. A `bodies` value the namespace's
+`retrieval_defaults` set counts as the request's: where the default is `unit` or
+`source`, send `bodies: "full"` (or `excerpt` or `none`) with the field. A server that
+does not know `reviewed_only`
 answers unfiltered hits and names it in `ignored_args`: a caller that depends on the
 filter checks that list. `loom memory-search --reviewed-only` does, prints no hit and
 exits 1.

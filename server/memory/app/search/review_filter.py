@@ -106,9 +106,8 @@ async def enforce_reviewed_only(
 
 
 def keep_stamped(ctx: SearchContext, hits: list[_MemorySearchHit]) -> list[_MemorySearchHit]:
-    """`hits` without the rows the check did not stamp, which joined after it ran
-    (computed evidence, a row a later stage adds); the parked tail and the reader's order
-    lose them too."""
+    """`hits` without the rows the check did not stamp, which a stage added after it ran;
+    the parked tail and the reader's order lose them too."""
     kept = [h for h in hits if h._reviewed]
     ctx.page_tail = [h for h in ctx.page_tail if h._reviewed]
     ctx.reader_order = [h for h in ctx.reader_order if h._reviewed]

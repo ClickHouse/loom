@@ -253,6 +253,42 @@ async def test_process_attested_rows_outranking_a_reviewed_one_do_not_fill_the_p
     assert _keys(await _search(top_k=5)) == ["by-a-person"]
 
 
+async def test_chunk_and_record_hits_take_no_pool_slot_of_a_reviewed_row(world: _World) -> None:
+    """Fails when a namespace's read is cut with chunk hits in it: twelve chunks outrank
+    the one attested row, the pool holds ten, and the row never reaches the check."""
+    from dataclasses import replace
+
+    from server.memory.app.retrieval import pool
+
+    world.row("reviewed", 0.5)
+    # A shape whose plan reads records, and a caller that lets chunks take every slot.
+    shape: dict[str, Any] = {"search_mode": "temporal", "chunk_max_share": 1.0}
+    assert _keys(await _search(reviewed_only=False, **shape)) == ["reviewed"]
+    plain = world.env.search_queries[-1]
+    assert _keys(await _search(**shape)) == ["reviewed"]
+    filtered = world.env.search_queries[-1]
+    assert "record" in plain.execution_planes and "record" not in filtered.execution_planes
+    # The chunk leg still runs: a long row's own chunks fold onto it before the cut.
+    assert "chunk" in filtered.execution_planes
+
+    fact = world.env.hits_by_ns[HOME][0]
+    chunks = [
+        SearchHit(
+            memory_key=f"chunk:s1:{i}",
+            memory_type="episodic",
+            content_excerpt=f"turn {i}",
+            distance=0.01 + i / 100,
+            rank_score=0.99 - i / 100,
+            source="chunk",
+        )
+        for i in range(12)
+    ]
+    cut = await pool._finish_pool(_FakeCH(), [*chunks, fact], replace(filtered, top_k=10))
+    assert cut == [fact]
+    unfiltered = await pool._finish_pool(_FakeCH(), [*chunks, fact], replace(plain, top_k=10))
+    assert fact not in unfiltered and len(unfiltered) == 10
+
+
 def _definition(key: str, term: str) -> dict[str, Any]:
     return {
         "memory_key": key,
@@ -456,6 +492,48 @@ async def test_chunks_digests_summaries_and_shared_rows_are_not_served(world: _W
     assert world.head_reads == [[_id(HOME, "reviewed")]]
 
 
+async def test_under_the_postgres_authority_a_review_withdrawn_at_the_head_is_not_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check reads ClickHouse under the Postgres memory authority: a
+    review withdrawn at the head and not yet projected would be served from the copy
+    that still carries it."""
+    from server.core import pg
+    from server.memory.store import pg_memory, reads
+
+    attested = {
+        "status": "active",
+        "actor": BOT,
+        "tombstoned_at": None,
+        "content_sha256": _sha("text"),
+        "verified_by": ADA,
+        "verified_sha256": _sha("text"),
+    }
+    heads = {
+        _id(HOME, "reviewed"): attested,
+        _id(HOME, "withdrawn"): attested | {"verified_by": "", "verified_sha256": ""},
+    }
+    asked: list[tuple[str, ...]] = []
+
+    async def authority_heads(keys: Any, columns: tuple[str, ...]) -> dict[IdentityKey, Any]:
+        asked.append(columns)
+        return {k: heads[k] for k in keys}
+
+    def projection() -> Any:
+        raise AssertionError("the heads are read from the authority, not from ClickHouse")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "guidance_heads", authority_heads)
+    monkeypatch.setattr(reads, "_default_client", projection)
+    work: dict[str, Any] = {}
+    input = MemorySearchInput(org="o", namespace=HOME, agent="a", query="q", reviewed_only=True)
+    kept = await enforce_reviewed_only([_wire("withdrawn"), _wire("reviewed")], input, work)
+    assert [h.memory_key for h in kept] == ["reviewed"] and work["review_filter_dropped"] == 1
+    # Every fact the rule reads is asked of the authority.
+    rule = {"status", "tombstoned_at", "actor", "verified_by", "verified_sha256", "content_sha256"}
+    assert len(asked) == 1 and rule <= set(asked[0])
+
+
 async def test_the_side_legs_that_serve_no_memory_row_are_not_launched(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -539,6 +617,22 @@ async def test_bodies_source_is_refused(world: _World) -> None:
 
 async def test_legs_without_memory_are_refused(world: _World) -> None:
     await _refused(world, "legs", legs=["sessions"])
+
+
+@pytest.mark.parametrize("bodies", ["source", "unit"])
+async def test_a_namespace_default_of_source_bodies_is_refused(
+    world: _World, monkeypatch: pytest.MonkeyPatch, bodies: str
+) -> None:
+    from server.memory.app import namespace_retrieval_defaults
+
+    async def defaults(org: str, namespace: str) -> dict[str, Any]:
+        return {"bodies": bodies}
+
+    monkeypatch.setattr(namespace_retrieval_defaults, "resolve", defaults)
+    # The request names no `bodies`: the namespace's default settles it.
+    await _refused(world, f'bodies "{bodies}"')
+    # A caller that pins a body tier of memory rows is served.
+    assert _keys(await _search(bodies="full")) == ["reviewed"]
 
 
 async def test_the_trace_refuses_the_field(world: _World) -> None:
