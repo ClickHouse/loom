@@ -1177,6 +1177,18 @@ _SHARED_HEADS_SQL = """
         WHERE org = {org:String} AND namespace = {ns:String}
         """
 
+# The versions of named keys, newest first, with no text: a primary-key range a key.
+_SHARED_LADDER_SQL = """
+        SELECT memory_key, version, tombstoned_at IS NOT NULL AS retired
+        FROM loom.shared_versions FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_key IN {keys:Array(String)}
+        ORDER BY memory_key, version DESC
+        LIMIT {per:UInt32} BY memory_key
+        """
+
+_SHARED_HEADS_OF_SQL = _SHARED_HEADS_SQL + "  AND memory_key IN {keys:Array(String)}\n        "
+
 # Every column of a shared row, as `loom.shared` and its history hold them.
 _SHARED_COLUMNS = (
     "org, namespace, memory_key, value, memory_type, confidence, promoted_from, "
@@ -1237,13 +1249,66 @@ async def shared_keys(
 
 
 async def shared_heads(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    keys: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, tuple[int, bool]]:
-    """The current row of each shared key of the namespace: its version, and whether it
-    is retired (a demote's row, or one an erasure stamped in place). No text is read."""
+    """The current row of each shared key of the namespace, or of `keys` alone: its
+    version, and whether it is retired (a demote's row, or one an erasure stamped in
+    place). No text is read."""
     ch = ch or _default_client()
-    rows = await ch.query_all(_SHARED_HEADS_SQL, {"org": org, "ns": namespace})
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    if keys is None:
+        rows = await ch.query_all(_SHARED_HEADS_SQL, params)
+    else:
+        rows = await query_all_sliced(
+            ch, _SHARED_HEADS_OF_SQL, params | {"keys": list(keys)}, "keys"
+        )
     return {str(r["memory_key"]): (int(r["version"]), bool(r["retired"])) for r in rows}
+
+
+async def shared_ladder(
+    org: str, namespace: str, memory_keys: Sequence[str], *, ch: _CHClient | None = None
+) -> tuple[dict[str, list[tuple[int, bool]]], bool]:
+    """The versions the history of shared copies holds of each of `memory_keys`, newest
+    first, each with whether it is a demote's row, with no text; and whether any key's
+    list is cut at `LADDER_VERSIONS`. A key the history holds no version of is absent."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "keys": list(memory_keys),
+        "per": LADDER_VERSIONS + 1,
+    }
+    out: dict[str, list[tuple[int, bool]]] = {}
+    cut = False
+    for r in await query_all_sliced(ch, _SHARED_LADDER_SQL, params, "keys"):
+        held = out.setdefault(str(r["memory_key"]), [])
+        if len(held) >= LADDER_VERSIONS:
+            cut = True
+            continue
+        held.append((int(r["version"]), bool(r["retired"])))
+    return out, cut
+
+
+def shared_key_at(memory_key: str, held: Sequence[tuple[int, bool]], bound: int) -> SharedKey:
+    """`memory_key` against `bound`, from its versions newest first (`shared_ladder`),
+    as `shared_keys` reads it from the whole history."""
+    at_or_below = [(version, retired) for version, retired in held if version <= bound]
+    above = [version for version, _ in held if version > bound]
+    at_k, retired_at_k = at_or_below[0] if at_or_below else (0, False)
+    newest, retired_now = held[0]
+    return SharedKey(
+        memory_key,
+        at_k,
+        retired_at_k,
+        newest,
+        retired_now,
+        min(above, default=0),
+        held[-1][0],
+    )
 
 
 async def shared_rows(

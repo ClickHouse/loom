@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
+import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -14,6 +14,7 @@ import {
 } from "../api";
 import { errorLine } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
+import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { setViewParam, useStore } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { Alert } from "./ui";
@@ -272,10 +273,9 @@ export type PastRead =
   | { state: "answered"; answer: MemoryDetail; coverage: Coverage }
   | { state: "failed"; message: string };
 
-/** The answer without `coverage` is today's row from a server that did not read the time
- *  fields: it is an error, never shown as the value of then. */
-export const NOT_ANSWERED =
-  "The server did not answer for the time asked: its answer carries no coverage. Nothing is shown; try again.";
+// The words a read of another time shares with what a run was served, which loads
+// without the control.
+export { NOT_ANSWERED, SINCE, WITHHELD_WORDS };
 
 /** Reads `memoryKey` at `time` while `enabled` and a time is chosen. */
 export function usePastRead(identity: Identity, memoryKey: string | null, time: PastTime, enabled: boolean): PastRead {
@@ -312,15 +312,6 @@ export function usePastRead(identity: Identity, memoryKey: string | null, time: 
   }, [enabled, memoryKey, org, namespace, agent, user_id, session_id, knownAsOf, asOf]);
   return read;
 }
-
-export const SINCE: Record<string, { text: string; state: BadgeState }> = {
-  current: { text: "unchanged since", state: "success" },
-  changed: { text: "changed since", state: "warning" },
-  deleted: { text: "deleted since", state: "danger" },
-};
-
-/** What stands in for a text a later deletion withholds. */
-export const WITHHELD_WORDS = "The text matches a deletion and is not shown.";
 
 /** What a read at a time or of a version says when it serves no text, by its verdict. */
 export const VERDICT_WORDS: Record<string, string> = {

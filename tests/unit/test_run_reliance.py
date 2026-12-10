@@ -293,6 +293,21 @@ def test_resolve_takes_the_first_rung_that_holds(
     assert (found.match, found.held.version if found.held else None) == expected
 
 
+def test_resolve_reads_the_shared_copy_at_the_receipts_version() -> None:
+    """Fails when a version the history of shared copies holds answers `none` or a
+    neighbour of the memory history, or when a shared copy stands in for a version the
+    memory history holds or for a hash it holds."""
+    below = [Held(_W1, V1, H1)]
+    assert resolve(Revision("", (V2,)), below, {V2}) == ("version", None, V2)
+    assert resolve(Revision("", (V2,)), [], {V2}) == ("version", None, V2)
+    # The memory history comes first: its hash, then its version.
+    assert resolve(Revision(H1, (V2,)), below, {V2}) == ("hash", below[0], 0)
+    assert resolve(Revision("", (V1,)), below, {V1}) == ("version", below[0], 0)
+    # Another version of the shared copy is not the one the read held.
+    assert resolve(Revision("", (V2,)), below, {V3}) == ("nearest_version", below[0], 0)
+    assert resolve(Revision("", (V2,)), [], {V3}) == ("none", None, 0)
+
+
 # ------------------------------------------------------------------- the validator
 
 
@@ -359,7 +374,7 @@ def test_the_coverage_of_content_counts_what_was_not_returned() -> None:
 
     items = reliance([_served("k", [(H1, V1)])], [], "n")
     exact = reliance_coverage("n", items, kept=True, truncated=False, content=Content())
-    assert exact.complete is True
+    assert exact.complete is True and exact.retention_days is None
     assert [(k.kind, k.level) for k in exact.kinds] == [
         ("receipts", "identified"),
         ("memory", "exact"),
@@ -367,10 +382,16 @@ def test_the_coverage_of_content_counts_what_was_not_returned() -> None:
         ("skills", "exact"),
     ]
     content = Content(
-        not_recorded={"memory": 2, "skills": 1}, retention_window=3, nearest=True, cut={"documents"}
+        not_recorded={"memory": 2, "skills": 1},
+        retention_window=3,
+        retention_days=30,
+        nearest=True,
+        cut={"documents"},
     )
     partial = reliance_coverage("n", items, kept=True, truncated=True, content=content)
     assert partial.complete is False
+    # The window that removed the keys counted under `retention_window` is named.
+    assert partial.retention_days == 30
     assert [(k.kind, k.level) for k in partial.kinds][1] == ("memory", "identified")
     assert _gaps(partial) == [
         ("receipts", "cut", None),
@@ -379,6 +400,129 @@ def test_the_coverage_of_content_counts_what_was_not_returned() -> None:
         ("skills", "not_recorded", 1),
         ("documents", "cut", None),
     ]
+
+
+# ------------------------------------------------------------ the content read
+
+
+def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, list[str]]:
+    """A call that reads the content of one memory item whose receipt names a version
+    the history does not hold, with the delivery barrier `admit` and every statement of
+    the read recorded in the order sent: the call, and the record."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import past_time
+    from server.memory.app.search import pg_validation
+    from server.memory.store import past_time as store
+    from server.tasks.app import run_as_served
+
+    sent: list[str] = []
+
+    def statement(name: str, answer: Any) -> Any:
+        async def read(*_a: Any, **_k: Any) -> Any:
+            sent.append(name)
+            return answer
+
+        return read
+
+    async def barrier(org: str, namespaces: list[str], *, owed: int) -> None:
+        sent.append("barrier")
+        await admit()
+
+    held = {"k": [(("writer-a", "-", "-", "k"), V1, H1)]}
+    monkeypatch.setattr(pg_validation, "admit", barrier)
+    monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
+    monkeypatch.setattr(store, "ladder", statement("ladder", (held, False)))
+    monkeypatch.setattr(store, "shared_ladder", statement("shared ladder", ({}, False)))
+    monkeypatch.setattr(store, "version_rows", statement("versions", {}))
+    monkeypatch.setattr(store, "bounds_and_heads", statement("heads", ({}, {}, None)))
+    monkeypatch.setattr(past_time, "_fence_and_sizes", statement("ledger", (past_time.Fence(), {})))
+    monkeypatch.setattr(past_time, "_refused", statement("probe", set()))
+    items = reliance([_served("k", [("", V2)])], [], "n")
+    label = runs_store.run_label("r1", (T0, T1))
+    return lambda: run_as_served.read_content("o", "n", items, label, None, started_s=0), sent
+
+
+async def test_postgres_barrier_then_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the Postgres authority the content read waits once at the delivery barrier
+    a read by key waits at, before its first statement. Fails when a statement is sent
+    before the wait, or when the request waits a second time."""
+
+    async def met() -> None:
+        return None
+
+    read, sent = _memory_content(monkeypatch, met)
+    content = await read()
+    assert sent[:2] == ["barrier", "ladder"] and sent.count("barrier") == 1
+    assert {"shared ladder", "versions", "heads", "ledger"} <= set(sent)
+    # The history holds no row at the version the ladder named: no text, and counted.
+    [revision] = content.revisions[(MEMORY, "k")]
+    assert (revision.match, revision.served) == ("none", None)
+    assert content.not_recorded == {"memory": 1}
+
+
+async def test_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Past the wait the call answers 503 PROJECTION_BEHIND. Fails when a statement of
+    the content read is sent first: the history then lacks the write of a moment ago,
+    and the answer would say a revision is not retained."""
+    from server.memory.app.pg_admission import ProjectionBehindError
+
+    async def behind() -> None:
+        raise ProjectionBehindError("the namespace's rows are not in ClickHouse yet")
+
+    read, sent = _memory_content(monkeypatch, behind)
+    with pytest.raises(ProjectionBehindError) as refused:
+        await read()
+    assert (refused.value.status_code, refused.value.code) == (503, "PROJECTION_BEHIND")
+    assert sent == ["barrier"]
+
+
+async def test_todays_text_of_many_identities_is_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Items that changed under several identities read today's text at once, with every
+    axis open; a key whose newest row is another identity's is then read under its own.
+    Fails when each identity costs a read, when another identity's row of a key fills
+    the item, or when such a key is left with no text."""
+    from types import SimpleNamespace
+
+    from server.memory.app import past_time
+    from server.tasks.api.models_run import RunRelianceNow
+    from server.tasks.app import run_as_served
+
+    def row(agent: str, key: str, version: int, value: str, sensitivity: str = "") -> Any:
+        return SimpleNamespace(
+            agent=agent,
+            user_id="-",
+            session_id="-",
+            memory_key=key,
+            version=version,
+            value=value,
+            sensitivity=sensitivity,
+        )
+
+    reads: list[tuple[tuple[str, str, str], list[str]]] = []
+    # Every agent holds one key of its own; agent a's "both" is older than agent z's.
+    newest = [row(f"a{i}", f"k{i}", 5, f"text {i}") for i in range(4)]
+    newest += [row("z", "both", 9, "the other identity's text")]
+    own = {("a0", "-", "-"): [row("a0", "both", 5, "text of a0")]}
+
+    async def rows_today(_org: str, _ns: str, identity: Any, keys: Any) -> list[Any]:
+        reads.append((identity, sorted(keys)))
+        return newest if identity == ("*", "*", "*") else own[identity]
+
+    monkeypatch.setattr(past_time, "rows_today", rows_today)
+    content = run_as_served.Content()
+    changed = {(f"a{i}", "-", "-"): [f"k{i}"] for i in range(4)}
+    changed[("a0", "-", "-")].append("both")
+    for keys in changed.values():
+        for key in keys:
+            content.now[(MEMORY, key)] = RunRelianceNow(found=True, version="5")
+    await run_as_served._todays_values("o", "n", changed, content)
+
+    assert reads == [
+        (("*", "*", "*"), ["both", "k0", "k1", "k2", "k3"]),
+        (("a0", "-", "-"), ["both"]),
+    ]
+    values = {key: now.value for (_, key), now in content.now.items()}
+    assert values == {"both": "text of a0", **{f"k{i}": f"text {i}" for i in range(4)}}
 
 
 # ------------------------------------------------------- the handler and the read

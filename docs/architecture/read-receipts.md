@@ -40,19 +40,19 @@ Two things meet when a receipted op returns (`records_receipts` in
   search that abstains are items: `memory.search` returns them and a context pack prints
   them, so each has its receipt, although the pack does not count them as served.
 
-| Op                                                  | Items of the answer                        | Where the revision is noted                   |
-| --------------------------------------------------- | ------------------------------------------ | --------------------------------------------- |
-| `memory.search`, `memory.ask`                       | the hits returned                          | the fact leg, the term leg, a whole-body read |
-| `memory.brief`                                      | the hits its evidence is made from         | the same search                               |
-| `search.query`                                      | the memory hits and document hits it keeps | the memory search; the document search        |
-| `memory.get`, `memory.get_by_id`, `memory.bulk_get` | the rows served                            | the handler                                   |
-| `context.pack`                                      | the stored rows its text prints            | its searches, its pinned and recent row reads |
-| `memory.stack`                                      | its pinned, recent and procedure entries   | its row reads                                 |
-| `memory.for_file`                                   | the rows its block prints                  | the handler, over the rows its reads return   |
-| `procedure.match`                                   | the procedures matched                     | its row read                                  |
-| `knowledge.search`                                  | the chunks returned                        | where the search builds its hits              |
-| `knowledge.get`                                     | the document                               | the handler, for an ordinary document         |
-| `skill.get`                                         | the served revision of a namespace's skill | the handler, where it answers the served text |
+| Op                                                  | Items of the answer                                       | Where the revision is noted                                                              |
+| --------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `memory.search`, `memory.ask`                       | the hits returned                                         | the fact leg, the term leg, a whole-body read                                            |
+| `memory.brief`                                      | the hits its evidence is made from                        | the same search                                                                          |
+| `search.query`                                      | the memory hits and document hits it keeps                | the memory search; the document search                                                   |
+| `memory.get`, `memory.get_by_id`, `memory.bulk_get` | the rows served                                           | the handler                                                                              |
+| `context.pack`                                      | the stored rows its text prints                           | its searches, its pinned and recent row reads                                            |
+| `memory.stack`                                      | its pinned, recent and procedure entries                  | its row reads                                                                            |
+| `memory.for_file`                                   | the rows its block prints                                 | the handler, over the rows its reads return                                              |
+| `procedure.match`                                   | the procedures matched                                    | its row read                                                                             |
+| `knowledge.search`                                  | the chunks returned                                       | where the search builds its hits                                                         |
+| `knowledge.get`                                     | the document                                              | the handler, for an ordinary document                                                    |
+| `skill.get`                                         | the revision of a namespace's skill whose text it answers | the handler: the served text, or with `known_as_of` the text of the revision served then |
 
 A search hit that is a disputed definition carries the other definitions of its name
 ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
@@ -205,8 +205,10 @@ revision, `doc_version` is 0: not recorded. A document receipt has no hash.
   `memory.inspect`, exports, version history, `memory.related`, `memory.recall`,
   `memory.timeline`, `facts.*`, `memory.record.query`, `procedure.list`,
   `knowledge.synthesize`, `knowledge.query`, and code answers that print memories.
-- **A `skill.get` that answers no served text**: a built-in skill, and a draft or any
-  other revision answered as unserved text. A fetch of the served revision by an
+- **A `skill.get` that answers no served text and names no time**: a built-in skill,
+  and a draft or any other revision answered as unserved text. A read with
+  `known_as_of` leaves a receipt of the revision it answers, stamped with its record
+  time. A fetch of the served revision by an
   inspector gets none either: a request whose named consumer is the dashboard's
   (`loom-ui`), the assistant toolset's (`loom-assistant`) or the command line's
   inspection commands' (`loom-cli-inspect`). A look at a skill is not a use of it
@@ -701,11 +703,23 @@ was served nothing.
   namespace.
 - **`match` says how the history names a memory revision**, by the first that holds:
   `hash`, a version with the content hash the read held; `version`, the version the
-  receipt names; `nearest_version`, the newest version at or below it, only when every
-  version of the key at or below it lies under one identity tuple and the history never
-  held the version named; `none` otherwise. A receipt names the namespace and the key
-  and not the writer, so two writers' rows under one key are not told apart by a
-  version the history does not hold, and no text is returned for them.
+  receipt names, or, when the memory history holds no version there, the namespace's
+  shared copy at that version (`loom.shared_versions`), since the receipt of a read
+  of a shared copy carries the copy's version; `nearest_version`, the newest version
+  at or below it, only when every version of the key at or below it lies under one
+  identity tuple and the history never held the version named; `none` otherwise. A
+  receipt names the namespace and the key and not the writer, so two writers' rows
+  under one key are not told apart by a version the history does not hold, and no
+  text is returned for them. A shared copy is read under the guards of a read of
+  shared copies at a past time
+  ([search and ask](../features/memory/past-time-reads.md#search-and-ask)): a copy
+  demoted since is returned, marked `since: "deleted"`, and `now` gives its current
+  version with no text.
+- **A served item whose receipts name no revision** (a chunk hit, or an entry whose
+  notes disagree, stored with version 0 and no hash) answers one revision with
+  `match: "none"` and no `versions`, counted as `not_recorded` under its kind,
+  beside its `now`: an answer that returns no text of an item it lists is never
+  complete.
 - **The removal rules of a read by key at a past time apply**
   ([what a past-time read never returns](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns)).
   A key with no head row now, a head an erasure stamped in place, a row a pending
@@ -718,8 +732,10 @@ was served nothing.
   writes the sensitive-read audit row. The text of a key its writer deleted since is
   returned, marked `since: "deleted"`. A failed fence read refuses the call with 503.
 - **A document's passages are those of the ingestion the run read.** A passage is
-  returned only while its document is live, readable by the caller and under no
-  erasure fence; a read of the whole document is marked `whole_document`, and
+  returned while its ingestion is stored: a chunk an erasure stamped, a document an
+  unfinished erasure may cover and a copy withheld from reads are not returned. A
+  document deleted since still returns the passages the run read, marked
+  `since: "deleted"`; a read of the whole document is marked `whole_document`, and
   `knowledge.get` with `revision` returns its text. The title and tags are today's.
 - **A skill's body is the revision's**, when the revision is still readable: one a
   `delete` act removed since, or whose files no longer hash to the receipt's hash,
@@ -1067,9 +1083,11 @@ An older build inserts a receipt without `as_of_ns` (rule 162), so a read about 
 time it serves leaves an unmarked receipt and `past_time` reads false for it. Through an
 older replica `run.reliance` ignores `include_content` and `keys`, names them in
 `ignored_args` and answers with no `coverage`; it refuses `request_id` without `run_id`
-with 422; and `run.list` ignores `served_key` and answers the unfiltered page. A client
-treats an answer without `coverage` as not answered when it sent one of those fields. No
-gate holds the rollout, and after a rollback the column stays and reads as 0.
+with 422; and `run.list` ignores `served_key` and answers the unfiltered page.
+The Python client, `loom history run` and the dashboard treat an answer without
+`coverage` as not answered when they sent one of those fields; a caller of another
+client checks `coverage` itself. No gate holds the rollout, and after a rollback the column stays and
+reads as 0.
 
 An older build's `run.reliance` reads the run's own id alone (rule 89). While both
 builds serve, the answer for a run that names a session's run holds the session's reads

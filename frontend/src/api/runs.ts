@@ -73,6 +73,8 @@ export interface RunListOptions {
   q?: string;
   fields?: string[];
   memoryActivity?: "" | "with" | "without";
+  // A memory key: the list keeps the runs that were served it.
+  servedKey?: string;
   signal?: AbortSignal;
 }
 
@@ -121,6 +123,7 @@ export async function listRunsPage(
       ...(opts.offset ? { offset: opts.offset } : {}),
       ...(opts.orderBy ? { order_by: opts.orderBy } : {}),
       ...(q ? { q } : {}),
+      ...(opts.servedKey ? { served_key: opts.servedKey } : {}),
       ...(opts.fields ? { fields: opts.fields } : {}),
     },
     opts.signal,

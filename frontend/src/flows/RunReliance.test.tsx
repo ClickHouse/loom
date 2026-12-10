@@ -527,18 +527,55 @@ describe("RunReliance", () => {
     getRunReliance.mockResolvedValue(answer([], { coverage: coverage({ complete: false, summary }) }));
     render(<RunReliance identity={identity} runId="r1" />);
     expect(await screen.findByText(EMPTY)).toBeInTheDocument();
-    expect(screen.getByText("Incomplete record")).toBeInTheDocument();
+    expect(screen.getByText("incomplete")).toBeInTheDocument();
     expect(screen.getByText(summary)).toBeInTheDocument();
     // Nothing to show the text of: the control is not offered.
     expect(screen.queryByRole("checkbox", { name: "Show as served" })).toBeNull();
   });
 
-  it("a complete answer shows the sentence with no mark", async () => {
+  it("a complete answer is marked complete beside the sentence", async () => {
     getRunReliance.mockResolvedValue(answer([item()], { coverage: coverage() }));
     render(<RunReliance identity={identity} runId="r1" />);
     await table();
     expect(screen.getByText(coverage().summary)).toBeInTheDocument();
-    expect(screen.queryByText("Incomplete record")).toBeNull();
+    expect(screen.getByText("complete")).toBeInTheDocument();
+    expect(screen.queryByText("incomplete")).toBeNull();
+  });
+
+  // Fails when the section offers no way from a run to a search of what was recorded then.
+  it("Search as of this run opens the search page at the time the run completed", async () => {
+    window.history.replaceState(null, "", "/runs?namespace=team&run=r1");
+    getRunReliance.mockResolvedValue(answer([item()]));
+    render(<RunReliance identity={identity} runId="r1" ranAt="2026-12-03 15:04:05.123" />);
+    await table();
+    fireEvent.click(screen.getByRole("button", { name: "Search as of this run" }));
+    expect(useStore.getState().view).toBe("recall");
+    expect(window.location.pathname).toBe("/recall");
+    expect(new URLSearchParams(window.location.search).get("known_as_of")).toBe("2026-12-03T15:04:05.123Z");
+  });
+
+  it("a run with no time offers no search as of it", async () => {
+    getRunReliance.mockResolvedValue(answer([item()]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    expect(screen.queryByRole("button", { name: "Search as of this run" })).toBeNull();
+  });
+
+  // Fails when the text of a server that did not read the field is drawn: the list alone
+  // would read as a run whose items have no text.
+  it("Show as served answered with no coverage says the server did not answer, and draws no text", async () => {
+    getRunReliance.mockResolvedValue(answer([item()]));
+    getRunAsServed.mockResolvedValue(answer([item()]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show as served" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The server did not answer for the time asked: its answer carries no coverage. Nothing is shown; try again.",
+    );
+    expect(screen.queryByRole("table", { name: "What this run read" })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "As served" })).toBeNull();
+    // The control stays, so the list without the text is one click away.
+    expect(screen.getByRole("checkbox", { name: "Show as served" })).toBeChecked();
   });
 
   it("Show as served reads the text and draws it beside what each item says now", async () => {
@@ -585,6 +622,18 @@ describe("RunReliance", () => {
             now: { found: false },
           }),
           item({
+            key: "nearest",
+            revisions: [
+              { versions: [V2], match: "nearest_version", served: { value: "ship on Monday", since: "current" } },
+            ],
+            now: { found: true, value: null },
+          }),
+          item({
+            key: "refused",
+            revisions: [{ versions: [V1], match: "version", served: { value: null, withheld: "refused" } }],
+            now: { found: true, value: null },
+          }),
+          item({
             kind: "document",
             key: "doc://replaced",
             revisions: [
@@ -613,20 +662,29 @@ describe("RunReliance", () => {
       expect(screen.getByRole("columnheader", { name: header })).toBeInTheDocument();
     }
     expect(within(edited).getByText("ship on Tuesday")).toBeInTheDocument();
-    expect(within(edited).getByText("Changed since")).toBeInTheDocument();
+    expect(within(edited).getByText("changed since")).toBeInTheDocument();
+    expect(within(edited).queryByText("Nearest retained version")).toBeNull();
     expect(within(edited).getByText("ship on Friday")).toBeInTheDocument();
     const same = await rowOf("same");
     expect(within(same).getByText('{"day":2}')).toBeInTheDocument();
-    expect(within(same).getByText("Unchanged since")).toBeInTheDocument();
+    expect(within(same).getByText("unchanged since")).toBeInTheDocument();
     expect(within(same).getByText("Same as served")).toBeInTheDocument();
     const gone = await rowOf("gone");
     expect(within(gone).getByText("Not retained")).toBeInTheDocument();
     expect(within(gone).getByText("Not served today")).toBeInTheDocument();
     expect(within(await rowOf("secret")).getAllByText("Withheld: open the memory to read it")).toHaveLength(2);
     expect(within(await rowOf("scrubbed")).getByText("Redacted")).toBeInTheDocument();
+    // The receipt's version is gone: the text is marked as the nearest one retained.
+    const nearest = await rowOf("nearest");
+    expect(within(nearest).getByText("Nearest retained version")).toBeInTheDocument();
+    expect(within(nearest).getByText("ship on Monday")).toBeInTheDocument();
+    // A text a later deletion matches is said to be that, not a text to open the memory for.
+    const refused = await rowOf("refused");
+    expect(within(refused).getByText("The text matches a deletion and is not shown.")).toBeInTheDocument();
+    expect(within(refused).queryByText("Withheld: open the memory to read it")).toBeNull();
     const document = await rowOf("doc://runbook");
     expect(within(document).getByText("Restart the primary first.")).toBeInTheDocument();
-    expect(within(document).getByText("Deleted since")).toBeInTheDocument();
+    expect(within(document).getByText("deleted since")).toBeInTheDocument();
     // A document's text of today is not in the answer: one ingested again says it changed.
     expect(within(await rowOf("doc://replaced")).getByText("Changed: open the item to read it")).toBeInTheDocument();
     // The text is read in the run's namespace alone, and the line under the list says so.

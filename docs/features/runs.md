@@ -386,6 +386,16 @@ exits 3 when the answer is not complete. The Python client and the command refus
 answer with no `coverage` to a call that sent `include_content`, `keys` or `request_id`
 (`PastTimeNotAnswered`): a build that does not read those fields answered it.
 
+In the dashboard, **Show as served** in a run's "What this run read" adds two columns:
+the text of each revision as served, and what the item says now. A text that is the
+nearest retained version carries the badge **Nearest retained version**, each text
+carries **unchanged since**, **changed since** or **deleted since**, and a text a later
+deletion matches reads "The text matches a deletion and is not shown." The coverage
+sentence under the list carries **complete** or **incomplete**. An answer with no
+`coverage` to **Show as served** draws no text and says the server did not answer.
+**Search as of this run** opens the search page at the time the run completed, or
+started while the run is open.
+
 ### What one request was served
 
 A call that names `request_id` in place of `run_id` lists what that one request was
@@ -416,6 +426,11 @@ loom history run --served-key <source_uri> --kind document --namespace <namespac
 ```python
 page = await agent.run.list(served_key="<memory_key>")
 ```
+
+In the dashboard, **Runs that read this** in a memory's More menu opens the Runs page on
+`/runs?namespace=<namespace>&served_key=<memory_key>`. The page then lists the runs that
+were served the memory, shows runs with no memory activity too, and names the key in a
+chip that removes the filter.
 
 ## What an item's revisions were served to
 

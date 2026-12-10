@@ -1019,21 +1019,28 @@ async def _guarded[K](
     window = _window(content.registration, now)
 
     def judged(fence: Fence) -> dict[K, KeyAnswer]:
-        return {
-            key: judge(
+        out: dict[K, KeyAnswer] = {}
+        for key, key_id in content.ids.items():
+            rows = content.versions.get(key_id, [])
+            asked = instants
+            if not isinstance(asked, Instants):
+                # A key asked at its own version is judged over its versions at or
+                # below it, the rows a read by key at that version holds.
+                asked = asked(key)
+                rows = [r for r in rows if r.version <= asked.record_ns]
+            out[key] = judge(
                 key_id,
-                content.versions.get(key_id, []),
+                rows,
                 content.bounds.get(key_id),
                 content.heads.get(key_id),
-                instants if isinstance(instants, Instants) else instants(key),
+                asked,
                 window=window,
                 fence=fence,
                 stated_dates_only=stated_dates_only,
                 now=now,
                 rule=rule,
             )
-            for key, key_id in content.ids.items()
-        }
+        return out
 
     # The fence only drops keys, so the answers under no fence name every text the read
     # could serve: the statement that reads the ledger reads the refusal sizes for them.
@@ -1111,26 +1118,38 @@ async def read_versions(
 ) -> VersionsRead:
     """What each named version answers, as a read by key of that exact version answers
     it: under the head check, the erasure fence, the label check and the refusal probe
-    of `read_keys`, unchanged. A version the history no longer holds, and a key those
-    guards hide, answer as a version that never existed. `started_s` is when the
-    request began reading: an erasure unfinished then, or finished since, fences.
-    Nothing is written. A store, a ledger or a probe that fails fails the request."""
+    of `read_keys`, unchanged. The fence judges a key by its versions at or below the
+    one asked, read with no text: a version a consolidation wrote below it hides the
+    key under a user's erasure, as it does from a read by key. A version the history
+    no longer holds, and a key those guards hide, answer as a version that never
+    existed. `started_s` is when the request began reading: an erasure unfinished
+    then, or finished since, fences. Nothing is written. A store, a ledger or a probe
+    that fails fails the request."""
     now = utc_now()
     asked = list(dict.fromkeys(asked))
     if not admitted:
         await _admit(org, namespace)
     scope = request_scope()
     ids = list(dict.fromkeys(key for key, _ in asked))
+    highest = max((version for _, version in asked), default=0)
     with sequential_reads():
         rows = await store.version_rows(
             org, namespace, [(key, version) for key, version in asked if version], scope=scope
         )
-        bounds, heads, registration = await store.bounds_and_heads(
-            org, namespace, ids, max((version for _, version in asked), default=0), scope=scope
+        below = (
+            await store.versions_at(org, namespace, ids, highest, scope=scope, text=False)
+            if rows
+            else {}
         )
+        bounds, heads, registration = await store.bounds_and_heads(
+            org, namespace, ids, highest, scope=scope
+        )
+    # The versions asked, whole, then each key's other versions with no text.
     versions: dict[KeyId, list[MemoryRow]] = {}
     for (key, _), row in rows.items():
         versions.setdefault(key, []).append(row)
+    for key, held in below.items():
+        versions.setdefault(key, []).extend(r for r in held if (key, r.version) not in rows)
     content = _Content(
         {target: target[0] for target in asked}, versions, bounds, heads, registration
     )
@@ -1994,6 +2013,76 @@ async def serve_shared(
     }
     refused = await _shared_refused(org, namespace, held) if held else set()
     return {key: SharedServed(copy, row, key in refused) for key, (copy, row) in held.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class SharedVersions:
+    """What named versions of a namespace's shared copies answer now."""
+
+    # By (key, version): the copies served. A version the guards hide is absent.
+    served: dict[tuple[str, int], SharedServed] = field(default_factory=dict)
+    # The (key, version) pairs asked that the history of shared copies holds.
+    held: frozenset[tuple[str, int]] = frozenset()
+    # The current row of each key asked: its version, and whether it is retired.
+    heads: dict[str, tuple[int, bool]] = field(default_factory=dict)
+    # A key holds more versions than the read names: a version may be missing.
+    cut: bool = False
+
+
+async def shared_versions_served(
+    org: str, namespace: str, asked: Sequence[tuple[str, int]], started_s: int
+) -> SharedVersions:
+    """The shared copies of the namespace at exactly the versions named, each a key and
+    a version of its copy, as a read at that record bound serves them: under the head
+    check of `judge_shared`, and the fence and the probe of `serve_shared`. A version
+    the history of shared copies does not hold, a demote's row, and a copy those
+    guards hide are not served, as a version that never existed. A caller whose read
+    scope is narrowed to a user or a session reads none, and a fence over the shared
+    copies answers as a namespace that shares none. Nothing is written. A store, a
+    ledger or a probe that fails fails the request."""
+    asked = list(dict.fromkeys(asked))
+    if not asked or not row_in_read_scope(request_scope(), *_SHARED_IDENTITY):
+        return SharedVersions()
+    keys = list(dict.fromkeys(key for key, _ in asked))
+    with sequential_reads():
+        ladder, cut = await store.shared_ladder(org, namespace, keys)
+        heads = await store.shared_heads(org, namespace, keys=list(ladder)) if ladder else {}
+    held = frozenset(
+        (key, version)
+        for key, version in asked
+        if any(v == version for v, _ in ladder.get(key, []))
+    )
+    if not held:
+        return SharedVersions(cut=cut)
+    # One round serves at most one version of a key: the served set is by key.
+    rounds: list[dict[str, SharedCopy]] = [{}]
+    for key, version in asked:
+        if (key, version) not in held:
+            continue
+        judged = judge_shared(
+            [store.shared_key_at(key, ladder[key], version)],
+            {key: heads[key]} if key in heads else {},
+            version,
+        )
+        copy = judged.copies.get(key)
+        if copy is None:
+            continue
+        free = next((r for r in rounds if key not in r), None)
+        if free is None:
+            free = {}
+            rounds.append(free)
+        free[key] = copy
+    out: dict[tuple[str, int], SharedServed] = {}
+    for copies in rounds:
+        # The first round reads the ledger whatever it serves: a fence hides the
+        # versions held and the current rows too.
+        served = await serve_shared(
+            org, namespace, list(copies.values()), started_s, limit=max(len(copies), 1)
+        )
+        if served is None:
+            return SharedVersions()
+        out |= {(key, found.copy.version): found for key, found in served.items()}
+    return SharedVersions(out, held, heads, cut)
 
 
 def _not_searched(kinds: Sequence[Kind]) -> list[KindCoverage]:

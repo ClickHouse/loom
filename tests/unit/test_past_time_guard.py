@@ -175,3 +175,100 @@ def test_a_search_option_only_todays_state_answers_is_refused(option: str, value
     # The shared copies are searched at another time as the private rows are.
     shared = MemorySearchInput(**base, scope="shared")
     assert search_past_time.asked("memory.search", shared) is not None
+
+
+async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read of a named version judges its key by the versions at or below the one
+    asked, as a read by key does. Fails when a key with a version a consolidation wrote
+    below the asked one is served while a user's erasure is unfinished, or when a
+    version above the asked one hides a key."""
+    from datetime import UTC, datetime
+
+    from server.memory.store import past_time as store
+    from server.memory.store.rows import MemoryRow
+
+    written = datetime(2030, 1, 1, tzinfo=UTC)
+    low, asked, above = (1_900_000_000_000_000_000 + n for n in (1, 2, 3))
+
+    def row(key: str, version: int, tags: list[str], value: str = "") -> MemoryRow:
+        return MemoryRow(
+            memory_id=f"{key}-{version}",
+            org="o",
+            namespace="n",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            memory_key=key,
+            memory_type="semantic",
+            value=value,
+            confidence=1.0,
+            version=version,
+            pinned=False,
+            created_at=written,
+            expires_at=None,
+            tags=tags,
+        )
+
+    def key_id(key: str) -> store.KeyId:
+        return ("a", "-", "-", key)
+
+    history = {
+        key_id("merged_below"): [
+            row("merged_below", asked, []),
+            row("merged_below", low, ["consolidated"]),
+        ],
+        key_id("merged_above"): [
+            row("merged_above", above, ["consolidated"]),
+            row("merged_above", asked, []),
+        ],
+    }
+    text_read: list[bool] = []
+
+    async def version_rows(org: str, namespace: str, versions: Any, **_: Any) -> dict:
+        return {(key, version): row(key[3], version, [], "the text") for key, version in versions}
+
+    async def versions_at(org: str, namespace: str, ids: Any, record_ns: int, **kw: Any) -> dict:
+        text_read.append(kw["text"])
+        return {key: [r for r in history[key] if r.version <= record_ns] for key in ids}
+
+    async def bounds_and_heads(org: str, namespace: str, ids: Any, bound: int, **_: Any) -> Any:
+        bounds = {
+            key: store.KeyBounds(
+                newest=history[key][0].version,
+                last_delete=None,
+                next_above=None,
+                anonymized_through=None,
+                high=False,
+                first_write=written,
+                newest_sha256="",
+                newest_status="active",
+            )
+            for key in ids
+        }
+        heads = {key: store.Head(history[key][0].version, None, None, written) for key in ids}
+        return bounds, heads, None
+
+    async def fence_and_sizes(*_: Any) -> Any:
+        return past_time.Fence(users=frozenset({"erased-user"})), {}
+
+    async def refused(*_: Any) -> set:
+        return set()
+
+    monkeypatch.setattr(store, "version_rows", version_rows)
+    monkeypatch.setattr(store, "versions_at", versions_at)
+    monkeypatch.setattr(store, "bounds_and_heads", bounds_and_heads)
+    monkeypatch.setattr(past_time, "_fence_and_sizes", fence_and_sizes)
+    monkeypatch.setattr(past_time, "_refused", refused)
+    monkeypatch.setattr(past_time, "request_scope", lambda: None)
+    monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
+
+    below, over = (key_id("merged_below"), asked), (key_id("merged_above"), asked)
+    read = await past_time.read_versions("o", "n", [below, over], started_s=0, admitted=True)
+
+    assert read.answers[below].found is False and read.answers[below].dropped is True
+    served = read.answers[over].row
+    assert served is not None and served.value == "the text"
+    # The fence reads the lower versions with no text.
+    assert text_read == [False]

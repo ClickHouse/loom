@@ -9,7 +9,7 @@ No state means a mismatch.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Literal, NamedTuple
 
@@ -169,15 +169,21 @@ class Resolved(NamedTuple):
 
     match: Match
     held: Held | None = None
+    # The version of the key's shared copy that stands for it; 0 when a version of the
+    # memory history does, or none.
+    shared: int = 0
 
 
-def resolve(revision: Revision, held: Sequence[Held]) -> Resolved:
+def resolve(revision: Revision, held: Sequence[Held], shared: Collection[int] = ()) -> Resolved:
     """The version of `held` (every version the history holds of the item's key) that
     `revision` names, by the first rung that holds:
 
     1. `hash`: a version with the revision's content hash; among several, the one at a
        version the revision was read under, else the newest.
-    2. `version`: the version at the highest version the revision was read under.
+    2. `version`: the version at the highest version the revision was read under; when
+       `held` has none there, the shared copy of the key at that version (`shared`:
+       the versions the history of shared copies holds of the key). A read of a shared
+       copy leaves the copy's version on its receipt.
     3. `nearest_version`: the newest version at or below that, only when every version
        of the key at or below it lies under one identity tuple. A receipt names the
        namespace and the key, not the writer, so two writers' rows under one key are
@@ -197,6 +203,8 @@ def resolve(revision: Revision, held: Sequence[Held]) -> Resolved:
     exact = [h for h in held if h.version == version]
     if len(exact) == 1:
         return Resolved("version", exact[0])
+    if not exact and version in shared:
+        return Resolved("version", shared=version)
     below = [h for h in held if h.version <= version]
     if exact or not below or len({h.identity for h in below}) != 1:
         return Resolved("none")

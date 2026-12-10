@@ -13,11 +13,12 @@ import {
   type RunRelianceResponse,
   type RunRelianceRevision,
 } from "../api";
-import { Chip, ListTime, Loading, Panel, SectionHeading } from "../components/ui";
+import { Alert, Chip, ListTime, Loading, Panel, SectionHeading } from "../components/ui";
 import { errorLine } from "../lib/errorWords";
-import { fmtInt, listTimeTitle } from "../lib/format";
+import { fmtInt, listTimeTitle, parseChTime } from "../lib/format";
 import { useStore } from "../lib/state";
 import { isOpAbsent } from "../lib/opAbsent";
+import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { MAX_RUN_NAMESPACES, runNamespaces } from "../lib/runNamespaces";
 import { type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { versionTime } from "../lib/versionTime";
@@ -40,12 +41,6 @@ const LABELS = new Map([
 const HEADERS = [{ label: "Item" }, { label: "Revision" }, { label: "Recall and report" }, { label: "Last read" }];
 /** The two columns the text adds: what the run was served, and what the item says today. */
 const TEXT_HEADERS = [{ label: "As served" }, { label: "Now" }];
-// What a revision's text reads as against today. The server derives the word.
-const SINCE = new Map([
-  ["current", "Unchanged since"],
-  ["changed", "Changed since"],
-  ["deleted", "Deleted since"],
-]);
 /** The other namespaces named in the line under the list; the rest are counted. */
 const NAMES_SHOWN = 5;
 const NONE: readonly string[] = [];
@@ -89,15 +84,19 @@ type Load =
  *  run then lands on an unmounted section. `metadata` is the run's: a run that names its
  *  MCP session's run there is said to list that session's reads too. The read names the
  *  other namespaces the signed-in person can read, so the list holds what the run was
- *  served from them; the server refuses the whole read when it may not read one. */
+ *  served from them; the server refuses the whole read when it may not read one.
+ *  `ranAt` is the time the run completed, or started while it is open: the search
+ *  page opens on it from "Search as of this run". */
 export function RunReliance({
   identity,
   runId,
   metadata,
+  ranAt,
 }: {
   identity: Pick<Identity, "org" | "namespace">;
   runId: string;
   metadata?: Record<string, unknown>;
+  ranAt?: string | null;
 }) {
   const [load, setLoad] = useState<Load>({ at: "loading" });
   // Set by "Read this namespace alone" after a refusal: the read then names nothing.
@@ -111,6 +110,9 @@ export function RunReliance({
   const sent = alone ? "" : names.join("\n");
   const sessionRun = metadata?.session_run;
   const sessionReads = typeof sessionRun === "string" && SESSION_RUN.test(sessionRun);
+  const navigate = useStore((s) => s.navigate);
+  // The instant as the search page's address takes it; none for a time that does not parse.
+  const searchAt = parseChTime(ranAt)?.toISOString() ?? null;
   useEffect(() => {
     let live = true;
     setLoad({ at: "loading" });
@@ -151,21 +153,38 @@ export function RunReliance({
       )}
       {load.at === "ready" && (
         <div className="space-y-2">
-          {load.answer.found && (load.answer.items.length > 0 || asServed) && (
-            <Checkbox label="Show as served" checked={asServed} onCheckedChange={(c) => setAsServed(c === true)} />
-          )}
-          <Answer
-            answer={load.answer}
-            text={asServed}
-            sessionReads={sessionReads}
-            reach={reachOf(
-              load.answer,
-              load.named,
-              namespace,
-              asServed || alone ? names.length + leftOut : leftOut,
-              !alone && !asServed,
+          <div className="flex flex-wrap items-center gap-3">
+            {load.answer.found && (load.answer.items.length > 0 || asServed) && (
+              <Checkbox label="Show as served" checked={asServed} onCheckedChange={(c) => setAsServed(c === true)} />
             )}
-          />
+            {load.answer.found && searchAt && (
+              <Button
+                type="empty"
+                htmlType="button"
+                onClick={() => navigate("recall", { query: { known_as_of: searchAt }, back: "the run" })}
+              >
+                Search as of this run
+              </Button>
+            )}
+          </div>
+          {asServed && load.answer.found && !load.answer.coverage ? (
+            // The text was asked of a server that did not read the field: its answer is the
+            // list without the text, never drawn as a run that was served none.
+            <Alert role="alert" state="danger" size="small" text={NOT_ANSWERED} />
+          ) : (
+            <Answer
+              answer={load.answer}
+              text={asServed}
+              sessionReads={sessionReads}
+              reach={reachOf(
+                load.answer,
+                load.named,
+                namespace,
+                asServed || alone ? names.length + leftOut : leftOut,
+                !alone && !asServed,
+              )}
+            />
+          )}
         </div>
       )}
     </Panel>
@@ -215,14 +234,19 @@ function Answer({
   );
 }
 
-/** The server's own sentence on what the answer covers, marked when it may leave a read
- *  out: a run with no record is then not read as a run that was served nothing. A server
- *  a release behind sends none, and nothing is drawn. */
+/** The server's own sentence on what the answer covers, with the mark every answer about
+ *  another time carries: a run with no record is then not read as a run that was served
+ *  nothing. A server a release behind sends none, and nothing is drawn. */
 function CoverageLine({ coverage }: { coverage?: Coverage | null }) {
   if (!coverage) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
-      {!coverage.complete && <Badge text="Incomplete record" state="warning" size="sm" ellipsisContent={false} />}
+      <Badge
+        size="sm"
+        state={coverage.complete ? "success" : "warning"}
+        text={coverage.complete ? "complete" : "incomplete"}
+        ellipsisContent={false}
+      />
       <span>{coverage.summary}</span>
     </div>
   );
@@ -405,12 +429,18 @@ const shown = (value: unknown) => (typeof value === "string" ? value : JSON.stri
 function ServedText({ revision }: { revision: RunRelianceRevision }) {
   const served = revision.served;
   if (!served) return <span className="text-text-muted">Not retained</span>;
-  const since = SINCE.get(served.since ?? "");
+  const since = served.since ? SINCE[served.since] : undefined;
   const passages = served.passages ?? [];
   return (
     <div className="space-y-0.5">
+      {/* The receipt's version is gone: the text is the newest retained one at or below it. */}
+      {revision.match === "nearest_version" && (
+        <Badge text="Nearest retained version" state="warning" size="sm" ellipsisContent={false} />
+      )}
       {served.redacted_at ? (
         <span className="text-text-muted">Redacted</span>
+      ) : served.withheld === "refused" ? (
+        <span className="text-text-muted">{WITHHELD_WORDS}</span>
       ) : served.withheld ? (
         <span className="text-text-muted">Withheld: open the memory to read it</span>
       ) : passages.length > 0 ? (
@@ -424,7 +454,7 @@ function ServedText({ revision }: { revision: RunRelianceRevision }) {
       ) : (
         <p className="whitespace-pre-wrap break-words">{shown(served.value)}</p>
       )}
-      {since && <div className="text-xs text-text-muted">{since}</div>}
+      {since && <Badge text={since.text} state={since.state} size="sm" ellipsisContent={false} />}
     </div>
   );
 }

@@ -153,23 +153,24 @@ async def passages_named(
     row a chunk under whichever embedding model holds it, with its text; and for each
     ingestion of `wholes`, a (source_uri, doc_version), its first chunk without text,
     which says the ingestion is stored. Retired ingestions are read; a chunk an erasure
-    stamped is not."""
+    stamped is not. The inner flag has a name of its own: an outer alias of its name
+    would stand for the aggregate inside the other aggregate."""
     if not passages and not wholes:
         return []
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, doc_version, chunk_idx,
-               argMax(if(named, content, ''), embedding_model) AS content,
-               max(named) AS named, any(user_id) AS user_id, min(ingested_at) AS ingested_at
+               argMax(if(asked, content, ''), embedding_model) AS content,
+               max(asked) AS named, any(user_id) AS user_id, min(ingested_at) AS ingested_at
         FROM (
             SELECT source_uri, doc_version, chunk_idx, content, embedding_model, user_id,
                    ingested_at,
                    (source_uri, doc_version, chunk_idx)
-                       IN {{passages:Array(Tuple(String, UInt64, UInt32))}} AS named
+                       IN {{passages:Array(Tuple(String, UInt64, UInt32))}} AS asked
             FROM loom.chunks
             WHERE {_NS} AND doc_superseded_at IS NULL
               AND source_uri IN {{uris:Array(String)}}
-              AND (named OR (chunk_idx = 0
+              AND (asked OR (chunk_idx = 0
                              AND (source_uri, doc_version)
                                  IN {{wholes:Array(Tuple(String, UInt64))}}))
         )

@@ -407,6 +407,10 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
     # the text of the first ranked shared copies the history serves
     await past_time.shared_rows(ORG, NS, [("k1", 3), ("k2", 1)], 5, ch=ch)
+    # the versions the shared copies hold of the keys a run was served, and the current
+    # copy of each
+    await past_time.shared_ladder(ORG, NS, ["k1", "k2"], ch=ch)
+    await past_time.shared_heads(ORG, NS, keys=["k1", "k2"], ch=ch)
     # the keys that changed in a window: the key that ends a page's span, the page to
     # the end of the scope and up to a key, its detail rows and the counts; narrowed,
     # with a retention window and without what a user erasure's fence drops, which the

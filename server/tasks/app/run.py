@@ -1411,7 +1411,8 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
             ch, input.org, input.namespace, existing["started_at"]
         )
     if input.keys:
-        reported = [key for key in reported if key in set(input.keys)]
+        wanted = set(input.keys)
+        reported = [key for key in reported if key in wanted]
     served, truncated = await runs_store.receipted_items(
         ch,
         input.org,

@@ -2974,6 +2974,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      means "not recorded". N-1 reads and erases the rows N wrote as any receipt. No gate
      holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
      checks N's side, and the mixed-version gate does not check this rule.
+
 160. **The cost rollup resumes from `ingested_at`** (`ingested_hwm` on
      `loom.agent_cost_rollup_daily`, its per-month sentinel rows and the query of
      `agent_cost_rollup_refresh`, migration 168): N-1's `cost.summary` reads the rollup
@@ -2988,6 +2989,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      so N-1's `cost.summary` keeps that lag until N serves again; nothing else needs a
      step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
      new rollup, and the mixed-version gate does not check this rule.
+
 161. **A consolidation preview that is applied** (`memory.consolidate_apply`, and
      `cluster_hash` and `members` on each `consolidated` entry of a `memory.consolidate`
      dry run; no migration): N-1 does not have the op and answers it as an unknown
@@ -3001,6 +3003,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      nothing behind. The summaries, tombstones and run rows an apply wrote are the rows a
      merging call writes, which N-1 reads. `tests/unit/test_consolidate_apply_handler.py`
      checks N's side, and the mixed-version gate does not check this rule.
+
 162. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
      `loom.read_receipts`, `UInt64 DEFAULT 0`, and the index `request_id_bloom_idx`;
      `include_content`, `keys` and `request_id` on `run.reliance`; `served_key` on
@@ -3008,8 +3011,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      it serves leaves an unmarked receipt and `past_time` reads false for it. N-1
      ignores `include_content` and `keys`, names them in `ignored_args` and answers
      with no `coverage`; it refuses `request_id` without `run_id` with 422; and it
-     ignores `served_key`, answering the unfiltered page. A client that sent one of
-     those fields treats an answer without `coverage` as not answered
+     ignores `served_key`, answering the unfiltered page. The Python client,
+     `loom history run` and the dashboard treat an answer without `coverage` as not
+     answered when they sent one of those fields; a caller of another client checks
+     `coverage` itself
      ([read receipts](read-receipts.md#what-the-run-was-served-as-it-was-then)). The
      index is added without a mutation, so no part is rewritten during the roll. No
      gate holds the rollout; after a rollback the column stays and reads as 0.

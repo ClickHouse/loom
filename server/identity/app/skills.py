@@ -22,8 +22,9 @@ or time of a revision that was never published. The text of a revision that is n
 the served one is never answered where a reader looks for a skill to follow
 (`content`, `files`), only under `unserved_content` and `unserved_files`.
 
-A `skill.get` that answers the served text of a team skill notes a read receipt of
-kind `skill` (`read_receipts.note_skill`), unless the caller is an inspector
+A `skill.get` that answers the served text of a team skill, or with `known_as_of`
+the text of the revision served then, notes a read receipt of kind `skill`
+(`read_receipts.note_skill`), unless the caller is an inspector
 (`INSPECTOR_CONSUMERS`): looking at a skill is not using it.
 
 A `skill.get` says whether the revision it answers is a fork (`forked`), read from
@@ -640,8 +641,9 @@ def _origin(stored: str) -> SkillOrigin:
 
 
 def _note_fetch(namespace: str, name: str, revision: Revision) -> None:
-    """The receipt of a fetch that answered the served text. An inspector's look is not
-    a fetch; a token minted with a `consumer` claim keeps that name, so its reads count."""
+    """The receipt of a fetch that answered a revision's text. An inspector's look is
+    not a fetch; a token minted with a `consumer` claim keeps that name, so its reads
+    count."""
     if recall_credit.current_named_consumer() in INSPECTOR_CONSUMERS:
         return
     note_skill(namespace, name, revision=revision.revision, sha256=revision.content_sha256)
@@ -927,71 +929,89 @@ class SkillAsServed(NamedTuple):
 
 
 async def revisions_as_served(
-    org: str, namespace: str, name: str, asked: Sequence[tuple[int, str]]
-) -> SkillAsServed:
-    """The text of the revisions of one skill that read receipts name, each a revision
-    number with the content hash the read held ('' for none), by the removal and access
-    rules of a read of the skill at a past time: a revision a `delete` voided since is
-    not returned whether or not its rows are gone, a revision whose hash is not the one
-    the read held is not returned (no other text stands in), a caller below writer gets
-    no text of a revision whose state now is neither published nor superseded or of a
-    skill that serves nothing now, and an erasure that may be removing the namespace's
-    rows hides every text. Nothing is noted, stored or credited."""
-    nothing = SkillAsServed({})
+    org: str, namespace: str, asked: Mapping[str, Sequence[tuple[int, str]]]
+) -> dict[str, SkillAsServed]:
+    """The text of the revisions of a namespace's skills that read receipts name, by
+    skill name: each a revision number with the content hash the read held ('' for
+    none), by the removal and access rules of a read of the skill at a past time. A
+    revision a `delete` voided since is not returned whether or not its rows are gone,
+    a revision whose hash is not the one the read held is not returned (no other text
+    stands in), a caller below writer gets no text of a revision whose state now is
+    neither published nor superseded or of a skill that serves nothing now, and an
+    erasure that may be removing the namespace's rows hides every text.
+
+    One statement reads the acts of every skill named, one the text of the revisions
+    kept and of what each changed skill serves now, and one the erasure ledger, from
+    the oldest act read. Nothing is noted, stored or credited."""
     readable, writable, _ = await reach(org, [namespace])
     writer = bool(writable)
-    if not readable:
-        return nothing
+    if not readable or not asked:
+        return {}
     with sequential_reads():
-        rows = await repo.skill_acts(org, namespace, name)
-    now = fold(rows)
-    if not rows or not (writer or now.served):
-        return nothing
-
-    async def text(revision: Revision) -> str | None:
-        with sequential_reads():
-            body = await repo.body(
+        acts = await repo.acts_of(org, namespace, list(asked))
+    states = {name: fold(rows) for name, rows in acts.items()}
+    states = {name: now for name, now in states.items() if writer or now.served}
+    kept: dict[tuple[str, int, str], Revision] = {}
+    wanted: dict[tuple[str, int], Revision] = {}
+    for name, now in states.items():
+        for number, sha256 in dict.fromkeys(asked[name]):
+            revision = now.revisions.get(number)
+            if revision is None or (sha256 and sha256 != revision.content_sha256):
+                continue
+            if not (writer or revision.state in (PUBLISHED, SUPERSEDED)):
+                continue
+            kept[(name, number, sha256)] = wanted[(name, number)] = revision
+            # Today's text stands beside a revision that is no longer the served one.
+            current = None if now.served is None else now.revisions.get(now.served.revision)
+            if current is not None and revision.state != PUBLISHED:
+                wanted[(name, current.revision)] = current
+    if not states:
+        return {}
+    with sequential_reads():
+        texts = (
+            await repo.contents(
                 org,
                 namespace,
-                name,
-                int(revision.row["seq"]),
-                revision.revision,
-                revision.content_sha256,
+                [
+                    (name, int(revision.row["seq"]), number, revision.content_sha256)
+                    for (name, number), revision in wanted.items()
+                ],
             )
-        return None if body is None else str(body["content"])
-
-    found: dict[tuple[int, str], RevisionAsServed] = {}
-    for number, sha256 in dict.fromkeys(asked):
-        revision = now.revisions.get(number)
-        if revision is None or (sha256 and sha256 != revision.content_sha256):
-            continue
-        if not (writer or revision.state in (PUBLISHED, SUPERSEDED)):
-            continue
-        content = await text(revision)
-        if content is None:
-            continue
-        since: Literal["current", "changed", "deleted"] = (
-            "current"
-            if revision.state == PUBLISHED
-            else "deleted"
-            if now.served is None
-            else "changed"
-        )
-        found[(number, sha256)] = RevisionAsServed(
-            "hash" if sha256 else "version", content, revision.row["at"], since
+            if wanted
+            else {}
         )
     # After the rows were read: an erasure registered meanwhile is seen.
-    oldest = min(as_aware_utc(row["at"]) for row in rows)
+    oldest = min(as_aware_utc(row["at"]) for name in states for row in acts[name])
     if await past_reads.fenced(org, namespace, oldest):
-        return nothing
-    served = now.served
-    if served is None:
-        return SkillAsServed(found)
-    now_content = None
-    current = now.revisions.get(served.revision)
-    if current is not None and any(r.since == "changed" for r in found.values()):
-        now_content = await text(current)
-    return SkillAsServed(found, (served.revision, served.row["at"]), now_content)
+        return {}
+    out: dict[str, SkillAsServed] = {}
+    for name, now in states.items():
+        served = now.served
+        found: dict[tuple[int, str], RevisionAsServed] = {}
+        for (held, number, sha256), revision in kept.items():
+            content = texts.get((name, number))
+            if held != name or content is None:
+                continue
+            since: Literal["current", "changed", "deleted"] = (
+                "current"
+                if revision.state == PUBLISHED
+                else "deleted"
+                if served is None
+                else "changed"
+            )
+            found[(number, sha256)] = RevisionAsServed(
+                "hash" if sha256 else "version", content, revision.row["at"], since
+            )
+        if served is None:
+            out[name] = SkillAsServed(found)
+            continue
+        changed = any(r.since == "changed" for r in found.values())
+        out[name] = SkillAsServed(
+            found,
+            (served.revision, served.row["at"]),
+            texts.get((name, served.revision)) if changed else None,
+        )
+    return out
 
 
 @records_receipts()

@@ -1204,8 +1204,9 @@ def test_history_run_prints_coverage_and_exits_3(
 def test_history_run_served_key_lists_runs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the item is not sent to `run.list`, or when a run of the answer is
-    not printed with the coverage sentence last."""
+    """Fails when the item is not sent to `run.list`, when a run of the answer is not
+    printed with the coverage sentence last, or when a list that leaves runs out prints
+    as the whole list and exits 0 under `--fail-incomplete`."""
     listed = {
         "runs": [
             {
@@ -1231,3 +1232,14 @@ def test_history_run_served_key_lists_runs(
         "r1  completed  2029-12-30T10:00:00Z  ship",
         "Receipts as recorded now in namespace team: complete.",
     ]
+    # The item was served to more runs than one page lists.
+    wire.reply = {**listed, "total": 500}
+    code, out, err = _history_run(capsys, "--served-key", "doc://runbook", "--fail-incomplete")
+    assert (code, err) == (3, "")
+    assert out.splitlines() == [
+        "r1  completed  2029-12-30T10:00:00Z  ship",
+        "499 more runs are not shown",
+        "Receipts as recorded now in namespace team: complete.",
+    ]
+    code, _, _ = _history_run(capsys, "--served-key", "doc://runbook")
+    assert code == 0

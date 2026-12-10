@@ -375,3 +375,62 @@ describe("Runs starts from the agent its address names", () => {
     expect(within(other).getByText(/reported no memory activity/)).toBeInTheDocument();
   });
 });
+
+// A memory's "Runs that read this" opens the page on `?served_key=<key>`: the list keeps the
+// runs that were served the memory, and a chip says so and removes the filter.
+describe("Runs starts from the memory its address names", () => {
+  const asked = () => vi.mocked(listRunsPage).mock.calls.map(([, opts]) => [opts?.servedKey, opts?.memoryActivity]);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [listed], total: 1, paged: true }));
+    useStore.setState({
+      authed: true,
+      whoami: null,
+      identity: { ...SCOPE, agent: "loom-ui" },
+      deniedNamespace: null,
+      view: "runs",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ identity: null });
+  });
+
+  // Fails when the key in the address is not sent, or the fold hides a run that was served
+  // the memory and reported none.
+  it("asks for the runs that were served the key, with the fold off, and says so in a chip", async () => {
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(asked()).toEqual([["deploy/window", ""]]);
+    expect(screen.getByText("Runs that read")).toBeInTheDocument();
+    expect(screen.getByText("deploy/window")).toBeInTheDocument();
+    expect(address()).toBe(`${HOME}&served_key=deploy%2Fwindow`);
+  });
+
+  // Fails when the chip leaves the key in the address or in the read.
+  it("removing the chip lists every run and drops the key from the address", async () => {
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await userEvent.click(await screen.findByRole("button", { name: "Stop filtering by deploy/window" }));
+    await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
+    expect(screen.queryByText("Runs that read")).toBeNull();
+    expect(address()).toBe(HOME);
+  });
+
+  // Fails when the address of the namespace switched to keeps the key of the one left.
+  it("a namespace switch drops the key", async () => {
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await screen.findByRole("button", { name: "fix the thing" });
+    act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
+    await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
+    expect(address()).toBe("/runs?namespace=other");
+  });
+
+  // Fails when the page without the key sends one.
+  it("sends no key when the address names none", async () => {
+    show(HOME);
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(asked()).toEqual([["", "with"]]);
+    expect(screen.queryByText("Runs that read")).toBeNull();
+  });
+});

@@ -585,6 +585,13 @@ function refused(e: unknown): boolean {
   return e instanceof ApiError && e.status === 403;
 }
 
+/** The time a run completed, or started while it is open: the instant a search as of the
+ *  run reads. */
+function ranAt(run: RunRow): string {
+  const done = parseChTime(run.completed_at);
+  return done && done.getTime() > 0 ? run.completed_at : run.started_at;
+}
+
 export function Runs() {
   const identity = useIdentity();
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -606,10 +613,14 @@ export function Runs() {
   // (`?agent=`), so a link opens the page on one agent's runs.
   const [agent, setAgent] = useState(() => urlParam("agent") ?? "");
   const [agents, setAgents] = useState<string[]>([]);
+  // A memory key the address names (`?served_key=`): the list keeps the runs that were
+  // served it, as a memory's "Runs that read this" opens the page.
+  const [servedKey, setServedKey] = useState(() => urlParam("served_key") ?? "");
   const [groupBy, setGroupBy] = useState(false);
   // A link to one agent's runs asks for all of them: the fold would hide the runs of an
-  // agent that reports no memory, as a curator pass never does.
-  const [hideConn, setHideConn] = useState(() => !urlParam("agent"));
+  // agent that reports no memory, as a curator pass never does. So does a link to the runs
+  // that read a memory: a run can be served one and report none.
+  const [hideConn, setHideConn] = useState(() => !urlParam("agent") && !urlParam("served_key"));
   // The search sent (trimmed, once typing pauses); the box keeps what is typed, so a
   // keystroke does not render the table. A Clear filters bumps `searchBox` to empty it.
   const [q, setQ] = useState("");
@@ -674,6 +685,12 @@ export function Runs() {
     setViewParam("agent", null);
   };
 
+  const dropServedKey = () => {
+    setServedKey("");
+    setPage(0);
+    setViewParam("served_key", null);
+  };
+
   const scope = `${identity.org}\n${identity.namespace}`;
   // Another namespace is another list: its first page, nothing on screen, before its first
   // read or paint. The open run and the agent are the address's. A switch dropped both
@@ -687,11 +704,12 @@ export function Runs() {
     setPage(0);
     setLocal(false); // the next read may reach a build that pages
     setAgent(urlParam("agent") ?? "");
+    setServedKey(urlParam("served_key") ?? "");
     setOpened(linkedRun());
     setDetail(null);
   }
   // What the list holds (a change starts it again from page 1), and what one read asked for.
-  const filterKey = [scope, filter, agent, hideConn, q, order].join("\n");
+  const filterKey = [scope, filter, agent, servedKey, hideConn, q, order].join("\n");
   const readKey = `${filterKey}\n${pageSize}\n${local}`;
   // With `local`, the page, the search and the order are applied here: they read nothing.
   const readQ = local ? "" : q;
@@ -712,10 +730,18 @@ export function Runs() {
     listRunsPage(
       { org: identity.org, namespace: identity.namespace },
       local
-        ? { status: filter, agent, limit: LOCAL_LIMIT, fields: RUNS_FIELDS, memoryActivity: hideConn ? "with" : "" }
+        ? {
+            status: filter,
+            agent,
+            servedKey,
+            limit: LOCAL_LIMIT,
+            fields: RUNS_FIELDS,
+            memoryActivity: hideConn ? "with" : "",
+          }
         : {
             status: filter,
             agent,
+            servedKey,
             q,
             orderBy: order,
             limit: pageSize,
@@ -756,7 +782,20 @@ export function Runs() {
     return () => {
       live = false;
     };
-  }, [identity.org, identity.namespace, filter, agent, hideConn, readQ, readOrder, readPage, readSize, local, retry]);
+  }, [
+    identity.org,
+    identity.namespace,
+    filter,
+    agent,
+    servedKey,
+    hideConn,
+    readQ,
+    readOrder,
+    readPage,
+    readSize,
+    local,
+    retry,
+  ]);
 
   // Opening run Y after X drops X's run.get answer instead of showing it in Y's drawer.
   // For a run the address named, the answer is also what opens it: the replay waits for
@@ -812,7 +851,7 @@ export function Runs() {
   // page size it pages from the page asked for.
   const current = localRows !== null || shown?.key === readKey;
   const pagerPage = !localRows && shown?.key === readKey ? shown.page : page;
-  const searching = q !== "" || filter !== "" || agent !== "";
+  const searching = q !== "" || filter !== "" || agent !== "" || servedKey !== "";
   // The read of what is asked now answered with no rows, on the first page shown.
   const nothingShown =
     error === null && shown !== null && !loading && rows.length === 0 && (localRows ? page : shown.page) === 0;
@@ -857,6 +896,7 @@ export function Runs() {
     setQ("");
     setFilter("");
     pickAgent("");
+    dropServedKey();
   };
 
   const list = (props: Omit<RunListProps, "order" | "onOrder" | "onOpen">) =>
@@ -1010,6 +1050,13 @@ export function Runs() {
         </div>
       )}
 
+      {servedKey && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-text-muted">Runs that read</span>
+          <Chip label={servedKey} mono onRemove={dropServedKey} removeLabel={`Stop filtering by ${servedKey}`} />
+        </div>
+      )}
+
       {/* One state for a run that is not there and a run the caller may not read, and
           nothing of the address in it. */}
       {notFound && (
@@ -1046,7 +1093,7 @@ export function Runs() {
           kind="filtered"
           things={hideConn ? "runs with memory activity" : "runs"}
           // The typed words alone; with a status or agent picked too, "the filters in force".
-          filter={(!filter && !agent && q) || undefined}
+          filter={(!filter && !agent && !servedKey && q) || undefined}
           onClear={clearFilters}
         />
       )}
@@ -1206,7 +1253,15 @@ export function Runs() {
               }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
             />
           )}
-          {open && <RunReliance key={open.run_id} identity={identity} runId={open.run_id} metadata={open.metadata} />}
+          {open && (
+            <RunReliance
+              key={open.run_id}
+              identity={identity}
+              runId={open.run_id}
+              metadata={open.metadata}
+              ranAt={ranAt(replayed ?? open)}
+            />
+          )}
           {replayed?.user_request && (
             <Section title="User request">
               <div className="text-sm whitespace-pre-wrap">{replayed.user_request}</div>

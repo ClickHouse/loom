@@ -1,7 +1,8 @@
-"""`loom history get`, `list`, `search`, `changes`, `versions`, `coverage` and `amend`:
-read what one memory key, or a whole namespace, held at another time, search it as it
-was, what changed between two times, the revisions of one key, and what a read at
-another time can answer for; and correct what a key says about a past period.
+"""`loom history get`, `list`, `search`, `changes`, `versions`, `coverage`, `run` and
+`amend`: read what one memory key, or a whole namespace, held at another time, search
+it as it was, what changed between two times, the revisions of one key, what a read
+at another time can answer for, and what a run was served; and correct what a key
+says about a past period.
 
   loom history get deploy_window --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history get deploy_window --namespace team --as-of 2029-06-01
@@ -188,8 +189,8 @@ _TIMES = (
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "history",
-        help="read what a memory key or a namespace held at another time, with what the "
-        "answer covers",
+        help="read what a memory key or a namespace held at another time, or what a run "
+        "was served, with what the answer covers",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1381,13 +1382,22 @@ def render_run(answer: Mapping[str, Any], *, content: bool) -> str:
     return _sentence_last(answer, lines)
 
 
+def _runs_not_shown(answer: Mapping[str, Any]) -> int:
+    """How many runs the item was served to beyond the ones the answer lists."""
+    return max(0, int(answer.get("total") or 0) - len(answer.get("runs") or []))
+
+
 def render_served_runs(answer: Mapping[str, Any]) -> str:
-    """The runs an item was served to: one line a run, then the coverage sentence."""
+    """The runs an item was served to: one line a run, how many more the answer does
+    not list, then the coverage sentence."""
     lines = [
         f"{run['run_id']}  {run.get('status') or ''}  {run.get('started_at') or ''}  "
         f"{_line(str(run.get('goal') or ''))}"
         for run in answer.get("runs") or []
     ]
+    more = _runs_not_shown(answer)
+    if more:
+        lines.append(f"{more} more runs are not shown")
     return _sentence_last(answer, lines or ["no run was served this item"])
 
 
@@ -1438,7 +1448,9 @@ def run_run(args: argparse.Namespace, base_url: str | None) -> int:
         print(render_served_runs(answer))
     else:
         print(render_run(answer, content=args.content))
-    return 3 if args.fail_incomplete and not coverage.get("complete") else 0
+    # A list that leaves runs out is not the whole answer, whatever its coverage says.
+    partial = not coverage.get("complete") or bool(args.served_key and _runs_not_shown(answer))
+    return 3 if args.fail_incomplete and partial else 0
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
