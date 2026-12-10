@@ -516,8 +516,8 @@ def test_a_fresh_installs_metadata_statements_do_not_sleep(clock, run) -> None:
     """The statements of 020, 021, 066 and 071 that start no mutation."""
     stmts = [
         s
-        for f in sorted(MIGRATIONS_DIR.glob("0[2-7]*.sql"))
-        if f.name[:3] in {"020", "021", "066", "071"}
+        for n in ("020", "021", "066", "071")
+        for f in MIGRATIONS_DIR.glob(f"{n}_*.sql")
         for s in split_statements(f.read_text())
         if mig.polled_table(s) and "MATERIALIZE" not in s
     ]
@@ -554,6 +554,8 @@ def test_a_replicated_table_keeps_the_looks(clock, run) -> None:
     ch.engine = "ReplicatedReplacingMergeTree"
     ch.shows_after = 1.9  # a replica slower than the looks
     assert run(ch, UPDATE) == 0
+    # before the statement, the four looks, then the read before the record
+    assert [t for t, _, _ in ch.reads][:6] == [0.0, 0.0, 0.25, 0.75, 1.75, 2.0]
     assert ch.waited == [("t", ["0000000001"])]
     assert clock.t >= 6.0 and ch.recorded == ["1999_mut.sql"]
 

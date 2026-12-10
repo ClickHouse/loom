@@ -27,11 +27,8 @@ from server.core.ch_errors import error_code, is_connection_failure, is_transien
 from server.core.ch_names import database, qualify
 from server.core.schema.table_rebuild import table_row
 
-# When the runner looks for a statement's mutation on a replicated or shared table, in
-# seconds after the statement returned. A table that is not replicated lists its
-# mutation before the ALTER returns; on a replicated one a replica's list fills from
-# its queue, which the looks cover. The read before the file is recorded, _GRACE after
-# its last statement that showed none, catches a slower replica.
+# Seconds after a statement on a replicated or shared table when the runner looks for its
+# mutation; finish() reads once more _GRACE after the last miss.
 # not a setting: visibility lag, not a wait an operator tunes
 _LOOKS = (0.0, 0.25, 0.75, 1.75)
 _GRACE = 2.0  # not a setting: as above
