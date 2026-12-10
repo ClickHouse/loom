@@ -299,6 +299,15 @@ export function MemoryInspector({
   // runs in the closure of that render.
   const formSession = useRef(0);
   const [renameSession, setRenameSession] = useState(0);
+  // "Served revisions" on a finding opens its fact with that section unfolded, once. The
+  // request is taken whenever it is made, not only as a memory loads: asked for on the memory
+  // already shown, it would otherwise wait and unfold the next one.
+  const servedAsked = useStore((s) => s.inspectedSection === "served");
+  useEffect(() => {
+    if (!servedAsked) return;
+    setSections((cur) => (cur.served ? cur : { ...cur, served: true }));
+    useStore.setState({ inspectedSection: undefined });
+  }, [servedAsked]);
   const toggleSection = (id: SectionId) =>
     setSections((cur) => {
       const next = { ...cur, [id]: !cur[id] };
@@ -443,11 +452,6 @@ export function MemoryInspector({
     const compare = opened?.key === memoryKey ? opened.versions : null;
     setTicked(compare ?? []);
     if (compare) setSections((cur) => (cur.history ? cur : { ...cur, history: true }));
-    // "Served revisions" on a finding opens its fact with that section unfolded, once.
-    if (useStore.getState().inspectedSection === "served") {
-      setSections((cur) => (cur.served ? cur : { ...cur, served: true }));
-      useStore.setState({ inspectedSection: undefined });
-    }
     setRelated(null);
     setLineage(null);
     setProvenance(null);

@@ -109,7 +109,13 @@ describe("MemoryInspector reads what is open", () => {
     } catch {
       /* jsdom */
     }
-    useStore.setState({ authed: true, whoami: viewer, myNamespaces: [row("ns", "viewer")], identity });
+    useStore.setState({
+      authed: true,
+      whoami: viewer,
+      myNamespaces: [row("ns", "viewer")],
+      identity,
+      inspectedSection: undefined,
+    });
   });
   afterEach(() => cleanup());
 
@@ -512,6 +518,23 @@ describe("MemoryInspector reads what is open", () => {
     await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(1));
     expect(useStore.getState().inspectedSection).toBeUndefined();
     first.unmount();
+    open("k9");
+    await screen.findByText("hello");
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "false");
+    expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the section asked for on the memory the drawer already shows stays folded, or
+  // waits for the next memory and unfolds there.
+  it("opens on served revisions when asked to on the memory it already shows", async () => {
+    const drawer = open();
+    await screen.findByText("hello");
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "false");
+    act(() => useStore.setState({ inspectedSection: "served" }));
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "true");
+    expect(useStore.getState().inspectedSection).toBeUndefined();
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(1));
+    drawer.unmount();
     open("k9");
     await screen.findByText("hello");
     expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "false");
