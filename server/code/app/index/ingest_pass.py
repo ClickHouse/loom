@@ -894,6 +894,7 @@ async def _rechunk_batch(
     at the next path."""
     if not batch:
         return 0, 0
+    from server.code.app.index.gitrepo import file_at
     from server.code.app.index.reconcile import heal
     from server.embedding.embedder import get_embedder
 
@@ -906,6 +907,7 @@ async def _rechunk_batch(
         embedder=get_embedder(),
         stages=stages,
         live_hashes=hashes,
+        show_file=file_at,
         stop_after=budget.stop_after if budget is not None else None,
         concurrency=settings.code_extractor_rechunk_concurrency,
     )

@@ -124,6 +124,24 @@ async def test_corpus_revision_survives_merges_and_deduplicates_replays(corpus):
     assert await repo.file_corpus_revision(unique_org("other-corpus"), cfg.namespace) == 0
 
 
+@pytest.mark.parametrize("direct", [False, True], ids=["repo", "direct"])
+async def test_distinct_single_row_publications_advance_identical_count_states(corpus, direct):
+    repo, cfg = corpus
+    for number in range(1, 5):
+        row = build_row(
+            "code_files",
+            org=cfg.org,
+            namespace=cfg.namespace,
+            path=f"{number}.cpp",
+            content_hash=f"{number:x}" * 64,
+        )
+        if direct:
+            await repo._ch.insert("loom.code_files", [row])
+        else:
+            await repo.insert_rows("code_files", [row])
+        assert await repo.file_corpus_revision(cfg.org, cfg.namespace) == number
+
+
 @pytest.mark.parametrize("change", ["metadata", "content", "tombstone"])
 async def test_completed_receipt_validates_only_changed_publications(corpus, monkeypatch, change):
     repo, cfg = corpus

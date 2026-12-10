@@ -27,6 +27,65 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.mark.parametrize("round_files", [0, 2])
 @pytest.mark.parametrize("failure", ["no-reply", "exception"])
+async def test_definition_read_failure_keeps_old_symbols_before_the_cursor(
+    env, monkeypatch, round_files, failure
+):
+    from server.code.app.index import gitrepo, ingest_pass, rechunk_dependents
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    path = "src/a.cpp"
+    head = _commit(work, {path: b"int old_name() { return 1; }\n"})
+    await _index(repo, cfg, embedder, head, [path])
+    head = _commit(work, {path: b"int new_name() { return 1; }\n"})
+    await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp", "old")
+    for stage, stamp in extractor_stamp.stage_stamps().items():
+        await repo.set_state(
+            cfg.org,
+            cfg.namespace,
+            f"extractor_stamp_{stage}",
+            "old" if stage == "symbol" else stamp,
+        )
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    original = gitrepo.show_file
+    failed = False
+
+    async def read(git_dir, sha, requested, **kwargs):
+        nonlocal failed
+        if requested == path and not failed:
+            failed = True
+            if failure == "exception":
+                raise gitrepo.GitError("temporary definition read failure")
+            return None
+        return await original(git_dir, sha, requested, **kwargs)
+
+    monkeypatch.setattr(gitrepo, "show_file", read)
+    first = CodeIngestResult()
+    with git_text_source(cfg.git_dir, head):
+        await ingest_pass._maybe_rechunk(repo, cfg, head, first)
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    detail = rechunk_dependents.read(state)
+    assert failed and first.errors
+    assert detail["phase"] == "definitions" and not detail.get("completed")
+    assert not json.loads(state["extractor_stamp"].get("detail") or "{}").get("through")
+    assert await repo.symbols_by_name(cfg.org, cfg.namespace, "old_name")
+    assert not await repo.symbols_by_name(cfg.org, cfg.namespace, "new_name")
+    result = CodeIngestResult()
+    with git_text_source(cfg.git_dir, head):
+        await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+    assert not result.errors
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    assert rechunk_dependents.read(state)["completed"]
+    assert await repo.symbols_by_name(cfg.org, cfg.namespace, "new_name")
+    assert not await repo.symbols_by_name(cfg.org, cfg.namespace, "old_name")
+
+
+@pytest.mark.parametrize("round_files", [0, 2])
+@pytest.mark.parametrize("failure", ["no-reply", "exception"])
 async def test_a_primary_read_failure_retries_before_publishing_completion(
     env, monkeypatch, round_files, failure
 ):
