@@ -1227,6 +1227,7 @@ __all__ = [
     "JobResult",
     "SandboxRequiredError",
     "layout_refusal",
+    "oom_argv",
     "run_job",
     "run_sandboxed",
     "sandbox_available",
