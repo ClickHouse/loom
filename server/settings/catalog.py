@@ -3753,7 +3753,7 @@ class MemoryAskSettings(BaseModel):
     # cosine only.
     memory_ask_recency_weight: Annotated[float, LIVE] = 0.2
 
-    # Fraction of the namespace's 24 h cost cap at which the cascade routes every ask cheap,
+    # Fraction of the namespace's daily cost cap at which the cascade routes every ask cheap,
     # with no escalation. 0 = off.
     memory_ask_synth_budget_cheap_ratio: Annotated[float, LIVE] = 0.7
     # Adaptive synthesis output budget: max(window rule, ratio * evidence tokens), capped at
@@ -5859,11 +5859,12 @@ class RuntimeSettings(BaseModel):
     traffic_class_registry_ttl_seconds: int = 300
 
     # Daily LLM spend cap per namespace, USD: the workers and request steps that check it
-    # skip or refuse their model work once the rolling 24 h cost reaches it. Overridden per
-    # namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
+    # skip or refuse their model work once the cost of the current hour and the 24 before it
+    # reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0
+    # disables on both tiers.
     default_daily_cost_cap_usd: float = 1.0
-    # Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it.
-    # A namespace's daily_user_cost_cap_usd overrides this default when positive.
+    # Separate daily cap per named user_id within a namespace, over the same hours, USD; 0
+    # disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive.
     default_daily_user_cost_cap_usd: Annotated[float, LIVE] = Field(default=0.0, ge=0)
     # Fraction of a cap that warns its namespace's configured inbox on the next check.
     cost_budget_alert_share: Annotated[float, LIVE] = Field(default=0.8, gt=0, le=1)

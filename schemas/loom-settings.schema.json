@@ -2753,13 +2753,13 @@
         "default_daily_cost_cap_usd": {
           "default": 1.0,
           "type": "number",
-          "description": "Daily LLM spend cap per namespace, USD: the workers and request steps that check it skip or refuse their model work once the rolling 24 h cost reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
+          "description": "Daily LLM spend cap per namespace, USD: the workers and request steps that check it skip or refuse their model work once the cost of the current hour and the 24 before it reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
         },
         "default_daily_user_cost_cap_usd": {
           "default": 0.0,
           "minimum": 0,
           "type": "number",
-          "description": "Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive."
+          "description": "Separate daily cap per named user_id within a namespace, over the same hours, USD; 0 disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive."
         },
         "default_namespace": {
           "default": "local",
@@ -4701,7 +4701,7 @@
         "memory_ask_synth_budget_cheap_ratio": {
           "default": 0.7,
           "type": "number",
-          "description": "Fraction of the namespace's 24 h cost cap at which the cascade routes every ask cheap, with no escalation. 0 = off."
+          "description": "Fraction of the namespace's daily cost cap at which the cascade routes every ask cheap, with no escalation. 0 = off."
         },
         "memory_ask_synth_budget_ratio": {
           "default": 0.75,

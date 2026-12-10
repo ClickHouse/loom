@@ -2243,7 +2243,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.record.history": "Every version of one typed record, newest first.",
     "conversation.threads": "Recent conversation threads of a namespace, newest first.",
-    "cost.budget_status": "This namespace's upstream spend in the last 24 h against its cap.",
+    "cost.budget_status": "This namespace's daily upstream spend against its cap.",
     "cost.agent_summary": (
         "The coding agent's own spend (turns, sessions, cost) over a date "
         "window, grouped by model or another dimension."
