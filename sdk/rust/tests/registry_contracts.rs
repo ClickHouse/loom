@@ -1317,6 +1317,11 @@ fn memory_definitions_list() {
         serde_json::from_str("{\"count\":1,\"ceiling\":1,\"definitions\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.definitions.list:coverage"
+    );
 }
 #[test]
 fn memory_definitions_disputes() {
@@ -3543,6 +3548,11 @@ fn memory_record_query() {
         encoded["truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.record.query:truncated"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.record.query:coverage"
     );
 }
 #[test]
@@ -8606,6 +8616,11 @@ fn facts_list() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "facts.list:truncated"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "facts.list:coverage"
+    );
 }
 #[test]
 fn facts_related() {
@@ -8618,6 +8633,11 @@ fn facts_related() {
         serde_json::from_str("{\"entity\":\"sample\",\"related\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "facts.related:coverage"
+    );
 }
 #[test]
 fn facts_traverse() {
@@ -8646,6 +8666,11 @@ fn facts_traverse() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "facts.traverse:hubs"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "facts.traverse:coverage"
+    );
 }
 #[test]
 fn facts_path() {
@@ -8655,6 +8680,11 @@ fn facts_path() {
     let value: clickhouse_loom::FactsPathOutput = serde_json::from_str("{\"entity_a\":\"sample\",\"entity_b\":\"sample\",\"found\":false,\"path\":[],\"edges\":[],\"hops\":1,\"truncated\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "facts.path:coverage"
+    );
 }
 #[test]
 fn facts_expire_by_adapter() {
@@ -14300,6 +14330,11 @@ fn tracker_duplicate_check() {
         encoded["related_prs"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "tracker.duplicate_check:related_prs"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "tracker.duplicate_check:coverage"
     );
 }
 #[test]

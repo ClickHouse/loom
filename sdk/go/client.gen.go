@@ -11307,13 +11307,19 @@ var operationPolicies = map[string]operationPolicy{
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{
+	"facts.list":                 {fields: []string{"as_of"}, block: "coverage"},
+	"facts.path":                 {fields: []string{"as_of"}, block: "coverage"},
+	"facts.related":              {fields: []string{"as_of"}, block: "coverage"},
+	"facts.traverse":             {fields: []string{"as_of"}, block: "coverage"},
 	"knowledge.get":              {fields: []string{"known_as_of", "revision"}, block: "history_coverage"},
 	"knowledge.search":           {fields: []string{"known_as_of"}, block: "coverage"},
 	"memory.ask":                 {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.bulk_get":            {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.definitions.list":    {fields: []string{"known_as_of"}, block: "coverage"},
 	"memory.get":                 {fields: []string{"known_as_of", "as_of", "version"}, block: "coverage"},
 	"memory.get_by_id":           {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.list":                {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
+	"memory.record.query":        {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"memory.search":              {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"namespace.guide_get":        {fields: []string{"known_as_of"}, block: "coverage"},
 	"namespace.history_coverage": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},

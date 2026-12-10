@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from loom.cli_memory import CLAIM_HELD
 
 from server.core.ch_params import FIELD_BYTES, fits
 from server.core.errors import OverloadedError
@@ -492,6 +493,8 @@ async def test_a_held_claim_answers_503_with_a_retry_time(
     with pytest.raises(OverloadedError) as refused:
         await _apply([cluster])
     assert (refused.value.status_code, refused.value.extra["retry_after_s"]) == (503, 5)
+    # The words `loom memory consolidate` tells a held claim from a busy server by.
+    assert CLAIM_HELD in refused.value.message
     assert world.ch.inserts == [] and len(world.ch.reads) == reads
 
 

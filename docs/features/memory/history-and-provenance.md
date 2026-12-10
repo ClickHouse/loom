@@ -230,6 +230,10 @@ its `content` with `namespace.guide_set` and the current revision as `expected_r
 makes both pairs of calls from a memory's and a guide's **History**
 ([the pages](../dashboard.md#the-pages)).
 
+Typed records keep a version history too. `memory.record.query` with `known_as_of` returns
+the records a schema held at a record time, and with `as_of` the record that applied at a
+world time ([typed records and definitions](past-time-reads.md#typed-records-and-definitions)).
+
 ## What changed between two times: `memory.changes`
 
 `memory.changes` lists the keys of a namespace whose newest version at `until` differs

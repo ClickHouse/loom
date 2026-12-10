@@ -238,6 +238,10 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
 - **Walks are bounded.** Read `truncated` before concluding two entities are not connected.
 - **Edges can lag a superseded row.** `facts.list(include_source_status=true)` shows triples still open.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
+- **The graph keeps no history.** `as_of` filters the graph as it is projected today. An answer to a
+  call that sent it carries a `coverage` block whose graph kind is at level `today_only`, whose gap is
+  `todays` and whose `complete` is false. The graph reads have no `known_as_of`: sending it is refused
+  with `PAST_TIME_UNSUPPORTED` ([past-time reads](memory/past-time-reads.md#reads-that-filter-todays-state-by-a-date)).
 
 ## Related
 

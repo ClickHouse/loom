@@ -612,12 +612,10 @@ async def test_a_namespace_whose_key_axis_probe_never_answers_is_dropped_alone(
     sends, holds the reads of the others: the namespace is dropped and named, and the
     other two answer."""
     import server.memory.app.retrieval as retrieval
-    from server.memory.app.retrieval import key_axis
     from server.memory.app.retrieval.search import vector_search
     from server.settings import settings
 
     monkeypatch.setattr(settings, "memory_search_key_axis", "auto")
-    key_axis._KEY_AXIS_AUTO.clear()
     for ns in ("t1", "t2", "t3"):
         world.namespace(ns, (f"{ns}-key", 0.9))
     ch = _StuckProbe("t2")

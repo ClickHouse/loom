@@ -7,7 +7,11 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+from pydantic import BaseModel
+
 from server.core.ch import get_client
+from server.core.datetimes import utc_now
+from server.core.past_time import kind_coverage, todays_coverage
 from server.memory.api.models_facts import (
     FactRow,
     FactsExpireByAdapterInput,
@@ -48,7 +52,27 @@ def _query_relation(raw: str) -> str:
     return canonical_relation(canonicalize_verb(raw)).verb or raw.strip().lower()
 
 
+def _dated[T: BaseModel](out: T, input: Any) -> T:
+    """`out` with the coverage block of a graph read that sent `as_of`: the graph is
+    today's, filtered by that date, since the graph keeps no history. `out` itself for a
+    read with no `as_of`. The block goes on a copy: a remembered walk is left as it was."""
+    if input.as_of is None:
+        return out
+    block = todays_coverage(
+        input.as_of,
+        namespace=input.namespace,
+        kind=kind_coverage("graph"),
+        todays=["graph", "access"],
+        now=utc_now(),
+    )
+    return out.model_copy(update={"coverage": block})
+
+
 async def handle_facts_list(input: FactsListInput) -> FactsListOutput:
+    return _dated(await _facts_list(input), input)
+
+
+async def _facts_list(input: FactsListInput) -> FactsListOutput:
     ch = get_client()
     where = [
         "org = {org:String}",
@@ -257,7 +281,12 @@ def triple_is_stale(statuses: list[str]) -> bool:
 
 async def handle_facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     """Return the entities that co-occur with `input.entity` via any
-    relation, ranked by total co_occur (DESC).
+    relation, ranked by total co_occur (DESC)."""
+    return _dated(await _facts_related(input), input)
+
+
+async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
+    """The neighbours `handle_facts_related` returns, with no coverage block.
 
     Walks `entity_triples` in both directions — subject=entity and
     object=entity — and unions the neighbor sets. Each neighbor
@@ -437,7 +466,7 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
     write. A remembered walk read before the namespace's last graph write is not served, a
     walk inside the replication window after that write reads with sequential consistency,
     and such a walk is not remembered — its edges may still be landing."""
-    return await _memo.walk(input)
+    return _dated(await _memo.walk(input), input)
 
 
 async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTraverseOutput:
@@ -747,6 +776,10 @@ async def _colour_by_community(
 
 
 async def handle_facts_path(input: FactsPathInput) -> FactsPathOutput:
+    return _dated(await _facts_path(input), input)
+
+
+async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     """A path between two entities: bidirectional bounded BFS.
 
     Each step fetches ONE frontier from ClickHouse — the neighbours of the
