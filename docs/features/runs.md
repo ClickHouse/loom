@@ -503,6 +503,8 @@ mirrored copy of a document at the same address is in no count, since a mirrored
 has no read record in the namespace. `open` plus `closed` over the listed revisions,
 plus `reports_on_other_revisions`, equals the reports read. A revision that a report in
 any state names carries the flag `problem_reported`, and the statements say the counts.
+A revision's statement counts every report it resolved among the reports read;
+`resolved_reports` lists the newest 20 of them, and no field carries that count.
 
 For a caller who is not an admin of the namespace `reports` and `resolved_reports` are
 null on every revision, `reports_on_other_revisions` is null, `reports_truncated` is
