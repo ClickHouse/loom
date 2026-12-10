@@ -401,7 +401,7 @@ NOT_DENIED = (
     "bash redeploy.sh --status",
     "sh redeploy.sh --status",
 )
-# Reads of files whose execution asks first: each would stop a background reviewer on a prompt.
+# Reads of the bench harnesses: an ask rule matching one would stop a background reviewer.
 NOT_ASKED = (
     "git show abc:bench/locomo_qa.py",
     "git diff origin/main...HEAD -- bench/longmemeval.py",
