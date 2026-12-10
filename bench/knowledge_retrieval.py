@@ -169,6 +169,7 @@ FIXED_FIELDS = (
     "since_seconds",
     "since",
     "until",
+    "known_as_of",
     "session_ids",
     "source_classes",
     "formats",
