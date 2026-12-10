@@ -17,7 +17,7 @@ import {
   type SyncedFrom,
   searchKnowledge,
 } from "../api";
-import { NOT_ANSWERED, SINCE } from "../components/PastTimeControl";
+import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { Alert } from "../components/ui/Alert";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ExternalLink } from "../components/ui/ExternalLink";

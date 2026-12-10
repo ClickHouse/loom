@@ -1170,6 +1170,14 @@ export function MemoryInspector({
             }),
           },
         { label: "Copy", icon: "copy", onSelect: onCopyAll },
+        // The Runs page lists the page's namespace: a memory read in another has no such list.
+        !elsewhere && {
+          label: "Runs that read this",
+          icon: "list-numbered",
+          onSelect: handOff(() =>
+            useStore.getState().navigate("runs", { query: { served_key: memoryKey }, back: `memory ${memoryKey}` }),
+          ),
+        },
         { label: "This helped", icon: "check", reason: judgeReason, onSelect: () => void onOutcome("positive") },
         { label: "This misled", icon: "warning", reason: judgeReason, onSelect: () => void onOutcome("negative") },
         {
