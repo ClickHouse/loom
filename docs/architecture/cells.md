@@ -1478,8 +1478,10 @@ Postgres deployment with no router has none, and its org ops answer 503
   name. `org.create` and the configuration commit refuse a new configured org outside the
   rule; an org placed before the rule, or an end-user issuer's exact org, which `place`
   takes at a first sign-in, keeps its name and is recorded with `legacy_name`. That mark
-  leaves out the cells' host labels, which keep only new orgs from a name, so an org's mark
-  is the same whether its row is written before or after a cell of its name registers.
+  takes the label rule and the built-in list only. It leaves out `LOOM_ORG_RESERVED_NAMES`,
+  which routing checks on every refresh, and the cells' and the shared host's labels, which
+  keep only new orgs from a name, so an org's mark does not depend on when its row is
+  written.
 - **The name lock.** `place`, the configuration commit, `org.create`, backfill and the carry
   take `pg_advisory_xact_lock(_NAME_LOCK, hashtext(lower(org COLLATE "C")))` for each name,
   in key order, before any other lock. Every `lower()` of a name, in a lock key or a read,

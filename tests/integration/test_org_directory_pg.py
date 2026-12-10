@@ -320,8 +320,51 @@ async def test_backfill_after_a_cell_of_the_orgs_name_registered_keeps_its_org_h
             "loom": False,
             "api": True,  # the built-in list still marks it
         }
-        _, feed = await directory.org_feed(0, 10)
-        assert {r["org"] for r in feed if not r["legacy_name"]} == {LATER, "loom"}
+        placements = org_hosts.Placements()
+        await placements.refresh(0.0)
+        assert placements.cells == {LATER: FIRST, "loom": FIRST}
+    finally:
+        await conn.close()
+
+
+async def test_a_configured_reserved_name_backfilled_routes_once_the_setting_clears(
+    router_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Org 'billing' was placed before the directory and is backfilled while
+    LOOM_ORG_RESERVED_NAMES lists it: the row is not legacy, routing refuses its org host
+    while the name is configured and routes it once the setting clears."""
+    monkeypatch.setattr(settings, "org_reserved_names", "billing")
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await conn.execute(
+            "UPDATE loom_router.cells SET current_fp = $1::jsonb WHERE cell = $2",
+            '{"v": 1, "fields": {"org_host_suffix": "orgs.example.test"}}',
+            FIRST,
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES ('billing', $1)", FIRST
+        )
+        await _reconcile(conn, FIRST)
+        presented = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        assert (await orgs.backfill(FIRST, presented))["registered"] == 1
+        assert await conn.fetchval("SELECT legacy_name FROM loom_router.org_directory") is False
+        placements = org_hosts.Placements()
+        await placements.refresh(0.0)
+        assert placements.cells == {"billing": FIRST}
+        cells, aliases = await directory.routing()
+
+        def status() -> int:
+            table = routing.build(
+                cells, aliases, shared_host="", passthrough="", org_host_suffix="orgs.example.test"
+            )
+            host = "billing.orgs.example.test"
+            return routing.decide(table, host=host, path="/", org_cells=placements.cells).status
+
+        assert status() == 421
+        monkeypatch.setattr(settings, "org_reserved_names", "")
+        assert status() == 503  # its cell, with no upstream here
     finally:
         await conn.close()
 
