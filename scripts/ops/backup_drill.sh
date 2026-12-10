@@ -119,6 +119,13 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 
+def query_params(url):
+    # libpq decodes only %XX in a URI, so '+' stays a plus (parse_qsl would not keep it).
+    for pair in filter(None, url.query.split("&")):
+        key, _, value = pair.partition("=")
+        yield unquote(key), unquote(value)
+
+
 def conninfo(name):
     url = urlsplit(os.environ[name])
     if url.scheme not in ("postgres", "postgresql"):
@@ -136,10 +143,7 @@ def conninfo(name):
         "password": unquote(url.password or ""),
         "dbname": unquote(url.path.lstrip("/")),
     }
-    # libpq decodes only %XX in a URI, so '+' stays a plus (parse_qsl would not keep it).
-    for pair in filter(None, url.query.split("&")):
-        key, _, value = pair.partition("=")
-        info[unquote(key)] = unquote(value)
+    info.update(query_params(url))
     info = {k: v for k, v in info.items() if v}
     if "," in info.get("host", "") + info.get("port", ""):
         sys.exit(f"{name} names more than one host")
@@ -149,7 +153,7 @@ def conninfo(name):
 
 
 def address(info):
-    return info.get("host", ""), info.get("port", "5432"), info.get("dbname", "")
+    return info.get("host", "").lower(), info.get("port", "5432"), info.get("dbname", "")
 
 
 def serving_addresses(dsn):
@@ -166,12 +170,9 @@ def serving_addresses(dsn):
         hosts.append(unquote(host).strip("[]").lower())
         ports.append(port)
     db = unquote(url.path.lstrip("/"))
-    # As in conninfo, the query string overrides the netloc.
-    for pair in filter(None, url.query.split("&")):
-        key, _, value = pair.partition("=")
-        key, value = unquote(key), unquote(value)
+    for key, value in query_params(url):
         if key == "host":
-            hosts = value.split(",")
+            hosts = value.lower().split(",")
         elif key == "port":
             ports = value.split(",")
         elif key == "dbname":

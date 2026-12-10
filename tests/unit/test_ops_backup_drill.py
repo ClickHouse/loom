@@ -360,6 +360,23 @@ def test_a_query_host_list_of_the_serving_dsn_is_refused_on_any_host(sandbox: Pa
     r = _drill(sandbox, "--postgres", LOOM_PG_DSN=serving)
     assert r.returncode == 1
     assert "names the host, port and database of LOOM_PG_DSN" in r.stderr
+    assert _pg_calls(sandbox) == []
+
+
+@pytest.mark.parametrize(
+    ("serving", "drill"),
+    [
+        ("postgres:///cell?host=DB.example", "postgres://db.example/cell"),
+        ("postgres://DB.example/cell", "postgres:///cell?host=DB.example"),
+    ],
+)
+def test_the_host_matches_in_any_case_between_netloc_and_query(
+    sandbox: Path, serving: str, drill: str
+) -> None:
+    r = _drill(sandbox, "--postgres", LOOM_PG_DSN=serving, LOOM_PG_DRILL_DSN=drill)
+    assert r.returncode == 1
+    assert "names the host, port and database of LOOM_PG_DSN" in r.stderr
+    assert _pg_calls(sandbox) == []
 
 
 @pytest.mark.parametrize(
