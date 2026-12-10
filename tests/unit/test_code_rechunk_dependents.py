@@ -203,6 +203,34 @@ async def test_periodic_validation_finds_a_symbol_only_publication(walk, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("now", [101, 111], ids=["before-interval", "periodic"])
+async def test_completed_receipt_without_symbol_revision_replays_definitions(
+    walk, monkeypatch, now
+):
+    from unittest.mock import AsyncMock
+
+    for _ in range(6):
+        await walk.step()
+    detail = repair.read(walk.repo.state)
+    assert detail["completed"]
+    detail.pop("symbol_revision")
+    detail["corpus_checked_at"] = 100
+    await repair.write(walk.repo, _cfg(), detail)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 10)
+    monkeypatch.setattr(walk.repo, "symbol_resolution_revision", AsyncMock(return_value="changed"))
+    edges = list(walk.edges)
+
+    await walk.step()
+
+    assert not walk.result.errors
+    assert walk.edges == [*edges, ["a.cpp"]]
+    saved = repair.read(walk.repo.state)
+    assert not saved["completed"] and saved["through"] == "a.cpp"
+    assert saved["symbol_revision"] == "changed"
+
+
+@pytest.mark.asyncio
 async def test_cheap_passes_do_not_delay_validation_of_a_lost_notification(walk, monkeypatch):
     from unittest.mock import AsyncMock
 

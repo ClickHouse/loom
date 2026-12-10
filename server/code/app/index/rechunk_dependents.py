@@ -96,6 +96,7 @@ async def refresh_completed(
         not pending(state)
         and detail.get("corpus_revision") == corpus
         and "hierarchy_revision" in detail
+        and "symbol_revision" in detail
         and not due
         and not changed_head
     ):
@@ -108,7 +109,7 @@ async def refresh_completed(
     if (
         pending(state)
         or detail.get("file_revision") != files
-        or detail.get("symbol_revision", symbols) != symbols
+        or detail.get("symbol_revision") != symbols
         or detail.get("hierarchy_revision") != hierarchy
         or (due and "input_revision" not in detail)
         or (

@@ -122,6 +122,62 @@ async def test_old_pinned_repair_restores_new_primary_edges_with_unchanged_corpu
     assert [e["to_qualified_name"] for e in calls if e["edge_kind"] == "calls"] == ["right"]
 
 
+async def test_completed_receipt_without_symbol_digest_retires_a_removed_target(env, monkeypatch):
+    from server.code.app.index import ingest_pass
+    from server.code.app.index import rechunk_dependents as repair
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp as es
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    caller, definer = "src/a.cpp", "src/b.cpp"
+    head = _commit(
+        work,
+        {
+            caller: b"int caller() { return left(); }\n",
+            definer: b"int left() { return 1; }\n",
+        },
+    )
+    await _index(repo, cfg, embedder, head, [definer, caller])
+    target = es.extractor_stamp()
+    await repo.set_state(
+        cfg.org, cfg.namespace, "extractor_stamp", target, detail='{"completed":true}'
+    )
+    for stage, stamp in es.stage_stamps().items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    await repair.write(repo, cfg, {"target": target, "phase": "edges", "through": ""})
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 10)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 600)
+    result = CodeIngestResult()
+    with git_text_source(cfg.git_dir, head):
+        await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+    saved = repair.read(await repo.all_state(cfg.org, cfg.namespace))
+    assert saved["completed"]
+    calls = await repo.live_edges_for_path(cfg.org, cfg.namespace, caller, "treesitter")
+    assert [e["to_qualified_name"] for e in calls if e["edge_kind"] == "calls"] == ["left"]
+    saved.pop("symbol_revision")
+    await repair.write(repo, cfg, saved)
+    rows = await repo.live_symbols_for_path(cfg.org, cfg.namespace, definer, "treesitter")
+    assert [r["name"] for r in rows] == ["left"]
+    await repo.insert_rows("code_symbols", [repo.tombstone_of("code_symbols", r) for r in rows])
+    corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
+    clock.now = 101.0
+    with git_text_source(cfg.git_dir, head):
+        await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    assert not result.errors and repair.read(state)["completed"]
+    assert repair.read(state)["symbol_revision"] == await repo.symbol_resolution_revision(
+        cfg.org, cfg.namespace
+    )
+    assert await repo.file_corpus_revision(cfg.org, cfg.namespace) == corpus
+    calls = await repo.live_edges_for_path(cfg.org, cfg.namespace, caller, "treesitter")
+    assert not [e for e in calls if e["edge_kind"] == "calls"]
+    assert [(m[0], m[1]) for m in await _declined(repo, cfg, caller)] == [("left", "unresolved")]
+
+
 @pytest.mark.parametrize("round_files", [0, 2])
 @pytest.mark.parametrize("failure", ["no-reply", "exception"])
 @pytest.mark.parametrize("read_path", ["primary", ".loomignore", ".gitattributes"])
