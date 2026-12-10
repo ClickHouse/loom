@@ -5,7 +5,7 @@
   "postgres": "postgres:16 with one synchronous standby (FIRST 1), both on tmpfs, fsync off, synchronous_commit on",
   "embedder": "fake-ngram-3072",
   "harness": "bench/scale_load.py drain, in its own process, no server or workers process on the stores",
-  "ended": "the two runs ClickHouse stopped give their reason in an earlier build's wording, its log line; the harness now writes voided: a pass stopped (<error>)"
+  "void_wording": "ns500-i2-first and ns500-i2 record the worker's log line as their reason; this harness writes `voided: a pass stopped (<the error's repr>)`"
  },
  "runs": {
   "ns500-i2-first": {
