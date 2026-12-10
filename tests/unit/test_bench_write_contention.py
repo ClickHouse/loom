@@ -20,7 +20,7 @@ from server.memory.store import pg_memory, refusals
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC).timestamp()
 WINDOW = [T0, T0 + 60]
-OIDS = {"memory_current": 16400, "scope_generations": 16412}
+OIDS = {"memory_current": 16400, "scope_generations": 16412, "org_usage_counts": 16500}
 PG_LOG_SETTINGS = {
     "log_lock_waits": "on",
     "deadlock_timeout": "200ms",
@@ -52,6 +52,8 @@ LOG = """\
 2026-01-01 00:00:00.665 UTC [126] CONTEXT:  while locking tuple (0,3) in relation "scope_generations"
 2026-01-01 00:00:00.700 UTC [131] LOG:  process 131 still waiting for ShareLock on transaction 2500 after 200.2 ms
 2026-01-01 00:00:00.700 UTC [131] CONTEXT:  while updating tuple (4,1) in relation "memory_current"
+2026-01-01 00:00:00.800 UTC [133] LOG:  process 133 still waiting for ShareLock on transaction 2510 after 200.6 ms
+2026-01-01 00:00:00.800 UTC [133] CONTEXT:  while locking tuple (0,2) in relation "org_usage_counts"
 """
 
 
@@ -63,7 +65,8 @@ def test_each_logged_wait_in_the_window_has_its_relation_and_how_long_it_waited(
         ("scope_generations", 200.3),  # queued on the tuple lock: named by OID alone
         (None, 201.5),  # an advisory lock names no relation
         (None, 200.4),
-        ("memory_current", 200.2),  # still waiting when the log ends
+        ("memory_current", 200.2),
+        ("org_usage_counts", 200.6),  # still waiting when the log ends
     ]
 
 
@@ -195,8 +198,9 @@ def test_a_contended_write_or_a_long_wait_on_a_gated_table_fails(
         "ExclusiveLock on the refusal lock of user org00/-": 1,
         "ShareLock on advisory lock [16384,0,9,1]": 1,  # not a refusal lock: as logged
         "memory_current": 1,
+        "org_usage_counts": 1,
     }
-    assert out["gated_lock_wait_ms"]["n"] == 3
+    assert out["gated_lock_wait_ms"]["n"] == 4
     assert out["gate"]["no_gated_lock_wait"] is False and out["gate"]["passed"] is False
 
 

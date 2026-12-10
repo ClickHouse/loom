@@ -29,11 +29,12 @@ whole. Free: the fake embedder and LLM.
   prints the gate: every op under 1% 503s, no other 5xx or dropped connection, no
   `ADMISSION_CONTENDED`, no statement ClickHouse refused, a host load under its cores and a
   memory stall under 5% (a saturated host is no verdict), and under Postgres no lock wait
-  over 200 ms on `memory_current` or `scope_generations`. It refuses a Postgres run whose
-  server did not log with `log_lock_waits = on`, `deadlock_timeout = 200ms` and a
-  `log_line_prefix` starting `%m [%p]` (`run` records them), a log with no line stamped that
-  way or stamped outside UTC, a log without the run's own wait, and a run whose probes timed
-  no Postgres transaction under Postgres or some under ClickHouse-only.
+  over 200 ms on `memory_current`, `scope_generations` or `org_usage_counts`. It refuses a
+  Postgres run whose server did not log with `log_lock_waits = on`,
+  `deadlock_timeout = 200ms` and a `log_line_prefix` starting `%m [%p]` (`run` records
+  them), a log with no line stamped that way or stamped outside UTC, a log without the run's
+  own wait, and a run whose probes timed no Postgres transaction under Postgres or some
+  under ClickHouse-only.
 
 Under ClickHouse-only (`LOOM_STORAGE_AUTHORITY=clickhouse`) the same profile runs with no
 Postgres: the slowed insert holds the search document's KeeperMap fence alone, and the
@@ -95,7 +96,7 @@ OPS = {
     "working_memory.set": 3,
     "working_memory.get": 3,
 }
-GATED_RELATIONS = ("memory_current", "scope_generations")
+GATED_RELATIONS = ("memory_current", "scope_generations", "org_usage_counts")
 # What the report parses: each wait past 200 ms, on a line led by `%m [%p]`.
 PG_LOG_SETTINGS = {"log_lock_waits": "on", "deadlock_timeout": "200ms"}
 PG_LOG_PREFIX = "%m [%p]"
