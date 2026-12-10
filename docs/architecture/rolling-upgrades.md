@@ -3339,12 +3339,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 180. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
-     `178_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     `179_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
      instance indexes as their own (rule 152) and write the state the apply writes, and
      its answers do not say that a shipment is half applied. So while any live replica's
-     schema version is below 178, or no heartbeat has been read, N refuses
+     schema version is below 179, or no heartbeat has been read, N refuses
      `code.paths_ingest` with a 503 and a 30-second retry: no batch exists before the
      fleet is on N. The apply worker asks the same check before it takes a batch,
      because a replica of N-1 can join after a batch was staged, as in a rollback: a

@@ -656,9 +656,11 @@ cold caches and inflate the after-side latency.
 
 ## Rate limits and traffic classes
 
-Every request draws from two token buckets, one per namespace and one per org (three
-times the namespace size), keyed by operation class. Over the limit, the response is 429
-`RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers.
+Every request draws from token buckets keyed by operation class: one per namespace, one
+per org (three times the namespace size) and one per credential within the org
+(`LOOM_RATELIMIT_SUBJECT_FRACTION` of the org's)
+([rate limits](../architecture/failure-and-recovery.md#rate-limits)). Over the limit, the
+response is 429 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers.
 
 | Class                       | Operations                                                                                                                                                                                                                                                                                                                                                   | Per-namespace burst / sustained |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |

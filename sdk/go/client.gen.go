@@ -3572,6 +3572,12 @@ type RunRevisionRunsListedRun = wire.RunRevisionRunsListedRun
 // RunRevisionRunsOutput is the response from run.revision_runs.
 type RunRevisionRunsOutput = wire.RunRevisionRunsOutput
 
+// RunRevisionRunsReport is a model used by Loom operations.
+type RunRevisionRunsReport = wire.RunRevisionRunsReport
+
+// RunRevisionRunsReports is a model used by Loom operations.
+type RunRevisionRunsReports = wire.RunRevisionRunsReports
+
 // RunRevisionRunsRevision is a model used by Loom operations.
 type RunRevisionRunsRevision = wire.RunRevisionRunsRevision
 
@@ -10066,9 +10072,8 @@ func (s RunService) RetractCredit(ctx context.Context, opts ...Option[RunRetract
 
 // RevisionRuns calls run.revision_runs.
 // Use WithInput to supply additional request fields.
-func (s RunService) RevisionRuns(ctx context.Context, key string, opts ...Option[RunRevisionRunsInput]) (*RunRevisionRunsOutput, error) {
+func (s RunService) RevisionRuns(ctx context.Context, opts ...Option[RunRevisionRunsInput]) (*RunRevisionRunsOutput, error) {
 	in := applyOptions(opts)
-	in.Key = key
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}

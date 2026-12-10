@@ -926,7 +926,7 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
-Before rolling back to a build before `178_code_paths_staging.sql`, stop the apply of
+Before rolling back to a build before `179_code_paths_staging.sql`, stop the apply of
 shipped indexes with no shipment half applied: that build answers from the index without
 saying that one is. Set `LOOM_CODE_PATHS_APPLY_ENABLED=false` on every process, which
 stops the `code_paths_apply` worker and refuses uploads with `SHIPMENTS_OFF`. Then read
