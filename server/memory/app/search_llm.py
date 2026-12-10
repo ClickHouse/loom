@@ -151,9 +151,8 @@ async def extract_query_triples_llm(
     """At most six LLM-extracted (s, v, o) triples from a query. Used to
     look up matching stored triples in loom.entity_triples for the
     triple-boost leg of graph mode. Cached per org and query, fail-open
-    ([] on error).
-    Wildcard '?' permitted for unknown subject or object — the matcher
-    treats it as a SQL LIKE %% on that field.
+    ([] on error). Wildcard '?' permitted for unknown subject or object —
+    the matcher treats it as a SQL LIKE %% on that field.
 
     `on_llm_call` fires only when a real completion is issued (cache
     hits cost nothing).
