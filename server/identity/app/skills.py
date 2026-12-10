@@ -36,6 +36,10 @@ saved no part of it. `no_publisher_of` says when the grants name no such person
 a hint computed on each answer: it decides no publish, and a grants read that fails
 leaves the answer without it.
 
+A `skill.get` with `include_evidence` answers the runs and memories the answered
+revision names (`_evidence_fields`): how many, and each one in a namespace the caller
+may read with whether its row still exists. Without the flag no statement is added.
+
 A `skill.get` with `known_as_of` answers the revision that was published at that
 record time (`_team_get_at`): the acts recorded by then are folded as today's are, and
 the caller's access is today's.
@@ -86,9 +90,9 @@ from server.identity.api.models_skills import (
     SkillRow,
     SkillSource,
 )
-from server.identity.app import past_reads
+from server.identity.app import past_reads, skill_evidence
 from server.identity.domain import skill_catalog
-from server.identity.domain.skill_decide import no_publisher
+from server.identity.domain.skill_decide import evidence_of, no_publisher
 from server.identity.domain.skill_drafts import by_skill
 
 # `_load_frontmatter` is the rules' one frontmatter loader. A read answers the mapping
@@ -716,6 +720,23 @@ async def _lineage_fields(org: str, state: SkillState, revision: Revision) -> di
     return {"forked": True, "forked_from": original if readable else None}
 
 
+async def _evidence_fields(org: str, revision: Revision) -> dict[str, Any]:
+    """`evidence_count`, `evidence` and `evidence_withheld` of an answered revision. The
+    count is a fact of the skill's own row. An entry is answered only to a caller who
+    may read its namespace: of any other, no id, namespace or position. A revision that
+    names no evidence asks for no role and reads nothing."""
+    entries = evidence_of(str(revision.row["origin"]))
+    if not entries:
+        return {}
+    readable, _, _ = await reach(org, list(dict.fromkeys(entry[1] for entry in entries)))
+    answered = await skill_evidence.shown(org, entries, readable)
+    return {
+        "evidence_count": len(entries),
+        "evidence": answered,
+        "evidence_withheld": len(answered) < len(entries),
+    }
+
+
 async def no_publisher_of(org: str, namespace: str, contributors: Sequence[str]) -> str:
     """Why a draft of `namespace` that `contributors` saved may have nobody to publish
     it (`skill_decide.no_publisher`); empty when someone may. Without sign-in no grant
@@ -792,10 +813,12 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         if revision.state == DRAFT
         else ""
     )
+    evidence = await _evidence_fields(input.org, revision) if input.include_evidence else {}
     return SkillGetOutput(
         **skill,
         **fields,
         **await _lineage_fields(input.org, state, revision),
+        **evidence,
         no_publisher=waits,
     )
 
@@ -949,6 +972,10 @@ async def handle_skill_get(input: SkillGetInput) -> SkillGetOutput:
                 "skill.get cannot read a built-in skill with known_as_of: a built-in is the "
                 "serving build's file and has no recorded history; send kind=team, or "
                 "leave known_as_of out"
+            )
+        if input.include_evidence:
+            raise PastTimeUnsupportedError(
+                "evidence is read as it is now: ask for it without `known_as_of`"
             )
         return await _team_get_at(input, input.known_as_of)
     if input.kind == TEAM:

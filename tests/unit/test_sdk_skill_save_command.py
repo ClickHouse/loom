@@ -561,6 +561,108 @@ def test_command_says_when_the_server_ignored_evidence(
     assert json.loads(server.store.rows[-1]["origin"]) == {}
 
 
+FOUR = [
+    "run:team:run-2f4d8f0c",
+    "run:team:batch:7",
+    "run:team:run-third",
+    "memory:team:0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11",
+]
+
+
+def _flags(values: list[str]) -> list[str]:
+    return [part for value in values for part in ("--evidence", value)]
+
+
+def _four_cited(server: _Server, folder: Path) -> None:
+    """Revision 1 of the folder's skill, a draft that cites four entries."""
+    _cited(server)
+    server.store.runs.add(("team", "run-third"))
+    assert _save(folder, *_flags(FOUR), "--apply") == 0
+    server.calls.clear()
+
+
+def test_plan_names_evidence_the_save_drops(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A folder save over a draft that cites four entries. Fails if the plan is silent,
+    its read of the revision it replaces does not ask for the evidence, the line counts
+    a repeated flag twice, or `--json` leaves the count out of `replaces`."""
+    _four_cited(server, folder)
+    capsys.readouterr()
+
+    assert _save(folder) == 0
+    out = capsys.readouterr().out
+    assert (
+        "replaces: revision 1 (draft), saved by human:alice@example.com at "
+        f"{server.store.rows[0]['at'].isoformat()}\n"
+        "Revision 1 cites 4 entries; this save cites none.\n"
+    ) in out
+    asked = [sent.get("include_evidence") for op, sent in server.calls if op == "skill.get"]
+    assert asked == [True]
+
+    # Two of the four, one of them twice.
+    assert _save(folder, *_flags([FOUR[0], FOUR[3], FOUR[0]])) == 0
+    assert "Revision 1 cites 4 entries; this save cites 2.\n" in capsys.readouterr().out
+
+    assert _save(folder, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["replaces"]["evidence_count"] == 4
+    assert len(server.store.rows) == 1
+
+
+class _Answer:
+    """An answer a handler of another build gives, as the wire carries it."""
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = body
+
+    def model_dump_json(self) -> str:
+        return json.dumps(self.body)
+
+
+def test_plan_is_silent_when_the_save_cites_the_same_entries(
+    server: _Server,
+    folder: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails if the plan prints the line for a save that cites the same set, in another
+    order or with a memory's id in another case, or against a server that ignores the
+    flag and answers no count."""
+    _four_cited(server, folder)
+    capsys.readouterr()
+    same = [FOUR[3].replace("0b0e7a52", "0B0E7A52"), FOUR[1], FOUR[0], FOUR[2]]
+    assert _save(folder, *_flags(same)) == 0
+    assert "cites" not in capsys.readouterr().out
+
+    # A server one release behind: no count, and nothing said.
+    async def behind(input: SkillGetInput) -> Any:
+        got = await handle_skill_get(input.model_copy(update={"include_evidence": False}))
+        left = got.model_dump(
+            mode="json", exclude={"evidence", "evidence_count", "evidence_withheld"}
+        )
+        return _Answer(left | {"ignored_args": ["include_evidence"]})
+
+    monkeypatch.setitem(HANDLERS, "skill.get", (SkillGetInput, behind))
+    assert _save(folder) == 0
+    assert "cites" not in capsys.readouterr().out
+    assert _save(folder, "--json") == 0
+    assert "evidence_count" not in json.loads(capsys.readouterr().out)["replaces"]
+
+
+def test_a_revision_without_evidence_adds_no_line_to_the_plan(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a save over a revision that cites nothing prints the line, whatever
+    this save cites."""
+    _cited(server)
+    assert _save(folder, "--apply") == 0
+    capsys.readouterr()
+    assert _save(folder, "--evidence", RUN) == 0
+    assert "cites" not in capsys.readouterr().out
+    assert _save(folder, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["replaces"]["evidence_count"] == 0
+
+
 def _saved(**fields: Any) -> dict[str, Any]:
     """A written save as `skill.save` answers it."""
     answer = {"written": True, "namespace": "team", "name": "deploy-notes", "revision": 1}

@@ -25672,6 +25672,7 @@ class SkillGetInput(TypedDict, total=False):
     revision: NotRequired[int]
     history: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    include_evidence: NotRequired[bool]
 
 
 class SkillGetBody(TypedDict, total=False):
@@ -25686,6 +25687,7 @@ class SkillGetBody(TypedDict, total=False):
     revision: NotRequired[int]
     history: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    include_evidence: NotRequired[bool]
 
 
 class SkillGetOutput(TypedDict, total=False):
@@ -25719,6 +25721,9 @@ class SkillGetOutput(TypedDict, total=False):
     no_publisher: NotRequired[str]
     forked: NotRequired[bool]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
+    evidence_count: NotRequired[int]
+    evidence: NotRequired[list["SkillEvidenceEntry"]]
+    evidence_withheld: NotRequired[bool]
     history: NotRequired[list["SkillHistoryEntry"]]
     recorded_at: NotRequired[Optional[str]]
     since: NotRequired[Literal["", "current", "changed", "deleted"]]
@@ -25754,6 +25759,14 @@ class SkillOpenDraft(TypedDict, total=False):
     author: NotRequired[str]
     source_class: NotRequired[str]
     saved_at: NotRequired[Optional[str]]
+
+
+class SkillEvidenceEntry(TypedDict, total=False):
+    position: Required[int]
+    kind: Required[str]
+    namespace: Required[str]
+    id: Required[str]
+    available: Required[bool]
 
 
 class SkillHistoryEntry(TypedDict, total=False):

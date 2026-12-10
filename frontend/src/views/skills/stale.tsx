@@ -6,6 +6,11 @@ import { sentenceCase } from "../../lib/format";
 /** The label of each stale code and what it means, in the server's own sentence for it. */
 const STALE: Record<string, { label: string; means: string }> = {
   draft_waiting: { label: "Long wait for review", means: "A draft has waited for review for more than 14 days." },
+  draft_evidence_gone: {
+    label: "Draft evidence gone",
+    means:
+      "A draft names evidence that no longer exists, so it cannot be published. Save it again without that evidence.",
+  },
   unknown_operation: {
     label: "Names an unknown operation",
     means: "The published revision names an operation this server does not serve.",
