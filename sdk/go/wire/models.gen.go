@@ -7434,6 +7434,7 @@ type KnowledgeSourceSync struct {
 	UnconvertedReasons *map[string]int64 `json:"unconverted_reasons,omitempty"`
 	Skipped            *int64            `json:"skipped,omitempty"`
 	Error              *string           `json:"error,omitempty"`
+	CutReason          *string           `json:"cut_reason,omitempty"`
 	PendingExtract     *int64            `json:"pending_extract,omitempty"`
 	LastExtractedAt    *string           `json:"last_extracted_at,omitempty"`
 	Extracted          *int64            `json:"extracted,omitempty"`
