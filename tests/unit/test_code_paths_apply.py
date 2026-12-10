@@ -42,7 +42,7 @@ from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
 from server.code.domain.index import state as index_state
 from server.code.workers import paths_apply as worker
-from server.core import instances
+from server.core import instances, org_registry
 from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -2738,6 +2738,110 @@ async def test_a_batch_whose_apply_has_begun_is_carried_to_its_end_whatever_the_
     env.fleet[:] = [paths_ingest.PATHS_MIGRATION]
     assert (await worker.run_pass()).batches_applied == 1
     assert env.store.state_of(ORG, NS)["git_head"][0] == C
+
+
+def _suspend(monkeypatch: pytest.MonkeyPatch, suspended: set[str] | None) -> None:
+    """The org registry of a cell: `work_refused` lists the orgs in `suspended`, or says
+    that the cell gate is shut for None, and `takes_work` refuses them as they are when
+    it is asked."""
+
+    async def work_refused() -> list[str] | None:
+        return None if suspended is None else sorted(suspended)
+
+    def takes_work(org: str, refused: Any) -> bool:
+        return suspended is not None and org not in suspended
+
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(org_registry, "takes_work", takes_work)
+
+
+@pytest.mark.parametrize("gate", ["suspended", "shut"])
+async def test_a_suspended_orgs_batches_wait_as_they_are_and_apply_once_it_is_active(
+    env: Any, monkeypatch: pytest.MonkeyPatch, gate: str
+) -> None:
+    """The org is suspended on the cell, or the cell gate is shut. Its ready batch is
+    not taken, no lease is taken for it and nothing is written; nor is the batch of its
+    namespace that has no externally indexed entry failed. Once the org is active the
+    next pass applies the one and fails the other."""
+    ready = _ship(env, 1, [_file("src/a.py", "f")])
+    with repos.derived_once():
+        head, payloads = kit.parts([_file("src/a.py", "f")], cfg=_cfg("code-here"))
+    env.store.stage(_id(2), head, payloads, ns="code-here", at=2)  # an entry indexed here
+    suspended: set[str] = {ORG}
+    _suspend(monkeypatch, suspended if gate == "suspended" else None)
+    take, taken = worker._take_lease, []
+
+    async def take_recorded(org: str, ns: str) -> Any:
+        taken.append(ns)
+        return await take(org, ns)
+
+    monkeypatch.setattr(worker, "_take_lease", take_recorded)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.errors) == (0, 0, [])
+    assert taken == [] and env.store.written() == [] and env.store.state == {}
+    rows = [env.store.batch(ready), env.store.batch(_id(2), ns="code-here")]
+    assert {(row["status"], row["cursor"], row["error"]) for row in rows} == {("pending", "", "")}
+
+    suspended.clear()
+    _suspend(monkeypatch, suspended)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (1, 1)
+    assert env.store.batch(ready)["status"] == "applied"
+    assert env.store.batch(_id(2), ns="code-here")["status"] == "failed"
+
+
+async def test_a_begun_batch_of_a_suspended_org_waits_at_its_cursor(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delta's first round is applied, and then its org is suspended. The batch is not
+    carried to its end: it stays at its cursor, still named as unfinished in the state,
+    and the head stays where it was. Once the org is active the next pass finishes it."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    files = [_file(f"src/g{i}.py", f"g{i}", commit=B) for i in range(2)]
+    begun = _ship(env, 2, files, commit_sha=B, base_sha=A)
+    env.clock.allow(1)
+    assert await _apply(env, begun) == "partial"
+    row = dict(env.store.batch(begun))
+    written = len(env.store.written())
+
+    env.clock.allow(float("inf"))
+    suspended: set[str] = {ORG}
+    _suspend(monkeypatch, suspended)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.errors) == (0, 0, [])
+    assert env.store.batch(begun) == row and len(env.store.written()) == written
+    assert _mark(env) == (begun, B) and env.store.state_of(ORG, NS)["git_head"][0] == A
+
+    suspended.clear()
+    assert (await worker.run_pass()).batches_applied == 1
+    assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"][0] == B
+
+
+async def test_an_org_suspended_while_its_namespace_is_visited_takes_no_further_batch(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The org is suspended as its first batch is applied. The pass reads no further
+    batch of it: the next one waits as its upload left it."""
+    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    second = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    suspended: set[str] = set()
+    _suspend(monkeypatch, suspended)
+    write = env.store.write_paths_batch
+
+    async def suspended_once_applied(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
+        if changes.get("status") == "applied":
+            suspended.add(ORG)
+        return dict(await write(row, **changes))
+
+    monkeypatch.setattr(env.store, "write_paths_batch", suspended_once_applied)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (1, 0)
+    assert env.store.batch(first)["status"] == "applied"
+    assert (env.store.batch(second)["status"], env.store.batch(second)["cursor"]) == (
+        "pending",
+        "",
+    )
 
 
 async def test_a_batch_cut_by_the_pass_ends_its_namespace_for_the_pass(

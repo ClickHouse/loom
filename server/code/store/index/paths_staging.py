@@ -11,12 +11,14 @@ the apply worker's list of the namespaces that hold a batch to apply.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.rows import version_now
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now as _now
 
 # Every column of loom.code_paths_batches: a version row carries them all.
@@ -201,6 +203,7 @@ class PathsStagingMixin(CodeRepoBase):
         *,
         namespaces: int = 150,
         after: PathsBatch | None = None,
+        refused: Collection[str] = (),
     ) -> list[PathsBatch]:
         """Each namespace's oldest ready batch, the oldest first: a page of at most
         `namespaces` namespaces, or, with `org` and `ns`, that namespace's alone, on
@@ -220,7 +223,12 @@ class PathsStagingMixin(CodeRepoBase):
         part is passed over, so an upload that never finishes holds nothing back. A
         pending batch the worker has taken (its row has a cursor) is ready whatever
         parts are stored: one whose parts expired is then read again, fails in the
-        apply and is settled, where it would stay pending and never be read."""
+        apply and is settled, where it would stay pending and never be read.
+
+        The batches of the `refused` orgs (`org_registry.work_refused`) are left out:
+        they wait as they are and take no place on the page."""
+        params: dict[str, Any] = {"org": org, "ns": ns, "lim": int(namespaces)}
+        left_out = org_registry.ch_refused_sql("b.org", refused, params)
         rows = await self._ch.query_all(
             """
             SELECT *
@@ -236,7 +244,9 @@ class PathsStagingMixin(CodeRepoBase):
                     AND parts.org = b.org AND parts.namespace = b.namespace
                 WHERE b.status = 'pending'
                   AND (b.cursor != '' OR parts.received >= b.total_parts)
-                  AND ({ns:String} = '' OR (b.org = {org:String} AND b.namespace = {ns:String}))
+                  AND ({ns:String} = '' OR (b.org = {org:String} AND b.namespace = {ns:String}))"""
+            + left_out
+            + """
                 ORDER BY b.created_at, b.batch_id
                 LIMIT 1 BY b.org, b.namespace
             )
@@ -245,7 +255,7 @@ class PathsStagingMixin(CodeRepoBase):
             ORDER BY created_at, batch_id, org, namespace
             LIMIT {lim:UInt32}
             """,
-            {"org": org, "ns": ns, "lim": int(namespaces), **_page_bound(after)},
+            {**params, **_page_bound(after)},
         )
         return cast(list[PathsBatch], rows)
 

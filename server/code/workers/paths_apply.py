@@ -32,6 +32,17 @@ which is one whose last part arrived after the worker took the delta: the delta 
 and the next pass takes the older batch first. An older batch that still lacks a part
 holds nothing back, and a delta that follows it is refused. That is by design: a
 shipment's parts are uploaded before the next shipment starts.
+
+An org that is not active on this cell takes no work (the rule is in
+server/workers/registry.py). A pass reads the refused orgs once, before its list, and
+both its list and its reads under a lease leave them out; a pass whose cell gate is
+shut takes nothing. Before a namespace's lease is taken, and so before any of its
+batches is read, the pass asks whether its org takes work, and again before each
+further batch. A refused org's batches are not taken, applied or failed: they stay as
+they are, and the first pass after the org is active again applies them. A batch whose
+apply has begun waits too, at its cursor, unlike a begun batch the fleet check lets go
+on: the entry's state names it as unfinished, which is what an answer reads to say
+that the index is half applied, and the suspended org's calls are refused meanwhile.
 """
 
 from __future__ import annotations
@@ -57,7 +68,7 @@ from server.code.domain.index.repos import (
 from server.code.domain.index.state import SHIPMENT_CHAIN_KEY, chain_of
 from server.code.store.index import CodeRepo
 from server.code.store.index.paths_staging import PathsBatch
-from server.core import leases
+from server.core import leases, org_registry
 from server.core.ch import sequential_reads
 from server.llm import customer
 from server.workers import pass_context
@@ -127,18 +138,20 @@ async def _run(result: CodePathsApplyResult) -> None:
     await refresh_db_repos()  # an entry added a moment ago is known
     repo = CodeRepo()
     seen: set[tuple[str, str]] = set()
-    async with contextlib.aclosing(_listed(repo)) as listed:
-        async for pair in listed:
-            if time.monotonic() >= stop_after:
-                result.partial = True  # what the list names from here waits for the next pass
-                break
-            if pair not in seen:  # a later page can name a namespace again (`_listed`)
-                seen.add(pair)
-                await _visit(repo, *pair, result, stop_after)
-    await _publish_bounds(repo)
+    refused = await org_registry.work_refused()
+    if refused is not None:  # None: the cell gate is shut, and nothing is taken
+        async with contextlib.aclosing(_listed(repo, refused)) as listed:
+            async for pair in listed:
+                if time.monotonic() >= stop_after:
+                    result.partial = True  # what the list names from here waits
+                    break
+                if pair not in seen:  # a later page can name a namespace again (`_listed`)
+                    seen.add(pair)
+                    await _visit(repo, *pair, refused, result, stop_after)
+    await _publish_bounds(repo, refused)
 
 
-async def _listed(repo: CodeRepo) -> AsyncGenerator[tuple[str, str], None]:
+async def _listed(repo: CodeRepo, refused: list[str]) -> AsyncGenerator[tuple[str, str], None]:
     """The namespaces that hold a ready batch, the one with the oldest ready batch
     first. The list holds each namespace's oldest ready batch, which says where the
     namespace stands in that order and no more than that. It is read a page at a time,
@@ -147,10 +160,13 @@ async def _listed(repo: CodeRepo) -> AsyncGenerator[tuple[str, str], None]:
 
     A namespace's oldest ready batch can change while the pass runs: the pass applied
     it, or another worker did. A later page then names the namespace a second time, by
-    a younger batch, and the pass, which visits a namespace once, passes it over."""
+    a younger batch, and the pass, which visits a namespace once, passes it over. The
+    `refused` orgs' namespaces are not named."""
     after: PathsBatch | None = None
     while True:
-        page = await repo.pending_paths_batches(namespaces=_NAMESPACES_PER_PAGE, after=after)
+        page = await repo.pending_paths_batches(
+            namespaces=_NAMESPACES_PER_PAGE, after=after, refused=refused
+        )
         for row in page:
             yield str(row["org"]), str(row["namespace"])
         if len(page) < _NAMESPACES_PER_PAGE:
@@ -159,14 +175,19 @@ async def _listed(repo: CodeRepo) -> AsyncGenerator[tuple[str, str], None]:
 
 
 async def _visit(
-    repo: CodeRepo, org: str, ns: str, result: CodePathsApplyResult, stop_after: float
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    refused: list[str],
+    result: CodePathsApplyResult,
+    stop_after: float,
 ) -> None:
     """One namespace of a pass. What ends its visit early is the namespace's own, and
     the pass goes on with the next one."""
     pass_context.set_namespace(ns)
     set_worker_identity("code_paths_apply", org=org, namespace=ns)
     try:
-        await _apply_namespace(repo, org, ns, result, stop_after)
+        await _apply_namespace(repo, org, ns, refused, result, stop_after)
     except customer.HOLDS:
         return  # the org's model calls are held: its batches wait
     except leases.LeaseLost:
@@ -189,15 +210,16 @@ async def _take_lease(org: str, ns: str) -> leases.Lease | None:
         return None
 
 
-async def _next_ready(repo: CodeRepo, org: str, ns: str) -> PathsBatch | None:
+async def _next_ready(repo: CodeRepo, org: str, ns: str, refused: list[str]) -> PathsBatch | None:
     """The namespace's oldest ready batch (`pending_paths_batches`), as its row is now;
     None when it has none. It is read under the namespace's lease, before each batch a
     pass takes, because an earlier read can be behind in two ways. A batch whose last
     part arrived since is older than the one that read gave. And another worker may
     have applied the batch that read gave: a complete snapshot applied again would take
-    the index back to its commit. The row carries the cursor the apply continues at."""
+    the index back to its commit. The row carries the cursor the apply continues at.
+    None too when the org is one of the `refused`."""
     with sequential_reads():
-        ready = await repo.pending_paths_batches(org, ns)
+        ready = await repo.pending_paths_batches(org, ns, refused=refused)
     return ready[0] if ready else None
 
 
@@ -230,7 +252,9 @@ async def _overtaken(repo: CodeRepo, batch: PathsBatch) -> bool:
         return await repo.later_paths_batch_begun(org, ns, batch["created_at"])
 
 
-async def _fail_unowned(repo: CodeRepo, org: str, ns: str, result: CodePathsApplyResult) -> None:
+async def _fail_unowned(
+    repo: CodeRepo, org: str, ns: str, refused: list[str], result: CodePathsApplyResult
+) -> None:
     """The batches of a namespace that has no externally indexed entry (it was removed,
     or turned local, since the upload): nothing applies them. They are failed under the
     namespace's lease, each as it is then (`_next_ready`): a worker that still applies
@@ -241,7 +265,7 @@ async def _fail_unowned(repo: CodeRepo, org: str, ns: str, result: CodePathsAppl
     batch failed here had applied stay under its name, and an entry that takes
     shipments again takes no delta over them."""
     for _ in range(_BATCHES_PER_PASS):
-        batch = await _next_ready(repo, org, ns)
+        batch = await _next_ready(repo, org, ns, refused)
         if batch is None:
             return
         await repo.write_paths_batch(
@@ -253,7 +277,11 @@ async def _fail_unowned(repo: CodeRepo, org: str, ns: str, result: CodePathsAppl
 
 
 async def _apply_owned(
-    repo: CodeRepo, cfg: RepoConfig, result: CodePathsApplyResult, stop_after: float
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    refused: list[str],
+    result: CodePathsApplyResult,
+    stop_after: float,
 ) -> None:
     """Apply an entry's ready batches in the order they were created, one at a time:
     the oldest is read, taken, and the oldest is read again (`_next_ready`), so a batch
@@ -273,7 +301,9 @@ async def _apply_owned(
         if time.monotonic() >= stop_after:
             result.partial = True  # the batches not read wait for the next pass
             break
-        batch = await _next_ready(repo, org, ns)
+        if not org_registry.takes_work(org, refused):
+            break  # its org was suspended since the visit began: the rest waits
+        batch = await _next_ready(repo, org, ns, refused)
         if batch is None or str(batch["batch_id"]) in taken:
             break
         if not batch["cursor"] and not await _fleet_takes(result):
@@ -312,12 +342,21 @@ async def _entry_now(org: str, ns: str) -> tuple[RepoConfig | None, bool]:
 
 
 async def _apply_namespace(
-    repo: CodeRepo, org: str, ns: str, result: CodePathsApplyResult, stop_after: float
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    refused: list[str],
+    result: CodePathsApplyResult,
+    stop_after: float,
 ) -> None:
     """One namespace's ready batches, under its lease: applied for an entry another
     Loom instance indexes, failed for a namespace that has no such entry any more
     (`_entry_now`), and left as they are while the fleet does not take shipments
-    (`_fleet_takes`). The entry and the batches are read under the lease."""
+    (`_fleet_takes`). The entry and the batches are read under the lease. Nothing is
+    done for an org that takes no work (`org_registry.takes_work`): no lease is taken
+    and no batch read."""
+    if not org_registry.takes_work(org, refused):
+        return  # its org is not active on this cell: its batches wait as they are
     if await erasing.being_erased(org, ns):
         return  # nothing is written: the purge deletes its batches
     lease = await _take_lease(org, ns)
@@ -327,10 +366,10 @@ async def _apply_namespace(
         cfg, known = await _entry_now(org, ns)
         if cfg is None:
             if known and await _fleet_takes(result):
-                await _fail_unowned(repo, org, ns, result)
+                await _fail_unowned(repo, org, ns, refused, result)
         elif not await customer.switched_off(org):
             # new chunks are embedded: the batches wait while its model calls are off
-            await _apply_owned(repo, cfg, result, stop_after)
+            await _apply_owned(repo, cfg, refused, result, stop_after)
 
 
 async def _shipped_chain(repo: CodeRepo, org: str, ns: str) -> list[tuple[str, int]]:
@@ -348,12 +387,12 @@ async def _shipped_chain(repo: CodeRepo, org: str, ns: str) -> list[tuple[str, i
     return chain
 
 
-async def _publish_bounds(repo: CodeRepo) -> None:
+async def _publish_bounds(repo: CodeRepo, refused: list[str] | None) -> None:
     """Resolve again where each externally indexed entry's head sits in the merged-PR
     ledger, from the chain of the shipment it last applied: the ledger can gain the
     head's own change after the shipment, and the built-in pass resolves the bound
-    every pass for the same reason."""
-    for cfg in configured_repos():
+    every pass for the same reason. Only for the orgs that take work."""
+    for cfg in org_registry.taken(configured_repos(), refused, lambda c: c.org):
         if not externally_indexed(cfg):
             continue
         try:

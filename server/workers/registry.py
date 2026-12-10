@@ -954,6 +954,18 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "code_ingest": _picks("server.code.app.index.ingest_pass._run"),
     "code_scip_apply": _picks("server.code.workers.scip_apply._run"),
+    "code_paths_apply": _picks(
+        (
+            "server.code.workers.paths_apply._run",
+            "server.code.workers.paths_apply._listed",
+            "server.code.workers.paths_apply._next_ready",
+        ),
+        (
+            "server.code.workers.paths_apply._apply_namespace",
+            "server.code.workers.paths_apply._apply_owned",
+            "server.code.workers.paths_apply._publish_bounds",
+        ),
+    ),
     "code_scip_delta": _CODE_TIER,
     "code_scip_ts_delta": _CODE_TIER,
     "code_scip_py_delta": _CODE_TIER,

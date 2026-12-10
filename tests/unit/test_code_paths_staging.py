@@ -159,6 +159,10 @@ async def test_the_pending_read_gives_each_namespaces_oldest_ready_batch(
     assert _ids(listed) == [other, older]
     assert set(listed[0]) == set(paths_staging.BATCH_COLS)
     assert _ids(await repo.pending_paths_batches(namespaces=1)) == [other]
+    # a suspended org's batches are left out, in both forms; another org's are not
+    assert await repo.pending_paths_batches(refused=[ORG]) == []
+    assert await repo.pending_paths_batches(ORG, NS, refused=["globex", ORG]) == []
+    assert _ids(await repo.pending_paths_batches(refused=["globex"])) == [other, older]
     # one namespace: its oldest; the batch a part short and the applied one are passed over
     mine = await repo.pending_paths_batches(ORG, NS)
     assert _ids(mine) == [older] and set(mine[0]) == set(paths_staging.BATCH_COLS)

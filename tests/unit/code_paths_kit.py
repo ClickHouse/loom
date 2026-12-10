@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -512,10 +513,12 @@ class MemoryStore:
         *,
         namespaces: int = 150,
         after: dict[str, Any] | None = None,
+        refused: Collection[str] = (),
     ) -> list[dict[str, Any]]:
         """Each namespace's oldest pending batch that has every part stored or a
         cursor, the oldest first; with `org` and `ns`, that namespace's alone. A page
-        of `namespaces`, of the ones whose oldest batch comes after the batch `after`."""
+        of `namespaces`, of the ones whose oldest batch comes after the batch `after`.
+        The `refused` orgs' batches are left out."""
 
         def order(b: dict[str, Any]) -> tuple[datetime, str, str, str]:
             return b["created_at"], str(b["batch_id"]), b["org"], b["namespace"]
@@ -524,6 +527,7 @@ class MemoryStore:
             dict(b)
             for key, b in self.batches.items()
             if b["status"] == "pending"
+            and b["org"] not in refused
             and (b["cursor"] or len(self.parts.get(key, {})) >= b["total_parts"])
         ]
         oldest: dict[tuple[str, str], dict[str, Any]] = {}
