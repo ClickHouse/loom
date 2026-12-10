@@ -1707,7 +1707,13 @@ items are in each review state and how many have nobody to act, the inbox of the
 [weekly reminder](../architecture/stewardship.md#reminders) or that reminders are off or
 not posted, the newest reminder with a link to its task, and a link to the Stewardship
 tab), **Needs a second look**
-(facts reported harmful, or relied on by runs graded fail), **Out of date** (facts whose
+(facts with an open report that they are incorrect or outdated, facts reported harmful,
+and facts relied on by runs graded fail; a reported fact's count links to its report in
+the Reports tab, or to its reports there when it has several; under the facts, the
+reported documents the namespace holds, each opening on the Knowledge page with a link
+to its reports, and one line with the open reports of each kind, when the oldest was
+filed, a link to the Reports tab and how many reported items are not listed; reports
+that could not be read are said so, with no count), **Out of date** (facts whose
 linked code or source document changed, and facts whose cited document holds another
 title or text or was deleted; under the list the card says what lists such a fact and
 that saving the fact's text takes it off, and when those facts could not all be read it

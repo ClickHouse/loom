@@ -4351,6 +4351,15 @@ type CuratorFindings struct {
 	CitingUnavailable *string               `json:"citing_unavailable,omitempty"`
 }
 
+// CuratorFlagged is a model used by Loom operations.
+type CuratorFlagged struct {
+	Items             *[]CuratorFinding        `json:"items,omitempty"`
+	Unavailable       *string                  `json:"unavailable,omitempty"`
+	Partial           Optional[CuratorCode]    `json:"partial,omitempty"`
+	CitingUnavailable *string                  `json:"citing_unavailable,omitempty"`
+	Reports           Optional[CuratorReports] `json:"reports,omitempty"`
+}
+
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass struct {
 	RunID      string                  `json:"run_id"`
@@ -4453,6 +4462,24 @@ type CuratorQuestionCount struct {
 	Count int64  `json:"count"`
 }
 
+// CuratorReportedDocument is a model used by Loom operations.
+type CuratorReportedDocument struct {
+	SourceURI string `json:"source_uri"`
+	Count     int64  `json:"count"`
+	Ref       string `json:"ref"`
+}
+
+// CuratorReports is a model used by Loom operations.
+type CuratorReports struct {
+	Missing     *int64                     `json:"missing,omitempty"`
+	Incorrect   *int64                     `json:"incorrect,omitempty"`
+	Outdated    *int64                     `json:"outdated,omitempty"`
+	OldestAt    Optional[string]           `json:"oldest_at,omitempty"`
+	Documents   *[]CuratorReportedDocument `json:"documents,omitempty"`
+	NotListed   *int64                     `json:"not_listed,omitempty"`
+	Unavailable *string                    `json:"unavailable,omitempty"`
+}
+
 // CuratorRequest is a model used by Loom operations.
 type CuratorRequest struct {
 	RequestID  string            `json:"request_id"`
@@ -4497,7 +4524,7 @@ type CuratorStatusOutput struct {
 	LastPass    Optional[CuratorLastPass]    `json:"last_pass,omitempty"`
 	Setup       *[]CuratorSetup              `json:"setup,omitempty"`
 	Proposals   Optional[CuratorProposals]   `json:"proposals,omitempty"`
-	Flagged     Optional[CuratorFindings]    `json:"flagged,omitempty"`
+	Flagged     Optional[CuratorFlagged]     `json:"flagged,omitempty"`
 	Stale       Optional[CuratorFindings]    `json:"stale,omitempty"`
 	Primer      Optional[CuratorPrimer]      `json:"primer,omitempty"`
 	Pin         Optional[CuratorFindings]    `json:"pin,omitempty"`
