@@ -42,11 +42,34 @@ def current_caller() -> tuple[str, str | None]:
     return auth.subject or "", auth.org
 
 
+def caller_org(auth: Any) -> str | None:
+    """The org a caller acts in by default: its token's (the self-signup org for
+    a `*` token), or the single-user org with no auth; None when no caller can
+    be identified."""
+    from server.settings import settings
+
+    if auth is not None:
+        if not auth.subject:
+            return None
+        if auth.org and auth.org != "*":
+            return str(auth.org)
+        return settings.self_signup_org
+    if settings.effective_identity_provider() == "single-user":
+        return settings.self_signup_org
+    return None
+
+
 def quota_key_for(auth: AuthInfo | None) -> str:
     """The ClickHouse quota key of a verified caller, `<org>:<subject>`; '' without one."""
     if auth is None:
         return ""
     return f"{auth.org}:{auth.subject}"
+
+
+def org_quota_key(org: str) -> str:
+    """The ClickHouse quota key of a read the org's callers share, `<org>:`: it carries no
+    subject, so the read is charged to the org rather than to the caller who started it."""
+    return f"{org}:"
 
 
 def set_current_auth(auth: AuthInfo | None) -> None:
@@ -197,21 +220,18 @@ async def _delegated_namespaces(auth: AuthInfo, org: str) -> list[str]:
     return [ns for ns in auth.namespaces if ns in granted]
 
 
-async def readable_named_claims(
-    auth: AuthInfo | None, org: str, gate: CachedGate | None = None
-) -> list[str]:
-    """The namespaces `auth` names (no `*`), in claim order, that the gate
-    (`authz.check_authorized`) lets it read, asked through `gate` (a new
-    `authz.CachedGate` when not given). Empty with no token. The MCP transport
-    names these when a token has no default. Grants come from the cached grant
-    maps, so a steady-state call reads nothing new."""
-    from server.auth.authz import CachedGate, may_act_in_org
-    from server.operations.base import Role
+async def readable_named_claims(auth: AuthInfo | None, org: str) -> list[str]:
+    """The namespaces `auth` names (no `*`), in claim order, that the whole gate
+    (`authz.check_authorized`, platform reach included) lets it read. Empty with no
+    token. An org-wide read hides the others (`every_namespace_scope`), and single-user
+    mode's default is the first; every other default leaves platform reach out
+    (`caller_home`). Grants come from the cached grant maps, so a steady-state call
+    reads nothing new."""
+    from server.auth.authz import may_act_in_org
 
     if auth is None or not may_act_in_org(auth, org):
         return []
-    gate = gate or CachedGate(auth, org)
-    return [ns for ns in named_claims(auth, org) if await gate.admits(ns, Role.VIEWER)]
+    return await _gate_readable(auth, org, named_claims(auth, org))
 
 
 async def delegated_reach(

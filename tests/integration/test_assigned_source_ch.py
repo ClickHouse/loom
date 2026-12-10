@@ -427,7 +427,7 @@ async def test_removal_leaves_no_live_copy_and_no_hit(
 
         removed = _post(control_plane_url, host, "knowledge.source.remove", remove)
         assert removed.status_code == 200, removed.text[:300]
-        assert removed.json() == {"name": "notes", "documents_pending": 0}
+        assert removed.json() == {"name": "notes", "documents_pending": 0, "copies": "retiring"}
         # No read answers a copy once the call returned; the member's document stays.
         assert not set(copies) & hits() and not any(held(uri) for uri in copies)
         assert held(members_own) and members_own in hits()
@@ -658,11 +658,11 @@ def test_an_erasure_during_a_turn_ends_it_and_leaves_no_row(
     assert receipt["census"] and set(receipt["census"].values()) == {0}
     # No live document or chunk of the namespace is left, uploaded before the erasure or
     # while it started.
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+    from server.knowledge.domain.live_chunks import live_chunk_sql
 
     for table, live in (
         ("loom.documents FINAL", "superseded_at IS NULL"),
-        ("loom.chunks", LIVE_CHUNK_SQL),
+        ("loom.chunks", live_chunk_sql(namespace="ns")),
     ):
         left = ch_client.query(
             f"SELECT count() FROM {table} WHERE org = {{org:String}} "

@@ -5,7 +5,9 @@ description: Connect a Go service to self-hosted Loom to save, retrieve, search,
 
 # Go SDK for AI agent memory
 
-The Go SDK stores and retrieves agent memory from a running Loom server over HTTP. Use it to persist facts and decisions from a Go service and recall them in another session. It needs Go 1.22 or later and uses the Go standard library.
+The Go SDK stores and retrieves agent memory from a running Loom server over HTTP. Use it to persist facts and decisions from a Go service and recall them in another session. It needs Go 1.22 or later and uses `github.com/google/uuid` to generate request IDs and idempotency keys.
+
+This page describes the SDK in this source checkout. The module selected by `go get` can have fewer methods and retry options.
 
 ## Install
 
@@ -13,6 +15,12 @@ Run this from your application's Go module.
 
 ```bash
 go get github.com/ClickHouse/loom/sdk/go
+```
+
+For the retry and grouped-method examples, replace the module with your local checkout:
+
+```bash
+go mod edit -replace=github.com/ClickHouse/loom/sdk/go=/path/to/loom/sdk/go
 ```
 
 ## Save and read a decision
@@ -75,13 +83,55 @@ Set `LOOM_BASE_URL` to the server URL and load the bearer token into `LOOM_API_K
 | `APIKey`                    | Reads `LOOM_API_KEY`. With both empty, the request has no `Authorization` header. |
 | `Org`, `Namespace`, `Agent` | The request omits the empty fields and Loom applies its defaults.                 |
 | `HTTPClient`                | Uses a copy of `http.DefaultClient`.                                              |
+| `Retry`                     | Uses `loom.DefaultRetryPolicy()`.                                                 |
+| `DisablePacing`             | Proactive pacing and automatic HTTP 429 waiting are enabled.                      |
 
 The SDK returns a redirect as `*loom.Error` when the HTTP client has no custom `CheckRedirect` policy. Use the server's final URL for a request carrying a token or memory body.
 
 ## Handle errors and deadlines
 
-The SDK leaves retries to the caller. For an HTTP error, use `errors.As` to read `*loom.Error` and match on `Code`. Use `Retryable` and `RetryAfter` when deciding whether to retry. When present, `RequestID` identifies the request in server logs.
+The SDK automatically retries selected transient errors. For an HTTP error, use `errors.As` to read `*loom.Error` and match on `Code`. When present, `RequestID` identifies the request in server logs.
 
-A timeout does not tell you whether a write took effect. Check the [HTTP idempotency contract](http-api.md#idempotency) before resending writes whose outcome is unknown.
+The default policy permits three ordinary attempts, with jittered backoff starting at 100 ms and capped at 5 seconds. Ordinary retry waits and HTTP 429 waits have separate 15-second total budgets. A 429 does not consume an ordinary attempt. Each 429 wait is at most 5 seconds. These budgets exclude request execution time; a context deadline bounds the whole call.
 
-Use the [HTTP API](http-api.md), [Python SDK](python-sdk.md), or [TypeScript SDK](typescript-sdk.md) for Loom operations beyond the Go client's memory methods. See the [Go source](https://github.com/ClickHouse/loom/tree/main/sdk/go) for the client and tests.
+Failed connections can be retried before a request is sent. After an ambiguous failure, automatic retries are limited to replayable writes such as `Set`. Each such call generates one idempotency key and reuses its body and request ID across attempts. Reads and append operations are not resent after an ambiguous failure by default. `RetryTimeoutAlways` explicitly permits these resends and can duplicate writes.
+
+Start with `loom.DefaultRetryPolicy()` and pass a modified policy in `loom.Config.Retry`, or use `loom.WithRetryPolicy(ctx, policy)` for one call:
+
+```go
+policy := loom.DefaultRetryPolicy()
+policy.MaxAttempts = 1
+policy.RateLimitMaxWait = 0
+ctx = loom.WithRetryPolicy(ctx, policy)
+memory, err := client.Get(ctx, "release_window")
+```
+
+Both fields are needed to disable ordinary retries and automatic 429 waiting. Proactive pacing uses rate-limit headers before a request and waits at most 5 seconds per call. `DisablePacing: true` disables pacing and automatic 429 waiting.
+
+A timeout does not tell you whether a write took effect. To recover across separate calls, supply and reuse a key with `loom.WithIdempotencyKey(ctx, key)` on an operation covered by the [HTTP idempotency contract](http-api.md#idempotency). When a call with an automatically generated key returns `*loom.Error` after an uncertain write result, that error has `Retryable: false`: another call would generate a different key and might repeat the write. Context cancellation and deadline errors wrap `context.Canceled` or `context.DeadlineExceeded` and have no SDK retry metadata. `Retryable` describes whether another call can recover; it does not mean the SDK has more attempts left.
+
+The client also exposes grouped methods for the operation registry, such as `client.Context.Pack` and `client.Code.Repos`. See the [Go source](https://github.com/ClickHouse/loom/tree/main/sdk/go) for method signatures, request types, and tests.
+
+## Label calls with a run
+
+`client.WithRun(runID)` returns a client that sends the `X-Loom-Run-Id` header on every call it makes, each attempt of a retried call included. Loom lists each labelled read under the [run](../features/runs.md#what-a-run-read). The header adds nothing to a request body, so it does not filter a read: a `run_id` in the body of `memory.search` returns only the run's own rows.
+
+The returned client shares the original client's HTTP client, settings, and pacing state. The original client stays unlabelled, so two runs in one process each use their own bound client.
+
+```go
+run, err := client.Run.Begin(ctx, "triage issue 1234")
+if err != nil {
+	log.Fatal(err)
+}
+labelled := client.WithRun(run.RunID)
+hits, err := labelled.Search(ctx, "deploy window", nil)
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(len(hits.Results))
+if _, err := labelled.Run.Complete(ctx, loom.RunCompleteInput{RunID: run.RunID, Status: "completed"}); err != nil {
+	log.Fatal(err)
+}
+```
+
+`WithRun` trims the id with `strings.TrimSpace`. An id that is then empty, or that contains a character outside printable ASCII (U+0020 to U+007E), cannot be a header value: the returned client sends no header and its calls run unlabelled. A label never fails the call it is on.

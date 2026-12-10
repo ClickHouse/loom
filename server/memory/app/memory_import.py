@@ -15,6 +15,7 @@ from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_bulk import (
     BLACKLISTED,
+    CHECKS_REQUIRED,
     LOCKED,
     PINNED,
     REFUSED,
@@ -53,6 +54,7 @@ _CHECK_OF: dict[str, Reason] = {
     PINNED: "pinned",
     LOCKED: "locked",
     REJECTED: "pinned_peer",
+    CHECKS_REQUIRED: "checks_required",
 }
 # The reason of a written entry whose verdict is not a plain write.
 _STORED_AS: dict[str, Reason] = {
@@ -111,7 +113,15 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
         if first[key] != i:
             outcome, reason = repeat_outcome(outcome, reason)
         results.append(
-            _MemoryImportResult(index=i, key=key, outcome=outcome, reason=reason, held_by=held_by)
+            _MemoryImportResult(
+                index=i,
+                key=key,
+                outcome=outcome,
+                reason=reason,
+                held_by=held_by,
+                # The hash results are recorded under, for an entry a required suite holds.
+                content_sha256=content_shas[key] if reason == "checks_required" else "",
+            )
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
     return _output(input, results)

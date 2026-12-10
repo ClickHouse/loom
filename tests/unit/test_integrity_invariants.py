@@ -26,7 +26,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-OTEL = ROOT / "server" / "observability" / "otel_probes.py"
 METRICS = ROOT / "server" / "observability" / "metrics_gauges.py"
 
 INVARIANT_GAUGES = {
@@ -43,19 +42,26 @@ INVARIANT_GAUGES = {
     "loom.integrity.tombstone_status_drift": "tombstone_status_drift",
     "loom.integrity.active_past_valid_to": "active_past_valid_to",
     "loom.integrity.high_with_embedding": "high_with_embedding",
+    # What the relink worker's last pass found unlinked.
+    "loom.integrity.graph_facts_unlinked": "graph_facts_unlinked",
 }
 
 
 def test_probe_returns_every_invariant_key() -> None:
     """`_probe_state` must return the keys the gauges read, or the gauges emit
     nothing at all — silently, because a missing key yields no Observation."""
-    src = OTEL.read_text()
+    from server.observability import otel_probes
+
+    columns = otel_probes._CENSUS_COLUMNS
     for key in INVARIANT_GAUGES.values():
-        assert f'"{key}": int(' in src, (
+        assert key in columns, (
             f"_probe_state does not return {key!r}; the gauge reading it will "
             "emit no observations and the dashboard will look healthy"
         )
-        assert f"AS {key}" in src, f"_probe_state SQL does not compute {key!r}"
+    # The readings are named by position: the statement computes them in this order.
+    sql = _census_sql()
+    at = [sql.index(f" AS {key}") for key in columns]
+    assert at == sorted(at)
 
 
 def test_gauges_are_registered_against_those_keys() -> None:
@@ -68,7 +74,7 @@ def test_gauges_are_registered_against_those_keys() -> None:
 def _census_sql() -> str:
     from server.observability import otel_probes
 
-    return otel_probes._invariants_sql()
+    return otel_probes._invariants_sql(bounded=False)
 
 
 def test_invariant_queries_scope_to_live_rows() -> None:
@@ -79,7 +85,7 @@ def test_invariant_queries_scope_to_live_rows() -> None:
     # The vector and entity-vector sides read live rows only; the memory side
     # reads every FINAL row (the drift count needs the tombstoned ones) and
     # carries liveness as a flag every join-shaped count is gated on.
-    assert sql.count("WHERE tombstoned_at IS NULL") == 2
+    assert sql.count("WHERE org >= {start:String} AND tombstoned_at IS NULL") == 2
     assert "tombstoned_at IS NULL AS live" in sql
     assert "sum(is_m AND live) AS m_live" in sql
     assert "if(m_live = 0, e_vec, 0) AS orphan_vec" in sql
@@ -97,7 +103,7 @@ def test_embed_pending_counts_only_memories_that_get_a_vector() -> None:
     assert "memory_type NOT IN {unembedded:Array(String)}" in sql
     assert "AND sensitivity != 'high' AS embeds" in sql
     assert "if(e_vec = 0, sum(is_m AND live AND embeds), 0) AS pending" in sql
-    assert "sum(s.pending) AS embed_pending" in sql
+    assert "sumMapIf(map(org, s.pending), s.pending > 0) AS embed_pending" in sql
     assert otel_probes._invariants_parameters() == {"unembedded": sorted(NON_SEARCHABLE_TYPES)}
 
 

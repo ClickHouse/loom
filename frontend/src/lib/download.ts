@@ -1,5 +1,5 @@
 /** Save `blob` as a file named `filename` through a temporary link. */
-function save(blob: Blob, filename: string) {
+export function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -12,10 +12,10 @@ function save(blob: Blob, filename: string) {
 
 /** Save `data` as a JSON file named `filename`. */
 export function saveJson(data: unknown, filename: string) {
-  save(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), filename);
+  saveBlob(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), filename);
 }
 
 /** Save `text` as a file named `filename`: its UTF-8 bytes, with no line ending changed. */
 export function saveText(text: string, filename: string) {
-  save(new Blob([text], { type: "text/plain;charset=utf-8" }), filename);
+  saveBlob(new Blob([text], { type: "text/plain;charset=utf-8" }), filename);
 }

@@ -1,4 +1,5 @@
-"""memory.* operator / maintenance ops — reindex, agents_list, consolidate, consolidations.list."""
+"""memory.* operator / maintenance ops — reindex, agents_list, consolidate,
+consolidate_apply, consolidations.list."""
 
 from __future__ import annotations
 
@@ -47,6 +48,19 @@ class MemoryConsolidateInput(_Identity):
     )
 
 
+class ConsolidateMember(BaseModel):
+    """One memory of a previewed cluster, as the merge read it."""
+
+    memory_key: str
+    memory_id: str
+    # The memory's stored content hash: `memory.consolidate_apply` takes it back as sent.
+    content_sha256: str
+    # The first 600 characters of the memory's text.
+    value: str
+    # True when the text is longer than `value` shows.
+    value_truncated: bool = False
+
+
 class MemoryConsolidateResult(BaseModel):
     # The summary's key. Under `dry_run` the merge model's choice; a write takes the
     # cluster's own key instead when that one is taken, or when the summary is 'high'
@@ -55,6 +69,11 @@ class MemoryConsolidateResult(BaseModel):
     canonical_value: str
     merged_keys: list[str]
     cluster_size: int
+    # Under `dry_run`, the 64 hex digits `memory.consolidate_apply` takes to write this
+    # cluster as previewed; '' on a merging call, whose result is already written.
+    cluster_hash: str = ""
+    # Under `dry_run`, the cluster's memories, oldest first; empty on a merging call.
+    members: list[ConsolidateMember] = Field(default_factory=list)
 
 
 class MemoryConsolidateOutput(BaseModel):
@@ -70,12 +89,18 @@ class MemoryConsolidateOutput(BaseModel):
     # incomplete JSON object, the merge guard refused it, a merged row changed since
     # the read, the summary's keys were taken, or the summary could not be embedded.
     # Each is logged and, outside `dry_run`, recorded in loom.consolidation_runs with
-    # status='failed' or 'refused_lossy'.
+    # status='failed' and its cause in `failure_reason`.
     clusters_failed: int = 0
     # Of the failed clusters, those the merge guard refused because the merged
     # text lost a date, quantity, identifier, name or negation one source
     # carried; the sources stay as they were.
     clusters_refused_lossy: int = 0
+    # Clusters left as they are because a required regression suite covers one of their
+    # keys: left out before the merge model is asked (recorded with status='skipped'), or
+    # refused when the model named such a key for the summary (also counted in
+    # `clusters_failed`). A person revises such a key once the suite holds passing
+    # results for the new text.
+    clusters_checks_required: int = 0
     # Always 0: rows newer than `min_age_seconds` are left out of the read, not
     # counted.
     skipped_in_flight: int = 0
@@ -83,6 +108,78 @@ class MemoryConsolidateOutput(BaseModel):
     tokens_in: int = 0
     # Completion tokens of the merge LLM calls.
     tokens_out: int = 0
+
+
+# ============================================================
+# memory.consolidate_apply — write the clusters a dry run previewed
+# ============================================================
+
+
+class ConsolidateApplyMember(BaseModel):
+    """A member of a previewed cluster, as the preview answered it; `value` is not read."""
+
+    memory_key: str
+    memory_id: str
+    content_sha256: str
+
+
+class ConsolidateApplyCluster(BaseModel):
+    """One `consolidated` entry of a `memory.consolidate` dry run, as it was answered.
+
+    It is sent back whole or cut to these fields; `merged_keys` and `cluster_size` are
+    not read."""
+
+    cluster_hash: str = Field(
+        pattern=r"^[0-9a-f]{64}$",
+        description="The `cluster_hash` the dry run answered for this cluster, unchanged.",
+    )
+    canonical_key: str = Field(
+        min_length=1, description="The previewed `canonical_key`, unchanged."
+    )
+    canonical_value: str = Field(
+        min_length=1,
+        description="The previewed `canonical_value`, unchanged: an edited text is skipped.",
+    )
+    # 1000 is the most rows a preview reads (`MemoryConsolidateInput.limit`).
+    members: list[ConsolidateApplyMember] = Field(
+        min_length=2,
+        max_length=1000,
+        description="The previewed `members`, each with its key, id and content hash.",
+    )
+
+
+class MemoryConsolidateApplyInput(_Identity):
+    """Write the clusters a `memory.consolidate` dry run previewed, with no model call.
+
+    Each is written as previewed. `agent` and `user_id` are the preview's."""
+
+    clusters: list[ConsolidateApplyCluster] = Field(
+        min_length=1,
+        max_length=50,
+        description="The previewed clusters to merge, at most 50 a call.",
+    )
+
+
+class ConsolidateApplyResult(BaseModel):
+    cluster_hash: str
+    # `applied`: the summary is stored and the members retired. `already_applied`: an
+    # earlier call did both; nothing written. `skipped`: nothing written; preview again
+    # (`changed`, `unsafe_merge`, `checks_required`) or send it again (`not_reached`).
+    # `failed`: the summary could not be written; `reason` names why.
+    status: str
+    # '' for `applied` with every member retired; `members_left_live` when one changed
+    # while the summary was written and stays beside it.
+    reason: str = ""
+    # The key that holds the summary: the cluster's own key when the previewed one was
+    # taken; '' when no summary exists.
+    canonical_key: str = ""
+    # The member keys this call retired.
+    retired_keys: list[str] = Field(default_factory=list)
+
+
+class MemoryConsolidateApplyOutput(BaseModel):
+    # One entry for each cluster sent, in the order sent.
+    clusters: list[ConsolidateApplyResult] = Field(default_factory=list)
 
 
 # ============================================================

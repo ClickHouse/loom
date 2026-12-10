@@ -50,6 +50,14 @@ loom mint-token --subject ci-reviewer --org <org> --namespaces agent-ci --roles 
   --service-account --ttl-days 30 --save
 ```
 
+For a bot that reads a shared namespace first and saves to its own, the token names both,
+in read order, and says where its calls that name no namespace save:
+
+```bash
+loom mint-token --subject ci-reviewer --org <org> --namespace-role team-shared=viewer \
+  --namespace-role agent-ci=writer --saves-to agent-ci --service-account --ttl-days 30 --save
+```
+
 See [tokens and grants](tokens-and-grants.md) for roles, lifetimes and rotation.
 
 ## 2. Check the connection before the first run

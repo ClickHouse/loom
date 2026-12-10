@@ -58,12 +58,18 @@ class Page:
 
 @dataclass(frozen=True, repr=False)
 class SyncDocument:
+    """One fetched document. `tags` are the reader's own, stored after the tags that
+    mark the copy as its source's; `mime_type` says what `text` is, `text/plain` or
+    `text/markdown`."""
+
     id: str
     title: str
     text: str
     link: str
     revision: str
     modified_at: str
+    tags: tuple[str, ...] = ()
+    mime_type: str = "text/plain"
 
 
 @dataclass(frozen=True)

@@ -1,16 +1,19 @@
 """`loom knowledge source list|add|update|sync-now|assign|remove|worker-*`: a namespace's
 document sources over a running server's `knowledge.source.*` ops, as the token's
 principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
-a credential is read from a file, never from the command line. `sync-now` records a sync
-request and prints when its turn starts. `assign` names the worker subject that
-syncs a source and takes no credential. `remove` retires a source of any kind and sends
-nothing unless the name is typed again. The `worker-*` commands call the source worker
-setup ops; a selection and a preview's answer are read from JSON files."""
+a credential is read from a file, never from the command line. `update --pause` and
+`--resume` pause and resume a worker source. `sync-now` records a sync request and
+prints when its turn starts. `assign` names the worker subject that syncs a source and
+takes no credential. `remove` retires a source of any kind and sends nothing unless the
+name is typed again. A pause, a resume, a refresh and a removal of a worker source say
+what becomes of its stored copies (`_copies_sentence`). The `worker-*` commands call the
+source worker setup ops; a selection and a preview's answer are read from JSON files."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import sys
 from collections.abc import Callable
 from http import HTTPStatus
@@ -27,6 +30,8 @@ from server.cli._client import (
     resolve_token,
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
+
+_NO_MINING = "Do not mine decisions from this source's documents."
 
 
 def register_knowledge_source_cli(ksub: Any) -> None:
@@ -52,18 +57,9 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="The file holding the source's read-only credential; - reads it from stdin",
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
+    p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
     p_add.set_defaults(func=_cmd_add)
-    p_update = ssub.add_parser(
-        "update",
-        help="Add and remove a source's items or change its file kinds, the added items "
-        "probed with the stored credential (knowledge.source.update).",
-    )
-    _common(p_update)
-    p_update.add_argument("--name", required=True, help="The source's name in the namespace")
-    _items(p_update)
-    _include(p_update)
-    _items(p_update, prefix="remove-", verb="remove")
-    p_update.set_defaults(func=_cmd_update)
+    _register_update(ssub)
     p_sync = ssub.add_parser(
         "sync-now",
         help="Record a request to sync a source and print when its turn starts; nothing is "
@@ -146,6 +142,23 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_remove.set_defaults(func=_cmd_remove)
     _register_worker_setup(ssub)
     _register_worker_links(ssub)
+
+
+def _register_update(ssub: Any) -> None:
+    p_update = ssub.add_parser(
+        "update",
+        help="Add and remove a source's items, change its file kinds or turn its decision "
+        "mining on or off, the added items probed with the stored credential; or pause or "
+        "resume a worker source (knowledge.source.update).",
+    )
+    _common(p_update)
+    p_update.add_argument("--name", required=True, help="The source's name in the namespace")
+    _items(p_update)
+    _include(p_update)
+    _items(p_update, prefix="remove-", verb="remove")
+    _mining(p_update)
+    _pausing(p_update)
+    p_update.set_defaults(func=_cmd_update)
 
 
 # The preview op's client timeout (`client_timeout_s`); the selection proof runs inline.
@@ -297,6 +310,42 @@ def _include(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _mining(p: argparse.ArgumentParser) -> None:
+    """`--mining` and `--no-mining`; with neither, `mining` is None and the op keeps the
+    stored value."""
+    group = p.add_mutually_exclusive_group()
+    group.add_argument(
+        "--mining",
+        dest="mining",
+        action="store_true",
+        default=None,
+        help="Mine decisions from this source's documents.",
+    )
+    group.add_argument(
+        "--no-mining", dest="mining", action="store_false", default=None, help=_NO_MINING
+    )
+
+
+def _pausing(p: argparse.ArgumentParser) -> None:
+    """`--pause` and `--resume`; with neither, `paused` is None and the op changes no
+    flag."""
+    group = p.add_mutually_exclusive_group()
+    group.add_argument(
+        "--pause",
+        dest="paused",
+        action="store_true",
+        default=None,
+        help="Pause a worker source: it is not synced until it is resumed. Given alone.",
+    )
+    group.add_argument(
+        "--resume",
+        dest="paused",
+        action="store_false",
+        default=None,
+        help="Resume a paused worker source. Given alone.",
+    )
+
+
 def _profile(p: argparse.ArgumentParser) -> None:
     p.add_argument("--worker-id", required=True, help="The profile's worker ID")
     p.add_argument("--profile-digest", required=True, help="The profile's digest")
@@ -378,9 +427,11 @@ def _call(
     timeout: float | None = None,
     has_status: bool = False,
     show: Callable[[dict[str, Any]], None] | None = None,
+    refused: Callable[[argparse.Namespace, str, str], list[str]] | None = None,
 ) -> int:
     """Call `op` and print its answer: as JSON, or through `show` for a command that
-    words it."""
+    words it. A refusal prints one line, or what `refused` makes of that line and the
+    refusal's code."""
     token, source = resolve_token(args.token)
     if refused_for_agent(source):
         return 2
@@ -402,7 +453,9 @@ def _call(
         detail = out.get("detail")
         # A string detail here is another server's page (a proxy's), never printed.
         line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
-        print(f"{op} → {line}", file=sys.stderr)
+        code = str(detail.get("code") or "") if isinstance(detail, dict) else ""
+        lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", code)
+        print("\n".join(lines), file=sys.stderr)
         return 1
     if show is None:
         print(json.dumps(out, indent=2, sort_keys=True))
@@ -445,7 +498,50 @@ def _cmd_add(args: argparse.Namespace) -> int:
         body["links"] = args.link
     if args.include:
         body["include"] = args.include
+    if args.no_mining:
+        body["mine_decisions"] = False
     return _call(args, "knowledge.source.add", body)
+
+
+# What an answer's `copies` word says of a worker source's stored copies; `expiring`
+# is worded with the answer's two times.
+_COPIES = {
+    "kept": "Stored copies are kept.",
+    "retiring": "Its stored copies will be removed.",
+    "none": "Nothing is stored for this source.",
+}
+_NOT_CHANGED = (
+    "Not changed: the server that answered does not pause or refresh worker sources yet. Try again."
+)
+
+
+def _copies_sentence(out: dict[str, Any], *, paused: bool = False) -> str:
+    """The sentence for an answer's `copies` word; `paused` after a pause. A word this
+    command does not know is printed as sent, and an empty one prints nothing."""
+    word = str(out.get("copies") or "")
+    if word == "expiring":
+        return (
+            f"Its copies are withheld after {out.get('copies_withheld_at', '')} and deleted "
+            f"on {out.get('copies_delete_at', '')} unless it is resumed and verified."
+        )
+    if word == "kept" and paused:
+        return "Stored copies are kept and are not served while it is paused."
+    return _COPIES.get(word, word)
+
+
+def _control_refusal(args: argparse.Namespace, line: str, code: str) -> list[str]:
+    """What a refused pause, resume or refresh prints: a paused source's refusal with the
+    command that resumes it, and for a server that manages no worker source that
+    nothing changed; any other refusal as it is."""
+    if code == "SOURCE_PAUSED":
+        resume = (
+            f"loom knowledge source update --name {shlex.quote(args.name)} "
+            f"--namespace {shlex.quote(args.namespace)} --resume"
+        )
+        return [line, f"Resume it: {resume}"]
+    if code == "SOURCE_WORKER_OWNED":
+        return [_NOT_CHANGED]
+    return [line]
 
 
 def _show_sync_request(out: dict[str, Any]) -> None:
@@ -453,7 +549,7 @@ def _show_sync_request(out: dict[str, Any]) -> None:
     when the turn starts. `starts_after` is the earliest time the request worker starts
     the turn; an empty one, and an older server's answer without the field, is a request
     that waits for a pass. A deployment with sync off starts nothing, whatever time it
-    answered."""
+    answered. A worker source's answer also says what becomes of its stored copies."""
     enabled = out.get("enabled") is True
     if not enabled:
         starts = (
@@ -471,11 +567,15 @@ def _show_sync_request(out: dict[str, Any]) -> None:
     print(f"source: {out.get('name', '')}")
     print(f"sync enabled on the server: {'yes' if enabled else 'no'}")
     print(f"starts: {starts}")
+    if sentence := _copies_sentence(out):
+        print(sentence)
 
 
 def _cmd_sync_now(args: argparse.Namespace) -> int:
     body = {"name": args.name, "full": args.full}
-    return _call(args, "knowledge.source.sync_now", body, show=_show_sync_request)
+    return _call(
+        args, "knowledge.source.sync_now", body, show=_show_sync_request, refused=_control_refusal
+    )
 
 
 def _cmd_assign(args: argparse.Namespace) -> int:
@@ -498,12 +598,38 @@ def _cmd_assign(args: argparse.Namespace) -> int:
 
 def _cmd_remove(args: argparse.Namespace) -> int:
     # The op compares `confirm` with the name and refuses a mismatch; the answer printed
-    # carries `documents_pending`.
+    # carries `documents_pending` and, for a worker source, `copies`.
     body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
-    return _call(args, "knowledge.source.remove", body)
+    return _call(args, "knowledge.source.remove", body, show=_show_removed)
+
+
+def _show_removed(out: dict[str, Any]) -> None:
+    """A removal's answer as JSON on standard output, which a script parses, and what
+    becomes of a worker source's stored copies on standard error."""
+    print(json.dumps(out, indent=2, sort_keys=True))
+    if sentence := _copies_sentence(out):
+        print(sentence, file=sys.stderr)
+
+
+def _pause(args: argparse.Namespace) -> int:
+    """`update --pause` or `--resume`: the flag alone, and one line for the answer."""
+    other = (args.item_json, args.link, args.remove_item_json, args.remove_link, args.include)
+    if any(other) or args.mining is not None:
+        print("--pause and --resume are given alone, with no other change", file=sys.stderr)
+        return 2
+
+    def show(out: dict[str, Any]) -> None:
+        did = "paused" if args.paused else "resumed"
+        sentence = _copies_sentence(out, paused=args.paused)
+        print(f"{out.get('name') or args.name}: {did}. {sentence}".rstrip())
+
+    body = {"name": args.name, "paused": args.paused}
+    return _call(args, "knowledge.source.update", body, show=show, refused=_control_refusal)
 
 
 def _cmd_update(args: argparse.Namespace) -> int:
+    if args.paused is not None:
+        return _pause(args)
     added = _item_objects(args.item_json)
     removed = _item_objects(args.remove_item_json, "--remove-item-json")
     if added is None or removed is None:
@@ -517,6 +643,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
     }
     if args.include:
         body["include"] = args.include
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
     return _call(args, "knowledge.source.update", body)
 
 

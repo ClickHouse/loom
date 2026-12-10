@@ -3,18 +3,24 @@
 The companion runs outside the Loom service. It executes approved reads through
 remote Streamable HTTP MCP servers. It accepts anonymous connections and
 preissued bearer tokens bound to an approved resource audience and origin. It
-does not run local server commands, acquire OAuth grants, refresh tokens or
-infer read operations from tool descriptions. Resources and operator-approved
+does not run local server commands or infer read operations from tool
+descriptions, and it acquires and refreshes a token only through
+[a profile's reviewed authorization block](#a-persons-own-authorization).
+Resources and operator-approved
 tool mappings use the same size, request, schema and deadline bounds.
 
 The worker package contains no Loom server, database client or indexing code.
 Loom integration, refresh and publication are separate from this package.
 
-## Two ways to run the package
+## Three ways to run the package
 
 - **The companion** (`loom-source-worker`): a process that holds upstream
   credentials and serves live reads, access checks and enrollment to the Loom
-  service. The rest of this page describes it.
+  service. The sections from here to Docker Compose describe it.
+- **The sync worker** (`loom-source-sync`): a process an operator runs for a
+  shared namespace. It syncs the document sources assigned to a service account
+  into Loom over HTTPS, and listens to nothing.
+  [Running the sync worker](#running-the-sync-worker) describes it.
 - **Beside an account host** (`loom_source_worker.host.run_once`): a call the
   host's job makes. It syncs the document sources assigned to the host identity
   into Loom through two functions of the host's tool channel, `call_tool` and
@@ -30,11 +36,15 @@ Run `loom-source-worker`, or build the image from the repository root with
 `docker build -f source_worker/Dockerfile .`. The worker serves a private Unix
 socket. Put a TLS proxy in front of that socket and limit it to the authorized
 Loom service. Disable proxy access, header, body and trace logging and response
-caching. Forward only `POST /v1/live`, `POST /v1/check-access` and, with
-enrollment on, `POST /v1/enroll`. Neither read route accepts a query string or
-request body; the enrollment route accepts no query string and only the body
-`{}` as `application/json`. The worker verifies an issuer-pinned, short-lived
-Ed25519 grant in the authorization header, scoped to the worker, operation,
+caching. Forward only `POST /v1/live`, `POST /v1/check-access`, with
+enrollment on `POST /v1/enroll`, and for a worker whose profile has an
+[authorization block](#a-persons-own-authorization)
+`POST /v1/authorize/start` and `POST /v1/authorize/finish`; the bundled
+`proxy.conf` forwards all five, and a worker that does not serve one answers
+`404` itself. Neither read route and neither authorization route accepts a
+query string or request body; the enrollment route accepts no query string and
+only the body `{}` as `application/json`. The worker verifies an issuer-pinned,
+short-lived Ed25519 grant in the authorization header, scoped to the worker, operation,
 requester, connection, tenant and selected resource. Do not forward this grant
 to an upstream server.
 
@@ -50,6 +60,12 @@ Mount these files and directories in the worker:
 - `/run/loom-source-worker/credentials/enrollment-key.pem`: the Ed25519 private
   key, in unencrypted PKCS #8 PEM, that signs enrollment statements, read only
   when `enrollment` is `true`.
+- `/run/loom-source-worker/credentials/state-key`: 32 to 4,096 bytes, used as
+  they are, read only when a profile has an
+  [authorization block](#a-persons-own-authorization).
+- `/run/loom-source-worker/credentials/<client_secret_file>`: the client secret
+  a profile's authorization block names, as visible ASCII of at most 8,192
+  characters with one trailing newline removed.
 - `/run/loom-source-worker/socket`: directory mounted by the worker and proxy.
 
 Run the proxy and worker under the same numeric UID, `10001` in the image. The
@@ -57,8 +73,10 @@ worker requires an owned `0700` directory and creates the socket with mode
 `0600`. Share only the socket directory with the proxy. Keep the credential
 mount out of the proxy and Loom containers. The Vault token file must be a
 regular file owned by root or the worker UID, with mode `0400` or `0440` and
-readable by the worker, and so must the enrollment key. Give that token read
-access only to its dedicated KV v2 connection prefix. Store each record under
+readable by the worker, and so must the enrollment key, the state key and each
+client secret. Give that token read access only to its dedicated KV v2
+connection prefix; a worker with an authorization block needs the
+[capabilities listed there](#a-persons-own-authorization). Store each record under
 the worker UUID and opaque connection UUID; the record binds the owner,
 organization, profile and generation to that connection. The generation must
 match the current secret version. Rotate or revoke at the credential backend; do
@@ -410,6 +428,209 @@ statement carries no credential, realm, bearer audience, endpoint or document
 data. Enrollment holds one of four slots of its own, separate from read slots,
 until it replies or the request disconnects.
 
+## A person's own authorization
+
+A profile may carry an `authorization` block: every address and value an
+authorization-code grant for an account of that profile uses, written where an
+operator reviews it. The worker checks the block when it starts, reads the two
+credential files it needs and serves two routes through which Loom runs the
+grant for a person: one answers the address the person's browser opens, the
+other redeems the code the browser brings back and writes the connection into
+the worker's own prefix of the secret mount. Loom relays both with signed grants
+and never holds the token, the code verifier or the client secret.
+
+This profile holds every field of the block, as an operator writes it so that
+a person authorizes their own account through it:
+
+```json
+{
+  "organizations": ["tenant"],
+  "config": {
+    "endpoint": "https://mcp.example/rpc",
+    "bearer_audience": "https://mcp.example/rpc",
+    "limits": { "max_wire_bytes": 2000000 }
+  },
+  "authorization": {
+    "authorization_endpoint": "https://login.example/oauth2/authorize",
+    "token_endpoint": "https://login.example/oauth2/token",
+    "client_id": "loom-source-worker",
+    "redirect_uri": "https://loom.example/source-accounts/callback",
+    "scopes": ["documents.read", "offline_access"],
+    "client_secret_file": "client-docs",
+    "resource_realm": "workspace-7"
+  }
+}
+```
+
+- `authorization_endpoint` and `token_endpoint`: `https` URLs under the spelling
+  rule of the profile's `endpoint`, at most 2,048 characters. The worker calls
+  only the token endpoint; the person's browser opens the other.
+- `client_id`: 1 to 255 visible ASCII characters.
+- `redirect_uri`: an `https` URL under the same rule, or for a local install an
+  `http` URL under it whose host is written exactly `localhost`, `127.0.0.1` or
+  `[::1]`.
+- `scopes` (optional): at most 32 distinct values, each 1 to 255 visible ASCII
+  characters other than `"` and `\`, and at most 2,048 characters when joined by
+  one space, which is what a token record's `scope` holds. An empty or absent
+  list sends no scope.
+- `client_secret_file` (optional): the name of a file in
+  `/run/loom-source-worker/credentials`, matching
+  `^client-[a-z0-9][a-z0-9-]{0,54}$` and never a path. Leave it out for a public
+  client. Two profiles may name one file.
+- `resource_realm` (optional): the [realm](#resource-profile-and-credential-example)
+  of every account authorized through the profile, 1 to 255 visible ASCII
+  characters. Set it only when one resource ID names one upstream object for
+  every such account.
+
+A profile with a block needs `config.bearer_audience`, which is the audience of
+every account authorized through it, and the configuration needs
+`"enrollment": true`: Loom links such a connection through the enrollment route.
+A block with an unknown key, a field outside these rules, no audience or no
+enrollment stops the worker with `invalid worker configuration`; a state key or
+client secret that is missing, of another size or not a secret file stops it
+with `invalid state key file` or `invalid client secret file`. A profile's
+digest covers its block with every default. A profile without a block has the
+digest it has under a worker version that knows no block, so its records and
+approvals stay as they are.
+
+**The grants.** Both routes take one grant of the enrollment family: the same
+issuer key and audience as an [enrollment](#enrollment) grant, a life of at most
+30 seconds and the same `binding`, whose `generation` is `1` because the
+connection is new. Everything a route needs is inside the grant:
+
+- `authorize_start`: `iss`, `aud`, `iat`, `exp`, `operation`, `binding` and
+  `state`, 1 to 512 visible ASCII characters that Loom chooses.
+- `authorize_finish`: `iss`, `aud`, `iat`, `exp`, `operation`, `binding`,
+  `code` (1 to 2,048 characters from space to `~`) and `key_id` (16 lowercase
+  hexadecimal characters).
+
+A grant with any other claim, operation or shape is `denied`, and so is a read
+grant or an enrollment grant on these routes and one of these grants on any
+other route.
+
+**The start.** `POST /v1/authorize/start` answers
+`{"authorization_url": "<address>", "key_id": "<id>"}`. The address is the
+block's `authorization_endpoint` with these percent-encoded parameters:
+`response_type=code`, `client_id`, `redirect_uri`, `scope` (the block's scopes
+joined by one space, left out when there are none), `state` (the grant's,
+unchanged), `code_challenge`, `code_challenge_method=S256` and `resource` (the
+profile's `bearer_audience`). The challenge is the SHA-256 of a code verifier
+that the worker derives from the grant's nonce under the state key, so the
+worker stores nothing between the two calls and any replica with the same key
+finishes what another started. `key_id` is the first 16 hexadecimal characters
+of the state key's SHA-256; Loom sends it back with the finish. The start reads
+no record and calls no endpoint. An address over 8,192 characters answers
+`unavailable`.
+
+**The finish.** `POST /v1/authorize/finish` answers
+`{"status": "ok", "generation": 1}` once the connection holds its token:
+
+1. A `key_id` that is not this replica's answers `denied` before any call: a
+   verifier from another key would spend the code for nothing.
+2. The worker creates the binding record, which succeeds only where the path
+   holds nothing. Only the call that created it redeems the code. Any other call
+   answers for the record it finds: `ok` when that record is this binding's and
+   its token is stored, `unavailable` when the token is not stored, `denied`
+   when the record is revoked, an operator's or another binding's, and
+   `unavailable` when the record cannot be read: a removed one, or an operator's
+   that has expired.
+3. It sends one `POST` to the block's `token_endpoint` with the form fields
+   `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier` and
+   `resource`. A client with a `client_secret_file` authenticates with HTTP
+   Basic over the form-encoded client id and secret; a public client sends
+   `client_id` in the form. The request goes to the endpoint's one public
+   address under the rule of the profile's `endpoint`, on a connection the
+   worker opens for it and does not keep, follows no redirect and ends when the
+   grant expires.
+4. It stores the reply only when the status is `200`, the body is an
+   uncompressed JSON object of at most 32,768 bytes, `token_type` is `bearer` in
+   any letter case, `access_token` is visible ASCII of at most 8,192 characters,
+   `expires_in` is a positive integer, `refresh_token` if present follows the
+   access token's rule and every space-separated value of `scope` if present is
+   one of the block's scopes.
+
+A token endpoint that answers `400`, `401` or `403`, and a `200` whose reply
+fails that check, has spent or refused the code: the worker revokes the binding
+record and answers `denied`, without reading an error body. A redirect, any
+other status, a connection failure and a secret mount that fails answer
+`unavailable`; a slow endpoint or mount answers `timeout`. In those two cases
+the binding record stays active with no token record, a token the mount did not
+store is lost, and the person starts again under a new connection. A binding
+record without a token record holds no credential and reads as `reconnect`; the
+operator may delete it.
+
+**The state key.** Mount the same value in every replica. It protects an
+authorization while it is in flight, which is at most ten minutes, so replacing
+it ends the authorizations in flight and no stored connection.
+
+**The records.** A connection the worker writes is two records in its prefix:
+
+- `<worker id>/<connection id>`: the binding record, written once and never
+  overwritten: the fields of an operator's record with `"auth": "oauth"`, the
+  profile's audience, the block's realm if it names one, and no `token` or
+  `expires_at`. An `oauth` record with either field, or without its audience,
+  answers `denied`. The worker revokes such a connection by writing
+  `"state": "revoked"` into it and removes no binding record.
+- `<worker id>/<connection id>/token`: the token record, `access_token`,
+  `expires_at` (Unix seconds), an optional `refresh_token` and `scope`. Each
+  write names the version it replaces, so of two writers over one version one is
+  refused. A deleted or destroyed version is replaced the same way, by its
+  number, never by deleting the path first.
+
+A read and an enrollment of an `oauth` record load its token record after the
+binding record, and use the stored access token with the record's audience. The
+profile must carry an authorization block and have that audience, else the
+answer is `denied`; a token record that is missing, deleted or destroyed
+answers `reconnect`, and so does one past its `expires_at` that holds no
+`refresh_token`. The recheck before each upstream request reads the binding
+record alone.
+
+**The refresh.** A read, an access check and an enrollment refresh a token
+record they load when it holds a `refresh_token` and has 60 seconds or less to
+its `expires_at`, or is past it. The worker sends one `POST` to the block's
+`token_endpoint` with the form fields `grant_type=refresh_token`,
+`refresh_token` and `resource`, no `scope`, and the client authentication,
+address rule and reply check of the finish, within 10 seconds. A grant that
+names another organization or profile than the binding record is `denied`
+before the token record is loaded, a read and an enrollment alike, so no other
+profile's endpoint is sent the refresh token. A refresh rewrites the token
+record alone, over the version the load read, and never the binding record, so
+the connection's generation, the Loom account and its sources stay as they are.
+There are three outcomes:
+
+- A reply that passes the check is stored, and the read goes on with the new
+  token: the reply's `access_token` and expiry, and its `refresh_token` and
+  `scope` where it names them, else the stored ones.
+- A `400` whose JSON body has `error` equal to `invalid_grant` ends the grant.
+  The worker rewrites the token record expired and without its refresh token,
+  so this load and every later one answer `reconnect` without calling the
+  endpoint, and the person authorizes again.
+- Any other reply, a redirect, a connection failure and a slow endpoint write
+  nothing: a token that has not expired is used, and an expired one answers
+  `unavailable`.
+
+A write the mount refuses because another replica wrote first is dropped: the
+load uses the record that is stored, and answers `reconnect` when that record
+has expired or is gone. A process runs one refresh a connection at a time, and
+loads that arrive meanwhile wait for it. The refresh runs apart from the read
+that started it, so a token the endpoint rotated is stored even when that read
+has timed out. Two replicas that refresh one token in the same instant present
+the same refresh token: against an authorization server that revokes a refresh
+token presented twice, that can cost the person one reconnect. A record without
+a refresh token is used until its `expires_at` and answers `reconnect` after
+it.
+
+**The mount policy.** Give the token of a worker with a block `create`, `update`
+and `read` on `<mount>/data/<worker id>/*`, and `delete` on
+`<mount>/metadata/<worker id>/+/token`, which removes every version of a token
+record. It can then delete no binding record and no record an operator wrote. A
+worker with no block keeps `read` alone.
+
+**Upgrade order.** Upgrade every worker replica before adding a block to any
+profile: a worker build that knows no block refuses to start on a configuration
+that holds one, and answers `unavailable` for every read and enrollment of an
+`oauth` record. Before rolling back to such a build, remove the blocks.
+
 ## Responses
 
 The read handler returns JSON: `200` with `ok` on success, `403` for `denied`,
@@ -448,15 +669,24 @@ query string, a body other than `{}`, another content type, a content or
 transfer encoding, or a body not sent within 5 seconds. With `enrollment` off,
 the route answers `404`.
 
+The two authorization handlers answer `200` with the bodies in
+[a person's own authorization](#a-persons-own-authorization), `403 denied`,
+`503 unavailable` and `504 timeout` as that section says, `429 overloaded` when
+the four enrollment slots, which they share, are full, and `400 invalid` for a
+query string, a body or a transfer encoding. A refusal body is
+`{"status": "<code>"}` with no other text. A worker with no authorization block
+answers `404` on both.
+
 The handler's `429 overloaded` means no read slot is available. The listener
 enforces a separate connection and task limit before the handler runs. When that
 limit is reached, the listener returns a plain-text `503` that the TLS proxy
 passes through. Callers must handle that `503` without expecting the worker's
 JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
 that envelope: `404` for any request other than an HTTP/1.1 `POST` to one of the
-three routes, query strings included, `413` for a read route body over one byte
-or an enrollment body over two, `400` for a one-byte read route body or an
-enrollment request whose declared length is not two bytes, chunked transfer
+five routes, query strings included, `413` for a body over one byte on a read or
+authorization route or over two on the enrollment route, `400` for a one-byte
+body on a read or authorization route or an enrollment request whose declared
+length is not two bytes, chunked transfer
 encoding, a duplicate `Authorization` header, an oversized header or a missing,
 untrusted or expired client certificate (some TLS stacks see a handshake alert
 for the last two instead), `414` for a request line over the header buffer, and
@@ -489,3 +719,92 @@ The hosted package test uses owned SDK resource and mapped-tool servers with
 synthetic accounts. The separate deployment smoke uses the Compose image and
 proxy with synthetic certificates and a credential fixture. These tests do not
 qualify production credential infrastructure or a particular external service.
+
+## Running the sync worker
+
+`loom-source-sync` is the package's second entry point. It syncs the document
+sources an administrator assigned to one service account
+(`knowledge.source.worker_assign`) into shared namespaces: it claims a source,
+reads it with the reader its profile names, uploads what changed and commits,
+one turn at a time. It opens no listener, holds no sealed credential, writes no
+file and keeps no state: a turn that stops anywhere is resumed by the next
+claim from the checkpoint Loom holds. The
+[guide](../docs/guides/document-worker-as-a-service.md) has the deployment from
+profile to status.
+
+The process reads one settings file, named by the environment variable
+`LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key
+stops the process.
+
+| Key                  | Value                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------ |
+| `loom_origin`        | Where Loom is served, written exactly as `https://host[:port]`. Another scheme is refused. |
+| `loom_ca_file`       | Optional. PEM roots that verify Loom, for a deployment with its own CA.                    |
+| `loom_token_file`    | The file that holds the service account's token.                                           |
+| `org`                | The org whose sources the worker claims.                                                   |
+| `profiles_dir`       | The directory of the approved profiles, one a `*.json` file.                               |
+| `poll_seconds`       | The longest wait between two claims, 15 to 3600 seconds. Default 60.                       |
+| `documents_per_turn` | The uploads one turn sends at most, 1 to 1000. Default 40.                                 |
+
+Every path is absolute. The token file is a regular file owned by root or the
+worker's user with mode `0400` or `0440`. The worker reads it before each
+request, so a rotated file is used by the next request, and sends the token only
+in the `Authorization` header of a request to `loom_origin`: it follows no
+redirect and reads no proxy setting from its environment. A token file that
+cannot be read when the process starts stops it.
+
+**The token's role.** The token is a service account's own token, not one that
+acts for a person. Loom answers its claim with the sources assigned to its
+subject, in the namespaces where the token holds the writer role, and with
+nothing else. Give it the writer role on the namespaces it syncs and no role
+elsewhere.
+
+**Profiles.** A profile is a JSON object `{"reader": "<name>", ...}`: the reader
+to run and that reader's own configuration. Its digest is the SHA-256 of its
+canonical JSON (sorted keys, no spaces, UTF-8), so every spelling of one profile
+has one digest. `loom-source-sync --check` parses the settings and the profiles,
+prints each profile's digest beside its file name, and exits without sending a
+request; an administrator passes that digest as `--profile-digest` when
+assigning a source. The worker claims only a source whose digest it holds. What
+a reader reaches comes from its profile alone: a claim names no address, root
+or credential. Two keys are the same for every reader:
+
+- `origin`: the upstream's `https://host[:port]`.
+- `credential_file`: an absolute path to a file that holds a bearer credential,
+  under the rules of the token file. It needs `origin`. The worker reads it
+  before each request and sends it only to `origin`, following no redirect.
+
+A `profiles_dir` that cannot be listed, a file that is not a profile, more than
+64 profiles or 16 reader names, and a profile its reader does not admit stop the
+process when it starts. A profile whose reader this build has no class for is
+held: its source's turn ends `blocked` with the reason `tool_not_allowed`. The
+profiles are read when the process starts; restart it after changing one.
+
+**The loop.** After a turn that ended, the next claim follows at once. When
+nothing is due, or a rate limit of Loom ended the turn, the worker waits what
+that answer asked, `poll_seconds` at most and up to a tenth longer, so workers
+started together spread out. A server that does not serve the turn ops is asked
+again every `poll_seconds` and logged about once a day. A claim that fails is
+sent again after `poll_seconds` at most and logged as
+`source claim failed: code=<CODE>`, once a day for each code. With no profile
+the worker sends no claim. A document whose upload is over the request cap of
+Loom, or of a proxy in front of it, is counted `too_large` and the turn goes on.
+
+**Stopping.** `SIGTERM` stops the process. A request to Loom in flight is
+awaited to its answer and none is sent after it; a wait a rate limit asked for
+ends at once. A turn that is reading its upstream goes on until its next
+request to Loom, within the turn's lease. The turn's lease ends by its age and
+the next claim resumes from the committed checkpoint.
+
+The worker logs one line a turn, with the source's namespace and name, the
+outcome and the counts, and never a claim, a title or a document's text. It
+exposes no health endpoint: a source's status is read in Loom.
+
+One process runs one turn at a time. For more throughput run more processes
+under more service accounts.
+
+In `compose.yaml` the `source-sync` profile starts the sync worker alone. Place
+`config.json`, and the CA roots when `loom_ca_file` names them, under
+`operator/sync/settings`, the profiles under `operator/sync/profiles`, and the
+token and any credential file under `operator/sync/credentials`. The
+[chart](chart/README.md#the-sync-deployment) runs it as a second Deployment.

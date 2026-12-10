@@ -69,8 +69,10 @@ helm install loom deploy/helm/loom -n loom \
 With `postgres.host` set, the chart gives every pod that runs Loom (web, workers, the hook
 Jobs and the analytics export):
 
-- `LOOM_STORAGE_AUTHORITY=postgres`, `LOOM_PG_DURABILITY` and `LOOM_PG_POOL_MAX_SIZE` from
-  `postgres.durability` and `postgres.poolMaxSize`;
+- `LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DURABILITY` from `postgres.durability`;
+- the connection sizes of each process, from `postgres.poolMaxSize`,
+  `postgres.dedicatedMax` and `postgres.dedicatedLongMax`, and on the workers pods from
+  `workers.pg*` ([connection budget](postgres.md#on-kubernetes));
 - `LOOM_PG_DSN` with no password,
   `postgres://<user>@<host>:<port>/<database>?sslmode=verify-full&sslrootcert=/etc/loom/pg-ca/<key>`,
   so the password never sits in the pod spec;
@@ -86,23 +88,18 @@ the names it renders set a second time in `env`, `extraEnv`, `secrets.extra` or
 
 ### Connections
 
-Each Loom process holds up to `postgres.poolMaxSize` connections; a call that finds them
-all busy waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` for one, then answers 503. A rollout
-runs the old and the new pods side by side, so size the service for twice the steady count:
-
-```text
-poolMaxSize × (webWorkers × web pods + worker processes) × 2
-  + booting processes + running erasures + CLI runs  ≤  max_connections − reserved
-```
-
-Web pods are `autoscaling.maxReplicas` with autoscaling on, else `replicaCount`; worker
-processes are `workers.replicaCount` with `workers.enabled`, else one, which a web pod
-runs. Each running erasure holds one more connection for its Postgres step. The overlay
-sets `webWorkers` to 2, what the image picks for the chart's 2-CPU limit, and
-`poolMaxSize` to 5: with three web pods and one workers pod that is 70 connections, which
-fits a service whose `max_connections` leaves 100 for Loom. Raising `webWorkers` needs
+The pods open at most what the chart counts, and with `postgres.connectionBudget` set it
+refuses values that would not fit through a rollout
+([connection budget](postgres.md#connection-budget)). The overlay sets `webWorkers` to 2,
+what the image picks for the chart's 2-CPU limit: three web pods of 2 processes at 8
+connections each and the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at
+13 open 74. A rollout adds the old web pods' 48 and no workers pod, since the workers
+StatefulSet stops each pod before it starts the replacement; with a hook Job and the
+operator reserve that is 146. The upgrade that replaces a workers Deployment with the
+StatefulSet also counts the Deployment's 13 and needs 159 (in a render without the cluster,
+set `postgres.previousConnections: 61` for it). Set `postgres.connectionBudget` to what the
+service's `max_connections` leaves for Loom. Raising `webWorkers` needs
 `resources.limits.cpu` and memory (1 GiB per process) to match.
-Replicas added past the chart's count by anything else are outside the sum.
 
 ## After the install
 
@@ -120,6 +117,14 @@ Replicas added past the chart's count by anything else are outside the sum.
   `Postgres durability: cannot see pg_stat_replication; standbys are unverified`, and
   `standby` reads `null`. The WARNING is the reliable sign; `standby` is also `null` when
   its read fails or takes longer than 2 s.
+- The document vector index uses two server settings of the ClickHouse service,
+  `vector_similarity_index_cache_size` and
+  `max_build_vector_similarity_index_thread_pool_size`
+  ([document vector index](deployment.md#document-vector-index)). They are the
+  service's, and Loom's user cannot change them. Loom reads the cache size and refuses
+  `hnsw` for a namespace whose graph would not fit in 80% of it beside the graphs
+  already served, so the cache bounds how many chunks a service can index. No namespace
+  has an index until its administrator sets the method.
 
 ## Rotating the password and the CA
 
@@ -127,7 +132,7 @@ The password, in this order, back to back:
 
 1. Update the password in the secret store and confirm `loom-postgres` has synced.
 2. Run `ALTER ROLE loom PASSWORD '…'` on the service.
-3. Run `kubectl rollout restart` on the web and workers Deployments together.
+3. Run `kubectl rollout restart` on the web Deployment and the workers StatefulSet together.
 
 Connections already open keep working. Between steps 2 and 3, a call whose pod must open a
 new connection (the pool closes connections idle for 300 s) answers 500, and the server

@@ -286,12 +286,16 @@ boundary change silently mixes both; prefer the mean across such a change.
 
 `loom.transport` separates agent traffic (`mcp`) from the dashboard (`http`) —
 the question worth asking is whether agents see different behaviour than the UI.
+`loom.status_class` says whose fault a failure was: `client` (a refusal the caller
+caused) or `server`. A success answered as if refused, because a read it needed failed,
+is a `server` row too.
 
 ```sql
 SELECT Attributes['loom.operation'] AS op,
        Attributes['loom.transport'] AS transport,
-       sum(d)                                        AS calls,
-       sumIf(d, Attributes['success'] = 'false')     AS errors
+       sum(d)                                                    AS calls,
+       sumIf(d, Attributes['loom.status_class'] = 'server')     AS server_errors,
+       sumIf(d, Attributes['loom.status_class'] = 'client')     AS refusals
 FROM (
     -- per-series step: reads cumulative and delta rows alike
     SELECT Attributes,
@@ -305,6 +309,11 @@ FROM (
 )
 GROUP BY op, transport HAVING calls > 0 ORDER BY calls DESC
 ```
+
+The error codes are on `loom.request.errors`, by `loom.error_code`, `loom.transport` and
+`loom.status_class`, with no operation: read it with the same step query and
+`MetricName = 'loom.request.errors'`, grouped by `Attributes['loom.error_code']`. A
+code per operation is in `loom_telemetry.sli_minute` and `loom.agent_events`.
 
 Expect `grants.list` / `namespace.list_mine` / `cost.budget_status` to dominate —
 that is the dashboard polling, not user traffic. Filter them out when
@@ -329,8 +338,7 @@ with it), `loom.ch.mutations_pending` (a stuck `ALTER`),
 ### Spend and token burn
 
 ```sql
-SELECT Attributes['loom.namespace'] AS ns,
-       Attributes['loom.operation'] AS op,
+SELECT Attributes['loom.operation'] AS op,
        round(sum(d), 6) AS cost_usd
 FROM (
     -- per-series step: reads cumulative and delta rows alike
@@ -343,8 +351,12 @@ FROM (
       AND TimeUnix > now() - INTERVAL 24 HOUR
     WINDOW w AS (PARTITION BY ResourceAttributes, Attributes, StartTimeUnix ORDER BY TimeUnix)
 )
-GROUP BY ns, op HAVING cost_usd > 0 ORDER BY cost_usd DESC
+GROUP BY op HAVING cost_usd > 0 ORDER BY cost_usd DESC
 ```
+
+The spend metrics carry no namespace. Spend per tenant is `cost.summary`, which reads
+`loom.agent_cost_rollup_daily`
+([cost and usage](../docs/features/observability/cost-and-usage.md#costsummary)).
 
 Swap `loom.cost.usd` for `loom.tokens` and group by `Attributes['kind']`
 (`embed` / `llm_input` / `llm_output`). `loom.agent_events.upstream_cost_usd`

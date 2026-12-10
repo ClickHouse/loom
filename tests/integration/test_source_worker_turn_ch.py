@@ -183,6 +183,7 @@ def test_claim_commit_and_list_agree(
         "name": "notes",
         "enabled": True,
         "starts_after": "",
+        "copies": "kept",
     }
     assert _shown(control_plane_url, viewer, org)["requested_at"]
     second = _post(
@@ -470,6 +471,46 @@ def test_an_uploaded_document_is_found_by_search_and_read_by_get(
     listed = first["items"] + rest["items"]
     assert sorted(i["document_id"] for i in listed) == ["page-1", "page-2", "page-3"]
     assert all(i["searchable"] for i in listed) and rest["next"] == ""
+    # A call that names documents is answered the source's copies of them as the pages
+    # list them, and no other: `page-2` is not named, the source holds no `page-8`,
+    # and the document at the address of `page-7` is a member's.
+    named = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": ["page-3", "page-7", "page-1", "page-8", "page-1"]},
+    )
+    assert named.status_code == 200, named.text[:300]
+    assert named.json()["next"] == "" and "ignored_args" not in named.json()
+    assert sorted(named.json()["items"], key=lambda i: i["document_id"]) == sorted(
+        (i for i in listed if i["document_id"] in ("page-1", "page-3")),
+        key=lambda i: i["document_id"],
+    )
+    cut = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": ["page-1", "page-2", "page-3"], "limit": 2},
+    ).json()
+    following = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": ["page-1", "page-2", "page-3"], "after": cut["next"]},
+    ).json()
+    assert len(cut["items"]) == 2 and len(following["items"]) == 1 and following["next"] == ""
+    assert sorted(i["document_id"] for i in cut["items"] + following["items"]) == [
+        "page-1",
+        "page-2",
+        "page-3",
+    ]
+    too_many = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**mine, "document_ids": [f"page-{n}" for n in range(501)]},
+    )
+    assert too_many.status_code == 422, too_many.text[:300]
     # The next claim counts the copies against the source's cap.
     done = _post(
         control_plane_url,
@@ -650,10 +691,9 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     # Uploaded, the turn not ended: the copy names its source, and no check has completed.
     hit = _hit(control_plane_url, member, org, query, uri)
     assert hit["source_class"] == "imported"
+    assert (hit["title"], hit["source_link"]) == ("Tide tables", link)
     assert hit["synced_from"] == {
         "name": "notes",
-        "title": "Tide tables",
-        "link": link,
         "document_id": "page-1",
         "synced_at": "",
         "uploaded_by": WORKER,
@@ -696,9 +736,10 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     assert added.status_code == 200, added.text[:300]
     theirs = _hit(control_plane_url, member, org, query, own)
     assert theirs["source_class"] == "imported" and theirs["synced_from"] is None
-    # The source's copy keeps its own object beside it.
-    before = _hit(control_plane_url, member, org, query, uri)["synced_from"]
-    assert before["link"] == link
+    # The source's copy keeps its own object and its own link beside it.
+    copy = _hit(control_plane_url, member, org, query, uri)
+    before = copy["synced_from"]
+    assert before["document_id"] == "page-1" and copy["source_link"] == link
 
     # A writer's re-save of the copy's own text keeps the sync as its author, so it may
     # not change what the sync recorded: the write is refused and the hit says the same.
@@ -724,7 +765,8 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     )
     assert resaved.status_code == 422, resaved.text[:300]
     assert resaved.json()["detail"]["code"] == "SOURCE_METADATA_LOCKED"
-    assert _hit(control_plane_url, member, org, query, uri)["synced_from"] == before
+    after = _hit(control_plane_url, member, org, query, uri)
+    assert (after["synced_from"], after["source_link"]) == (before, link)
 
 
 @pytest.mark.parametrize(
@@ -817,11 +859,11 @@ def test_a_retired_copy_is_absent_from_every_read(
 
 def _live_chunk_versions(ch_client: Any, org: str, uri: str) -> list[int]:
     """The document versions whose chunks at `uri` a search still reads."""
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+    from server.knowledge.domain.live_chunks import live_chunk_sql
 
     rows = ch_client.query(
         "SELECT DISTINCT doc_version FROM loom.chunks WHERE org = {org:String} "
-        f"AND namespace = {{ns:String}} AND source_uri = {{uri:String}} AND {LIVE_CHUNK_SQL} "
+        f"AND namespace = {{ns:String}} AND source_uri = {{uri:String}} AND {live_chunk_sql(namespace='ns')} "
         "ORDER BY doc_version",
         parameters={"org": org, "ns": HOME, "uri": uri},
     ).result_rows

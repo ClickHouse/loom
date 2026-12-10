@@ -20,11 +20,12 @@ from typing import TYPE_CHECKING, Any, Literal
 from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change
+from server.auth.single_user import acting_subject
 from server.core.errors import AuthInsufficientError, ValidationError, caller_text
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
 from server.observability import degradations
-from server.operations.base import Role
+from server.operations.base import Role, rank_role
 from server.settings import settings
 from server.tracker.api.models import (
     TrackerContractInput,
@@ -51,6 +52,7 @@ from server.tracker.store.source import contract_reports
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.core.grant_cache import GrantMap
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +122,25 @@ async def _caller_grants(org: str, subject: str, names: list[str]) -> dict[str, 
         else:
             out[ns] = {"role": role, "pending_role": pending}
     return out
+
+
+async def _creator_grants(org: str) -> GrantMap | None:
+    """The live grants of the creator the caller reads through: a delegated token's
+    `creator`, whose grant its gate checks (`authz._check_delegated`), else an inheriting
+    service account's (`service_accounts.inheriting_creator`); None for any other caller or
+    a failed read, which reads as no inheritance, as the gate's own does."""
+    from server.auth.service_accounts import inheriting_creator
+    from server.core import grant_cache
+
+    auth = current_auth()
+    if auth is None:
+        return None
+    try:
+        creator = auth.creator or await inheriting_creator(org, auth.subject)
+        return await grant_cache.grant_map(org, creator) if creator else None
+    except Exception as e:  # noqa: BLE001 — the listing must not fail on the creator's grants
+        degradations.partial("tracker", "inherited_roles_unread", e)
+        return None
 
 
 CONTRACT_SNAPSHOT_KEY = "qa_contract_snapshot"  # storage key
@@ -275,7 +296,11 @@ async def _freshness(org: str, namespace: str) -> dict[str, Any]:
 
 
 def _namespace_view(
-    entry: Any, row: dict[str, Any] | None, grant: dict[str, str] | None
+    org: str,
+    entry: Any,
+    row: dict[str, Any] | None,
+    grant: dict[str, str] | None,
+    creator_grants: GrantMap | None,
 ) -> dict[str, Any]:
     from server.identity.domain.join_policy import effective_join_policy
 
@@ -301,7 +326,44 @@ def _namespace_view(
         "registered": registered,
         "member_role": (grant or {}).get("role", ""),
         "pending_role": (grant or {}).get("pending_role", ""),
+        "held_role": _held(org, entry.namespace, classification, grant, creator_grants),
     }
+
+
+def _held(
+    org: str,
+    namespace: str,
+    classification: str,
+    grant: dict[str, str] | None,
+    creator_grants: GrantMap | None,
+) -> str:
+    """`_namespace_view`'s `held_role`: the role the caller holds the namespace with. A
+    delegated token's is the role its gate admits it at (`authz.delegated_role`): its
+    creator's live grant within the token's own claim, and on a restricted namespace also at
+    most the token's own grant. Any other caller's is its own active grant, else, off a
+    restricted namespace, an inheriting service account's creator's (`authz._lookup_grant`);
+    a restricted namespace's gate also needs the token to name it. "" for none."""
+    from server.identity.app.namespace_classification import is_restricted_cached
+
+    own = (grant or {}).get("role", "")
+    restricted = classification == "restricted" or is_restricted_cached(org, namespace)
+    creator = None if creator_grants is None else rank_role(creator_grants.rank(namespace) or 0)
+    auth = current_auth()
+    if auth is not None and auth.creator:
+        role = authz.delegated_role(
+            auth,
+            org,
+            namespace,
+            creator=creator,
+            own=authz.grant_role(own),
+            restricted=restricted,
+            code=False,
+        )
+    elif own:
+        return own
+    else:
+        role = None if restricted else creator
+    return "" if role is None else role.name.lower()
 
 
 async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSourceListOutput:
@@ -318,12 +380,14 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     # here without waiting for this process's next tracker read; `fresh` (the page right after
     # its own add) forces a consistent re-read
     await registry_sources.refresh_db_sources(force=bool(input.fresh))
-    subject, _ = current_caller()
+    subject = acting_subject()
     eps = sources.endpoints()
     entries = sources.namespace_entries()
     names = sorted(entries)
-    rows, grants = await asyncio.gather(
-        _directory_rows(input.org, names), _caller_grants(input.org, subject, names)
+    rows, grants, creator_grants = await asyncio.gather(
+        _directory_rows(input.org, names),
+        _caller_grants(input.org, subject, names),
+        _creator_grants(input.org),
     )
     source_names = sorted(set(eps) | {e.source for e in entries.values()})
     out: list[dict[str, Any]] = []
@@ -331,7 +395,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
         ep = eps.get(name)
         configured = ep is not None and sources.credential_configured(name)
         ns_views = [
-            _namespace_view(e, rows.get(ns), grants.get(ns))
+            _namespace_view(input.org, e, rows.get(ns), grants.get(ns), creator_grants)
             for ns, e in sorted(entries.items())
             if e.source == name
         ]
@@ -652,7 +716,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         refuse_contract=not dry_run,
         mapping=mp,
     )
-    subject, _ = current_caller()
+    subject = acting_subject()
     if dry_run:
         # Every gate ran, nothing was written; a failing schema
         # comes back with the views that would meet the contract
@@ -843,13 +907,11 @@ async def _authority(org: str, name: str, need: Need) -> Any:
         return src  # auth off: dev mode
     subject, _ = current_caller()
     # Names no namespace: the caller may not see them all.
-    refusal = AuthInsufficientError(
-        f"principal {subject!r} does not administer tracker source {name!r}"
-    )
+    refusal = f"principal {subject!r} does not administer tracker source {name!r}"
     if not src.namespaces:
         # A row whose namespaces did not parse names none, and nobody
         # administers none (`all([])` would admit it).
-        raise refusal
+        raise AuthInsufficientError(refusal)
     admitted: list[bool] = []
     failed: list[bool] = []
     for ns, spec in sorted(src.namespaces.items()):
@@ -860,7 +922,13 @@ async def _authority(org: str, name: str, need: Need) -> Any:
         # The server's refusal only when the reads that failed decided it.
         if _decides(need, [a or f for a, f in zip(admitted, failed, strict=True)]):
             note_answered_unverified()
-        raise refusal
+        # The note where the role wielded would administer what `need` names.
+        wielded = [
+            a or await authz.wielding_admits_read(auth, Role.ADMIN, org, ns)
+            for a, ns in zip(admitted, sorted(src.namespaces), strict=True)
+        ]
+        noted = _decides(need, wielded)
+        raise AuthInsufficientError(authz.unwielded_note(refusal, noted))
     return src
 
 
@@ -896,7 +964,7 @@ async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) ->
 async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> bool:
     """`authz._check_restricted` at admin, mirrored rule for rule but the naming
     rule; the rules and why: docs/architecture/security.md, Restricted namespaces."""
-    from server.auth.delegation import ceiling_role, creator_account_active
+    from server.auth.delegation import creator_account_active, write_ceiling
 
     if not settings.restricted_serve or auth.org != org:
         return False
@@ -904,9 +972,7 @@ async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> b
     # subject's: it is held to the naming rule the subject's registration lifts.
     if auth.impersonated_by and not authz.names_namespace(auth, org, namespace):
         return False
-    if auth.write_namespaces and not auth.can_write(org, namespace):
-        return False
-    own = ceiling_role(auth, org, namespace, write=True)
+    own = write_ceiling(auth, org, namespace)
     if own is None or own.value < Role.ADMIN.value:
         return False
     if not await _holds_admin(org, namespace, auth.subject):

@@ -3,7 +3,8 @@ caller may ask for, the code of each finding with its `title`, the code a sectio
 answers when it cannot be computed, the thresholds of the pin findings and the startup
 budgets the primer is measured against. A surface prints the title it is sent, so every
 surface says the same words. The modes, the bounds and outcomes of the scheduled pass,
-the codes and bounds of its model step and of its question walk, and the state that says
+the codes and bounds of its model step, of its question walk and of its draft step, the
+states and bounds of a request for opinions on chosen proposals, and the state that says
 whether the curator runs in a namespace follow, then what the curator needs before it
 runs."""
 
@@ -18,12 +19,25 @@ from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
 Section = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]
 SECTIONS: tuple[Section, ...] = get_args(Section)
 # What `curator.status` computes: the sections a pass counts, the model's opinions on the
-# pending proposals, which a pass stores and never counts, and the namespace's daily cost
-# cap with the curator's share of it.
+# pending proposals, which a pass stores and never counts, the namespace's daily cost
+# cap with the curator's share of it, and the items under stewardship by state with the
+# inbox of the weekly reminder, which no pass counts, and the drafted answers that wait
+# for review, each beside the question it answers and the passage it quotes.
 OPINIONS = "opinions"
 BUDGET = "budget"
+STEWARDSHIP = "stewardship"
+DRAFTS = "drafts"
 StatusSection = Literal[
-    "proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"
+    "proposals",
+    "flagged",
+    "stale",
+    "primer",
+    "pin",
+    "unpin",
+    "opinions",
+    "budget",
+    "stewardship",
+    "drafts",
 ]
 STATUS_SECTIONS: tuple[StatusSection, ...] = get_args(StatusSection)
 
@@ -33,7 +47,7 @@ GRADED_FAILS = "graded_fails"
 # stale: a fact whose linked code changed, or whose source document changed
 STALE_LINK = "stale_link"
 SOURCE_CHANGED = "source_changed"
-# pin: a fact that is not pinned and is served day after day
+# pin: a fact that is not pinned and is served day after day, or to several readers
 SERVED_OFTEN = "served_often"
 # unpin: a pinned fact with no `used` label, or one of the least used while the pinned
 # facts are over their startup budget
@@ -44,6 +58,8 @@ OVER_BUDGET_PIN = "over_budget_pin"
 # A pin candidate was served on this many of the last PIN_WINDOW_DAYS days.
 PIN_MIN_DAYS = 3  # not a setting: the finding's title and the op's reference state it
 PIN_WINDOW_DAYS = 7  # not a setting: the finding's title and the op's reference state it
+# A pin candidate was served to this many readers in the last PIN_WINDOW_DAYS days.
+PIN_MIN_READERS = 3  # not a setting: the finding's title and the op's reference state it
 # A pinned fact with no `used` event in this many days is an unpin candidate.
 UNPIN_UNUSED_DAYS = 30  # not a setting: the finding's title and the op's reference state it
 
@@ -58,7 +74,8 @@ FINDING_TITLES: dict[str, str] = {
     STALE_LINK: "Linked code changed",
     SOURCE_CHANGED: "Source document changed",
     SERVED_OFTEN: (
-        f"Served on {PIN_MIN_DAYS} or more of the last {PIN_WINDOW_DAYS} days; "
+        f"Served on {PIN_MIN_DAYS} or more of the last {PIN_WINDOW_DAYS} days, or to "
+        f"{PIN_MIN_READERS} or more readers in them; "
         "a pin stamps the fact with the person who pins it"
     ),
     UNUSED_PIN: f"Pinned, with no use labelled in {UNPIN_UNUSED_DAYS} days",
@@ -73,6 +90,12 @@ UNREADABLE = "unreadable"
 # The unpin section of a namespace where no fact has a `used` event: nobody labels usage
 # there, so a pin without one is not known to be unused.
 NO_USAGE_LABELS = "no_usage_labels"
+# The pin section when the readers of the read record could not be counted: it lists the
+# facts served on enough days and says that the ones read by many readers are missing.
+BREADTH_UNREAD = "breadth_unread"
+BREADTH_UNREAD_TITLE = (
+    "Facts read by many readers are not listed: the read record could not be counted"
+)
 
 # The one write that fixes a flagged or stale fact, and what keeps it from overwriting a
 # change made since the report.
@@ -114,7 +137,8 @@ def over_budget(used_pins: Sequence[tuple[str, int, int]]) -> list[str]:
 # A namespace's curator mode (`loom.namespaces.curator_mode`): whether a scheduled pass
 # reads the namespace. `findings` reports what `curator.status` reports and calls no model.
 # `assist` does the same, then asks the deployment's model whether each pending proposal
-# fits the namespace's guide.
+# fits the namespace's guide, and to draft an answer to a repeated question from a shared
+# document that answers it.
 # The modes this build accepts on a write; a read serves the stored word as it is, so a
 # mode a newer build stored is neither refused nor rewritten.
 Mode = Literal["off", "findings", "assist"]
@@ -126,10 +150,12 @@ MODE_OFF = "off"
 MODEL_SCOPE = (
     "In this mode the curator sends content of this namespace to the deployment's model provider"
 )
-# What `assist` sends.
+# What `assist` sends: what the model's opinions read, then what a drafted answer reads.
 ASSIST_SENDS = (
-    "the namespace's guide and the text of each pending proposal of its shared scope "
-    "that is not marked `high`, cut to 2,000 characters"
+    "the namespace's guide, the text of each pending proposal of its shared scope "
+    "that is not marked `high`, cut to 2,000 characters, the questions people keep "
+    "asking that no search answered, and the passages of its shared documents that "
+    "answer them"
 )
 
 # The number of the migration that adds the column, which a fleet gate compares with
@@ -191,6 +217,18 @@ PASS_SECTION_LIMIT = 20
 PASS_METADATA_MAX = 6000
 
 
+# ---- the finding counts of a pass (`server/memory/app/finding_counts.py`) --------------
+
+# The number of the migration that adds `loom.namespace_finding_counts`, which a fleet
+# gate compares with every replica's schema version. tests/unit/test_finding_counts.py
+# ties it to the file.
+FINDING_COUNTS_MIGRATION = 159
+# No report starts in a pass older than this, and each has REPORT_SECONDS.
+# not a setting: with REPORT_SECONDS it ends the reports before OPINION_START_SECONDS
+FINDINGS_START_SECONDS = 30
+REPORT_SECONDS = 10  # not a setting: above three times the slowest report's latency budget
+
+
 # ---- the model step of an `assist` pass (`server/memory/app/curator_opinions.py`) ------
 
 # How the model work of a pass ended (`model` in its row's metadata), the first that holds:
@@ -243,6 +281,32 @@ QUESTION_ALREADY_DRAFTED = "already_drafted"
 QUESTION_DRAFTED_OTHER_WORDING = "drafted_other_wording"
 QUESTION_NO_EVIDENCE = "no_evidence"
 QUESTION_SENSITIVE_PASSAGE = "sensitive_passage"
+# What the draft step found of a `draftable` question it took up
+# (`server/memory/app/curator_drafts.py`); a question it did not take up stays
+# `draftable`. A code of the first group ends the question for the material it was
+# decided on: the pass row keeps a keyed hash of that material, and a later pass that
+# would show a model the same material answers `unchanged` and makes no call.
+QUESTION_DRAFTED = "drafted"
+QUESTION_UNCHANGED = "unchanged"
+QUESTION_ANSWER_NONE = "answer_none"
+QUESTION_INVALID_OUTPUT = "invalid_output"
+QUESTION_SENSITIVE_VALUE = "sensitive_value"
+QUESTION_UNQUOTED_LINK = "unquoted_link"
+QUESTION_QUOTE_NOT_FOUND = "quote_not_found"
+QUESTION_DUPLICATE_OF_FACT = "duplicate_of_fact"
+QUESTION_BLACKLISTED = "blacklisted"
+QUESTION_KEY_HOLDS_FACT = "key_holds_fact"
+QUESTION_PINNED_CONFLICT = "pinned_conflict"
+QUESTION_WRITE_REFUSED = "write_refused"
+# A code of the second group says why the step did not finish with the question in this
+# pass. No hash is kept with one, so the next pass takes the question up again.
+# `erasure` and `gap_ineligible` are of this group when the draft step records them.
+QUESTION_MODEL_ERROR = "model_error"
+QUESTION_TIMEOUT = "timeout"
+QUESTION_OVER_CAP = "over_cap"
+QUESTION_TIME_BOUND = "time_bound"
+QUESTION_STORE_BUSY = "store_busy"
+QUESTION_DRAFT_CAP = "draft_cap"
 
 QUESTION_TITLES: dict[str, str] = {
     QUESTION_DRAFTABLE: "A shared document could answer it",
@@ -256,7 +320,44 @@ QUESTION_TITLES: dict[str, str] = {
     QUESTION_DRAFTED_OTHER_WORDING: "Drafted before under another wording",
     QUESTION_NO_EVIDENCE: "No shared document answers it",
     QUESTION_SENSITIVE_PASSAGE: "Every passage that answers it reads as sensitive",
+    QUESTION_DRAFTED: "An answer was drafted for review",
+    QUESTION_UNCHANGED: "Decided before on the same passages",
+    QUESTION_ANSWER_NONE: "The model found no answer in the passages",
+    QUESTION_INVALID_OUTPUT: "The model's answer was not in the required form",
+    QUESTION_SENSITIVE_VALUE: "The drafted answer reads as sensitive",
+    QUESTION_UNQUOTED_LINK: "The drafted answer holds a link no quote holds",
+    QUESTION_QUOTE_NOT_FOUND: "A quote is not in the cited document",
+    QUESTION_DUPLICATE_OF_FACT: "A stored fact already says it",
+    QUESTION_BLACKLISTED: "The blacklist refuses the drafted answer",
+    QUESTION_KEY_HOLDS_FACT: "A fact is stored under the draft's key",
+    QUESTION_PINNED_CONFLICT: "The drafted answer conflicts with a pinned fact",
+    QUESTION_WRITE_REFUSED: "The write path refuses the drafted answer",
+    QUESTION_MODEL_ERROR: "The model call failed",
+    QUESTION_TIMEOUT: "The model call ran out of time",
+    QUESTION_OVER_CAP: "The curator's share of the daily cost cap is spent",
+    QUESTION_TIME_BOUND: "The pass ran out of time before it",
+    QUESTION_STORE_BUSY: "The store was busy or did not answer",
+    QUESTION_DRAFT_CAP: "The most drafted answers a namespace may hold wait for review",
 }
+# The codes the draft step records with a hash of the material the question was decided
+# on. Any other code it records is not remembered.
+DRAFT_DECIDED: frozenset[str] = frozenset(
+    {
+        QUESTION_DRAFTED,
+        QUESTION_UNCHANGED,
+        QUESTION_ANSWER_NONE,
+        QUESTION_INVALID_OUTPUT,
+        QUESTION_SENSITIVE_VALUE,
+        QUESTION_UNQUOTED_LINK,
+        QUESTION_QUOTE_NOT_FOUND,
+        QUESTION_DUPLICATE_OF_FACT,
+        QUESTION_BLACKLISTED,
+        QUESTION_KEY_HOLDS_FACT,
+        QUESTION_PINNED_CONFLICT,
+        QUESTION_WRITE_REFUSED,
+        QUESTION_ALREADY_DRAFTED,
+    }
+)
 
 # The bounds of the walk, the same for every namespace.
 # not a setting: with PASS_METADATA_MAX it bounds the row; a test checks the largest
@@ -266,6 +367,41 @@ PASSAGES_A_QUESTION = 4
 # A gap's draft key: this prefix, then a keyed hash of the gap's id
 # (`curator_questions.draft_key`).
 DRAFT_KEY_PREFIX = "curator/gap/"
+
+
+# ---- the draft step of an `assist` pass (`server/memory/app/curator_drafts.py`) --------
+
+# The bounds of the draft step, the same for every namespace.
+# not a setting: with DRAFT_CALL_SECONDS it bounds what one pass sends and spends
+DRAFT_CALLS_A_PASS = 5
+# The drafted answers a namespace may have waiting for review. A decided one is not
+# counted, so a reviewer who rejects drafts never stops the drafting.
+# not a setting: the prerequisite's title and the docs state it
+DRAFT_OPEN_MAX = 20
+# not a setting: with DRAFT_START_SECONDS it keeps a call inside PASS_SECONDS
+DRAFT_CALL_SECONDS = 30
+# No call starts with less than DRAFT_CALL_SECONDS of the pass left.
+# not a setting: derived from PASS_SECONDS and DRAFT_CALL_SECONDS
+DRAFT_START_SECONDS = PASS_SECONDS - DRAFT_CALL_SECONDS
+# How long the write waits for the review queue's writer fence, which an erasure of the
+# org holds while it runs.
+# not a setting: a wait inside the pass's time bound; a busy fence is tried next pass
+DRAFT_FENCE_WAIT_SECONDS = 2.0
+# The pass rows a question's earlier outcomes are read back from.
+# not a setting: bounds one read of the ledger, about 180 KB at PASS_METADATA_MAX a row
+DRAFT_LOOKBACK_ROWS = 30
+# The shape of a drafted answer: the quotes it rests on, the characters of each and the
+# characters of its value.
+DRAFT_QUOTES_MAX = 5  # not a setting: the prompt and the docs state it
+DRAFT_QUOTE_MIN_CHARS = 20  # not a setting: the prompt and the docs state it
+DRAFT_QUOTE_MAX_CHARS = 300  # not a setting: the prompt and the docs state it
+DRAFT_VALUE_MAX_CHARS = 600  # not a setting: the prompt and the docs state it
+# What a reviewer reads beside a draft: the same sentence on every one.
+DRAFT_RATIONALE = "Drafted from a shared document; requires admin review."
+# Whether the question a draft answers is still one `knowledge.gaps.list` shows: the
+# question's text is served only while it is.
+DRAFT_QUESTION_CURRENT = "current"
+DRAFT_QUESTION_EXPIRED = "expired"
 
 
 def question_facts(metadata: Mapping[str, object]) -> dict[str, int]:
@@ -279,6 +415,117 @@ def question_facts(metadata: Mapping[str, object]) -> dict[str, int]:
         return {}
     # A bool is an int to isinstance, and no count.
     return {code: counts[code] for code in QUESTION_TITLES if type(counts.get(code)) is int}
+
+
+# ---- a request for opinions on chosen proposals (`server/memory/workers/curator.py`) ---
+
+# The state of a request, derived on every read from its row's status and two times.
+# `queued`: filed, and no worker took it yet. `running`: a worker took it. `done`: the
+# worker closed it after its model step. `mode_changed`: the namespace's mode was no
+# longer `assist` when the worker took it, or before a call. `expired`: no worker took
+# it within REQUEST_QUEUED_SECONDS. `abandoned`: its worker stopped, or its model step
+# raised. Only `queued` and `running` are open.
+REQUEST_QUEUED = "queued"
+REQUEST_RUNNING = "running"
+REQUEST_DONE = "done"
+REQUEST_MODE_CHANGED = "mode_changed"
+REQUEST_EXPIRED = "expired"
+REQUEST_ABANDONED = "abandoned"
+# The outcomes a closed request's row may hold.
+_REQUEST_CLOSED = frozenset(
+    {REQUEST_DONE, REQUEST_MODE_CHANGED, REQUEST_EXPIRED, REQUEST_ABANDONED}
+)
+
+# How long a request waits for a worker before it reads `expired`: the worker's tick
+# plus the supervisor's bound on a tick, so one filed just after a tick started is still
+# `queued` when the next tick reaches it.
+# not a setting: derived from the worker's registry row, which a test compares it with
+REQUEST_QUEUED_SECONDS = 300 + 900
+# The request rows a namespace's opinions are read back from, beside the pass rows of
+# OPINION_LOOKBACK_ROWS: a range of its own, so requests push no pass out of the read.
+# not a setting: bounds one read of the ledger, about 600 KB at PASS_METADATA_MAX a row
+REQUEST_LOOKBACK_ROWS = 100
+# The newest request rows of a namespace a tick reads. A namespace has one open request
+# at a time, and the rows before it are closed.
+# not a setting: a read bound; a row past it reads `expired` or `abandoned` unclosed
+REQUEST_ROWS_A_TICK = 5
+# How far back a tick reads request rows, so its read does not grow with the requests
+# the ledger keeps. A request older than REQUEST_QUEUED_SECONDS is no longer served.
+# not a setting: a read bound; an open row before it reads `expired` or `abandoned` unclosed
+REQUEST_TICK_BACK_SECONDS = 86_400
+
+# Why the model work of a request stopped before its last proposal, in words: the
+# `MODEL_` codes that end the work early.
+REQUEST_MODEL_TITLES: dict[str, str] = {
+    MODEL_NO_PROVIDER: "The deployment has no model provider",
+    MODEL_OFF: "The org's model calls are switched off, or the switch could not be read",
+    MODEL_OVER_CAP: "The curator's share of the namespace's daily cost cap is spent",
+    MODEL_UNAVAILABLE: "Three calls in a row failed",
+}
+
+
+def request_state(*, status: str, outcome: str, filed_s: int, taken_s: int, now_s: int) -> str:
+    """The state of a request whose row holds `status` and, in its metadata, `outcome`
+    and `taken_s` (0 for a row no worker took), filed at `filed_s`; every time in epoch
+    seconds. A closed row reads the outcome it holds, and without one of the four
+    `abandoned` when it failed and `done` when it completed. An open row reads `queued`
+    or `running` by its age, and past it `expired` or `abandoned`, whether or not a
+    worker closed it since."""
+    if status != "active":
+        if outcome in _REQUEST_CLOSED:
+            return outcome
+        return REQUEST_ABANDONED if status == "failed" else REQUEST_DONE
+    if not taken_s:
+        return REQUEST_QUEUED if now_s - filed_s <= REQUEST_QUEUED_SECONDS else REQUEST_EXPIRED
+    return REQUEST_RUNNING if now_s - taken_s <= PASS_ABANDONED_SECONDS else REQUEST_ABANDONED
+
+
+def request_open_metadata(chosen: Sequence[tuple[str, str]]) -> dict[str, object]:
+    """What the row of a request holds while it is open: the proposals it names, each
+    as its id and the keyed prefix of its content hash, and no key or value."""
+    return {
+        "asked": len(chosen),
+        "ids": [{"memory_id": memory_id, "hash_prefix": prefix} for memory_id, prefix in chosen],
+        "taken_s": 0,
+        "outcome": "",
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class RequestFacts:
+    """What a request row's metadata says of its request."""
+
+    # The proposals the request names.
+    asked: int = 0
+    # The epoch second a worker took it; 0 for one no worker took.
+    taken_s: int = 0
+    # How it was closed; '' while it is open.
+    outcome: str = ""
+    # Whether every model call it made has a price.
+    priced: bool = True
+    # The proposals an open row names, each as (id, hash prefix); a closed row names none.
+    ids: tuple[tuple[str, str], ...] = ()
+
+
+def request_facts(metadata: Mapping[str, object]) -> RequestFacts:
+    """What a request row's metadata holds. A value of another type reads as not there:
+    0 for a count or a time, '' for a word, priced for the mark, no entry for an id."""
+    asked, taken_s, outcome, priced, ids = (
+        metadata.get(k) for k in ("asked", "taken_s", "outcome", "priced", "ids")
+    )
+    pairs = [
+        (entry.get("memory_id"), entry.get("hash_prefix"))
+        for entry in (ids if isinstance(ids, list) else ())
+        if isinstance(entry, Mapping)
+    ]
+    return RequestFacts(
+        # A bool is an int to isinstance, and no count.
+        asked=asked if type(asked) is int else 0,
+        taken_s=taken_s if type(taken_s) is int else 0,
+        outcome=outcome if isinstance(outcome, str) else "",
+        priced=priced if isinstance(priced, bool) else True,
+        ids=tuple((i, p) for i, p in pairs if isinstance(i, str) and isinstance(p, str)),
+    )
 
 
 # ---- whether the curator runs in a namespace (`curator.status`) -----------------------
@@ -422,6 +669,12 @@ SETUP: tuple[Prerequisite, ...] = (
     Prerequisite(
         "no_mirrored_source",
         "The namespace mirrors no document source",
+        NEEDED_DRAFTS,
+        BY_NAMESPACE_ADMIN,
+    ),
+    Prerequisite(
+        "under_draft_cap",
+        f"Fewer than {DRAFT_OPEN_MAX} drafted answers wait for review in the namespace",
         NEEDED_DRAFTS,
         BY_NAMESPACE_ADMIN,
     ),

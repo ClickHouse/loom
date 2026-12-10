@@ -5,11 +5,11 @@ constructor call edges were ingested (process cache).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.edges_treesitter import is_constructor_name
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
@@ -18,6 +18,7 @@ from server.code.domain.index.verdicts import GRAPHED_LANGS as _GRAPHED_LANGS
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -82,11 +83,16 @@ async def _scip_coverage(
     return covered
 
 
-async def _scip_stale(repo: CodeRepo, org: str, ns: str, edges: list[Any]) -> set[str]:
-    """Served compiler-tier edge paths the compiler tier has not seen since they
-    changed. Fail-open to UNPROVEN: a failed read counts every one of them stale, so
-    the answer can only fall to a lower bound, never claim exact."""
-    paths = list(dict.fromkeys(e.path for e in edges if e.tier == "scip"))
+async def _scip_stale(
+    repo: CodeRepo, org: str, ns: str, edges: list[Any], seed_paths: list[str]
+) -> set[str]:
+    """Served compiler-tier edge paths, and seed paths, the compiler tier has not seen
+    since they changed. The seed's own path counts with no edge served from it: a seed
+    that gained its first call (or its first caller in its file) in a revision the tier
+    skipped has none. Fail-open to UNPROVEN: a failed read counts every one of them
+    stale, so the answer can only fall to a lower bound, never claim exact."""
+    edge_paths = (e.path for e in edges if e.tier == "scip")
+    paths = list(dict.fromkeys([*edge_paths, *(p for p in seed_paths if p)]))
     if not paths:
         return set()
     try:
@@ -95,6 +101,36 @@ async def _scip_stale(repo: CodeRepo, org: str, ns: str, edges: list[Any]) -> se
         logger.debug("scip staleness read skipped: %s", e)
         degradations.partial("code_index", "compiler_freshness_unread", e)
         return set(paths)
+
+
+# Stands for the namespace's marks when their read failed: the answer falls to a lower
+# bound, and the note says the marks were not read.
+MARKS_UNREAD = "(stale marks unread)"
+
+
+async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
+    """Files any compiler tier holds marked stale in the namespace: a delta skipped their
+    document, so each may hold a call no edge shows, to a seed neither it nor any served
+    edge path names. An incoming answer (callers, an impact radius, the tests linked
+    through callers) is not exact while one is. One bounded read per query (a sample of
+    the marked files, enough to say whether any is and to name a few), never cached: a
+    delta may mark a file at any time. Fail-open to UNPROVEN: a failed read counts as
+    a mark and is named in `degraded`."""
+    try:
+        return await repo.scip_stale_sample(org, ns)
+    except Exception as e:  # noqa: BLE001 — a freshness read must not fail the answer
+        logger.debug("scip stale-marks read skipped: %s", e)
+        degradations.partial("code_index", "stale_marks_unread", e)
+        return {MARKS_UNREAD}
+
+
+async def _coverage_and_marks(
+    repo: CodeRepo, org: str, ns: str, paths: list[str], rows: list[dict[str, Any]]
+) -> tuple[set[str], set[str]]:
+    """(`_scip_coverage`, `_marked_stale`) for an incoming answer, read together."""
+    return await asyncio.gather(
+        _scip_coverage(repo, org, ns, paths, rows), _marked_stale(repo, org, ns)
+    )
 
 
 def _graph_paths(paths: list[str], rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
@@ -152,18 +188,45 @@ async def _declined_calls_for(
 
 
 # (compiler tier, parser tier, the failed read's kind or "")
-_CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(3600.0)
+_CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(
+    3600.0, name="code.ctor_coverage"
+)
 
 
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
     """(compiler tier, parser tier): does each carry constructor calls through factories?
-    One code_index_state read, cached 1 h per namespace like the `overrides` probe. The
-    compiler tier says so when a full index converted with its source was applied
-    (`scip_ctor_calls`); the parser tier when the namespace's edge stage has converged on
-    the running extractor stamp (or was indexed by it). Fail closed to (False, False): an
-    error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S, named
-    in `degraded` on every answer that serves it. The read is every request's, so it runs
-    outside a best-effort block."""
+    The compiler tier says so when a full index converted with its source was applied
+    (`scip_ctor_calls`) and no C++ file is marked stale (the `clang` tier's marks: the
+    constructor scan is the C++ converter's), since a file whose document a run skipped
+    may hold the only factory call and has no edge to show it.
+    The marks are read on every call the bit is set, outside the cache: a delta may mark
+    a file at any time, and a cached yes would outlive the mark. Both reads are every
+    request's, so they run outside a best-effort block, as `_ctor_state` does: a full
+    lane would otherwise refuse the marks read and report incomplete coverage for a
+    namespace with no mark. A failed marks read says no, for that call only, and is
+    named in `degraded`; a failed state read says no to both and is named in `degraded`
+    on every answer that serves it."""
+    scip_bit, ts_ok = await _ctor_state(repo, org, ns)
+    if not scip_bit:
+        return False, ts_ok
+    try:
+        with shared_work():
+            marked = await repo.scip_stale_sample(org, ns, "clang", limit=1)
+    except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
+        logger.debug("scip stale-marks read skipped: %s", e)
+        degradations.partial("code_index", "constructor_coverage_unread", e)
+        return False, ts_ok
+    return not marked, ts_ok
+
+
+async def _ctor_state(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
+    """(`scip_ctor_calls` set, parser tier carries constructor calls): one
+    code_index_state read, cached 1 h per namespace like the `overrides` probe. The
+    parser tier carries them when the namespace's edge stage has converged on the
+    running extractor stamp (or was indexed by it). Fail closed to (False, False): an
+    error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S,
+    named in `degraded` on every answer that serves it. The read is every request's, so it
+    runs outside a best-effort block."""
     hit = _CTOR_CACHE.get((org, ns))
     if hit is None:
         ttl: float | None = None

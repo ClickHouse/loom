@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../../api";
 import {
+  allowBoth,
   declareAppliesTo,
   listDefinitionDisputes,
   listDefinitions,
@@ -20,12 +21,13 @@ import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
 import { DefinitionsPanel } from "./Definitions";
 
-// The three calls are stand-ins; the limit and the error class are the module's own.
+// The four calls are stand-ins; the limit and the error class are the module's own.
 vi.mock("../../api/definitions", async (original) => ({
   ...(await original<typeof import("../../api/definitions")>()),
   listDefinitions: vi.fn(),
   listDefinitionDisputes: vi.fn(),
   declareAppliesTo: vi.fn(),
+  allowBoth: vi.fn(),
 }));
 // A table of 120 rows drawn three times outlasts the default on a busy runner.
 vi.setConfig({ testTimeout: 30_000 });
@@ -560,6 +562,65 @@ describe("DefinitionsPanel: names with definitions that differ", () => {
     expect(listDefinitions).toHaveBeenCalledTimes(1);
   });
 
+  // Fails when the read is not narrowed to the name, the line does not name it, the
+  // shared list is filtered too, or a read without the name keeps the filter line.
+  it("filters to the term in the address and clears it", async () => {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [ACTIVE_USER] }));
+    vi.mocked(listDefinitions).mockResolvedValue(answer([ARR]));
+    const onClear = vi.fn();
+    const view = render(<DefinitionsPanel listReason={null} term="active user" onClearTerm={onClear} />);
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][1]).toMatchObject({ term: "active user" });
+    expect(within(section()).getByRole("status")).toHaveTextContent("Name: active user");
+    expect(within(table()).getByText("ARR")).toBeInTheDocument();
+    await userEvent.click(within(section()).getByRole("button", { name: "Clear the name filter" }));
+    expect(onClear).toHaveBeenCalledTimes(1);
+    // The address without the name: every name is read again, with no filter line.
+    view.rerender(<DefinitionsPanel listReason={null} term={null} onClearTerm={onClear} />);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[1][1]).toMatchObject({ term: null });
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    expect(within(section()).queryByRole("button", { name: "Clear the name filter" })).toBeNull();
+    expect(within(section()).queryByText(/^Name:/)).toBeNull();
+    expect(listDefinitions).toHaveBeenCalledTimes(1);
+  });
+
+  it("says no definitions of the term differ, with Clear", async () => {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ compared: 7 }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    const view = render(<DefinitionsPanel listReason={null} term="churn" onClearTerm={vi.fn()} />);
+    expect(await within(section()).findByText('No definitions of "churn" differ.')).toBeInTheDocument();
+    expect(within(section()).getByRole("button", { name: "Clear the name filter" })).toBeInTheDocument();
+    // One sentence says it: the unfiltered one is not drawn beside it.
+    expect(within(section()).queryByText(/^No name has definitions that differ/)).toBeNull();
+    expect(await axeViolations(view.container)).toEqual([]);
+  });
+
+  // Fails when a list a server did not filter is shown as the one name's.
+  it("says the server did not apply the name filter", async () => {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [ACTIVE_USER], ignored_args: ["term"] }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    render(<DefinitionsPanel listReason={null} term="churn" onClearTerm={vi.fn()} />);
+    expect(await within(section()).findByText("This server did not apply the name filter.")).toBeInTheDocument();
+    // Every name it answered is listed.
+    expect(within(section()).getByRole("region", { name: "active user, au" })).toBeInTheDocument();
+    expect(within(section()).queryByText(/^Name:/)).toBeNull();
+    expect(within(section()).getByRole("button", { name: "Clear the name filter" })).toBeInTheDocument();
+  });
+
+  // Fails when a name the server refuses leaves the tab with an error and no way out of it.
+  it("keeps the filter clearable when the server refuses the term", async () => {
+    vi.mocked(listDefinitionDisputes).mockRejectedValue(new ApiError({ status: 422, code: "VALIDATION_ERROR" }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    const onClear = vi.fn();
+    render(<DefinitionsPanel listReason={null} term="!!!" onClearTerm={onClear} />);
+    expect(await within(section()).findByText("Couldn't load names with definitions that differ")).toBeInTheDocument();
+    expect(within(section()).getByRole("status")).toHaveTextContent("Name: !!!");
+    await userEvent.click(within(section()).getByRole("button", { name: "Clear the name filter" }));
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
   it("shows no section on a server without the read, and the list as before", async () => {
     vi.mocked(listDefinitionDisputes).mockRejectedValue(new ApiError({ status: 404 }));
     await show(answer([ARR]));
@@ -674,7 +735,7 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
     expect(within(panel).getAllByText("Applies to: not declared")).toHaveLength(2);
     // A state this build does not hold needs review too.
     cleanup();
-    await showDiffering([{ ...OPEN, state: "allowed" }]);
+    await showDiffering([{ ...OPEN, state: "undecided" }]);
     expect(within(section()).getByText("Needs review")).toBeInTheDocument();
   });
 
@@ -817,6 +878,177 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
   it("has no axe violation with the dialog open", async () => {
     await showDiffering([SCOPED, OPEN], answer([entry("definition/active-user", "Active user")]));
     const dialog = await openDialog("definition/active-user");
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+});
+
+describe("DefinitionsPanel: two definitions an admin allows", () => {
+  const section = () => screen.getByRole("region", { name: "Names with definitions that differ" });
+  const CHURN_A = { ...claim("definition/churn", "Churn", "Cancelled."), content_sha256: "b".repeat(64) };
+  const CHURN_B = claim("definition/churn-sales", "churn", "Did not renew.");
+  const OPEN: DefinitionDispute = { names: ["churn"], claims: [CHURN_A, CHURN_B], state: "suspected" };
+  const decision = (current: boolean) => ({
+    memory_key_a: "definition/churn",
+    memory_key_b: "definition/churn-sales",
+    allowed_at: "2026-09-20 00:00:00",
+    allowed_by: "human:ana",
+    reason: "Sales counts renewals",
+    current,
+  });
+  const MORE = "More than two definitions hold this name: declare what each applies to, or correct them.";
+  const NOT_RECORDED =
+    "Not recorded: this server does not record it for definitions, a definition is gone, or the two were once marked as a conflict. After a conflict, declare what each applies to, or edit or delete one.";
+
+  async function showDiffering(disputes: DefinitionDispute[], onAllowed?: () => void) {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes }));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
+    const view = render(<DefinitionsPanel listReason={null} onAllowed={onAllowed} />);
+    await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
+    return view;
+  }
+  /** Opens the dialog of the name `names`. */
+  async function openDialog(names = "churn") {
+    await userEvent.click(within(section()).getByRole("button", { name: `Allow both… ${names}` }));
+    return screen.findByRole("dialog", { name: "Allow both definitions" });
+  }
+  /** Types the reason and sends the decision. */
+  async function allow(dialog: HTMLElement, reason = "Sales counts renewals") {
+    await userEvent.type(within(dialog).getByLabelText("Reason"), reason);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Allow both" }));
+  }
+
+  it("offers the decision on a name two definitions disagree on, and on no other", async () => {
+    await showDiffering([
+      OPEN,
+      { names: ["active user", "au"], claims: ACTIVE_USER.claims, state: "suspected" },
+      { names: ["mrr"], claims: [CHURN_A, CHURN_B], state: "alternatives" },
+      { names: ["arr"], claims: [CHURN_A, CHURN_B], state: "allowed", exceptions: [decision(true)] },
+    ]);
+    const offered = within(section()).getAllByRole("button", { name: /^Allow both…/ });
+    expect(offered.map((b) => b.getAttribute("aria-label"))).toEqual(["Allow both… churn"]);
+    // Three definitions: the name says what settles it.
+    const three = within(section()).getByRole("region", { name: "active user, au" });
+    expect(within(three).getByText(MORE)).toBeInTheDocument();
+    expect(within(section()).getAllByText(MORE)).toHaveLength(1);
+  });
+
+  it("records the decision under both hashes with its reason, reports it and reads the names again", async () => {
+    vi.mocked(allowBoth).mockResolvedValue(true);
+    const onAllowed = vi.fn();
+    await showDiffering([OPEN], onAllowed);
+    const dialog = await openDialog();
+    expect(dialog).toHaveTextContent("definition/churn");
+    expect(dialog).toHaveTextContent("definition/churn-sales");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(
+      differing({ disputes: [{ ...OPEN, state: "allowed", exceptions: [decision(true)] }] }),
+    );
+    await allow(dialog, "  Sales counts renewals ");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vi.mocked(allowBoth).mock.calls).toEqual([
+      [expect.objectContaining({ org: "acme", namespace: "team" }), CHURN_A, CHURN_B, "Sales counts renewals"],
+    ]);
+    expect(onAllowed).toHaveBeenCalledTimes(1);
+    const panel = await within(section()).findByRole("region", { name: "churn" });
+    expect(await within(panel).findByText("Allowed")).toBeInTheDocument();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
+    // The shared list holds no decision: it is not read again.
+    expect(listDefinitions).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for a reason before it sends anything", async () => {
+    await showDiffering([OPEN]);
+    const dialog = await openDialog();
+    const reason = within(dialog).getByLabelText("Reason");
+    expect(reason).not.toHaveAttribute("aria-invalid");
+    await userEvent.type(reason, "   ");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Allow both" }));
+    expect(reason).toHaveAccessibleDescription("Say why both apply.");
+    expect(reason).toHaveAttribute("aria-invalid", "true");
+    expect(allowBoth).not.toHaveBeenCalled();
+    await userEvent.type(reason, "Sales counts renewals");
+    expect(reason).not.toHaveAttribute("aria-invalid");
+  });
+
+  it("says a decision the server did not record was not recorded, and reads the names again", async () => {
+    vi.mocked(allowBoth).mockResolvedValue(false);
+    const onAllowed = vi.fn();
+    await showDiffering([OPEN], onAllowed);
+    const dialog = await openDialog();
+    await allow(dialog);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(NOT_RECORDED);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    expect(onAllowed).not.toHaveBeenCalled();
+    expect(within(dialog).getByLabelText("Reason")).toHaveValue("Sales counts renewals");
+    expect(within(dialog).getByRole("button", { name: "Allow both" })).toBeEnabled();
+  });
+
+  it("says a definition changed when its hash is refused, and reads the names again", async () => {
+    vi.mocked(allowBoth).mockRejectedValue(new ApiError({ status: 409, code: "PRECONDITION_FAILED" }));
+    const onAllowed = vi.fn();
+    await showDiffering([OPEN], onAllowed);
+    const dialog = await openDialog();
+    await allow(dialog);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "A definition changed after the list was read, so nothing was recorded. Close this and decide on the text as it reads now.",
+    );
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
+    expect(onAllowed).not.toHaveBeenCalled();
+  });
+
+  it("stays open with the server's reason on any other failure, and reads nothing again", async () => {
+    vi.mocked(allowBoth).mockRejectedValue(new ApiError({ status: 503 }));
+    await showDiffering([OPEN]);
+    const dialog = await openDialog();
+    await allow(dialog);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't record it: /);
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByRole("button", { name: "Allow both" })).toBeEnabled();
+  });
+
+  it("draws an allowed name after those that need review, with who allowed it and why", async () => {
+    await showDiffering([{ ...OPEN, names: ["arr"], state: "allowed", exceptions: [decision(true)] }, OPEN]);
+    const panels = within(section()).getAllByRole("region");
+    expect(panels.map((p) => p.getAttribute("aria-label"))).toEqual(["churn", "arr"]);
+    expect(within(panels[1]).getByText("Allowed")).toBeInTheDocument();
+    expect(within(panels[1]).queryByText("Needs review")).toBeNull();
+    expect(panels[1]).toHaveTextContent(/Both apply\. Allowed by human:ana .*: Sales counts renewals/);
+    expect(within(panels[1]).queryByRole("button", { name: /^Allow both…/ })).toBeNull();
+  });
+
+  it("says a name changed since it was allowed, and offers the decision again", async () => {
+    await showDiffering([{ ...OPEN, exceptions: [decision(false)] }]);
+    const panel = within(section()).getByRole("region", { name: "churn" });
+    expect(within(panel).getByText("Needs review")).toBeInTheDocument();
+    expect(panel).toHaveTextContent(/Changed since it was allowed\. Allowed by human:ana .*: Sales counts renewals/);
+    expect(panel).not.toHaveTextContent("Both apply");
+    expect(within(panel).getByRole("button", { name: "Allow both… churn" })).toBeEnabled();
+  });
+
+  it("names the pair of a decision on a name more than two definitions hold", async () => {
+    const [first, second, third] = ACTIVE_USER.claims;
+    const pair = { ...decision(true), memory_key_a: first.memory_key, memory_key_b: second.memory_key };
+    await showDiffering([{ names: ["active user"], claims: [first, second, third], exceptions: [pair] }]);
+    const panel = within(section()).getByRole("region", { name: "active user" });
+    expect(panel).toHaveTextContent("Both apply (definition/active-user, definition/active-user-finance). Allowed by");
+    expect(within(panel).getByText("Needs review")).toBeInTheDocument();
+  });
+
+  it("keeps the control in view for a writer, unavailable with the reason", async () => {
+    signIn("writer");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    const control = await screen.findByRole("button", { name: "Allow both… churn" });
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).toHaveAccessibleDescription(NEEDS_ADMIN);
+    await userEvent.click(control);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("has no axe violation with the dialog open and a decision shown", async () => {
+    const { container } = await showDiffering([{ ...OPEN, exceptions: [decision(false)] }]);
+    expect(await axeViolations(container)).toEqual([]);
+    const dialog = await openDialog();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Allow both" }));
     expect(await axeViolations(dialog)).toEqual([]);
   });
 });

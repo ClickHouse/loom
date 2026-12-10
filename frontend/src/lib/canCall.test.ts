@@ -46,8 +46,8 @@ describe("canCall", () => {
 
   it("an admin claim, or auth off, opens everything", () => {
     expect(canCall("conflicts.list", null, user(["ADMIN"]))).toBe(true);
-    expect(canCall("admin/workers.status", null, user(["org_admin"]))).toBe(true);
-    expect(canCall("admin/workers.status", null, { authenticated: false })).toBe(true);
+    expect(canCall("conflicts.list", null, user(["org_admin"]))).toBe(true);
+    expect(canCall("conflicts.list", null, { authenticated: false })).toBe(true);
   });
 
   it("revision 3: the blacklist ops gate on the role the registry names", () => {
@@ -62,12 +62,6 @@ describe("canCall", () => {
     expect(canCall("blacklist.remove", null, user(["ADMIN"]))).toBe(true);
     expect(canCall("memory.list", null, user(["VIEWER"]))).toBe(false);
     expect(canCall("memory.list", "viewer", user(["VIEWER"]))).toBe(true);
-  });
-
-  it("a claim-gated /v1/admin/* handler ignores the namespace grant", () => {
-    // require_admin reads the JWT roles claim and nothing else: an admin
-    // grant row on the namespace does not open workers.status.
-    expect(canCall("admin/workers.status", "admin", user(["WRITER"]))).toBe(false);
   });
 });
 
@@ -119,6 +113,21 @@ describe("canCallOn: an op on one repository row's namespace", () => {
     expect(canCallOn("knowledge.source.rotate", viewer, token(["ADMIN"], ["*"]))).toBe(true);
     const pending = row({ my_status: "pending" });
     expect(canCallOn("knowledge.add", pending, token(["WRITER"], ["code-x"]))).toBe(false);
+  });
+
+  it("a delegated token: the role its gate admits (`my_role`) alone, whatever its claim", () => {
+    const delegated = (namespaces: string[]): WhoAmI => ({ ...token(["ADMIN"], namespaces), delegated: true });
+    expect(canCallOn("knowledge.add", row(), delegated(["*"]))).toBe(false);
+    expect(canCallOn("knowledge.add", row({ my_role: "viewer" }), delegated(["code-x"]))).toBe(false);
+    expect(canCallOn("knowledge.add", row({ my_role: "writer" }), delegated(["code-x"]))).toBe(true);
+    expect(canCallOn("knowledge.add", row({ my_role: "viewer" }), token(["ADMIN"], ["*"]))).toBe(true);
+  });
+
+  it("a platform_admin the token does not wield claims writer on a namespace it covers", () => {
+    const heldOnly: WhoAmI = { ...token(["PLATFORM_ADMIN"], ["*"]), wielded_roles: ["WRITER"] };
+    expect(canCallOn("knowledge.source.rotate", row(), token(["PLATFORM_ADMIN"], ["*"]))).toBe(true);
+    expect(canCallOn("knowledge.source.rotate", row(), heldOnly)).toBe(false);
+    expect(canCallOn("knowledge.add", row(), heldOnly)).toBe(true);
   });
 
   it("a restricted namespace: the grant, and a token of its org naming it whose claim reaches", () => {
@@ -200,11 +209,10 @@ describe("OP_MIN_ROLE mirrors the registry", () => {
 
   // scripts/codegen/sdk_ts_gen.py writes every op's `required_role` into the TS
   // SDK's generated table from the same registry the transport gates on.
-  it("every namespace-gated entry matches sdk/typescript/src/generated/ops.ts", async () => {
+  it("every entry matches sdk/typescript/src/generated/ops.ts", async () => {
     const text = await generatedOpsText();
     if (text === null) return; // a frontend-only checkout has no SDK tree
     for (const [op, gate] of Object.entries(OP_MIN_ROLE)) {
-      if (gate.by !== "namespace") continue; // /v1/admin/* handlers are not registry ops
       const m = new RegExp(`\\{ name: "${op.replace(".", "\\.")}",[^\\n]*? role: "([a-z_]+)"`).exec(text);
       expect(must(m, `${op} is not in the generated op table`)[1], `${op} minimum role drifted from the registry`).toBe(
         gate.min,

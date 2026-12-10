@@ -208,6 +208,33 @@ describe("reasons, worded per reader", () => {
     expect(screen.queryByLabelText("Question")).toBeNull();
   });
 
+  it.each<Who>(["platform", "viewer"])(
+    "a token state out of date, for a %s: says what clears it, read again until it does",
+    async (who) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      check = { ok: false, reason: "revocation_list_unready", required: false };
+      signIn(who);
+      show();
+      const body = await unavailable();
+      expect(body).toHaveAttribute("data-reason", "token_state");
+      expect(within(body).getByRole("heading", { level: 3 })).toHaveTextContent("Chat can't answer yet");
+      expect(body).toHaveTextContent(
+        "This server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does. Until it works, Loom can still answer these from its own reads.",
+      );
+      expect(body).not.toHaveTextContent("configuration");
+      expect(within(body).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(!!within(body).queryByRole("button", { name: "See Health" })).toBe(who === "platform");
+      expect(screen.queryByLabelText("Question")).toBeNull();
+      const reads = paths.filter((p) => p === "/v1/health/ready").length;
+      check = { ok: true, required: false };
+      await act(async () => {
+        vi.advanceTimersByTime(READINESS_POLL_MS + 10);
+      });
+      await waitFor(() => expect(paths.filter((p) => p === "/v1/health/ready").length).toBeGreaterThan(reads));
+      await waitFor(() => expect(screen.queryByTestId("assistant-unavailable")).not.toBeInTheDocument());
+    },
+  );
+
   it("says nothing about the starters' reads in a conversation that has turns, where none show", async () => {
     signIn("viewer");
     show();
@@ -241,15 +268,16 @@ describe("reasons, worded per reader", () => {
     await waitFor(() => expect(screen.queryByTestId("assistant-unavailable")).not.toBeInTheDocument());
   });
 
-  it("a route configuration refusal is read again, and goes once readiness reads ready", async () => {
+  it.each([
+    ["failing", "The assistant configuration needs attention. An admin of this deployment fixes it."],
+    ["revocation_list_unready", "has not read its token revocation list or signing keys from ClickHouse recently"],
+  ])("a route refusal for %s is read again, and goes once readiness reads ready", async (reason, said) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     signIn("viewer");
     show();
-    chat.push(refusal(503, { code: "ASSISTANT_UNAVAILABLE", message: "not set up yet", reason: "failing" }));
+    chat.push(refusal(503, { code: "ASSISTANT_UNAVAILABLE", message: "not set up yet", reason }));
     await askIt("Who owns billing?");
-    expect(await unavailable()).toHaveTextContent(
-      "The assistant configuration needs attention. An admin of this deployment fixes it.",
-    );
+    expect(await unavailable()).toHaveTextContent(said);
     const reads = paths.filter((p) => p === "/v1/health/ready").length;
     await act(async () => {
       vi.advanceTimersByTime(READINESS_POLL_MS + 10);
@@ -274,15 +302,48 @@ describe("reasons, worded per reader", () => {
     expect(useChat.getState().hint).toBeNull();
   });
 
-  it("auth off, decided without a request, and nothing stored", async () => {
+  /** Auth off: the page is the server's single user, with no token. */
+  function asSingleUser() {
     mode.authOff = true;
-    signIn("platform");
+    useStore.setState({
+      whoami: { authenticated: false, subject: "you", org: "acme", namespaces: ["team"], roles: ["PLATFORM_ADMIN"] },
+      identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+      sessionExpired: false,
+    });
+    adoptEpoch(null);
+  }
+
+  it("auth off asks as the single user, and keeps the chat in this browser for that user", async () => {
+    asSingleUser();
     show();
-    expect(await unavailable()).toHaveTextContent(
-      "Ask AI answers as the signed-in person, so it needs auth on. An operator turns auth on for this deployment.",
-    );
-    expect(paths).toEqual([]);
-    expect(localStorage.getItem(INDEX_KEY)).toBeNull();
+    chat.push(() => answer("Ada owns billing."));
+    await askIt("Who owns billing?");
+    await screen.findByText("Ada owns billing.");
+    expect(paths).toContain("/v1/health/ready");
+    await waitFor(() => expect(localStorage.getItem(INDEX_KEY)).not.toBeNull());
+    const index = JSON.parse(localStorage.getItem(INDEX_KEY) ?? "{}");
+    expect(index.entries.map((e: { owner: unknown }) => e.owner)).toEqual([
+      { subject: "you", org: "acme", scope: "-", user: "-" },
+    ]);
+  });
+
+  it("auth off reads readiness on open, says a failing configuration, and reads again until repaired", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    check = { ok: false, reason: "failing", required: false };
+    asSingleUser();
+    show();
+    const body = await unavailable();
+    expect(body).toHaveAttribute("data-reason", "failing");
+    expect(within(body).getByRole("heading", { level: 3 })).toHaveTextContent("Chat configuration needs attention");
+    expect(screen.queryByLabelText("Question")).toBeNull();
+    const reads = paths.filter((p) => p === "/v1/health/ready").length;
+    check = { ok: true, required: false };
+    await act(async () => {
+      vi.advanceTimersByTime(READINESS_POLL_MS + 10);
+    });
+    await waitFor(() => expect(paths.filter((p) => p === "/v1/health/ready").length).toBeGreaterThan(reads));
+    await waitFor(() => expect(screen.queryByTestId("assistant-unavailable")).not.toBeInTheDocument());
+    expect(screen.getByLabelText("Question")).toBeInTheDocument();
   });
 
   it("an org-wide token, from its claims", async () => {
@@ -1067,13 +1128,6 @@ describe("History", () => {
 
 describe("with no owner to save chats for", () => {
   it.each([
-    [
-      "auth off",
-      () => {
-        mode.authOff = true;
-        signIn("viewer");
-      },
-    ],
     [
       "a whoami with no subject",
       () => {

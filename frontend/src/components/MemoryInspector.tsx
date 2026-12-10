@@ -54,12 +54,16 @@ import {
 } from "../api";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../flows/MemoryReasonDialogs";
 import { navigationHref, useStore } from "../lib/state";
-import { openerUsable } from "../lib/place";
+import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
+import { AmendPastPeriod } from "./AmendPastPeriod";
+import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
+import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
+import { RevisionCompare } from "./RevisionCompare";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
@@ -69,6 +73,7 @@ import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
 import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
+import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
 import { ThreadReplayDialog, type ReplayThread } from "./ThreadReplayDialog";
 import { absoluteTime, relativeTime, formatValue, parseChTime, SENTINEL_AGENTS } from "../lib/format";
@@ -78,6 +83,7 @@ import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import { hasWriterClaim } from "../lib/role";
 import { historyChange, previousVersion } from "../lib/historyChange";
+import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
 import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
 import { RestoreVersionDialog } from "../flows/RestoreVersionDialog";
 import { MenuTrigger } from "./ui/Menu";
@@ -155,6 +161,7 @@ function SectionEmpty({ children }: { children: React.ReactNode }) {
 
 interface InspectorProps {
   identity: Identity;
+  verifyWriter?: boolean;
   memoryKey: string;
   onClose: () => void;
   onChanged: () => void;
@@ -196,6 +203,7 @@ function parsesAsJson(text: string) {
 
 export function MemoryInspector({
   identity,
+  verifyWriter,
   memoryKey,
   onClose,
   onChanged,
@@ -223,10 +231,19 @@ export function MemoryInspector({
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
   const [editing, setEditing] = useState(false);
+  // The refusal of a required regression suite, kept beside the form that was refused: the
+  // open editor's save, and the Restore of the superseded row on screen.
+  const [editHold, setEditHold] = useState<SuiteHold | null>(null);
+  const [restoreHold, setRestoreHold] = useState<SuiteHold | null>(null);
+  // Whether the editor is open now, for a save that answers after its render.
+  const editOpen = useRef(false);
+  editOpen.current = editing;
   const [draft, setDraft] = useState("");
   // Save refused the draft as no JSON over a stored object; cleared by the next keystroke.
   const [draftRefused, setDraftRefused] = useState(false);
   const [diffVersion, setDiffVersion] = useState<number | null>(null);
+  // The versions ticked in History, as decimal strings, oldest tick first: two are compared.
+  const [ticked, setTicked] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   // Who answers for the memory, read and assigned in a dialog over the drawer. It holds the
@@ -272,23 +289,51 @@ export function MemoryInspector({
   // first render — before Radix moves focus in — and refocused on close. A
   // Radix modal Dialog otherwise restores to its Trigger, which this
   // drawer has none of, so focus would fall to <body>.
-  const [opener] = useState<HTMLElement | null>(() => {
-    if (typeof document === "undefined") return null;
-    const el = document.activeElement;
-    return el instanceof HTMLElement ? el : null;
+  const [{ opener, focusKey }] = useState(() => {
+    const el = typeof document === "undefined" ? null : document.activeElement;
+    return {
+      opener: el instanceof HTMLElement ? el : null,
+      focusKey: el?.closest("[data-focus-key]")?.getAttribute("data-focus-key"),
+    };
   });
   const [openedAt] = useState(() => useStore.getState().navSeq);
   // Set by "Ask about this", which closes the drawer for the assistant panel's field.
   const leaving = useRef(false);
   const inspect = useStore((s) => s.inspect);
-  const openMemory = onInspectMemory ?? inspect;
+  const openMemory = onInspectMemory ?? ((key: string) => inspect(key, { namespace: identity.namespace }));
   // A rename's destination is this row moved: it opens under the writer identity this one
   // was read as. A redirect's target may be another writer's (a deduplicated row's
   // canonical), as may related rows, mentions and provenance links: those open as before.
   const followMoved =
     onInspectMemory ??
     ((key: string) =>
-      inspect(key, { agent: identity.agent, userId: identity.user_id, sessionId: identity.session_id }));
+      inspect(key, {
+        agent: identity.agent,
+        userId: identity.user_id,
+        sessionId: identity.session_id,
+        namespace: identity.namespace,
+        exact: verifyWriter,
+      }));
+  const readMemory = useCallback(async (): Promise<MemoryDetail> => {
+    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
+    // A key lookup can fall back to a namesake if the selected writer's row disappeared.
+    if (
+      verifyWriter &&
+      row.found &&
+      (row.agent !== identity.agent || row.user_id !== identity.user_id || row.session_id !== identity.session_id)
+    ) {
+      return {
+        found: false,
+        value: null,
+        memory_type: null,
+        confidence: null,
+        version: null,
+        pinned: false,
+        created_at: null,
+      };
+    }
+    return row;
+  }, [identity, memoryKey, verifyWriter]);
   const searchByTag = useStore((s) => s.searchByTag);
   const openConversationThread = useStore((s) => s.openConversationThread);
   // A dialog over the drawer owns the keys and the outside clicks while it is open.
@@ -368,8 +413,14 @@ export function MemoryInspector({
     setBringingBack(null);
     setStewardOf(null);
     setRestoring(false);
+    setRestoreHold(null);
     setDetail(null);
     setHistory(null);
+    // A change list opens its key with the change's two versions ticked, and History open.
+    const opened = useStore.getState().inspectedCompare;
+    const compare = opened?.key === memoryKey ? opened.versions : null;
+    setTicked(compare ?? []);
+    if (compare) setSections((cur) => (cur.history ? cur : { ...cur, history: true }));
     setRelated(null);
     setLineage(null);
     setProvenance(null);
@@ -383,7 +434,7 @@ export function MemoryInspector({
     // A read for a key the drawer has moved off must not land: its value under the new
     // key would be what Edit, Pin and Verify then write back.
     let live = true;
-    getMemory(identity, memoryKey, { include_recall_breakdown: true })
+    readMemory()
       .then((res) => {
         if (!live) return;
         detailOf.current = inspection.current;
@@ -404,9 +455,15 @@ export function MemoryInspector({
       inspection.current += 1;
       shown.current = null;
     };
-  }, [identity, memoryKey]);
+  }, [identity, memoryKey, readMemory]);
 
   const loadHistory = (key: string) => memoryHistory(identity, key, 8).then((r) => r.rows || []);
+  // Tick or untick a version for the comparison; a third tick drops the oldest one.
+  const tick = (version: string) =>
+    setTicked((cur) => (cur.includes(version) ? cur.filter((v) => v !== version) : [...cur, version].slice(-2)));
+  // The History section reads the key at the times its control holds in the address.
+  const [pastTime, setPastTime] = usePastTime();
+  const pastRead = usePastRead(identity, memoryKey, pastTime, sections.history);
   useEffect(() => {
     const k = memoryKey;
     const mine = inspection.current;
@@ -490,6 +547,10 @@ export function MemoryInspector({
   // known to allow conflicts.list: an unknown role sends nothing and the badge is simply
   // absent.
   const whoami = useStore((s) => s.whoami);
+  const pageNamespace = useStore((s) => s.identity?.namespace);
+  // A memory read in another namespace than the page's (a search hit's): every page shows
+  // the page's, so what would leave the drawer for one says where the memory was read.
+  const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const { role } = roleRead;
   const conflictsReadable = canCall("conflicts.list", role, whoami);
@@ -517,6 +578,8 @@ export function MemoryInspector({
   const shareable =
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
   const redactReason = why("memory.redact");
+  // Shown only to a role that can send it: the form is a rare, deliberate write.
+  const mayAmend = why("memory.amend") === null;
   const judgeReason = why("memory.outcome");
   // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
   // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
@@ -532,6 +595,9 @@ export function MemoryInspector({
   const setReason = member ? null : why("memory.set");
   const deleteReason = member ? null : why("memory.delete");
   const verifyReason = why("memory.verify");
+  // Who a suite's hold tells to record results and offers the suite's page: an administrator
+  // of the memory's namespace, when the pages show that namespace.
+  const suiteAdmin = !elsewhere && why("knowledge.suites.get") === null;
   // A steward answers for a memory the namespace shares, never one user's or session's row
   // and never a sensitive one: the server would answer those as not found or refuse them.
   const stewardReason = ![detail?.user_id, detail?.session_id].every((v) => !v || v === "-")
@@ -741,7 +807,7 @@ export function MemoryInspector({
     onChanged();
     if (!showing()) return null;
     try {
-      const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
+      const row = await readMemory();
       if (!showing()) return null;
       setDetail(row);
       // A row the write took away leaves no form open behind "not found".
@@ -841,6 +907,7 @@ export function MemoryInspector({
     formSession.current += 1;
     setDraft(formatValue(detail.value));
     setDraftRefused(false);
+    setEditHold(null);
     setEditing(true);
   };
 
@@ -924,6 +991,14 @@ export function MemoryInspector({
       });
       toast("Saved", "ok");
     } catch (e) {
+      // A save that answers after its editor or the drawer closed, or after another Edit, has
+      // no form to stand beside: its failure is toasted and leaves the open form's notice
+      // alone. A closed drawer renders no more, so `editOpen` alone would still read open.
+      const here = formSession.current === session && editOpen.current && showing();
+      const hold = here ? suiteHold(e) : null;
+      if (here) setEditHold(hold);
+      // A suite's hold is shown under the text it refused, in place of a toast.
+      if (hold) return;
       if (!committedAnyway("Save failed", e)) return;
     }
     // A save that answers after another Edit leaves that editor open.
@@ -978,7 +1053,7 @@ export function MemoryInspector({
         // restore, so read it again.
         if (r.restored && showing()) {
           const now = inspection.current;
-          getMemory(identity, memoryKey, { include_recall_breakdown: true })
+          readMemory()
             .then((fresh) => {
               if (inspection.current === now) setDetail(fresh);
             })
@@ -988,17 +1063,23 @@ export function MemoryInspector({
         }
         return;
       }
+      setRestoreHold(null);
       // Nothing to restore means the row changed since it was read: show it as it is now.
       toast(r.restored ? "Restored" : "Nothing to restore", r.restored ? "ok" : "info");
       try {
-        const fresh = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
+        const fresh = await readMemory();
         if (!stale()) setDetail(fresh);
       } catch (e) {
         if (!stale()) toastError("Reload failed", e, { read: true });
       }
     } catch (e) {
       if (stale()) toastError(`Restore of ${memoryKey} failed`, e);
-      else toastError("Restore failed", e);
+      else {
+        // A suite's hold is shown under the row it refused, in place of a toast.
+        const hold = suiteHold(e);
+        setRestoreHold(hold);
+        if (!hold) toastError("Restore failed", e);
+      }
     } finally {
       if (!stale()) setRestoring(false);
     }
@@ -1122,7 +1203,10 @@ export function MemoryInspector({
             e.preventDefault();
             // A navigation since the drawer opened (a tag, a graph link) moved the focus to
             // its page; an opener in an assistant panel that closed is hidden.
-            if (!leaving.current && useStore.getState().navSeq === openedAt && openerUsable(opener)) opener?.focus();
+            if (leaving.current || useStore.getState().navSeq !== openedAt) return;
+            // Refreshed lists can replace the opener while the drawer is open.
+            const target = opener?.isConnected ? opener : focusKey ? keyedTarget(focusKey) : null;
+            if (openerUsable(target)) target?.focus();
           }}
           onEscapeKeyDown={onEscapeKeyDown}
           onPointerDownOutside={onPointerDownOutside}
@@ -1132,7 +1216,7 @@ export function MemoryInspector({
         >
           <header className="flex items-center justify-between px-6 py-5 border-b border-border shrink-0 gap-3">
             <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-              {detail?.pinned && <Icon name="star" size="sm" color="var(--color-warn)" aria-hidden="true" />}
+              {detail?.pinned && <Icon name="star" size="sm" aria-hidden="true" />}
               <Dialog.Title asChild>
                 <h2 className="font-mono text-text truncate m-0">{memoryKey}</h2>
               </Dialog.Title>
@@ -1191,6 +1275,7 @@ export function MemoryInspector({
                         autoFocus
                         {...fieldError("memory-value-error", draftRefused && NOT_JSON)}
                       />
+                      {editHold && <SuiteHoldNotice hold={editHold} admin={suiteAdmin} retry="save" />}
                       <div className="flex items-center justify-end gap-2">
                         <Button type="secondary" htmlType="button" onClick={() => setEditing(false)}>
                           Cancel
@@ -1201,6 +1286,11 @@ export function MemoryInspector({
                         </Button>
                       </div>
                     </div>
+                  ) : detail.memory_type === "procedural" ? (
+                    <ProcedureValue
+                      value={detail.value}
+                      stored={<EncodedAwareValue raw={formatValue(detail.value)} />}
+                    />
                   ) : (
                     <EncodedAwareValue raw={formatValue(detail.value)} />
                   )}
@@ -1247,6 +1337,11 @@ export function MemoryInspector({
                             </Button>
                           </Unavailable>
                         </dd>
+                        {restoreHold && (
+                          <dd className="col-span-2">
+                            <SuiteHoldNotice hold={restoreHold} admin={suiteAdmin} retry="restore" />
+                          </dd>
+                        )}
                       </>
                     ) : (
                       <Row label="Status" value={statusLabel(detail.status)} />
@@ -1306,12 +1401,18 @@ export function MemoryInspector({
                     Tags
                   </Title>
                   <div className="flex flex-wrap gap-1.5 items-center">
+                    {/* The Memories list shows the page's namespace: a tag of a memory read in
+                        another is named, and filters nothing. */}
                     {(detail.tags || []).map((t) => (
                       <Chip
                         key={t}
                         label={t}
-                        tip={`Show all memories tagged ${t}`}
-                        onClick={() => searchByTag(t)}
+                        tip={
+                          elsewhere
+                            ? `Read in ${identity.namespace}: switch to it to list its memories tagged ${t}`
+                            : `Show all memories tagged ${t}`
+                        }
+                        onClick={elsewhere ? undefined : () => searchByTag(t)}
                         onRemove={setReason ? undefined : () => onRemoveTag(t)}
                       />
                     ))}
@@ -1512,7 +1613,40 @@ export function MemoryInspector({
                   onToggle={toggleSection}
                   count={history && history.length > 1 ? `${history.length} versions` : undefined}
                 >
-                  {!done.has("history") || history === null ? (
+                  <div className="mb-3">
+                    <PastTimeControl
+                      time={pastTime}
+                      onChange={setPastTime}
+                      coverage={pastRead.state === "answered" ? pastRead.coverage : null}
+                      scope={{ org: identity.org, namespace: identity.namespace }}
+                    />
+                  </div>
+                  {!timeChosen(pastTime) && ticked.length === 2 && history !== null && (
+                    <div className="mb-3">
+                      <RevisionCompare
+                        identity={identity}
+                        memoryKey={memoryKey}
+                        versions={[ticked[0], ticked[1]]}
+                        rows={history}
+                        labelOf={(version) => {
+                          const at = history.findIndex((h) => h.version_text === version);
+                          return at < 0 ? null : `v${history.length - at}`;
+                        }}
+                      />
+                    </div>
+                  )}
+                  {mayAmend && detail && (
+                    <div className="mb-3">
+                      <AmendPastPeriod
+                        id={rowIdentity(identity, detail)}
+                        memoryKey={memoryKey}
+                        onAmended={rereadHistory}
+                      />
+                    </div>
+                  )}
+                  {timeChosen(pastTime) ? (
+                    <PastTimeAnswer read={pastRead} />
+                  ) : !done.has("history") || history === null ? (
                     <LoadingSkeleton label="Loading history">
                       <SkeletonText lines={2} />
                     </LoadingSkeleton>
@@ -1530,6 +1664,15 @@ export function MemoryInspector({
                         const changed = historyChange(h, previousVersion(history, idx));
                         return (
                           <div key={h.version} className="rounded-md bg-surface-2 overflow-hidden">
+                            {h.version_text && (
+                              <div className="px-2 pt-1.5">
+                                <Checkbox
+                                  label={`Compare ${label}`}
+                                  checked={ticked.includes(h.version_text)}
+                                  onCheckedChange={() => tick(h.version_text ?? "")}
+                                />
+                              </div>
+                            )}
                             <button
                               type="button"
                               onClick={() => (isCurrent ? undefined : setDiffVersion(isOpen ? null : h.version))}
@@ -1631,7 +1774,7 @@ export function MemoryInspector({
                     <div className="space-y-2 pl-2 border-l border-border">
                       {lineage.map((s, i) => (
                         <div key={i} className="text-xs -ml-[5px] pl-3 relative">
-                          <span className="absolute left-[-3px] top-1.5 w-1.5 h-1.5 rounded-full bg-accent" />
+                          <span className="absolute left-[-3px] top-1.5 w-1.5 h-1.5 rounded-full bg-border-strong" />
                           <div className="flex items-center gap-2">
                             <span className="font-mono font-medium text-text">{s.step}</span>
                             <span className="text-text-muted">{s.actor}</span>
@@ -1643,6 +1786,24 @@ export function MemoryInspector({
                     </div>
                   )}
                 </Disclosure>
+
+                {/* A check binds content the namespace shares: one user's or one session's
+                    memory and a sensitive one have none, as they take no steward. */}
+                {[detail.user_id, detail.session_id].every((v) => !v || v === "-") && detail.sensitivity !== "high" && (
+                  <SchemaCheckSection
+                    key={`${identity.namespace}/${memoryKey}/${detail.agent || "-"}`}
+                    place={{ org: identity.org, namespace: identity.namespace }}
+                    target={{ kind: "memory", key: memoryKey, agent: detail.agent || "-" }}
+                    read={{
+                      sha: detail.content_sha256 || null,
+                      write: {
+                        kind: "memory",
+                        version: detail.version_text ?? undefined,
+                        sha256: detail.content_sha256 ?? "",
+                      },
+                    }}
+                  />
+                )}
               </>
             )}
           </div>
@@ -1666,7 +1827,13 @@ export function MemoryInspector({
                   chip: `key ${memoryKey}`,
                   line: memoryLine(memoryKey, detail.agent, identity),
                 }}
-                reason={formOpen ? "Save or cancel the edit first." : null}
+                reason={
+                  formOpen
+                    ? "Save or cancel the edit first."
+                    : elsewhere
+                      ? "Ask AI reads the page's namespace, not this memory's."
+                      : null
+                }
                 leave={() => {
                   leaving.current = true;
                   onClose();
@@ -1784,14 +1951,14 @@ export function MemoryInspector({
             actions={
               sourceThread && (
                 <Link
-                  href={navigationHref("sessions", { thread: sourceThread.thread_id })}
+                  href={navigationHref("sessions", { thread: sourceThread.thread_id }, sourceThread.namespace)}
                   size="sm"
                   onClick={(e: React.MouseEvent) => {
                     if (isModifiedClick(e)) return;
                     e.preventDefault();
-                    const { thread_id } = sourceThread;
+                    const { thread_id, namespace } = sourceThread;
                     setSourceThread(null);
-                    openConversationThread(thread_id);
+                    openConversationThread(thread_id, namespace);
                   }}
                 >
                   Open in Conversations
@@ -1885,9 +2052,9 @@ function ProvenanceSection({
                 </Tip>
               ) : p.source_kind === "conversation" ? (
                 <>
-                  From a conversation · <span className="text-text-muted">transcript not retained</span>
+                  From a conversation · <span className="text-text-muted">transcript not available</span>
                   <div className="text-xs text-text-muted">
-                    Recording was off, or it expired past the 180-day window.
+                    Recording was off, it expired past the 180-day window, or you may not read it.
                   </div>
                 </>
               ) : (
@@ -2568,6 +2735,11 @@ function EntityChip({
     setOpen(false);
     go();
   };
+  // An entity of a memory read in another namespace than the page's: the anchor names that
+  // namespace, so a new tab walks its graph, and the popover offers no walk in this tab,
+  // whose Graph shows the page's.
+  const pageNamespace = useStore((s) => s.identity?.namespace);
+  const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
   return (
     <AnchoredPopover
       open={open}
@@ -2575,7 +2747,7 @@ function EntityChip({
       anchor={
         <a
           ref={chipRef}
-          href={graphSeedHref(entity)}
+          href={graphSeedHref(entity, elsewhere ? identity.namespace : undefined)}
           data-focus-key={entityFocusKey(entity)}
           aria-label={`Entity ${entity}`}
           aria-haspopup="dialog"
@@ -2611,7 +2783,7 @@ function EntityChip({
           identity={identity}
           readMentions={readMentions}
           onInspect={(key) => leave(() => onInspect(key))}
-          onWalk={() => leave(() => onWalk(entity))}
+          onWalk={elsewhere ? undefined : () => leave(() => onWalk(entity))}
         />
       )}
     </AnchoredPopover>
@@ -2632,7 +2804,8 @@ function EntitySummary({
   identity: Identity;
   readMentions: () => Promise<RelatedMemoryRow[]>;
   onInspect: (key: string) => void;
-  onWalk: () => void;
+  /** Absent for an entity read in another namespace than the page's: no walk is offered. */
+  onWalk?: () => void;
 }) {
   const [mentions, setMentions] = useState<{ keys: string[]; capped: boolean } | null | { failed: string }>(null);
   const [neighbours, setNeighbours] = useState<string[] | null | { failed: string }>(null);
@@ -2737,18 +2910,22 @@ function EntitySummary({
         )}
       </section>
       <div className="border-t border-border pt-2">
-        <Link
-          href={graphSeedHref(entity)}
-          size="sm"
-          onClick={(e: React.MouseEvent) => {
-            if (isModifiedClick(e)) return;
-            e.preventDefault();
-            onWalk();
-          }}
-        >
-          Open in Graph
-          <Icon name="arrow-right" size="sm" aria-hidden="true" />
-        </Link>
+        {onWalk ? (
+          <Link
+            href={graphSeedHref(entity)}
+            size="sm"
+            onClick={(e: React.MouseEvent) => {
+              if (isModifiedClick(e)) return;
+              e.preventDefault();
+              onWalk();
+            }}
+          >
+            Open in Graph
+            <Icon name="arrow-right" size="sm" aria-hidden="true" />
+          </Link>
+        ) : (
+          <p className="text-xs text-text-muted">{`Read in ${identity.namespace}: switch to it to walk its graph.`}</p>
+        )}
       </div>
     </div>
   );

@@ -87,6 +87,8 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             # Written into the namespace, not copied into it.
             "copied_from": "",
             "copy_rule": "",
+            # It cites no document.
+            "citation_check": None,
         }
 
         counted = await post(

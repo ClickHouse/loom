@@ -102,6 +102,9 @@ async def handle_namespace_snapshot(
                 event_type=a["event_type"],
                 actor=a.get("actor") or "",
                 # An erasure failure an older build wrote with the driver's text is cut.
+                # A copy rule run's source counts are withheld for every caller: the
+                # tail leaves the server inside the snapshot, a file read later by
+                # people no scope check saw.
                 subject_json=caller_audit_subject(
                     str(a["event_type"]), str(a.get("subject_json") or "")
                 ),
@@ -178,6 +181,9 @@ async def _restore_payload(
         )
     )
     await blacklist_guard.enforce_rows(rows)
+    # Last: a refused restore leaves the target's namespace row, its grants and its
+    # memory as they were, and writes no audit row, so the same snapshot restores later.
+    await memory_snapshot.refuse_held(rows, ch=get_client())
     return rows, erased
 
 
@@ -210,7 +216,7 @@ async def handle_namespace_restore(
         if target_existing is None:
             _registry.refuse_sso_name(input.target_namespace)
             if await registration.refused_as_in_use(input.org, input.target_namespace, ch=ch):
-                raise registration.not_admin_error(input.org, input.target_namespace, caller)
+                raise await registration.not_admin_error(input.org, input.target_namespace, caller)
         # A restore's audit row implies its namespace row (rewritten, never deleted), so a
         # replay below is answered only past this check.
         if target_existing is not None:
@@ -261,13 +267,13 @@ async def handle_namespace_restore(
         # soft-deleted one, which is reactivated with every other column
         # carried forward. Reuses the probe above.
         if target_existing is not None and not bool(target_existing.get("active", False)):
-            with identity_write():
+            with identity_write(input.org):
                 await ch.insert(
                     "loom.namespaces", [{**target_existing, "active": True, "updated_at": now}]
                 )
             await grant_cache.changed(input.org)  # the claim cap reads account ties from this table
         elif target_existing is None:
-            with identity_write():
+            with identity_write(input.org):
                 await ch.insert(
                     "loom.namespaces",
                     [

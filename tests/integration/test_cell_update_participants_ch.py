@@ -19,6 +19,10 @@ from server.core.ch import CHClient, query_tag
 from tests.unit.cell_control_owner import owner
 from tests.unit.test_cell_attach import FakeConn
 
+pytestmark = pytest.mark.lite_differs(
+    "cells span ClickHouse hosts and their users and grants; Lite refuses LOOM_CELL"
+)
+
 
 @pytest.mark.asyncio
 async def test_postcutoff_census_waits_for_certified_old_row_and_serving_successor(monkeypatch):

@@ -12,7 +12,8 @@ have to think of a second call.
 Each leg is its op's own handler, called in-process as the consumer `<op>_lead`
 (`symbol_lead`, `grep_lead`) after the history policy gate the transports run for that
 op, so the numbers are the ones the op gives and its trace row is attributable. The
-callers and history legs read the definition by its symbol id.
+callers and history legs read the definition by its symbol id; the callers leg reads a
+definition whose row carries several ids by its location, which seeds them all.
 
 The block is best effort, and its share of the request's resources is bounded:
 
@@ -81,6 +82,7 @@ from pydantic import ValidationError
 from server.code.app import at_commit
 from server.code.app.spans import code_span, start_stage_wall
 from server.code.app.symbol.neighbours import is_doc_path
+from server.code.app.symbol.resolve import _parse_location, walk_ids
 from server.code.domain.index.coverage_claim import (
     UNKNOWN,
     claim_verdict,
@@ -139,9 +141,9 @@ LEAD_KINDS = frozenset(
         "type",
     }
 )
-# The `unread` kind `degraded` lists: a fixed server-side bound (the lead's share of the
-# pool, or a full pool) left the leg unread. A failed leg is noted with the error `_answer`
-# returns; every other kind is a limit working, not a fallback.
+# The `unread` kind `degraded` lists: a fixed server-side bound (the lead's pool slots, or a
+# full pool) left the leg unread. A failed leg is noted with the error `_answer` returns;
+# every other kind is a limit working, not a fallback.
 _DEGRADED = frozenset({"busy"})
 
 
@@ -162,24 +164,31 @@ def call_slots() -> int:
 
 @functools.cache
 def _slots() -> ch.BestEffortSlots:
-    """The lead's share of the pool, sized once: the pool's size is read at startup."""
+    """The lead's pool slots, sized once: the pool's size is read at startup."""
     return ch.BestEffortSlots(limit=lead_slots())
 
 
 def lead_definition(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The first of `rows` (resolved symbol rows or a grep page's enclosing definitions)
-    that a caller, a test or a PR can reach, with its symbol id when the row has one."""
+    that a caller, a test or a PR can reach, with its symbol id when the row has one, and
+    its location when the callers leg walks it by that (`_walked_by_location`) and the
+    location reads back as the row's path and line (a path with a space does not)."""
     for r in rows:
         name = str(r.get("qualified_name") or "")
         path = str(r.get("path") or "")
         kind = str(r.get("kind") or "function")
         if name and kind in LEAD_KINDS and not (is_test_path(path) or is_doc_path(path)):
-            return {
+            line = int(r.get("start_line") or 0)
+            picked = {
                 "symbol": name,
                 "path": path,
-                "line": int(r.get("start_line") or 0),
+                "line": line,
                 "symbol_id": str(r.get("symbol_id") or ""),
             }
+            location = f"{path}:{line}"
+            if _walked_by_location(r, rows) and _parse_location(location) == (path, line):
+                picked["location"] = location
+            return picked
     return None
 
 
@@ -394,6 +403,31 @@ def _pr_row(p: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _walked_by_location(row: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    """Whether the callers leg asks for `row` by its location, which seeds every id the
+    location read gives it (`walk_ids`: both tiers' ids, an overload's lent compiler ids),
+    where its symbol id seeds one. Only for a row read with its revisions
+    (`extent_commit`), whose tiers were joined at one commit or by the location read, so
+    its location reads it back; a read without revisions can join one definition's
+    compiler row to another's parser row. Not when another of `rows` in its file spans its
+    first line: that location would seed the enclosing definition too."""
+    line = int(row.get("start_line") or 0)
+    if not line or "extent_commit" not in row or len(walk_ids(row)) < 2:
+        return False
+    return not any(
+        r is not row
+        and r.get("path") == row.get("path")
+        and int(r.get("start_line") or 0) <= line <= int(r.get("end_line") or 0)
+        for r in rows
+    )
+
+
+def _by_walk(d: dict[str, Any]) -> dict[str, Any]:
+    """The seed of a walk: the definition's location (`_walked_by_location`), else
+    `_by_id`."""
+    return {"name": d["location"]} if d.get("location") else _by_id(d)
+
+
 def _by_id(d: dict[str, Any]) -> dict[str, Any]:
     """The seed of a leg whose op takes a symbol id: the id when the row had one, so the
     op reads that definition instead of resolving the name again."""
@@ -410,7 +444,7 @@ _TESTS_AT_COMMIT = 100
 LEGS: dict[str, tuple[str, Query, Callable[[Any, View | None], dict[str, Any]]]] = {
     "callers": (
         "code.callers",
-        lambda d, past: {**_by_id(d), "depth": 1, "max_nodes": _CALLER_NODES},
+        lambda d, past: {**_by_walk(d), "depth": 1, "max_nodes": _CALLER_NODES},
         callers_entry,
     ),
     "tested": (
@@ -523,6 +557,9 @@ async def _leg(
     # callers, untested), so its answer is not shown.
     if claim.refused:
         return {"unread": "busy"}
+    if name == "callers" and d.get("location") and set(out.seed_symbols) - {d["symbol"]}:
+        # the location now holds another name's definition, whose callers are not this one's
+        return {"unread": "unresolved"}
     view = None
     if pin is not None and pin.past:
         files, merges = await asyncio.gather(

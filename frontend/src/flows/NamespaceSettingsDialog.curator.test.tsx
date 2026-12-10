@@ -18,7 +18,7 @@ vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), Toa
 const WAIT = { timeout: 5000 };
 const OFF = "Off";
 const FINDINGS = "Findings only, no model";
-const ASSIST = "Findings and model opinions, uses a model";
+const ASSIST = "Findings, opinions and drafts, uses a model";
 const PERSONAL = "A person's own namespace is never read by the curator, so it stays off.";
 
 const base: NamespaceInfo = {
@@ -189,7 +189,9 @@ describe("NamespaceSettingsDialog curator mode", () => {
         .map((item) => item.textContent),
     ).toEqual([
       "the namespace's guide;",
-      "the text of each pending proposal of its shared scope that is not marked high, cut to 2,000 characters.",
+      "the text of each pending proposal of its shared scope that is not marked high, cut to 2,000 characters;",
+      "the questions people keep asking that no search answered;",
+      "the passages of its shared documents that answer them.",
       "Title of provider. Needed for model opinions. An operator of this deployment can change this.",
       "Title of guide. Needed for model opinions. A namespace admin can change this.",
     ]);
@@ -207,6 +209,20 @@ describe("NamespaceSettingsDialog curator mode", () => {
     // The stored mode keeps the note, with nothing left to save.
     expect(note()).toHaveTextContent("Title of guide.");
     expect(within(note()).queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  // Fails when the disclosure lacks the questions or the documents' passages: an admin
+  // who saves the mode would consent to less than the pass sends.
+  it("names documents and questions among what assist sends", async () => {
+    await open({ curator_mode: "off" });
+    await pick("Curator", ASSIST);
+    expect(registered()).toEqual([]);
+    const sends = within(note())
+      .getAllByRole("listitem")
+      .map((item) => item.textContent ?? "");
+    expect(sends.some((item) => item.includes("questions people keep asking"))).toBe(true);
+    expect(sends.some((item) => item.includes("passages of its shared documents"))).toBe(true);
+    expect(note()).toHaveTextContent("waits in the Review queue until an admin accepts it");
   });
 
   it("Cancel leaves the stored mode and sends nothing", async () => {
@@ -231,7 +247,8 @@ describe("NamespaceSettingsDialog curator mode", () => {
       "This namespace has no daily cost cap, so the curator's model calls are not capped.",
     );
     expect(within(note()).queryByText("Not met yet:")).toBeNull();
-    expect(within(note()).getAllByRole("listitem")).toHaveLength(2);
+    // The four things the mode sends, and no entry.
+    expect(within(note()).getAllByRole("listitem")).toHaveLength(4);
   });
 
   it("still says what is sent and saves when what the curator needs cannot be read", async () => {

@@ -61,6 +61,9 @@ one of those conventions, update it: "Namespace guide" in `reference.md`.
   was written: check the code before relying on it, then `memory.update` it.
   `unresolved` means it was renamed or removed and not followed: find it again;
   `missing` means it is gone.
+- A fact or passage that is wrong or out of date and not yours to change:
+  report it, never rewrite it ("Reporting a problem with knowledge that is
+  not yours to change" in `reference.md`).
 - Before you report done: one pass over what should outlive the session.
 
 The full shape rules, the receipt table, the end-of-task review and the

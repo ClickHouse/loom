@@ -165,10 +165,13 @@ def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
     assert not worker.active and not worker.approval_enc and not worker.registrant_subject
 
 
+_MIRROR = "mirror-of-the-namespace"
+
+
 def _remove_worker(
     fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool, *, admin: bool, caller: str
 ) -> tuple[Any, dict[Any, Any]]:
-    from server.knowledge.app import connected_accounts, connected_sources
+    from server.knowledge.app import connected_accounts, connected_sources, mirrors
     from server.operations.base import Role
 
     _, worker_key = _seed_worker_row(fake, legacy_only)
@@ -180,8 +183,13 @@ def _remove_worker(
     async def role(_org: str, _namespace: str, wanted: Role) -> bool:
         return admin or wanted == Role.WRITER
 
-    async def forbidden(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("a worker source counts no documents")
+    async def mirror_of(_org: str, _namespace: str) -> str:
+        return _MIRROR
+
+    async def copies(_org: str, namespace: str, _tag: str, **_: Any) -> int:
+        # Only the mirror's copies are counted, for the `copies` word of the answer.
+        assert namespace == _MIRROR, "a worker source counts no documents of its namespace"
+        return 1
 
     caller_auth = object()
     monkeypatch.setattr(sources.authz, "row_in_scope", role)
@@ -189,7 +197,8 @@ def _remove_worker(
     monkeypatch.setattr(connected_sources, "current_auth", lambda: caller_auth)
     monkeypatch.setattr(connected_sources.request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(connected_accounts, "own_subject", AsyncMock(return_value=(ORG, caller)))
-    monkeypatch.setattr(store, "count_documents", forbidden)
+    monkeypatch.setattr(mirrors, "live_mirror", mirror_of)
+    monkeypatch.setattr(fake, "count_documents", copies)
     return worker_key, before
 
 
@@ -208,8 +217,9 @@ def test_remove_retires_a_worker_row_in_place(
             )
         )
     )
-    # The copies are queued, uncounted: the delete request is the queue's answer.
-    assert out.documents_pending == 0
+    # The copies are queued: the delete request is the queue's answer, and the count of
+    # the mirror's copies only chooses the answer's word.
+    assert (out.documents_pending, out.copies) == (0, "retiring")
     worker = fake.rows[worker_key]
     assert queued == [worker.source_id]
     assert not worker.active and worker.pending_delete
@@ -235,7 +245,7 @@ def test_removing_a_retired_worker_row_answers_the_queue(
             )
         )
     )
-    assert out.documents_pending == 0
+    assert (out.documents_pending, out.copies) == (0, "retiring" if mirror else "none")
     assert fake.rows[worker_key].pending_delete is mirror and not fake.rows[worker_key].active
 
 
@@ -869,6 +879,10 @@ def parked(world: Any, library: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
                     row.source_id,
                     seen.created.get(row.name, ops.START),
                     _org_hash(row.org),
+                    # As the statement reads it: the one flag of the stored config.
+                    json.loads(json.loads(row.worker_history.config_json)["worker_assignment"])[
+                        "paused"
+                    ],
                 )
                 for row in world.rows.values()
                 if row.active
@@ -1053,7 +1067,7 @@ def test_a_source_parked_past_the_bound_is_retired_and_imports_again(
     assert library.copies(src.source_id) == []
     assert list(parked.entries) == [src.source_id]
     expired_at = world.now.replace(microsecond=0).isoformat()
-    shown = sources._assigned_sync(world.rows["notes"], world.states["notes"])
+    shown = sources._assigned_sync(world.rows["notes"], world.states["notes"], world.now)
     assert (shown.copies_expired_at, shown.status) == (expired_at, "ok")
     world.tick(_clear_bound() + 1)
     _pass()
@@ -1199,6 +1213,56 @@ def test_the_pass_reports_what_it_expired_and_why(
         assert reported() == [line.replace("=2 expired_waiting=3", "=0 expired_waiting=0")]
         assert {e.source_id: e.queued_at for e in parked.entries.values()} == queued
         assert library.copies(held["aa"].source_id) == []
+
+
+def test_a_paused_source_is_not_counted_silent(world: Any, library: Any, parked: Any) -> None:
+    """Fails when the pass counts a paused source inside the bound as silent: nobody
+    expects its worker to verify it, and the source list does not mark it either."""
+    world.assign("aa", paused=True)
+    world.assign("bbb")
+    for name in ("aa", "bbb"):
+        _verified(world, name, 2 * 86_400)
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 1}
+    shown = {
+        name: sources._assigned_sync(world.rows[name], world.states[name], world.now).silent
+        for name in ("aa", "bbb")
+    }
+    assert shown == {"aa": False, "bbb": True}
+
+
+def test_a_failed_pass_declares_what_it_counted(
+    world: Any, library: Any, parked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that raises after its scan declares no counts, or a pass that
+    counted nothing declares none: a missing row would read as a pass that never ran."""
+    held = world.assign("aa")
+    library.seed(held.source_id, "page-1")
+    _verified(world, "aa", MAX_AGE + 60)
+    world.assign("bbb")
+    _verified(world, "bbb", 2 * 86_400)
+
+    async def unreadable(after: Any) -> Any:
+        raise OSError("the queue did not answer")
+
+    monkeypatch.setattr(queue, "page", unreadable)
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        with pytest.raises(OSError):
+            _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 1, "expired_waiting": 0, "silent_over_day": 1}
+    # A pass over no source declares its zeros.
+    world.rows.clear()
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        with pytest.raises(OSError):
+            _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 0}
+
+
+def _pass_in(ctx: Any) -> None:
+    """One pass inside the pass context `ctx`, which `asyncio.run` copies into its task."""
+    assert cleanup.pass_context.current() is ctx
+    asyncio.run(cleanup.run_once())
 
 
 def test_a_source_at_its_cap_keeps_its_copies_past_the_age_bound(

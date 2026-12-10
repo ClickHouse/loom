@@ -11,7 +11,9 @@ This page sets up a checkout for working on Loom's code. To evaluate Loom withou
   `xcode-select --install` on macOS. A plain `pip install -e .` needs neither.
 - **Docker** with Compose 2.34 or later (the dev compose file pulls ClickHouse daily),
   for ClickHouse and the stacks.
-- **Node 22** (the version CI uses) for the dashboard and the TypeScript SDK.
+- **Node 22** (the version CI uses) for the dashboard and the TypeScript SDK; building the SDK
+  needs Node 22.22 or later on the 22.x line
+  ([TypeScript SDK](../reference/typescript-sdk.md#install)).
 - **Go** with `gofmt` on `PATH` for the Go SDK generator check in `make lint`.
 - **rustfmt** on `PATH` for the Rust SDK generator checks in `make lint`.
   Install with `sudo apt-get install rustfmt` on Debian/Ubuntu. With rustup,
@@ -24,8 +26,14 @@ This page sets up a checkout for working on Loom's code. To evaluate Loom withou
 
 ## Python environment
 
-The make targets run `.venv/bin/python` by default (`PYTHON ?= .venv/bin/python` in the
-[`Makefile`](../../Makefile)); CI overrides it with `PYTHON=python`.
+Every make target that runs Python runs `$(PYTHON)`, `.venv/bin/python` by default
+(`PYTHON ?= .venv/bin/python` in the [`Makefile`](../../Makefile)); the `bench-*` targets
+run it through `BENCH_PYTHON`, which puts the repository root first on `PYTHONPATH`. CI
+builds that `.venv` from `uv.lock`; `make <target> PYTHON=<interpreter>` picks another.
+The exceptions: `make server` and `make install` run the `python`, `uvicorn` and `pip` on
+`PATH`; `make bootstrap` runs the `python3` on `PATH` (a virtualenv's when one is active),
+and so do `dev`, `dev-cloud`, `down`, `down-all` and `clean`, which run `bootstrap` first;
+each SDK adapter target creates a venv with `uv venv` and runs that venv's python.
 
 ```bash
 git clone https://github.com/ClickHouse/loom.git && cd loom
@@ -40,12 +48,12 @@ pip install -e ".[dev,code]"
 
 `make install` runs `pip install -e ".[dev]"` into the active interpreter.
 
-| Extra            | Adds                                                                                        |
-| ---------------- | ------------------------------------------------------------------------------------------- |
-| `dev`            | test, lint and type tools, the lemmatizer                                                   |
-| `code`           | tree-sitter grammars and numpy for the code index and its tests (CI installs `.[dev,code]`) |
-| `local-embedder` | the CPU embedder                                                                            |
-| `ingest`         | the S3 client `dev/loom_ingest.py` fetches an `s3://` source with                           |
+| Extra            | Adds                                                                              |
+| ---------------- | --------------------------------------------------------------------------------- |
+| `dev`            | test, lint and type tools, the lemmatizer                                         |
+| `code`           | tree-sitter grammars for the code index and its tests (CI installs `.[dev,code]`) |
+| `local-embedder` | the CPU embedder                                                                  |
+| `ingest`         | the S3 client `dev/loom_ingest.py` fetches an `s3://` source with                 |
 
 ## A local ClickHouse
 
@@ -65,7 +73,7 @@ Both listen on `localhost:8123` with user `loom`, password `loomdev` and databas
 Then apply the schema:
 
 ```bash
-make migrate          # python -m server.core.schema.migrate
+make migrate          # apply pending migrations
 make migrate-status   # applied and pending
 make migrate-dry      # what would apply
 ```
@@ -81,6 +89,8 @@ Compose reads the `.env` in the first `-f` file's directory. With `compose.yaml`
 ```bash
 make server     # uvicorn server.main:app on :7777 with --reload
 ```
+
+`make server` runs `python` and `uvicorn` from `PATH`, not `$(PYTHON)`, so activate the venv first (`. .venv/bin/activate`).
 
 `make server` sets `LOOM_INSTANCE_LABEL=dev:make-server:7777` unless you set one. A process outside the compose deployment refuses to boot unlabelled; the label keeps its ledger rows and spans apart from a deployment's on a shared ClickHouse. The server applies pending migrations at boot (`LOOM_BOOT_MIGRATE=true`) before it answers.
 

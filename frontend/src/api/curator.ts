@@ -1,6 +1,6 @@
 // The `curator.status` client, imported from here rather than through the `api.ts` barrel:
-// only the Review queue's Curator and Proposals tabs and the namespace settings dialog call
-// it.
+// only the Review queue's Curator, Proposals and Learnings tabs and the namespace settings
+// dialog call it.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
@@ -33,8 +33,13 @@ export interface CuratorFinding {
   memory_key: string;
   code: string;
   title: string;
-  /** What the code counts for the fact; 0 for a code that counts nothing. */
+  /** What the code counts for the fact; 0 for a code that counts nothing. For a pin
+   *  candidate, the days of the last 7 it was served on. */
   count: number;
+  /** A pin candidate's distinct readers in those days and their sessions; null when they
+   *  were not counted, and absent from a server one release behind. */
+  readers?: number | null;
+  sessions?: number | null;
   /** What the finding points at: a stale link's file and definition, or "". */
   ref?: string;
 }
@@ -43,6 +48,9 @@ export interface CuratorFindings {
   items: CuratorFinding[];
   /** Why the section lists nothing, or "". */
   unavailable?: string;
+  /** What a listed section leaves out, with the server's words for it; null or absent when
+   *  it leaves nothing out. */
+  partial?: CuratorCode | null;
 }
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */
@@ -97,8 +105,102 @@ export interface CuratorOpinion {
   memory_id: string;
   verdict: CuratorCode;
   reason: CuratorCode;
-  /** The guide has a later revision than the one the model read. */
+  /** Sent only by a server one release behind, for an opinion given under an earlier
+   *  revision of the guide: `opinionsByProposal` reads such an item as withheld. */
   earlier_guide?: boolean;
+}
+
+/** A pending proposal whose stored opinion is not served. `title` is the server's words
+ *  for `reason`: `proposal_changed` or `evidence_changed`. */
+export interface CuratorWithheldOpinion {
+  memory_id: string;
+  reason: string;
+  title: string;
+}
+
+/** What the report says about one proposal's opinion: the verdict served, or why none is. */
+export type OpinionOnProposal = { served: CuratorOpinion } | { withheld: CuratorWithheldOpinion };
+
+/** The `opinions` section by proposal id: the served verdict or the withheld entry. A
+ *  proposal with neither has no key. An item marked `earlier_guide` reads as withheld for
+ *  `evidence_changed`, and an answer with no `withheld` list as one that withholds nothing
+ *  else. */
+export function opinionsByProposal(answer: CuratorStatus): Map<string, OpinionOnProposal> {
+  const out = new Map<string, OpinionOnProposal>();
+  for (const withheld of answer.opinions?.withheld ?? []) out.set(withheld.memory_id, { withheld });
+  for (const o of answer.opinions?.items ?? []) {
+    const withheld = { memory_id: o.memory_id, reason: "evidence_changed", title: "Guide changed since opinion" };
+    out.set(o.memory_id, o.earlier_guide ? { withheld } : { served: o });
+  }
+  return out;
+}
+
+/** The newest weekly reminder posted to the namespace's reminder inbox. */
+export interface CuratorLastReminder {
+  task_id: string;
+  /** The ISO week the reminder was posted for. */
+  week: string;
+  /** The task's status now: `blocked` while it waits, else what ended it. */
+  status: string;
+  created_at: string;
+}
+
+/** The namespace's items under stewardship in counts, and where its weekly reminder goes. */
+export interface CuratorStewardship {
+  /** Items per state; a state with no item is left out. */
+  by_state?: Record<string, number>;
+  nobody_to_act?: number;
+  /** The inbox the namespace named for its reminder, or "". */
+  reminder_inbox?: string;
+  /** Whether the named inbox is still one the namespace owns; false when none is named. */
+  inbox_ok?: boolean;
+  last_reminder?: CuratorLastReminder | null;
+  /** `too_large` when the counts were not computed and the reminder fields were;
+   *  `unreadable` when no field was filled; "" when the section was computed. */
+  unavailable?: string;
+}
+
+/** Whether the quotes a draft rests on stand in the document revision it cites, checked
+ *  under the caller's token when the report was read. */
+export interface CuratorDraftEvidence {
+  /** `found`, `not_in_cited_revision` or `unchecked`. */
+  verdict: string;
+  /** Why, for a verdict other than `found`, as the server's code; "" with `found`. */
+  reason?: string;
+  /** With `found`: the document's text around the quotes, as plain text. */
+  passage?: string;
+  /** With `found`: each quote's [start, end] in code points of `passage`, in order and apart. */
+  quote_spans?: number[][];
+}
+
+/** One drafted answer that waits for review, beside what a reviewer checks it against. */
+export interface CuratorDraft {
+  candidate_id: string;
+  memory_key: string;
+  /** The server's hash of the draft's text, the one `learnings.list` serves for it. */
+  content_sha256: string;
+  /** The question the draft answers; null once it is no longer kept. */
+  question?: string | null;
+  /** `current` or `expired`. */
+  question_state?: string;
+  source_uri?: string;
+  revision?: number;
+  /** Who wrote the cited revision, and when; "" and null unless its text was compared. */
+  source_actor?: string;
+  source_class?: string;
+  source_ingested_at?: string | null;
+  run_id?: string;
+  evidence: CuratorDraftEvidence;
+}
+
+/** The curator's drafted answers of the namespace that wait for review. */
+export interface CuratorDrafts {
+  open: number;
+  /** The most that may wait. */
+  cap: number;
+  items: CuratorDraft[];
+  /** Why the section lists nothing, or "". */
+  unavailable?: string;
 }
 
 /** Every section is optional: a server on an earlier build answers the ones it has. So is
@@ -120,16 +222,19 @@ export interface CuratorStatus {
   primer?: CuratorPrimer | null;
   pin?: CuratorFindings | null;
   unpin?: CuratorFindings | null;
-  opinions?: { items: CuratorOpinion[]; unavailable?: string } | null;
+  opinions?: { items: CuratorOpinion[]; withheld?: CuratorWithheldOpinion[]; unavailable?: string } | null;
   budget?: CuratorBudget | null;
+  stewardship?: CuratorStewardship | null;
+  drafts?: CuratorDrafts | null;
 }
 
 /** POST /v1/curator.status (admin): what in the namespace needs a person. Every section,
  *  or the ones `sections` names. `limit` is the most findings a section lists; the answer
- *  carries no total. `memoryIds` names the proposals whose opinions are asked for. */
+ *  carries no total. `memoryIds` names the proposals whose opinions are asked for, and
+ *  `candidateIds` the review candidates the `drafts` section lists. */
 export async function curatorStatus(
   id: Pick<Identity, "org" | "namespace">,
-  opts: { limit: number; sections?: string[]; memoryIds?: string[] } & RequestOpts,
+  opts: { limit: number; sections?: string[]; memoryIds?: string[]; candidateIds?: string[] } & RequestOpts,
 ): Promise<CuratorStatus> {
   const body = {
     org: id.org,
@@ -137,6 +242,7 @@ export async function curatorStatus(
     limit: opts.limit,
     ...(opts.sections ? { sections: opts.sections } : {}),
     ...(opts.memoryIds ? { memory_ids: opts.memoryIds } : {}),
+    ...(opts.candidateIds ? { candidate_ids: opts.candidateIds } : {}),
   };
   return post<CuratorStatus>("/v1/curator.status", body, opts.signal);
 }

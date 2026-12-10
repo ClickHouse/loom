@@ -1,5 +1,7 @@
-"""The line the combined search tool prints under a hit of an imported copy
-(`synced_from`): an assigned source's upload or an MCP worker copy. Pure: no I/O."""
+"""What the combined search tool prints of a knowledge hit's document: its title, link
+and source date on the hit's own line, and under a hit of an imported copy
+(`synced_from`: an assigned source's upload or an MCP worker copy) where the copy came
+from. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -32,18 +34,28 @@ def _checked(synced_at: Any, now: datetime) -> str:
     return f"checked {ago(max(0, int((now - at).total_seconds())))}"
 
 
+def document_part(hit: Mapping[str, Any]) -> str:
+    """`<title> (<source_link>, <date>)` of a hit's document, each part left out when
+    the hit has none: the title on one line, the link a reader opens and the day its
+    source last changed (the structured hit carries the whole time)."""
+    title = _cut(_one_line(hit.get("title")))
+    link = _one_line(hit.get("source_link"))
+    day = _one_line(hit.get("source_modified_at"))[:10]
+    at_source = ", ".join(part for part in (link, day) if part)
+    return " ".join(part for part in (title, f"({at_source})" if at_source else "") if part)
+
+
 def imported_line(synced: Mapping[str, Any], now: datetime) -> str:
-    """`imported from <name>, checked <age>; current document: <link> (id <id>)`: the
-    copy's source, how old the copy's text is at most (`synced_at`: an assigned source's
-    last verified turn, an MCP worker copy's last read that matched its text), and where
-    the current document is read (the id alone when the copy has no link)."""
-    link = _one_line(synced.get("link"))
-    document_id = _cut(_one_line(synced.get("document_id")))
-    current = f"{link} (id {document_id})" if link else f"id {document_id}"
+    """`imported from <name>, checked <age>; current document: id <id>`: the copy's
+    source, how old the copy's text is at most (`synced_at`: an assigned source's last
+    verified turn, an MCP worker copy's last read that matched its text), and the id the
+    host's own read tool takes for the current document. The document's link is on the
+    hit's own line."""
     return (
         f"imported from {_cut(_one_line(synced.get('name')))}, "
-        f"{_checked(synced.get('synced_at'), now)}; current document: {current}"
+        f"{_checked(synced.get('synced_at'), now)}; "
+        f"current document: id {_cut(_one_line(synced.get('document_id')))}"
     )
 
 
-__all__ = ["imported_line"]
+__all__ = ["document_part", "imported_line"]

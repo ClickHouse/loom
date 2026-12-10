@@ -3,7 +3,6 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from server.core.diagnostics import private_work
@@ -14,6 +13,7 @@ from server.knowledge.app.mcp_worker_read import (
     WorkerReadScope,
 )
 from server.knowledge.domain.mcp_identity import resource_uri
+from server.knowledge.domain.source_fields import display_link
 
 # not a setting: the fixed document ceiling leaves room for the transport envelope.
 _MAX_LIVE_DOCUMENT_WIRE_BYTES = 16 * 1024 * 1024
@@ -23,20 +23,6 @@ ResolveWorker = Callable[[UUID], WorkerReadChannel | None]
 RetainPublication = Callable[
     [WorkerReadScope, Callable[[], Awaitable[None]], float], Awaitable[None]
 ]
-
-
-def display_link(uri: str | None) -> str | None:
-    """`uri` when it is a link a reader may be shown: https, a host, no user name, and
-    no backslash, space or control character; else None."""
-    if not uri or "\\" in uri or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in uri):
-        return None
-    try:
-        parsed = urlsplit(uri)
-        if parsed.scheme == "https" and parsed.hostname and parsed.username is None:
-            return uri
-    except ValueError:
-        pass
-    return None
 
 
 def _check_publication_size(document: KnowledgeSourceLiveDocument) -> None:

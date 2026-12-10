@@ -20,6 +20,7 @@ BASELINE = MIGRATIONS / "016_baseline.sql"
 # other census table carries no TTL: Loom deletes memory only when its writer
 # asks.
 TRANSIENT_TABLES = {
+    "instance_transfer_orgs": "the orgs a transfer names, kept a day past its ledger row",
     "events": "the raw event stream; the per-event views copy what is kept",
     "search_trace_log": "a per-search trace for tuning, not a record anyone wrote",
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",
@@ -189,6 +190,37 @@ def test_the_journal_files() -> None:
         "137_knowledge_reports.sql",
         "138_knowledge_suite_required.sql",
         "139_curator_draft_evidence.sql",
+        "140_conflict_allowlist_hashes.sql",
+        "141_namespace_invites.sql",
+        "142_document_source_columns.sql",
+        "144_memory_code_link_covered.sql",
+        "148_read_receipts_consumer.sql",
+        "149_knowledge_report_resolution.sql",
+        "150_corrections.sql",
+        "151_graph_links_by_fact.sql",
+        "152_chunk_doc_len.sql",
+        "153_namespace_reminder_inbox.sql",
+        "154_chunk_vectors.sql",
+        "155_chunk_vector_state.sql",
+        "156_instance_transfers.sql",
+        "157_knowledge_schema_checks.sql",
+        "158_query_history_sources_query_log.sql",
+        "159_namespace_finding_counts.sql",
+        "160_copy_rule_schedule.sql",
+        "161_memory_copy_rule_runs.sql",
+        "162_authority_copy.sql",
+        "163_conflict_allowlist_confirmed.sql",
+        "164_reinforcement_usage_counters.sql",
+        "165_code_chunks_unpartitioned.sql",
+        "166_org_registry_gate.sql",
+        "167_shared_versions.sql",
+        "168_cost_rollup_ingested_at.sql",
+        "169_blob_upload_location.sql",
+        "170_agent_spend_hourly.sql",
+        "171_retention_stamps.sql",
+        "172_usage_meter.sql",
+        "173_memory_embeddings_dim_index.sql",
+        "174_memory_vectors.sql",
     ]
 
 
@@ -255,19 +287,59 @@ def test_memory_content_tables_carry_no_ttl_unless_transient() -> None:
     )
 
 
-def test_code_chunks_is_partitioned_by_repository_index() -> None:
-    """Each repository index has its own parts, so a retired index leaves by
-    DROP PARTITION. A partition key is CREATE-only, so the baseline declares it."""
-    key = "\nPARTITION BY (org, namespace)\nORDER BY (org, namespace, embedding_model, path, chunk_id)"
-    assert key in ddl("code_chunks")
-    baseline = BASELINE.read_text()
-    create = baseline.split("CREATE TABLE IF NOT EXISTS loom.code_chunks\n", 1)[1].split(";", 1)[0]
-    assert key in create
+# Tables partitioned per tenant, one partition per org or namespace. At thousands of
+# tenants each holds parts no merge joins, every mutation walks them all, and one insert
+# block spans at most 100 partitions. Each is rebuilt without the tenant key or moved to
+# Postgres by its storage-layout wave, and leaves this map; no other table joins it.
+# The index tables are the exception: a graph is per part, so a read set shares a graph
+# with no other tenant's rows only in a partition of its own (one model and, for memory,
+# one scope). They hold rows only for the namespaces an index worker selected, at most a
+# cap per org, and their inserts are split into blocks of at most 100 partitions.
+TENANT_PARTITIONED = {
+    "chunk_vectors": "(org, namespace, embedding_model)",
+    "memory_vectors": "(org, namespace, embedding_model, scope)",
+    "entity_canonical_map": "org",
+    "namespace_grants": "org",
+    "namespace_ontology": "org",
+    "namespace_snapshots": "org",
+    "namespace_types": "org",
+    "namespace_visits": "org",
+    "namespaces": "org",
+    "service_accounts": "org",
+    "shared": "(org, namespace)",
+    "user_state": "org",
+    "working_memory": "(org, namespace)",
+}
 
 
-def test_no_vector_index_is_declared() -> None:
-    """No table declares an HNSW index: vector search is an exact cosineDistance scan."""
-    assert "vector_similarity(" not in schema_text()
+def test_no_table_gains_a_partition_per_tenant() -> None:
+    partitioned = {}
+    for name in tables():
+        m = re.search(r"^PARTITION BY (.+)$", ddl(name), re.M)
+        if m and re.search(r"\b(org|namespace)\b", m.group(1)):
+            partitioned[name] = m.group(1)
+    assert partitioned == TENANT_PARTITIONED
+
+
+def test_vector_indexes_are_declared_only_on_index_tables() -> None:
+    """Exactly two migration statements declare an HNSW index, the CREATEs of
+    loom.chunk_vectors and loom.memory_vectors, one index each, and the schema holds those
+    two alone: every other vector search is an exact cosineDistance scan."""
+    from server.core.schema.journal import sorted_migrations, split_statements
+    from server.core.schema.vector_index_ddl import INDEX_TABLES, declares_index
+
+    declaring = [
+        stmt
+        for path in sorted_migrations(MIGRATIONS.glob("*.sql"))
+        for stmt in split_statements(path.read_text())
+        if "vector_similarity" in stmt.lower()
+    ]
+    assert [stmt.split("\n", 1)[0] for stmt in declaring] == [
+        f"CREATE TABLE IF NOT EXISTS loom.{table}" for table in INDEX_TABLES
+    ]
+    assert all(declares_index(stmt) and stmt.count("vector_similarity(") == 1 for stmt in declaring)
+    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 2
+    assert all("vector_similarity(" in ddl(table) for table in INDEX_TABLES)
     assert "vector_similarity(" not in BASELINE.read_text()
 
 

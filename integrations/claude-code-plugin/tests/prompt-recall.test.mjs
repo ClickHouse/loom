@@ -958,3 +958,9 @@ test("recallBody carries the hook's bound as the pack's deadline, and none when 
   assert.equal(recallBody(scope, {}, "q", { deadlineMs: 3000 }).deadline_ms, 3000);
   assert.equal("deadline_ms" in recallBody(scope, {}, "q"), false);
 });
+
+test("recallBody names the keys the pack leaves out, and no field for none", () => {
+  const scope = { org: "o", namespace: "n", agent: "a" };
+  assert.deepEqual(recallBody(scope, {}, "q", { excludeKeys: ["a/b"] }).exclude_keys, ["a/b"]);
+  assert.equal("exclude_keys" in recallBody(scope, {}, "q"), false);
+});

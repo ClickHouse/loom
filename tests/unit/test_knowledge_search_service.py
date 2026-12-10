@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -14,6 +16,7 @@ from server.knowledge.app.search import (
     keys_search,
     lexical_search,
 )
+from server.knowledge.domain.date_range import DateRange
 
 
 class StubCH:
@@ -56,12 +59,17 @@ def _q(**overrides) -> HybridSearchQuery:
 async def test_hybrid_search_emits_canonical_filters() -> None:
     ch = StubCH()
     ch.query_all_returns.append([_row()])
-    out = await hybrid_search(_q(), ch=ch)
+    dated = DateRange(datetime(2024, 3, 1), datetime(2024, 3, 31))
+    out = await hybrid_search(_q(dated=dated, tags=["policy"], tags_every=True), ch=ch)
     sql, params = ch.query_all_calls[0]
     assert "doc_superseded_at IS NULL" in sql
     assert "embedding_dim > 0" in sql
     assert "embedding_model = {model:String}" in sql
-    assert "ORDER BY distance ASC" in sql
+    # Under a date range and the every-tag switch the bare distance is still the one
+    # sort key, straight before the limit: the shape that pushes the top-k into the scan.
+    assert "dated_at >= {dated_since:DateTime}" in sql
+    assert re.search(r"ORDER BY distance ASC\s+LIMIT \{top_k:UInt32\}", sql)
+    assert sql.count("ORDER BY") == 1
     assert params["model"] == "text-embedding-3-small"
     assert len(out) == 1 and isinstance(out[0], ChunkHit)
     # Which write inserted the chunk: what the Postgres authority's check reads.

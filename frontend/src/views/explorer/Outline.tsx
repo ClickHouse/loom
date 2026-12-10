@@ -223,9 +223,7 @@ export function Outline({
                 <div className="flex items-center gap-1 min-w-0">
                   {isSeed ? <span className="text-xs text-text-muted shrink-0">seed</span> : null}
                   <span className={`truncate text-sm text-text ${isSelected ? "font-semibold" : ""}`}>{n.entity}</span>
-                  {pinned.has(n.entity) && (
-                    <Icon name="pin" size="xs" aria-hidden="true" className="shrink-0" color="var(--color-accent)" />
-                  )}
+                  {pinned.has(n.entity) && <Icon name="pin" size="xs" aria-hidden="true" className="shrink-0" />}
                   {hidden > 0 && (
                     <Badge text={`+${hidden}`} state="neutral" size="sm" className="inline-flex shrink-0" />
                   )}

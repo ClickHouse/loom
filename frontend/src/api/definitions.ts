@@ -64,15 +64,30 @@ export interface DefinitionClaim {
   applies_to?: AppliesTo;
 }
 
+/** A recorded decision that two of a dispute's definitions both apply. */
+export interface DefinitionException {
+  memory_key_a: string;
+  memory_key_b: string;
+  allowed_at: string;
+  /** Who recorded it, as the server names the caller. */
+  allowed_by: string;
+  reason: string;
+  /** False once either definition's text changed: the decision no longer holds. */
+  current: boolean;
+}
+
 export interface DefinitionDispute {
   /** Every name (case and spacing folded, sorted) exactly these definitions hold. */
   names: string[];
   /** Two or more, by key. */
   claims: DefinitionClaim[];
   /** `alternatives` when the definitions that differ each declare another team or product;
-   *  `suspected` otherwise. Absent from a server that tells none apart, and a state this
-   *  build does not hold reads as `suspected`. */
+   *  `allowed` when an admin recorded that those which declare none both apply; `suspected`
+   *  otherwise. Absent from a server that tells none apart, and a state this build does not
+   *  hold reads as `suspected`. */
   state?: string;
+  /** The decisions recorded for pairs of the claims. Absent from a server that reads none. */
+  exceptions?: DefinitionException[];
 }
 
 export interface DefinitionDisputes {
@@ -85,26 +100,53 @@ export interface DefinitionDisputes {
   capped: boolean;
   /** Names two or more definitions hold whose text was not read. */
   unread_names: string[];
+  /** The request fields the server did not apply: `term` from one that filters by no name. */
+  ignored_args?: string[];
 }
 
 /** POST /v1/memory.definitions.disputes (viewer): the names whose current definitions in the
- *  namespace differ, each with the definitions that disagree. */
+ *  namespace differ, each with the definitions that disagree. `term` keeps the one dispute
+ *  that holds that name; the field is sent only when set. */
 export async function listDefinitionDisputes(
   id: Pick<Identity, "org" | "namespace">,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { term?: string | null } = {},
 ): Promise<DefinitionDisputes> {
   return post<DefinitionDisputes>(
     "/v1/memory.definitions.disputes",
-    { org: id.org, namespace: id.namespace },
+    { org: id.org, namespace: id.namespace, ...(opts.term ? { term: opts.term } : {}) },
     opts.signal,
   );
 }
 
+/**
+ * POST /v1/conflicts.resolve (admin): records that two definitions of one name both apply,
+ * under the hash each claim was read with, so a definition edited since is refused with 409
+ * PRECONDITION_FAILED. False when nothing was recorded: a definition is gone, the server
+ * records the decision for conflicting memories only, or a conflict once joined the two
+ * (`first` lists `second` in `conflict_with`): the server then answers for that conflict,
+ * and a declared scope, an edit or a delete settles the name.
+ */
+export async function allowBoth(
+  id: Pick<Identity, "org" | "namespace">,
+  first: Pick<DefinitionClaim, "memory_id" | "content_sha256">,
+  second: Pick<DefinitionClaim, "memory_id" | "content_sha256">,
+  reason: string,
+): Promise<boolean> {
+  const answer = await post<{ resolved: boolean }>("/v1/conflicts.resolve", {
+    org: id.org,
+    namespace: id.namespace,
+    memory_id: first.memory_id,
+    peer_id: second.memory_id,
+    decision: "allow",
+    reason,
+    approved_sha256: first.content_sha256,
+    peer_approved_sha256: second.content_sha256,
+  });
+  return answer.resolved;
+}
+
 /** The definition's stored value is no longer an object to declare a scope in: nothing is written. */
 export class NotADefinition extends Error {}
-
-/** The mark of a copy rule's run on a row's `source_trace`: the run wrote the row's text. */
-const COPY_RULE_TRACE = "copy_rule:";
 
 /**
  * Declares what a definition applies to: reads its stored value, replaces `applies_to` in it
@@ -126,15 +168,12 @@ export async function declareAppliesTo(
   const declared = Object.fromEntries(Object.entries(scope).filter(([, name]) => name));
   if (Object.keys(declared).length > 0) next.applies_to = declared;
   else delete next.applies_to;
-  const fields = rowFields(stored);
-  // An edited value is no longer the text the rule's run wrote, and memory.set refuses the
-  // mark from a caller.
-  if (stored.source_trace?.startsWith(COPY_RULE_TRACE)) delete fields.source_trace;
   await post("/v1/memory.set", {
     ...row,
     memory_key: claim.memory_key,
     value: next,
-    ...fields,
+    // Less a copy rule's mark: `rowFields` leaves out a trace memory.set refuses.
+    ...rowFields(stored),
     if_match_sha256: claim.content_sha256,
   });
 }

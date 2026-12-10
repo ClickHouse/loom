@@ -338,7 +338,7 @@ async def test_scip_tier_coexists_and_wins(code_env) -> None:
             ],
         }
     )
-    stats = await apply_delta(repo, org, ns, delta)
+    stats = await apply_delta(repo, org, ns, delta, tier="clang")
     assert stats.symbols_new == 1 and stats.edges_new == 1
 
     rows = await repo.symbols_by_name(org, ns, "DB::Squasher::flush")
@@ -348,7 +348,7 @@ async def test_scip_tier_coexists_and_wins(code_env) -> None:
     assert str(rows[0]["tier"]) == "scip"
 
     # idempotent re-apply converges (no new rows)
-    stats2 = await apply_delta(repo, org, ns, delta)
+    stats2 = await apply_delta(repo, org, ns, delta, tier="clang")
     assert stats2.symbols_new == 0 and stats2.edges_new == 0
 
 
@@ -729,6 +729,32 @@ async def test_edit_context_batch_places_a_method_two_classes_define(code_env, m
         assert all(not target.candidates for target in every.edit_targets)
 
 
+async def test_edit_context_reads_the_source_lines_a_diff_changes(code_env, monkeypatch) -> None:
+    """A diff's changed lines are read where the index recorded a source language; a
+    docs file the diff also changes takes no read."""
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    reader = b"class Reader:\n    def load(self):\n        return 'reader'\n"
+    await _ingest(repo, org, ns, source=reader, path="pkg/io/reader.py")
+    diff = (
+        "--- a/pkg/io/reader.py\n+++ b/pkg/io/reader.py\n@@ -3 +3 @@\n"
+        "-        return 'reader'\n+        return 'cache'\n"
+        "--- a/docs/guide.md\n+++ b/docs/guide.md\n@@ -1 +1 @@\n-old\n+new\n"
+    )
+    out = await handle_code_edit_context(
+        CodeEditContextInput(org=org, namespace=ns, diff=diff, include_lessons=False)
+    )
+    assert [unit.symbol for unit in out.definitions] == ["pkg.io.reader::Reader::load"]
+    assert [target.name for target in out.edit_targets] == ["pkg/io/reader.py:3"]
+    assert "names_not_read" not in out.model_dump()
+
+
 async def test_edit_context_batch_returns_shared_member_source_at_its_revision(
     code_env, monkeypatch
 ) -> None:
@@ -1097,9 +1123,9 @@ _AT_LATER = {
 }
 
 
-def _two_commit_mirror(monkeypatch, tmp_path, first=_AT_FILES) -> tuple[str, str]:
-    """(old, head): a repository whose head adds `_AT_LATER` to `first`, served as the
-    namespace's mirror."""
+def _two_commit_mirror(monkeypatch, tmp_path, first=_AT_FILES, later=_AT_LATER) -> tuple[str, str]:
+    """(old, head): a repository whose head applies `later` to `first` (a None source
+    removes the file), served as the namespace's mirror."""
     import subprocess
 
     from server.code.app import at_commit
@@ -1122,8 +1148,11 @@ def _two_commit_mirror(monkeypatch, tmp_path, first=_AT_FILES) -> tuple[str, str
     git("config", "user.email", "t@example.invalid")
     git("config", "user.name", "t")
     commits = []
-    for batch in (first, _AT_LATER):
+    for batch in (first, later):
         for path, source in batch.items():
+            if source is None:
+                (wt / path).unlink()
+                continue
             (wt / path).parent.mkdir(parents=True, exist_ok=True)
             (wt / path).write_bytes(source)
         git("add", ".")
@@ -1234,6 +1263,53 @@ async def test_tests_for_at_an_older_commit_leaves_out_a_test_added_after_it(
     assert [t["path"] for t in out.tests] == ["tests/test_views.py"]
     assert "changed_since_at" not in out.tests[0]
     assert out.total == 1 and out.at_commit == {"sha": old, "head": head, "dropped": 1}
+
+
+_JOBS = b"def first():\n    return 1\n\n\ndef second():\n    return 2\n"
+
+
+async def test_edit_context_reads_names_at_an_older_commit_at_the_head(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """Since the older commit the file was renamed and two lines were added at its top:
+    a line and a symbol named at the commit answer the head's definitions, under the
+    caller's names, and the block lists where the head reads them."""
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    renamed = {"src/jobs.py": None, "src/tasks.py": b"import os\n\n" + _JOBS}
+    old, head = _two_commit_mirror(monkeypatch, tmp_path, {"src/jobs.py": _JOBS}, renamed)
+    await _ingest(repo, org, ns, source=renamed["src/tasks.py"], sha=head, path="src/tasks.py")
+    await repo.set_state(org, ns, "git_head", head)
+    names = ["src/jobs.py:6", "src/jobs.py:first"]
+    query = CodeEditContextInput(
+        org=org, namespace=ns, names=names, at_commit=old, include_lessons=False
+    )
+
+    out = await handle_code_edit_context(query)
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        (names[0], "resolved"),
+        (names[1], "resolved"),
+    ]
+    bodies = [out.definitions[t.definition_indices[0]].body.strip() for t in out.edit_targets]
+    assert bodies == ["def second():\n    return 2", "def first():\n    return 1"]
+    wire = out.model_dump(mode="json")
+    assert wire["at_commit"] == {
+        "sha": old,
+        "head": head,
+        "names": [
+            {"name": names[0], "at_head": "src/tasks.py:8", "line_changed_since_at": False},
+            {"name": names[1], "at_head": "src/tasks.py:first", "line_changed_since_at": False},
+        ],
+    }
+    now = await handle_code_edit_context(query.model_copy(update={"at_commit": ""}))
+    assert [t.status for t in now.edit_targets] == ["not_found", "not_found"]
+    assert "at_commit" not in now.model_dump(mode="json")
 
 
 async def test_the_lead_at_an_older_commit_leaves_out_a_caller_and_test_added_after_it(
@@ -1460,7 +1536,7 @@ async def test_edit_context_does_not_attach_indirect_example_to_an_overload(
             ],
         }
     )
-    await apply_delta(repo, org, ns, delta)
+    await apply_delta(repo, org, ns, delta, tier="clang")
 
     result = await handle_code_edit_context(
         CodeEditContextInput(org=org, namespace=ns, name="DB::value", include_lessons=False)
@@ -1975,7 +2051,7 @@ _SETTING_FN_CHANGES = (
     ("    FunctionAccessCheck access_check;\n\n", ""),
 )
 # the include, the two comment moves and the member: lines in no function the PR changes;
-# the include and the member keep the brief open
+# the include keeps the brief open, and the member is placed on the class
 _SETTING_FN_OUTSIDE = tuple(_SETTING_FN_CHANGES[i] for i in (0, 1, 3, -1))
 _ROW_POLICY_TEST = """#!/usr/bin/env bash
 # Tags: no-parallel
@@ -2011,17 +2087,18 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
 ) -> None:
     """The brief lists the functions the PR changed at the merge commit, not the ones
     its base's line numbers land on there, and places a line the reversed diff adds on
-    the functions of the merge's parent in the mirror. The include and the member the PR
-    adds are lines in no function that change the program, so with them the brief cannot
-    settle. On a base that already holds them, its verdict is the claims':
-    `covered_no_gaps` with the PR's test, which names the function's SQL name, and
-    `gaps` without it."""
+    the functions of the merge's parent in the mirror. The member the PR adds is a line
+    of the class body, so the brief lists and claims the class too; the include is a line
+    in no definition that changes the program, so with it the brief cannot settle. On a
+    base that already holds them, its verdict is the claims': `covered_no_gaps` with the
+    PR's test, which names the function's SQL name, and `gaps` without it."""
     import subprocess
 
     from server.code.api.models_review import CodeReviewBriefInput
     from server.code.app import coverage, memory_links
     from server.code.app.index import mirrors
     from server.code.app.index import review_brief as rb
+    from server.code.app.index.bootstrap import record_backfill_stamps
     from server.code.app.index.review_brief_build import brief_row, build_brief
     from server.code.app.review_brief import call_code_op, handle_code_review_brief
     from server.code.domain.index import repos
@@ -2088,6 +2165,9 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         diff += _unified_diff(test, "", _ROW_POLICY_TEST)
     for path, text in files.items():
         await _ingest(repo, org, ns, source=text.encode(), sha=merge, path=path)
+    # the stage stamps a finished ingest records: code.impact places a line outside every
+    # function only in a namespace whose recorded symbol stage is the running one
+    await record_backfill_stamps(repo, org, ns)
     facts = rb.parse_diff(diff)
     inp = rb.BriefInputs(
         org=org,
@@ -2097,6 +2177,7 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         title="Reject getMergeTreeSetting under a row policy",
         changed_paths=list(facts.paths),
         diff=diff,
+        diff_unread=False,
         parent_sha=parent,
         indexed_commit=merge,
     )
@@ -2112,6 +2193,9 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         "DB::FunctionGetMergeTreeSetting::FunctionGetMergeTreeSetting",
         "DB::FunctionGetMergeTreeSetting::checkAccessOnBuild",
     }
+    if changes_outside:
+        # the member is a line of the class body, placed on the class
+        changed.add("DB::FunctionGetMergeTreeSetting")
     assert {r["qualified_name"] for r in sym["rows"]} == changed, sym
     # a file only the parser reads is noted, not unread
     unmapped = ["unmapped_changes"] if changes_outside else []
@@ -2127,5 +2211,8 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         assert (out.verdict, out.verdict_causes) == verdict, out.sections
         assert all(r["verdict"] == "covered_by" and r["tests_at_tier"] for r in claims.values())
     else:
-        assert (out.verdict, out.verdict_causes) == ("gaps", ["uncovered_symbol"]), out.sections
+        # what the brief did not read in full follows the gap
+        unread = ["symbols:unmapped_changes"] if changes_outside else []
+        expected = ("gaps", ["uncovered_symbol", *unread])
+        assert (out.verdict, out.verdict_causes) == expected, out.sections
         assert all(r["verdict"] == "uncovered" for r in claims.values())

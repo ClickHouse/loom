@@ -158,6 +158,9 @@ class KnowledgeSource:
     # The worker subject an administrator assigned the source to (`is_assigned`); '' on
     # every other row, and on one a build without the column rewrote.
     worker_subject: str = ""
+    # Whether the sync worker mines the source's documents for decisions (`mines`);
+    # stored only when off, so a row without the key reads on.
+    mine_decisions: bool = True
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -254,8 +257,9 @@ def source_tags(tags: list[str]) -> set[str]:
 
 def source_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     """The `source_*` keys of a document's `metadata`: what a sync records about its
-    copy (the source, the revision, for an assigned source's upload or an MCP worker
-    copy the host's id and link, and for an upload the uploader)."""
+    copy (the source, the revision, the item's link and change time, for an assigned
+    source's upload or an MCP worker copy the host's id, and for an upload the
+    uploader)."""
     return {key: value for key, value in metadata.items() if key.startswith("source_")}
 
 
@@ -648,6 +652,15 @@ def served(src: KnowledgeSource) -> bool:
     )
 
 
+def mines(src: KnowledgeSource) -> bool:
+    """Whether the sync worker mines `src`'s documents for decisions: a source this
+    build serves, with `mine_decisions` on. A mirrored document is shown only to the
+    readers its list admits and a decision row to every reader of the namespace, and a
+    source assigned to a worker subject is written by that subject's uploads: neither
+    is mined, whatever the row holds."""
+    return served(src) and src.mine_decisions
+
+
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
     folder-store source or a person's connected page/project source."""
@@ -664,11 +677,15 @@ def mirror_synced(src: KnowledgeSource) -> bool:
 POLICY_COLLECTION_WIDE = "collection_wide"  # every reader of the namespace or collection
 POLICY_SOURCE_PERMISSION_CHECKED = "source_permission_checked"  # a reader the provider admits
 POLICY_OWNER_ONLY = "owner_only"  # the source's owner
+# The owner, and each member who links their own account, through that account.
+POLICY_CURRENT_TEAM_ACCESS = "current_team_access"
 POLICY_UNAVAILABLE = "unavailable"  # nobody, for `reason`
 POLICY_NOT_STATED = "not_stated"  # the answer does not say; never "nobody"
 # `AccessRule.reason`: the switch that stops every read of an `unavailable` source.
 REASON_AUTH_OFF = "auth_off"
 REASON_MIRRORED_SOURCES_OFF = "mirrored_sources_off"
+REASON_WORKER_COPIES_OFF = "worker_copies_off"  # a copied worker source, copies off
+REASON_WORKER_PAUSED = "worker_paused"  # a paused worker registration
 # `AccessRule.limits`: the provider's shares the permission check does not follow.
 LIMIT_GROUPS_NOT_EXPANDED = "groups_not_expanded"
 LIMIT_SELECTED_GROUPS_ONLY = "selected_groups_only"
@@ -681,7 +698,8 @@ class AccessRule:
 
     reader_policy: str
     reason: str = ""
-    # Whether the source's mode stores copies; None when the rule is not stated.
+    # Whether the source's mode stores copies; None when the rule is not stated, or
+    # does not claim the copy state (`worker_access_rule`).
     stores_copy: bool | None = None
     limits: tuple[str, ...] = ()
 
@@ -699,16 +717,38 @@ def takes_later_matches(kind: str, items: list[dict[str, Any]]) -> bool:
     return not (kind == "gdrive" and items and all(i.get("type") == "file" for i in items))
 
 
-def access_rule(src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool) -> AccessRule:
+def access_rule(
+    src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool, team_reads_on: bool, copies_on: bool
+) -> AccessRule:
     """The rule of `src`, the first that matches. `auth_on`: the deployment requires
-    sign-in; `mirrors_on`: it serves connected and crawl sources. An assigned source has
-    one policy: the namespace reads the copy it always keeps. Any other worker row, and
-    an `access` or mode this build does not write, state no rule, never
-    `collection_wide`; a switch that stops every read answers `unavailable`."""
+    sign-in; `mirrors_on`: it serves connected and crawl sources and a worker source's
+    live reads; `team_reads_on` and `copies_on`: it serves a worker source's team reads
+    and keeps its copies. An assigned source has one policy: the namespace reads the
+    copy it always keeps. A source worker's registration states `worker_access_rule`. A
+    worker row this build cannot read as one, and an `access` or mode this build does
+    not write, state no rule, never `collection_wide`; a switch that stops every read
+    answers `unavailable`."""
     if is_assigned(src):
         return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
     if is_worker_source(src):
-        return AccessRule(POLICY_NOT_STATED)
+        # That module imports this one.
+        from server.knowledge.domain.mcp_worker_source import (
+            WorkerSourceRefused,
+            decode_worker_source,
+            worker_access_rule,
+        )
+
+        try:
+            config, _ = decode_worker_source(src)
+        except WorkerSourceRefused:
+            return AccessRule(POLICY_NOT_STATED)
+        return worker_access_rule(
+            config,
+            auth_on=auth_on,
+            mirrors_on=mirrors_on,
+            team_reads_on=team_reads_on,
+            copies_on=copies_on,
+        )
     if served(src):
         return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
     if not mirror_synced(src):
@@ -820,14 +860,19 @@ def _aware(stored: Any) -> datetime | None:
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
 # reasons or its error text, which describe what the mirror holds.
 _MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
+# What the extraction leg records about documents that wait. With mining off none
+# waits and the leg leaves the source out, so the stored values describe nothing.
+_WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
 
 
 def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     """The sync state the namespace's readers are shown for `src` (`sync_of`)."""
     shown = sync_of(detail)
-    if served(src):
-        return shown
-    return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
+    if not served(src):
+        return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
+    if not src.mine_decisions:
+        return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
+    return shown
 
 
 __all__ = [
@@ -849,12 +894,15 @@ __all__ = [
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
     "POLICY_COLLECTION_WIDE",
+    "POLICY_CURRENT_TEAM_ACCESS",
     "POLICY_NOT_STATED",
     "POLICY_OWNER_ONLY",
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "REASON_AUTH_OFF",
     "REASON_MIRRORED_SOURCES_OFF",
+    "REASON_WORKER_COPIES_OFF",
+    "REASON_WORKER_PAUSED",
     "RECORDING_ID_RE",
     "SAMPLE_ITEMS",
     "STATE_KEY_PREFIX",
@@ -878,6 +926,7 @@ __all__ = [
     "items_from_config",
     "json_object",
     "max_items",
+    "mines",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",

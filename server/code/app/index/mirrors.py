@@ -30,7 +30,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from typing import Any
 
-from server.code.app.index import gitrepo, pass_fetch, repo_registry
+from server.code.app.index import gitrepo, pass_fetch, repo_registry, sandbox
 from server.code.app.index.bootstrap import (
     clone_and_pin,
     history_enabled,
@@ -76,16 +76,19 @@ _TASK: asyncio.Task[None] | None = None
 
 
 def _groups(cfgs: list[Any]) -> dict[str, list[Any]]:
-    """Entries by mirror: the branches of one repository share it."""
+    """Entries by mirror: the branches of one repository share it. An entry another
+    Loom instance indexes has none, so no loop of the host sees it."""
     out: dict[str, list[Any]] = {}
     for cfg in cfgs:
-        if cfg.git_dir:
+        if cfg.git_dir and not repos.externally_indexed(cfg):
             out.setdefault(cfg.git_dir, []).append(cfg)
     return out
 
 
 def _absent_reason(cfg: Any) -> str:
     """Why this host will not clone `cfg`'s mirror for a read; '' when it will."""
+    if repos.externally_indexed(cfg):
+        return repos.INDEXED_ELSEWHERE
     if not cfg.git_remote:
         return "names no remote to clone"
     if reason := network_refusal(cfg):
@@ -105,23 +108,57 @@ def _present(cfg: Any) -> bool:
     return bool(cfg.git_dir) and os.path.isdir(cfg.git_dir)
 
 
-async def present_dir(cfg: Any) -> str:
-    """`cfg`'s mirror when it is on this host, else ''. Never clones: for status
-    reads, which fall back to what the leader published."""
-    if cfg is None or not history_enabled():
+async def dir_on_disk(cfg: Any) -> str:
+    """`cfg`'s mirror directory when this host's disk holds it, else '', whatever
+    `LOOM_GIT_HISTORY` says. For a writer of the index, which reads the mirror its own
+    pass cloned (`history_bound.publish`): a host that keeps no mirrors for its history
+    reads still publishes what it indexed. A read made for a request asks `present_dir`
+    or `history_dir`, which answer for the setting too. An entry another Loom instance
+    indexes has no mirror here: a directory left at its `git_dir` is not read."""
+    if cfg is None or repos.externally_indexed(cfg):
         return ""
     return cfg.git_dir if await asyncio.to_thread(_present, cfg) else ""
 
 
-async def history_dir(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, str]:
+async def present_dir(cfg: Any) -> str:
+    """`cfg`'s mirror when it is on this host (`dir_on_disk`) and the host reads
+    history from its mirrors (`LOOM_GIT_HISTORY`), else ''. Never clones: for status
+    reads, which fall back to what the leader published."""
+    return await dir_on_disk(cfg) if history_enabled() else ""
+
+
+def _standing_gap(cfg: Any) -> str:
+    """What a read that starts no clone answers for a mirror this host may clone and
+    does not hold: the state of the clone this process started for it (a history read,
+    the warm-up, the ingest pass), if any."""
+    state, reason = job_state(cfg.git_dir)
+    if state == "failed":
+        return f"no_git_mirror: {cfg.label}: clone failed ({reason})"
+    if state == "cloning" or cfg.git_dir in _QUEUED:
+        return f"no_git_mirror: cloning {cfg.label}"
+    return f"no_git_mirror: {cfg.label} not on this host yet"
+
+
+async def history_dir(
+    cfg: Any, *, op: str = "", head: str = "", clone: bool = True
+) -> tuple[str, str]:
     """(git_dir, '') when this host's mirror of `cfg` can serve a history read, else
     ('', what the read answers instead): `NO_ENTRY_MIRROR` when the namespace has no entry
     (`cfg` None). A missing mirror's clone starts here; with `op` the read waits for it up
-    to `code_mirror_clone_wait_s` or what is left of the op's budget. A present mirror that
-    lacks `head` serves as it is and fetches its branch in the background; while the last
-    such fetch failed, the read names it (`git_mirror: fetch_failed`)."""
+    to `code_mirror_clone_wait_s` or what is left of the op's budget. With `clone` false
+    the mirror is taken as it stands: no clone starts and none is waited for, and the
+    answer names the state its clone is in. That is for a read that serves without the
+    mirror and says why (a status read, a brief of a posted post-image) and for a pass
+    that leaves the clone to the ingest pass. A present mirror that lacks `head` serves
+    as it is and fetches its branch in the background; while the last such fetch failed,
+    the read names it (`git_mirror: fetch_failed`). An entry another Loom instance
+    indexes has no mirror on any host: the answer says so (`repos.INDEXED_ELSEWHERE`)
+    before the setting or the disk is read, so a directory left at its `git_dir` serves
+    no read."""
     if cfg is None:
         return "", NO_ENTRY_MIRROR
+    if repos.externally_indexed(cfg):
+        return "", f"no_git_mirror: {cfg.label} {repos.INDEXED_ELSEWHERE}"
     if not history_enabled():
         return "", NO_GIT_HISTORY
     if await asyncio.to_thread(_present, cfg):
@@ -132,6 +169,8 @@ async def history_dir(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, s
         return cfg.git_dir, ""
     if why := _absent_reason(cfg):
         return "", f"no_git_mirror: {cfg.label} {why}"
+    if not clone:
+        return "", _standing_gap(cfg)
     wait_s = min(settings.code_mirror_clone_wait_s, request_time_left_s(op)) if op else 0.0
     if await mirror_ready(cfg, wait_s=wait_s):
         return cfg.git_dir, ""
@@ -433,9 +472,10 @@ async def gc_if_due(git_dir: str) -> None:
 
 
 async def _low_priority_git(git_dir: str, *args: str) -> int:
-    """A housekeeping git command at the lowest CPU priority, bounded by
-    `code_mirror_gc_timeout_s`; its exit code, -1 when it timed out."""
-    argv = ["nice", "-n", "19", "git", "--git-dir", git_dir, *args]
+    """A housekeeping git command at the lowest CPU priority and, like a repository
+    job, OOM score 1000, bounded by `code_mirror_gc_timeout_s`; its exit code, -1 when
+    it timed out."""
+    argv = [*sandbox.oom_argv(), "nice", "-n", "19", "git", "--git-dir", git_dir, *args]
     proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.DEVNULL)
     rc = -1
     try:
@@ -467,8 +507,9 @@ def _tree_bytes(path: str) -> int:
 async def _named_paths() -> tuple[set[str], set[str]] | None:
     """(mirrors, checkouts) an active entry names; None when that
     is not known for sure (the registry unreadable, the operator's JSON broken), so
-    nothing is swept."""
-    cfgs = repos.configured_repos()
+    nothing is swept. An entry another Loom instance indexes names neither: what is
+    left from the time this deployment indexed it is swept."""
+    cfgs = repos.local_repos()
     if repos.config_error_count():
         return None
     try:
@@ -582,9 +623,12 @@ def doctor_checks() -> list[tuple[str, str, str]]:
     """`loom doctor` lines for the operator's entries' mirrors on this host: a git_dir
     that is missing (the worker would clone the remote there, gigabytes for a large
     repository: a mistyped path is caught here) and ledger merges a mirror could not
-    pin. (name, PASS | WARN, detail)."""
+    pin. A host that keeps no mirrors (`LOOM_GIT_HISTORY=none`) has none to miss: one
+    line says so. (name, PASS | WARN, detail)."""
     if not settings.code_intel_enabled:
         return []
+    if not history_enabled():
+        return [("code_mirrors", "PASS", NO_GIT_HISTORY)]
     missing, gone, ready = [], 0, 0
     for git_dir, cfgs in _groups(repos.configured_repos()).items():
         if os.path.isdir(git_dir):
@@ -620,6 +664,7 @@ def doctor_checks() -> list[tuple[str, str, str]]:
 __all__ = [
     "NO_ENTRY_MIRROR",
     "NO_GIT_HISTORY",
+    "dir_on_disk",
     "doctor_checks",
     "history_dir",
     "host_round",

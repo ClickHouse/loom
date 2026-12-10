@@ -16,6 +16,20 @@ class GeneratedTest < LoomTest
     assert_equal({ "memory_id" => "m1", "version" => 1 }, out)
   end
 
+  def test_a_category_register_answer_without_written_is_not_a_checked_write
+    # A server that does not check if_match_sha256 answers without written.
+    respond_json(200, { category_id: "c", embedded: true, ignored_args: ["if_match_sha256"] })
+    respond_json(200, { category_id: "c", embedded: true, written: true })
+
+    unchecked = client.namespace.register_category(name: "billing", if_match_sha256: "absent")
+    checked = client.namespace.register_category(name: "billing", if_match_sha256: "absent")
+
+    assert_equal "absent", sent_body["if_match_sha256"]
+    refute unchecked.key?("written")
+    assert_equal ["if_match_sha256"], unchecked["ignored_args"]
+    assert_equal true, checked["written"]
+  end
+
   def test_an_op_the_server_dedups_gets_an_idempotency_key_and_a_read_only_op_none
     respond_json(200, {})
     respond_json(200, { found: false })

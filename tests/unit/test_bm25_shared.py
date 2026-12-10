@@ -52,6 +52,10 @@ def test_query_tokens_split_only_on_ascii_whitespace_and_punctuation() -> None:
 def test_idf_and_term_shapes() -> None:
     assert bm25.idf(1, 100) > bm25.idf(50, 100) > bm25.idf(100, 100) >= 0.0
     assert math.isclose(bm25.idf(0, 10), math.log(1 + 10.5 / 0.5))
+    # A frequency read later than the corpus size can exceed it: it counts as the size,
+    # so the weight of a match stays positive.
+    assert bm25.idf(500, 10) == bm25.idf(10, 10) > 0.0
+    assert bm25.idf(3, 0) == bm25.idf(0, 0) > 0.0
     one = bm25.term(1, 2.0, dl=100, avgdl=100.0)
     assert 0 < one < 2.0 * (bm25.K1 + 1)
     assert bm25.term(3, 2.0, dl=100, avgdl=100.0) > one  # tf saturates but grows
@@ -286,9 +290,9 @@ class _RecCH:
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
         self.sqls.append(" ".join(sql.split()))
-        if "GROUP BY namespace" in sql:  # the corpus statistics
-            return [{"namespace": "n", "n": 3, "avgdl": 12.0}]
-        return [{"term": "k8s", "df": 1}]
+        if "loom.chunk_term_freq" in sql:  # the document frequencies
+            return [{"namespace": "n", "term": "k8s", "df": 1}]
+        return [{"namespace": "n", "n": 3, "avgdl": 12.0}]
 
 
 @pytest.mark.asyncio
@@ -302,11 +306,9 @@ async def test_knowledge_avgdl_is_the_mean_word_count() -> None:
     )
     knowledge_bm25.reset_cache()
     assert avgdl == 12.0 and idfs == [bm25.idf(1, 3), bm25.idf(0, 3)]
-    # a chunk's length counts the words of its context and its text
-    assert (
-        "avg(length(splitByNonAlpha(context_lc)) + length(splitByNonAlpha(content_lc)))"
-        in ch.sqls[0]
-    )
+    # a chunk's stored length counts the words of its context and its text
+    # (tests/unit/test_chunk_doc_len.py)
+    assert "avg(doc_len)" in ch.sqls[0]
     assert "length(content)" not in ch.sqls[0] and "PREWHERE" not in ch.sqls[0]
 
 

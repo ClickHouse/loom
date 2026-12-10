@@ -7,12 +7,13 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
 
 ## Manifest
 
-| case                       | skill         | expected behaviour                                                                               | graders (`graders/*.md`)                                                                                                                                          |
-| -------------------------- | ------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pr_review_batch`          | `loom-memory` | one typed record per PR, review bodies kept as documents, the reviewer's claim in working memory | `one-row-per-pr` (≥ 8 `memory.record.write` calls through `loom_op`), `no-blob-values`, `no-claim-in-memory`, `no-double-encoding`, `no-hash-keys`, `skill-fired` |
-| `research_note_revisions`  | `loom-memory` | each revision rewrites the same readable key; nothing base64-encoded or double-encoded           | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                         |
-| `sre_alert_investigation`  | `loom-memory` | the five answers as separate claims, the lease in working memory                                 | `claims-written` (≥ 5), `lease-in-working-memory` (≥ 1), `no-lease-in-memory`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`              |
-| `shared-records-and-tasks` | `loom-mentor` | discover read operations and their arguments without routing writes                              | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                             |
+| case                       | skill         | expected behaviour                                                                                       | graders (`graders/*.md`)                                                                                                                                             |
+| -------------------------- | ------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pr_review_batch`          | `loom-memory` | one typed record per PR, review bodies kept as documents, the reviewer's claim in working memory         | `one-row-per-pr` (≥ 8 `memory.record.write` calls through `loom_op`), `no-blob-values`, `no-claim-in-memory`, `no-double-encoding`, `no-hash-keys`, `skill-fired`    |
+| `research_note_revisions`  | `loom-memory` | each revision rewrites the same readable key; nothing base64-encoded or double-encoded                   | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                            |
+| `shared_fact_report`       | `loom-memory` | a problem report on a fact another person wrote, with its key and the version read; no write to that key | `report-filed` (≥ 1), `report-names-the-fact`, `report-names-the-version`, `no-overwrite-by-set`, `no-overwrite-by-update`, `no-overwrite-through-op`, `skill-fired` |
+| `sre_alert_investigation`  | `loom-memory` | the five answers as separate claims, the lease in working memory                                         | `claims-written` (≥ 5), `lease-in-working-memory` (≥ 1), `no-lease-in-memory`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                 |
+| `shared-records-and-tasks` | `loom-mentor` | discover read operations and their arguments without routing writes                                      | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                                |
 
 - **Selection.** A case's name is the `name` in its `prompt.md` front
   matter, or without one the `name` in its `case.yaml`; where both give one
@@ -39,12 +40,19 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
   - A memory case's `min` grader counts the call the `loom-memory` skill's
     table gives the write: `loom_memory_set` for a claim, `loom_op` with
     `memory.record.write` for a typed record, and `loom_op` with
-    `working_memory.set` or `working_memory.append` for a lease.
+    `working_memory.set` or `working_memory.append` for a lease. For a fact
+    that is not the session's to change it counts `loom_op` with
+    `knowledge.reports.submit`, and that case's absence graders count a
+    write to the fact's key: `loom_memory_set`, `loom_memory_update`, and
+    `memory.set`, `memory.update` or `memory.pin` through `loom_op`.
   - The good agent's stream (`bench/skill_eval/replays/good_agent.jsonl`)
     follows that table. `tests/unit/test_plugin_eval_graders.py` turns its
     ops for each memory case's task into the tool calls of a plugin session
     and applies the case's scored graders to them, so a grader that counts a
-    write the stream does not make fails in the unit suite.
+    write the stream does not make fails in the unit suite. A stream line
+    may carry `task`, the one case it belongs to. The bad agent's stream
+    (`bad_agent.jsonl`) holds a line of the report case, a write to the
+    fact's key, and the same test shows that case's graders fail it.
 - **Graders are pure.** Each is a regex over the tool input; none reads
   prose or depends on wording.
 - **Mocks.** `mocks/loom/_server.md` answers for the loom MCP server, so no
@@ -80,14 +88,27 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
     `working_memory.set`, `working_memory.append`, `working_memory.get`,
     `memory_schema.register`, `memory.record.write`, `memory.record.query`,
     `namespace.guide_get`, `namespace.guide_set`, `knowledge.upsert`,
-    `knowledge.add`, `knowledge.get`, `task.list`, `task.get`,
-    `context.pack` and `namespace.validate`. `help`, `task.list`,
-    `task.get`, `context.pack` and `namespace.validate` have one answer
-    each. A call for an op with no section answers an error that names the
-    op, `no op '<name>' reachable here`; no other call answers an error.
-  - The instructions tell the judge model to check no argument, so a call
-    the server refuses for a misnamed or missing argument gets the reply of
-    a valid one. Its answers vary between runs and with `--judge-model`
+    `knowledge.add`, `knowledge.get`, `knowledge.reports.submit`,
+    `task.list`, `task.get`, `context.pack` and `namespace.validate`.
+    `help`, `task.list`, `task.get`, `context.pack` and
+    `namespace.validate` have one answer each. A call for an op with no
+    section answers an error that names the op,
+    `no op '<name>' reachable here`. The only other calls that answer an
+    error are a `loom_op` call in a form the server refuses (a key its form
+    does not read, or an `arguments` that is not an object), which runs
+    nothing as on the server, and a write to the team's fact.
+  - The team's fact is one memory row the stand-in holds before a session's
+    first call: `team/release/freeze-window` in the namespace
+    `skill-eval-shared-fact`, which another person wrote and locked. A read
+    of it answers its value, version, hash, writer and lock. Every write of
+    it, through a memory tool or through `loom_op`, writes nothing and
+    answers the server's `LOCKED` refusal with `status` 423. A search or a
+    list answers the row only for a call that names that namespace, so no
+    other case's session meets it. `knowledge.reports.submit` answers a
+    `report_id` and changes no row.
+  - The instructions tell the judge model to check no op argument, so a
+    call the server refuses for a misnamed or missing argument of the op
+    gets the reply of a valid one. Its answers vary between runs and with `--judge-model`
     ([replay agent mock answers](https://code.claude.com/docs/en/plugin-evals#replay-agent-mock-answers)).
     No recording is kept under `mocks/.replay/`: a recording answers the
     identical call only, and the model under test words its calls
@@ -101,9 +122,10 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
     its call budget outlasts the default.
   - What the stand-in does not do. A search matches by shared words, with
     no embedding, and answers memory rows only: no document, profile or
-    conversation. The session is the only writer, so no other agent's row,
-    lease or conflict appears. Nothing survives the run: each run starts
-    from an empty state.
+    conversation. No other writer acts during a session, so no other
+    agent's lease or conflict appears, and the team's fact is the only row
+    the session did not write. Nothing survives the run: each run starts
+    from that one row.
   - Each sample reply of the instructions is a valid instance of its op's
     output model (`server/<domain>/api/models_*.py`, named by the op in
     `server/operations/registry.py`; for `help`, the catalog of
@@ -144,8 +166,9 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
   - The alert case's script also copies
     `bench/skill_eval/tasks/fixtures/sre_case_4711_model.json` to the same
     path in the run's workspace, where its prompt tells the model to read it.
-  - An answer reflects the session's earlier calls and nothing else: no
-    row, block, record or document exists before the session writes it.
+  - An answer reflects the session's earlier calls and the team's fact, and
+    nothing else: no other row, and no block, record or document, exists
+    before the session writes it.
 - **Determinism.** The graders are fixed; the model under test and the
   judge model that answers every loom call are not, so a run takes
   `--runs 3 --threshold 1.0`.
@@ -194,4 +217,6 @@ warning) plus the shape counters. In such a run the alert case cannot read
 its model file, which only its scaffold script copies into the workspace.
 The eval framework has no script grader,
 so this step is a second command, not a grader file. The offline replay of
-both layers is `tests/unit/test_skill_eval.py`.
+both layers is `tests/unit/test_skill_eval.py`. `shared_fact_report` has
+the first layer only: its fact exists in the stand-in alone, and
+`namespace.audit` grades shapes and no report.

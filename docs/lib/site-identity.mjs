@@ -1,7 +1,7 @@
 export const siteUrl = "https://loom.clickhouse.com/";
 export const repositoryUrl = "https://github.com/ClickHouse/loom";
 export const siteDescription =
-  "Self-hosted MCP server that gives AI agents shared long-term memory, document search with citations, and a code index stored in ClickHouse.";
+  "A team of coding agents shares one codebase's memory and code index. Self-hosted MCP server for Claude Code, Codex, Cursor, Gemini CLI and other clients: long-term memory, document search with citations, and a code index in ClickHouse.";
 
 export const publisher = {
   "@type": "Organization",

@@ -63,6 +63,19 @@ export const LOADED_ROW = "main .list-row:not(.list-row-skeleton)";
 /** A 44 px target's least measured size: layout can land a 44 px control at 43.99998 px. */
 export const MIN_TARGET_PX = 44 - 0.01;
 
+/** A `/v1/health` answer with one warning, so the health banner shows. */
+export const HEALTH_WARNING = {
+  status: "ok",
+  problems: [
+    {
+      code: "code_tier_failing",
+      severity: "warn",
+      message: "1 code-index tier is failing.",
+      fix: "Check the repository's token, then re-index it.",
+    },
+  ],
+};
+
 /** A walk small enough to expand — five hop-1 nodes, no hop 2 — so `facts.related` has
  *  room under the 200-node cap. */
 export const SMALL_SEED = "gamma";
@@ -1225,7 +1238,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/run.get":
         return json(runGetFixture(runRowsFixture(options.runRows ?? 0, ns), String(body.run_id ?? "")));
       case "/v1/run.reliance":
-        return json(RUN_RELIANCE_FIXTURE);
+        return json(runRelianceFixture(String(body.namespace ?? ns)));
       case "/v1/tracker.source.list":
         calls.trackerSources++;
         if (trackerSources === null) {
@@ -1382,6 +1395,36 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           warnings: 0,
           infos: 0,
         });
+      // The audit card's stored counts: none stored, and none being stored.
+      case "/v1/namespace.findings_history":
+        return json({
+          org: "dev",
+          namespace: String(body.namespace ?? ""),
+          window_days: 30,
+          scheduled: false,
+          cadence_seconds: 86_400,
+          codes: [],
+          days: [],
+          not_shown: [],
+        });
+      // A namespace that holds no documents: the settings dialog reads the estimate of
+      // this answer, which the default answer does not carry.
+      case "/v1/knowledge.vector_search_status":
+        return json({
+          method: "brute_force",
+          state: "off",
+          serving: false,
+          detail: "",
+          chunks_live: 0,
+          chunks_indexed: 0,
+          checked_recall: null,
+          index_bytes: 0,
+          memory_bytes: 0,
+          estimate: { storage_bytes: 0, memory_bytes: 0, build_seconds: 0 },
+          reference: null,
+          eligible: false,
+          refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
+        });
       default:
         break;
     }
@@ -1482,6 +1525,15 @@ function runRowsFixture(n: number, namespace: string): Record<string, unknown>[]
   }));
 }
 
+/** `run.reliance` for a run of `namespace` (RunRelianceOutput in
+ *  server/tasks/api/models_run.py): every item is held by the run's own namespace. */
+function runRelianceFixture(namespace: string): Record<string, unknown> {
+  return {
+    ...RUN_RELIANCE_FIXTURE,
+    items: RUN_RELIANCE_FIXTURE.items.map((item) => ({ namespace, ...item })),
+  };
+}
+
 /** What a run read, one row of each state: a memory recalled and reported, a document only
  *  recalled, a memory reported at a revision the run was served, and a report with no record. */
 const RUN_RELIANCE_FIXTURE = {
@@ -1578,6 +1630,9 @@ function memoryRowsFixture(
     memory_type: i % 3 ? "semantic" : "episodic",
     confidence: 0.9,
     version: 1,
+    version_text: "1",
+    user_id: "-",
+    session_id: "-",
     created_at: `2026-09-19T0${i % 10}:${String(i % 60).padStart(2, "0")}:00Z`,
     expires_at: null,
     pinned: i % 17 === 0,

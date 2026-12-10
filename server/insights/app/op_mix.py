@@ -55,6 +55,8 @@ _READ = {
     "memory.timeline",
     "memory.related",
     "memory.history",
+    "memory.changes",
+    "namespace.history_coverage",
     "memory.lineage",
     "memory.provenance",
     "memory.stack",
@@ -81,6 +83,7 @@ _READ = {
 _UPDATE = {
     "memory.update",
     "memory.update_by_id",
+    "memory.amend",
     "memory.apply",
     "memory.restore",
     "memory.assign_category",
@@ -116,6 +119,7 @@ _DELETE = {
 }
 _MAINTAIN = {
     "memory.consolidate",
+    "memory.consolidate_apply",
     "memory.dedup_list",
     "memory.dedup_resolve",
     "memory.dedup_collapse",

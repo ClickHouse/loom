@@ -2,7 +2,8 @@
 finding of the `curator.status` answer, with no fact's value and no write argument on
 the terminal; `--json` prints the answer whole. `loom curator mode` prints the
 `namespace.register` row that sets a namespace's curator mode and sends it only with
-`--apply`, with the stored owner and tags."""
+`--apply`, with the stored owner and tags. The stewardship lines count the items that
+wait and say where the weekly reminder goes."""
 
 from __future__ import annotations
 
@@ -278,7 +279,6 @@ OPINIONS = {
             "reason": {"code": "in_scope", "title": "In the guide's scope"},
             "guide_revision": 3,
             "prompt_version": 1,
-            "earlier_guide": False,
             # No field of an opinion holds the proposal's text or a model's sentence. One
             # that did would stay off the terminal.
             "value": "the text of refund-window",
@@ -288,38 +288,117 @@ OPINIONS = {
             "memory_key": "lunch-order",
             "verdict": {"code": "does_not_fit", "title": "Does not fit the guide"},
             "reason": {"code": "not_durable", "title": "Not a durable fact"},
-            "guide_revision": 2,
+            "guide_revision": 3,
             "prompt_version": 1,
-            "earlier_guide": True,
         },
     ],
+    "withheld": [],
     "unavailable": "",
 }
+ASSIST_HEAD = [
+    "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
+    "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+    "counted proposals 3, flagged 2",
+    "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
+    "2 calls, $0.0013",
+    REPORT[0],
+]
+SERVED = [
+    "opinions: 2",
+    "  Fits the guide (In the guide's scope): refund-window",
+    "  Does not fit the guide (Not a durable fact): lunch-order",
+]
 
 
 def test_an_assist_pass_prints_its_model_line_and_one_line_per_opinion(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the report leaves out how the model work ended or what it cost, when
-    an opinion is printed without its reason or its key, or when an opinion made on an
-    earlier guide reads like one made on the current guide."""
+    an opinion is printed without its reason or its key, or when a namespace with
+    nothing withheld prints a line about it."""
     _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **ASSIST, "opinions": OPINIONS}))
     code, out, _ = _status(capsys, prog="python -m loom")
     assert code == 0
+    assert out.splitlines() == [*ASSIST_HEAD, *SERVED, *REPORT[1:]]
+    assert "the text of" not in out
+
+
+def _entry(key: str, reason: str, title: str = "") -> dict[str, str]:
+    """A withheld entry as `curator.status` lists it; a server that sends no title for
+    a code sends ""."""
+    return {"memory_id": f"id-of-{key}", "memory_key": key, "reason": reason, "title": title}
+
+
+def test_status_prints_the_withheld_count_and_lines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a withheld opinion has no line, which reads as a proposal no model was
+    asked about, when the count is the cut list's length, or when a line carries a
+    verdict."""
+    withheld = [
+        _entry("standup-time", "proposal_changed", "Text changed since opinion"),
+        _entry("pager-rota", "evidence_changed", "Guide changed since opinion"),
+        # A code this build has no words for is printed as the server sent it.
+        _entry("on-call", "prompt_changed"),
+    ]
+    answer = {
+        **ANSWER,
+        **ASSIST,
+        "proposals": {**ANSWER["proposals"], "with_opinion": 2, "opinion_withheld": 5},
+        "opinions": {**OPINIONS, "withheld": withheld},
+    }
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    lines = [
+        "  Text changed since opinion: standup-time",
+        "  Guide changed since opinion: pager-rota",
+        "  prompt_changed: on-call",
+    ]
     assert out.splitlines() == [
-        "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
-        "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
-        "counted proposals 3, flagged 2",
-        "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
-        "2 calls, $0.0013",
-        REPORT[0],
-        "opinions: 2",
-        "  Fits the guide (In the guide's scope): refund-window",
-        "  Does not fit the guide (Not a durable fact): lunch-order"
-        "  (on an earlier revision of the guide)",
+        *ASSIST_HEAD,
+        *SERVED,
+        "needs a new opinion: 5, 3 listed",
+        *lines,
         *REPORT[1:],
     ]
-    assert "the text of" not in out
+
+    # Every entry is listed: the count stands alone. With no served verdict the
+    # withheld lines are the section.
+    answer["proposals"] = {**ANSWER["proposals"], "opinion_withheld": 3}
+    answer["opinions"] = {"items": [], "withheld": withheld, "unavailable": ""}
+    _, out, _ = _status(capsys, prog="python -m loom")
+    assert out.splitlines() == [*ASSIST_HEAD, "needs a new opinion: 3", *lines, *REPORT[1:]]
+
+    # An answer without the count: the entries listed are counted.
+    answer["proposals"] = ANSWER["proposals"]
+    _, out, _ = _status(capsys, prog="python -m loom")
+    assert out.splitlines() == [*ASSIST_HEAD, "needs a new opinion: 3", *lines, *REPORT[1:]]
+
+
+def test_an_older_replicas_earlier_guide_item_prints_as_withheld(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server one release behind serves an opinion given under an earlier revision of
+    the guide in `items`, marked `earlier_guide`, with no `withheld` list and no count.
+    Fails when its verdict is printed: it answers a guide the namespace no longer has."""
+    first, second = OPINIONS["items"]
+    older = {
+        "items": [{**first, "earlier_guide": False}, {**second, "earlier_guide": True}],
+        "unavailable": "",
+    }
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **ASSIST, "opinions": older}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines() == [
+        *ASSIST_HEAD,
+        "opinions: 1",
+        SERVED[1],
+        "needs a new opinion: 1",
+        "  Guide changed since opinion: lunch-order",
+        *REPORT[1:],
+    ]
+    assert "Does not fit" not in out
 
 
 @pytest.mark.parametrize(
@@ -568,6 +647,145 @@ def test_a_section_the_answer_leaves_out_has_no_line(
     assert _status(capsys) == (0, "\n", "")
 
 
+# ---------------------------------------------------------------- the stewardship lines
+
+STEWARDSHIP = {
+    # As the server sends it: in no order, with `current` among the states.
+    "by_state": {"due": 1, "current": 12, "overdue": 3, "never_reviewed": 0},
+    "nobody_to_act": 2,
+    "reminder_inbox": "support-reviews",
+    "inbox_ok": True,
+    "last_reminder": {
+        "task_id": "5f0c8a52-3d0e-4d0a-9a55-7f3c4d6f0b11",
+        "week": "2026-W11",
+        "status": "blocked",
+        "created_at": "2026-03-09T00:05:07.123Z",
+    },
+    "unavailable": "",
+}
+
+
+@pytest.fixture
+def wire(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Wire:
+    """One server for a test, whose reply the test sets before each run."""
+    return _wired(monkeypatch, tmp_path, _Wire({}))
+
+
+def _stewardship_lines(wire: _Wire, capsys: pytest.CaptureFixture[str], section: Any) -> list[str]:
+    wire.reply = {"stewardship": section}
+    code, out, err = _status(capsys)
+    assert (code, err) == (0, "")
+    return out.rstrip("\n").split("\n")
+
+
+def test_status_prints_the_stewardship_counts_and_the_inbox(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the counts are not in the order of the states, `current` or a zero is
+    printed, the inbox or the newest reminder is left out, or the section's lines are
+    not the last of the report."""
+    assert _stewardship_lines(wire, capsys, STEWARDSHIP) == [
+        "stewardship: 3 overdue, 1 due, 2 with nobody to act",
+        "reminders: inbox support-reviews",
+        "  last reminder: 2026-W11, blocked",
+    ]
+    # The states the command orders are the server's, less `current`; a state a later
+    # server adds is printed after them, its underscores as spaces.
+    from loom import cli_curator
+
+    from server.memory.domain.stewardship import STATES
+
+    assert cli_curator._WAITING_STATES == tuple(s for s in STATES if s != "current")
+    later = {**STEWARDSHIP, "by_state": {"in_dispute": 4, "out_of_date": 1}, "nobody_to_act": 0}
+    assert _stewardship_lines(wire, capsys, later)[0] == (
+        "stewardship: 1 out of date, 4 in dispute"
+    )
+    wire.reply = {**ANSWER, "stewardship": STEWARDSHIP}
+    _, out, _ = _status(capsys, "--org", "acme")
+    assert out.rstrip("\n").split("\n") == [
+        *REPORT[:-1],
+        "stewardship: 3 overdue, 1 due, 2 with nobody to act",
+        "reminders: inbox support-reviews",
+        "  last reminder: 2026-W11, blocked",
+        REPORT[-1],
+    ]
+    # An inbox name is its writer's text: a line break in it stays on its line.
+    broken = {**STEWARDSHIP, "reminder_inbox": "support\nreminders: off", "last_reminder": None}
+    assert _stewardship_lines(wire, capsys, broken)[1:] == [
+        "reminders: inbox support\\nreminders: off"
+    ]
+    # `--json` prints the section as the op answers it.
+    wire.reply = {"stewardship": STEWARDSHIP}
+    _, out, _ = _status(capsys, "--json")
+    assert json.loads(out) == {"stewardship": STEWARDSHIP}
+
+
+def test_status_says_reminders_are_off(wire: _Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when a namespace with nothing under stewardship and no inbox prints a
+    count, or says nothing about its reminders."""
+    empty = {
+        "by_state": {},
+        "nobody_to_act": 0,
+        "reminder_inbox": "",
+        "inbox_ok": False,
+        "last_reminder": None,
+        "unavailable": "",
+    }
+    assert _stewardship_lines(wire, capsys, empty) == [
+        "stewardship: nothing waits",
+        "reminders: off",
+    ]
+    settled = {**empty, "by_state": {"current": 7}}
+    assert _stewardship_lines(wire, capsys, settled)[0] == ("stewardship: nothing waits")
+
+
+def test_status_says_the_inbox_is_not_the_namespaces(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an inbox the namespace no longer owns reads as one its reminders
+    reach, or as reminders being off."""
+    lost = {**STEWARDSHIP, "inbox_ok": False}
+    assert _stewardship_lines(wire, capsys, lost) == [
+        "stewardship: 3 overdue, 1 due, 2 with nobody to act",
+        "reminders: not posted, the inbox is not this namespace's",
+        "  last reminder: 2026-W11, blocked",
+    ]
+
+
+def test_status_prints_not_computed_for_the_section(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a section without counts prints zeros or "nothing waits", when
+    `too_large` drops the reminder lines, or when `unreadable` prints one."""
+    large = {**STEWARDSHIP, "by_state": {}, "nobody_to_act": 0, "unavailable": "too_large"}
+    assert _stewardship_lines(wire, capsys, large) == [
+        "stewardship: not computed (too_large)",
+        "reminders: inbox support-reviews",
+        "  last reminder: 2026-W11, blocked",
+    ]
+    unread = {
+        "by_state": {},
+        "nobody_to_act": 0,
+        "reminder_inbox": "",
+        "inbox_ok": False,
+        "last_reminder": None,
+        "unavailable": "unreadable",
+    }
+    assert _stewardship_lines(wire, capsys, unread) == ["stewardship: not computed (unreadable)"]
+
+
+def test_a_server_without_the_section_prints_no_line(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an answer of a server that does not send the section, or sends it
+    null, prints a stewardship or a reminders line."""
+    wire.reply = ANSWER
+    _, out, _ = _status(capsys, "--org", "acme")
+    assert out.split("\n") == [*REPORT, ""]
+    assert "stewardship" not in out and "reminders" not in out
+    assert _stewardship_lines(wire, capsys, None) == [""]
+
+
 def _write(op: str, role: str, complete: bool) -> dict[str, Any]:
     return {
         "op": op,
@@ -580,8 +798,13 @@ def _write(op: str, role: str, complete: bool) -> dict[str, Any]:
 
 
 SERVED_OFTEN = (
-    "Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it"
+    "Served on 3 or more of the last 7 days, or to 3 or more readers in them; "
+    "a pin stamps the fact with the person who pins it"
 )
+BREADTH_UNREAD = {
+    "code": "breadth_unread",
+    "title": "Facts read by many readers are not listed: the read record could not be counted",
+}
 PRIMER = {
     "guide_tokens": 240,
     "guide_budget_tokens": 200,
@@ -600,6 +823,8 @@ PINS: dict[str, Any] = {
                 "served_often",
                 SERVED_OFTEN,
                 count=5,
+                readers=4,
+                sessions=9,
                 apply=_write("memory.pin", "writer", False),
             )
         ],
@@ -635,7 +860,8 @@ def test_status_prints_the_primer_and_one_line_per_pin_and_unpin_finding(
     assert code == 0 and out.split("\n")[len(REPORT) - 1 :] == [
         "primer: guide 240 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget",
         "pin: 1",
-        f"  {SERVED_OFTEN} (5): deploy-checklist  fix with memory.pin",
+        f"  {SERVED_OFTEN} (served on 5 of 7 days to 4 readers in 9 sessions): "
+        "deploy-checklist  fix with memory.pin",
         "unpin: 2",
         "  Pinned, with no use labelled in 30 days: old-banner  fix with memory.unpin",
         "  Among the least used pins while the pinned facts are over budget (1): "
@@ -646,6 +872,71 @@ def test_status_prints_the_primer_and_one_line_per_pin_and_unpin_finding(
     for section in ("pin", "unpin"):
         for item in PINS[section]["items"]:
             assert item["value"] not in out and item["memory_id"] not in out
+
+
+def _pin_lines(
+    wire: _Wire, capsys: pytest.CaptureFixture[str], *items: dict[str, Any], **section: Any
+) -> list[str]:
+    """What the command prints for a `pin` section of `items`: its line, then theirs."""
+    wire.reply = {"pin": {"items": list(items), "unavailable": "", **section}}
+    code, out, _ = _status(capsys)
+    assert code == 0
+    # The last line says where the writes' arguments are; none follows an empty list.
+    return out.split("\n")[: 1 + len(items)]
+
+
+def _candidate(key: str, **counts: Any) -> dict[str, Any]:
+    return _item(
+        key, "served_often", SERVED_OFTEN, apply=_write("memory.pin", "writer", False), **counts
+    )
+
+
+def test_a_pin_candidate_prints_days_readers_and_sessions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a candidate's line prints a bare number, a reader count the answer
+    did not make, a session count of 0, or a plural for one reader or one session."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({}))
+    # A server one release behind sends no `readers` key at all.
+    older = _candidate("from-an-older-server", count=4)
+    assert "readers" not in older and "sessions" not in older
+    lines = _pin_lines(
+        wire,
+        capsys,
+        _candidate("both", count=5, readers=4, sessions=9),
+        _candidate("no-session", count=1, readers=4, sessions=0),
+        _candidate("not-counted", count=5, readers=None, sessions=None),
+        _candidate("one-of-each", count=0, readers=1, sessions=1),
+        older,
+    )
+    said = [line.split("(", 1)[1].split(")", 1)[0] for line in lines[1:]]
+    assert lines[0] == "pin: 5"
+    assert said == [
+        "served on 5 of 7 days to 4 readers in 9 sessions",
+        "served on 1 of 7 days to 4 readers",
+        "served on 5 of 7 days",
+        "served on 0 of 7 days to 1 reader in 1 session",
+        "served on 4 of 7 days",
+    ]
+    assert lines[1] == (
+        f"  {SERVED_OFTEN} (served on 5 of 7 days to 4 readers in 9 sessions): "
+        "both  fix with memory.pin"
+    )
+
+
+def test_the_pin_line_says_when_breadth_was_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a section that leaves out the facts read by many readers prints a
+    bare count, which reads as every candidate."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({}))
+    items = [_candidate(key, count=3, readers=None, sessions=None) for key in ("a", "b")]
+    assert _pin_lines(wire, capsys, *items, partial=BREADTH_UNREAD)[0] == (
+        "pin: 2 (Facts read by many readers are not listed: the read record could not be counted)"
+    )
+    # A whole section, and one from a server that sends no `partial`, print the count.
+    assert _pin_lines(wire, capsys, *items, partial=None)[0] == "pin: 2"
+    assert _pin_lines(wire, capsys, *items)[0] == "pin: 2"
 
 
 def test_a_primer_within_its_budgets_and_pin_sections_not_computed(
@@ -811,3 +1102,132 @@ def test_mode_refuses_a_word_outside_the_set_and_a_namespace_with_no_row(
     assert (code, out) == (1, "")
     assert err == "loom curator: namespace 'support' is not registered\n"
     assert wire.calls == ["namespace.get"]
+
+
+def test_the_mode_help_names_questions_and_documents_among_what_assist_sends(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when `loom curator mode --help` says less of what `assist` sends than the
+    pass sends: an admin who sets the mode from the terminal would consent to the guide
+    and the proposals alone. The field's description and the dashboard's control list
+    the same four items after the same sentence."""
+    from server.identity.api.models import NamespaceRegisterInput
+    from server.memory.domain import curator as codes
+
+    with pytest.raises(SystemExit) as shown:
+        cli.main(["curator", "mode", "--help"])
+    assert shown.value.code == 0
+    said = " ".join(capsys.readouterr().out.split())
+    assert codes.MODEL_SCOPE in said
+    listed = said[said.index(codes.MODEL_SCOPE) :]
+    items = (
+        "the namespace's guide;",
+        "the text of each pending proposal of its shared scope that is not marked `high`, "
+        "cut to 2,000 characters;",
+        "the questions people keep asking that no search answered;",
+        "the passages of its shared documents that answer them.",
+    )
+    places = [listed.index(item) for item in items]
+    assert places == sorted(places)
+    assert "waits in the review queue until a namespace admin accepts it" in said
+
+    described = NamespaceRegisterInput.model_fields["curator_mode"].description or ""
+    control = (
+        Path(__file__).resolve().parents[2] / "frontend/src/flows/NamespaceCuratorControl.tsx"
+    ).read_text(encoding="utf-8")
+    for sent in (
+        "the questions people keep asking that no search answered",
+        "passages of its shared documents that answer them",
+    ):
+        assert sent in described and sent in control, sent
+    assert f"{codes.MODEL_SCOPE}: {codes.ASSIST_SENDS}." in described
+
+
+DRAFTED = {
+    "open": 2,
+    "cap": 20,
+    "items": [
+        {
+            "candidate_id": "0b7c6a1e-6c1f-4a55-9f0e-2f4f3a1d9c10",
+            "memory_key": "curator/gap/3f9a1c20b7d4",
+            "content_sha256": HASH,
+            "question": "what is the refund window for annual plans",
+            "question_state": "current",
+            "source_uri": "kb://refunds.md",
+            "revision": 3,
+            "source_actor": "human:dana",
+            "source_class": "human",
+            "source_ingested_at": "2027-01-10T09:00:00.000Z",
+            "run_id": "cur-1799999940",
+            "evidence": {
+                "verdict": "found",
+                "reason": "",
+                "passage": "The refund window for annual plans is thirty days.",
+                "quote_spans": [[4, 17]],
+            },
+            # No field of the answer holds the draft's text. One that did would stay
+            # off the terminal: the report prints the fields it names and nothing else.
+            "value": "An annual plan is refunded within thirty days.",
+        },
+        {
+            "candidate_id": "5d2e8f44-1b7a-4c0d-8a3e-7e6b9c2d1f08",
+            "memory_key": "curator/gap/a81c\n04e2f6b9",
+            "content_sha256": "cd" * 32,
+            "question": None,
+            "question_state": "expired",
+            "source_uri": "kb://pricing.md",
+            "revision": 7,
+            "source_actor": "",
+            "source_class": "",
+            "source_ingested_at": None,
+            "run_id": "cur-1799999940",
+            "evidence": {
+                "verdict": "unchecked",
+                "reason": "superseded",
+                "passage": "",
+                "quote_spans": [],
+            },
+        },
+    ],
+    "unavailable": "",
+}
+
+
+def test_a_draft_value_is_printed_only_as_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the plain output carries a draft's value, its question, a passage,
+    the document's address or its writer, when a draft has no line, or when `--json`
+    leaves the passage out."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({"drafts": DRAFTED}))
+    code, out, err = _status(capsys, "--org", "acme")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "drafts: 2 of 20 waiting for review",
+        "  curator/gap/3f9a1c20b7d4: question current, evidence found",
+        # A key is its writer's text: a line break in it is shown escaped.
+        "  curator/gap/a81c\\n04e2f6b9: question expired, evidence unchecked (superseded)",
+        "",
+    ]
+    first = DRAFTED["items"][0]
+    for private in (
+        first["value"],
+        first["question"],
+        first["evidence"]["passage"],
+        "thirty days",
+        first["source_uri"],
+        first["source_actor"],
+        HASH,
+    ):
+        assert private not in out
+
+    code, out, err = _status(capsys, "--org", "acme", "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == {"drafts": DRAFTED}
+
+    # No draft waits: no line. A section that was not computed says so.
+    wire.reply = {"drafts": {"open": 0, "cap": 20, "items": [], "unavailable": ""}}
+    assert _status(capsys, "--org", "acme")[1] == "\n"
+    wire.reply = {"drafts": {"open": 0, "cap": 20, "items": [], "unavailable": "unreadable"}}
+    assert _status(capsys, "--org", "acme")[1] == "drafts: not computed (unreadable)\n"
+    assert len(wire.bodies) == 4

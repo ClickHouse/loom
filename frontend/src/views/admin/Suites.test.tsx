@@ -1153,8 +1153,42 @@ describe("Suites", () => {
     expect(suiteAddress()).toBeNull();
   });
 
-  // Fails if the switch sends a publish of its own, goes out without `required`, lacks its
-  // hint, or the confirmation does not say that proposals wait for new results.
+  // Fails if the switch is named for the acceptance of a proposal alone: it holds every
+  // write of new text under the suite's keys.
+  it("the switch says new text under these keys needs passing results", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    expect(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys" }),
+    ).not.toBeChecked();
+    expect(screen.queryByRole("switch", { name: /to accept a proposal/ })).toBeNull();
+  });
+
+  // Fails if the hint stops listing the writes that are held, the promotion to shared
+  // memory among them, or names a route as not checked.
+  it("the hint says every write is checked", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    expect(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys" }),
+    ).toHaveAccessibleDescription(
+      "Every write of new text under these keys is refused until passing results are recorded for that text: a direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared memory.",
+    );
+  });
+
+  // Fails if the confirmation of a required suite names proposals only, or names the
+  // revision being replaced where results are needed for the one being published.
+  it("publishing a required suite says writes are refused until results exist", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.click(screen.getByRole("switch", { name: "Require passing results for new text under these keys" }));
+    await user.click(screen.getByRole("button", { name: "Publish (1)" }));
+    expect(await screen.findByRole("dialog", { name: "Publish finance?" })).toHaveAccessibleDescription(
+      "These changes are published together, as the suite's next revision. Results recorded for revision 3 stop counting; every write of new text under these keys is refused until results are recorded for revision 4.",
+    );
+  });
+
+  // Fails if the switch sends a publish of its own or goes out without `required`.
   it("the switch goes out with Publish and the confirmation says results stop counting", async () => {
     vi.mocked(listSuites).mockResolvedValue({ suites: [{ ...FINANCE, required: true }, LEGACY] });
     vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4, required: true });
@@ -1166,11 +1200,8 @@ describe("Suites", () => {
     await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
     await screen.findByRole("heading", { level: 1, name: "finance" });
 
-    const toggle = screen.getByRole("switch", { name: "Require passing results to accept a proposal" });
+    const toggle = screen.getByRole("switch", { name: "Require passing results for new text under these keys" });
     expect(toggle).not.toBeChecked();
-    expect(toggle).toHaveAccessibleDescription(
-      "Holds proposals on these keys. A direct write, a definition draft approved in the review queue and a promotion are not checked.",
-    );
     await user.click(toggle);
     expect(toggle).toBeChecked();
     expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
@@ -1182,13 +1213,10 @@ describe("Suites", () => {
     await user.click(screen.getByRole("button", { name: "Publish (1)" }));
     const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
     expect(
-      within(within(dialog).getByRole("list", { name: "Require passing results to accept a proposal" })).getByText(
-        "Turned on",
-      ),
+      within(
+        within(dialog).getByRole("list", { name: "Require passing results for new text under these keys" }),
+      ).getByText("Turned on"),
     ).toBeInTheDocument();
-    expect(dialog).toHaveAccessibleDescription(
-      "These changes are published together, as the suite's next revision. Results recorded for revision 3 stop counting; proposals on these keys wait for new results.",
-    );
     // The read after the publish answers the revision it wrote.
     vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, revision: 4, required: true });
     await user.click(within(dialog).getByRole("button", { name: "Publish" }));
@@ -1202,7 +1230,7 @@ describe("Suites", () => {
     expect(await screen.findByText("Published revision 4")).toBeInTheDocument();
     expect(screen.queryByText(/did not take the requirement/)).toBeNull();
     // The answer's requirement is the suite's now: the switch is on with nothing unpublished.
-    expect(screen.getByRole("switch", { name: "Require passing results to accept a proposal" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Require passing results for new text under these keys" })).toBeChecked();
     expect(screen.getByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
   });
 
@@ -1213,14 +1241,16 @@ describe("Suites", () => {
     vi.mocked(publishSuite).mockResolvedValue({ written: false, conflict: false, revision: 3 });
     const user = userEvent.setup();
     await openSuite(user);
-    await user.click(screen.getByRole("switch", { name: "Require passing results to accept a proposal" }));
+    await user.click(screen.getByRole("switch", { name: "Require passing results for new text under these keys" }));
     await publishNow(user, "Publish (1)");
     await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
     expect(vi.mocked(publishSuite).mock.calls[0][3]).toMatchObject({ required: true });
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This server did not take the requirement: it runs a release that does not check a required suite.",
+      "This server did not take the requirement: it runs a release that does not check a required suite. A write of new text or an acceptance on these keys needs no results.",
     );
-    expect(screen.getByRole("switch", { name: "Require passing results to accept a proposal" })).not.toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys" }),
+    ).not.toBeChecked();
   });
 
   // Fails if a server that ignored `required: false` is said to hold no proposal, or the
@@ -1231,7 +1261,7 @@ describe("Suites", () => {
     vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     const user = userEvent.setup();
     await openSuite(user);
-    const toggle = screen.getByRole("switch", { name: "Require passing results to accept a proposal" });
+    const toggle = screen.getByRole("switch", { name: "Require passing results for new text under these keys" });
     expect(toggle).toBeChecked();
     await user.click(toggle);
     // The read after the publish answers the requirement that is still stored.
@@ -1241,10 +1271,10 @@ describe("Suites", () => {
     expect(vi.mocked(publishSuite).mock.calls[0][3]).toMatchObject({ required: false });
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "This server did not turn the requirement off: it runs a release that does not read it. The suite is still required, and a server on the newer release still holds proposals on these keys. Turn it off again once the server is upgraded.",
+      "This server did not turn the requirement off: it runs a release that does not read it. The suite is still required, and a server on the newer release still holds writes of new text on these keys. Turn it off again once the server is upgraded.",
     );
     expect(alert).not.toHaveTextContent("needs no results");
-    expect(screen.getByRole("switch", { name: "Require passing results to accept a proposal" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Require passing results for new text under these keys" })).toBeChecked();
   });
 
   // Fails if a draft is sent before Publish, goes out under another id, stays listed as a
@@ -1346,5 +1376,74 @@ describe("Suites", () => {
     expect(screen.getByText("Agents file cases here for a maintainer to take.")).toBeVisible();
     expect(screen.queryByRole("table", { name: "Draft cases" })).toBeNull();
     expect(screen.getByRole("table", { name: "Cases" })).toBeInTheDocument();
+  });
+
+  const REPORT = "0123456789abcdef0123456789abcdef";
+  const REPORT_ORIGIN = { namespace: "desk", run_id: "", report_id: REPORT };
+  /** `refund-window` as a reader of its report is served it: the report beside the run. */
+  const WITH_REPORT: SuiteDetail = {
+    ...DETAIL,
+    cases: [
+      DETAIL.cases[0],
+      DETAIL.cases[1],
+      { ...DETAIL.cases[2], origin: [REPORT_ORIGIN, { namespace: "team", run_id: "run-41", report_id: "" }] },
+    ],
+  };
+  const entries = (list: HTMLElement) =>
+    within(list)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent);
+
+  // Fails if a report entry is drawn among the runs with no id, is missing from the form,
+  // or can be followed: no page opens a report.
+  it("the case form shows the report id for a reader who is served it", async () => {
+    vi.mocked(getSuite).mockResolvedValue(WITH_REPORT);
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.click(screen.getByRole("button", { name: "refund-window" }));
+    const opened = await screen.findByRole("dialog", { name: "Edit case refund-window" });
+    const reports = within(opened).getByRole("list", { name: "Origin reports" });
+    expect(entries(reports)).toEqual([`desk / ${REPORT}`]);
+    expect(within(opened).getByText("Origin reports")).toBeVisible();
+    expect(within(reports).getByText(`desk / ${REPORT}`).closest("a, button, input, textarea")).toBeNull();
+    expect(entries(within(opened).getByRole("list", { name: "Origin runs" }))).toEqual(["team / run-41"]);
+    expect(await axeViolations(opened)).toEqual([]);
+    await user.click(within(opened).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // A case served no origin shows neither list.
+    await user.click(screen.getByRole("button", { name: "plan-secrets" }));
+    const plain = await screen.findByRole("dialog", { name: "Edit case plan-secrets" });
+    expect(within(plain).queryByRole("list", { name: /^Origin/ })).toBeNull();
+  });
+
+  // Fails if a draft's report entry is drawn as a run with no id or not at all, or if a
+  // draft with no origin draws an empty list.
+  it("a draft lists its origin reports", async () => {
+    const draft = { ...DRAFT, case: { ...DRAFT.case, origin: [REPORT_ORIGIN, ...DRAFT.case.origin] } };
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, drafts: [draft, OTHER_DRAFT] });
+    const user = userEvent.setup();
+    const { container } = await openSuite(user);
+    const drafts = await screen.findByRole("table", { name: "Draft cases" });
+    const row = within(drafts).getByText(DRAFT.case.prompt).closest("tr") as HTMLElement;
+    expect(entries(within(row).getByRole("list", { name: "Origin reports" }))).toEqual([`desk / ${REPORT}`]);
+    expect(entries(within(row).getByRole("list", { name: "Origin runs" }))).toEqual(["team / run-77"]);
+    expect(within(row).queryByRole("link")).toBeNull();
+    const other = within(drafts).getByText(OTHER_DRAFT.case.prompt).closest("tr") as HTMLElement;
+    expect(within(other).queryByRole("list")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if the page drops or rewrites a report entry of a case it edits: the server
+  // would read the entry it gets back as a new one and refuse the publish.
+  it("a case edited in the page goes back with its report origin", async () => {
+    vi.mocked(getSuite).mockResolvedValue(WITH_REPORT);
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+    await publishNow(user, "Publish (2)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    const sent = vi.mocked(publishSuite).mock.calls[0][3];
+    expect(sent.cases[2]).toEqual({ ...WITH_REPORT.cases[2], prompt: REWORDED });
   });
 });

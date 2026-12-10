@@ -18,11 +18,12 @@ knowledge.ingest_status serves any of them.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.ingest_states import OPEN_STATES
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store.ingestions import CANCELS, INGESTIONS, UNEXPIRED
 
 # The most format and scheme pairs the grouping returns.
@@ -62,7 +63,7 @@ FORMAT_SQL = format_sql(_SYNCED)
 _DOCS = "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String}"
 _LIVE_CHUNKS = (
     f"FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-    f"AND {LIVE_CHUNK_SQL}"
+    f"AND {live_chunk_sql(namespace='ns')}"
 )
 
 
@@ -206,20 +207,47 @@ async def extraction_health(
 
 
 async def newest_documents(
-    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    limit: int,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The newest live documents, at most `limit`, ties broken by source_uri, with their
-    revision and the ingestion that published them ('' for a text write)."""
+    revision and the ingestion that published them ('' for a text write). `exclude` sets
+    its values in the statement's parameters and returns a term over `namespace` and
+    `source_uri` for the rows the listing leaves out, which take no place of the
+    `limit`; '' leaves out none."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": limit}
+    left_out = exclude(params) if exclude is not None else ""
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
                {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
                {_COVERAGE_COLUMNS}
-        {_DOCS} AND superseded_at IS NULL
+        {_DOCS} AND superseded_at IS NULL{f" AND {left_out}" if left_out else ""}
         ORDER BY ingested_at DESC, source_uri DESC
         LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "lim": limit},
+        params=params,
+    )
+
+
+async def one_document(
+    org: str, namespace: str, source_uri: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The document at `source_uri`, live or deleted, as `newest_documents` reads a row,
+    with `superseded_at`; empty when the namespace has none there."""
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
+               superseded_at, {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
+               {_COVERAGE_COLUMNS}
+        {_DOCS} AND source_uri = {{uri:String}}
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace, "uri": source_uri},
     )
 
 

@@ -156,6 +156,9 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "conflict_resolver",
         # The curator's `assist` pass: the namespace's guide and one pending proposal.
         "curator_advice",
+        # The curator's `assist` pass: one repeated question and passages of one shared
+        # document that answers it.
+        "curator_answer",
         # `loom decisions extract`: per window of a document, the read of its decisions
         # (decision_extract) and the support check of what was read (decision_support).
         "decision_extract",
@@ -648,12 +651,14 @@ class _Generation:
         cached_input_tokens: int = 0,
         cache_write_5m_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
+        price_model: str = "",
     ) -> None:
         """`tokens_in` is the whole prompt (the provider's total);
         `cached_input_tokens` the share read from the provider's prompt cache
         and the `cache_write_*` counts the share written to it (Anthropic
         only). The span's `gen_ai.usage.cost` prices the shares at the cache
-        rates so it agrees with the ledger row."""
+        rates under the name the ledger row is booked under (`price_model`, else
+        the span's model) so it agrees with that row."""
         if self._span is None:
             return
         try:
@@ -688,7 +693,7 @@ class _Generation:
                 self._span.set_attribute(
                     "gen_ai.usage.cost",
                     turn_cost_usd(
-                        self._model,
+                        price_model or self._model,
                         input_tokens=max(0, int(tokens_in) - reads - w5 - w1),
                         output_tokens=int(tokens_out),
                         cache_read_tokens=reads,

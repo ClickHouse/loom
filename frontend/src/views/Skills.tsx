@@ -3,8 +3,8 @@
 // namespace's skill (a draft written or imported, and a delete) and its review: what
 // changed, what the checks found, and the decision. Every name, description, count and
 // state shown is the server's: the page keeps no record of its own.
-import { lazy, Suspense, useEffect, useState } from "react";
-import { Badge } from "@clickhouse/click-ui/Badge";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -23,9 +23,11 @@ import {
   type SkillDetail,
   type SkillFileEntry,
   type SkillKind,
+  type SkillListResponse,
   type SkillRow,
   type SkillState,
 } from "../api";
+import { NOT_ANSWERED, PastTimeControl, SINCE, usePastTime } from "../components/PastTimeControl";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { RowSkeleton } from "../components/Skeleton";
 import {
@@ -42,6 +44,7 @@ import {
   TabTrigger,
   Unavailable,
 } from "../components/ui";
+import { BusyButton } from "../components/ui/BusyButton";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
@@ -49,15 +52,16 @@ import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { PageContainer } from "../layout/PageContainer";
 import { callReason } from "../lib/callReason";
 import { docsUrl } from "../lib/docsLinks";
-import { humanizeError } from "../lib/errorWords";
+import { errorLine, humanizeError } from "../lib/errorWords";
 import { formatBytesShort } from "../lib/format";
-import { useAbortableEffect } from "../lib/hooks";
+import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isMemoryNamespace } from "../lib/namespace";
 import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
 import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { focusViewHeading, readBackLabel } from "../lib/place";
 import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
+import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useOpReason } from "../lib/useOpReason";
 import { useRowNav } from "../lib/useRowNav";
@@ -82,7 +86,9 @@ import {
   revisionNotice,
   revisionState,
   signInOff,
+  sourceLabel,
   sourceLine,
+  sourceNote,
   STAYS_DRAFT,
 } from "./skills/revision";
 import { DECISION_HEADING_ID, hasDecision, ReviewBar } from "./skills/ReviewBar";
@@ -141,7 +147,8 @@ interface StaleRead {
   codes: Record<string, string[]>;
 }
 
-/** One answer of the list read, or its failure, with what was asked. */
+/** The pages read of one list, or the first page's failure, with what was asked. The count,
+ *  the namespaces left out and the ones not listed are the newest page's. */
 interface ListRead {
   scope: string;
   key: string;
@@ -151,7 +158,20 @@ interface ListRead {
   skipped: number;
   /** The namespaces read whose skills no session of the caller is listed. */
   notListed: string[];
+  /** The cursor of the page after the newest one read; empty when the list ended. */
+  nextCursor: string;
   error: unknown;
+}
+
+/** What one page of `skill.list` adds to a read. */
+function pageOf(answer: SkillListResponse) {
+  return {
+    // A count the server did not send is no count, never zero.
+    total: typeof answer.total === "number" ? answer.total : null,
+    skipped: (answer.namespaces_skipped ?? []).length,
+    notListed: answer.namespaces_not_listed ?? [],
+    nextCursor: answer.next_cursor ?? "",
+  };
 }
 
 function SkillList() {
@@ -172,6 +192,8 @@ function SkillList() {
   // Bumped by Retry, and by a save or a delete, whose row the list must show or drop.
   const [reads, setReads] = useState(0);
   const [read, setRead] = useState<ListRead | null>(null);
+  // A later page that failed, with the list's key and the cursor asked.
+  const [moreFailed, setMoreFailed] = useState<{ key: string; cursor: string; error: unknown } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const [archiving, setArchiving] = useState<ArchiveTarget | null>(null);
@@ -179,30 +201,28 @@ function SkillList() {
 
   const scope = `${identity.org}/${identity.namespace}`;
   const key = `${scope}/${builtinOnly}/${within}/${state}/${draftOnly}/${query}/${reads}`;
+  // What every page of this list is asked with; a later page adds the cursor.
+  const asks = {
+    kind: builtinOnly ? ("builtin" as const) : ("all" as const),
+    scope: within,
+    state,
+    openDraftOnly: draftOnly,
+    query,
+  };
   useAbortableEffect(
     async (signal, live) => {
       const asked = { scope, key };
+      // A first page starts the list again: a later page that failed before it is not this
+      // list's failure, although a filter set and taken off gives the same key.
       try {
-        const answer = await listSkills(identity, {
-          kind: builtinOnly ? "builtin" : "all",
-          scope: within,
-          state,
-          openDraftOnly: draftOnly,
-          query,
-          signal,
-        });
+        const answer = await listSkills(identity, { ...asks, signal });
         if (!live()) return;
-        setRead({
-          ...asked,
-          skills: answer.skills ?? [],
-          // A count the server did not send is no count, never zero.
-          total: typeof answer.total === "number" ? answer.total : null,
-          skipped: (answer.namespaces_skipped ?? []).length,
-          notListed: answer.namespaces_not_listed ?? [],
-          error: null,
-        });
+        setMoreFailed(null);
+        setRead({ ...asked, skills: answer.skills ?? [], ...pageOf(answer), error: null });
       } catch (e) {
-        if (live()) setRead({ ...asked, skills: [], total: null, skipped: 0, notListed: [], error: e });
+        if (!live()) return;
+        setMoreFailed(null);
+        setRead({ ...asked, skills: [], total: null, skipped: 0, notListed: [], nextCursor: "", error: e });
       }
     },
     [identity.org, identity.namespace, builtinOnly, within, state, draftOnly, query, reads],
@@ -214,6 +234,51 @@ function SkillList() {
   const current = here?.key === key ? here : null;
   const error = current?.error ?? null;
   const shown = error === null && here && here.error === null ? here : null;
+
+  // Load more: the page after the newest one, asked with the same search and filters. The
+  // key of the list a read was pressed on stamps the read in flight and its failure, so
+  // neither shows under another search, filter or namespace, or after a reload. A failure
+  // also holds its cursor: it shows only while the list drawn still waits on that page.
+  const drawnKey = useRef(key);
+  drawnKey.current = key;
+  const mounted = useMounted();
+  const [moreKey, setMoreKey] = useState<string | null>(null);
+  const loadingMore = moreKey === key;
+  const moreError = moreFailed?.key === key && moreFailed.cursor === current?.nextCursor ? moreFailed.error : null;
+  const listBox = useRef<HTMLDivElement | null>(null);
+  const markShown = useLastPageFocus({
+    loading: loadingMore,
+    more: !!current?.nextCursor,
+    rows: () =>
+      [...(listBox.current?.querySelectorAll<HTMLElement>("[data-row-open]") ?? [])].map((el) => [
+        el.dataset.key ?? "",
+        el,
+      ]),
+    fallback: () => null,
+  });
+  const loadMore = async () => {
+    if (!current || !current.nextCursor || loadingMore) return;
+    const pressed = current.key;
+    const cursor = current.nextCursor;
+    markShown(current.skills.map(addressOf));
+    setMoreKey(pressed);
+    try {
+      const answer = await listSkills(identity, { ...asks, cursor });
+      // A page of a list the page has left is dropped: its rows belong to another search.
+      if (!mounted.current || drawnKey.current !== pressed) return;
+      setMoreFailed(null);
+      setRead((held) =>
+        held?.key === pressed && held.nextCursor === cursor
+          ? { ...held, skills: [...held.skills, ...(answer.skills ?? [])], ...pageOf(answer) }
+          : held,
+      );
+    } catch (e) {
+      // As for a page that answers: a failure of a list the page has left is dropped.
+      if (mounted.current && drawnKey.current === pressed) setMoreFailed({ key: pressed, cursor, error: e });
+    } finally {
+      if (mounted.current) setMoreKey((held) => (held === pressed ? null : held));
+    }
+  };
 
   // What needs attention on the header namespace's skills: one read, made only while the
   // list shows a skill of that namespace. It asks the shortest window, because a row
@@ -431,7 +496,14 @@ function SkillList() {
         </div>
       )}
       {shown && shown.skills.length > 0 && (
-        <div ref={rowNav} aria-busy={shown !== current || undefined} className="space-y-4">
+        <div
+          ref={(el) => {
+            listBox.current = el;
+            rowNav(el);
+          }}
+          aria-busy={shown !== current || loadingMore || undefined}
+          className="space-y-4"
+        >
           {held.length > 0 && <SkillRows label="Skills" rows={held} onOpen={open} menu={menu} staleOf={staleOf} />}
           {builtin.length > 0 && (
             <section aria-labelledby="skills-builtin">
@@ -450,6 +522,22 @@ function SkillList() {
               <SkillRows label="Built into this server" rows={builtin} onOpen={open} />
             </section>
           )}
+        </div>
+      )}
+      {/* The next page of the list drawn. A page that failed leaves the rows as they are: the
+          same button, so the focus stays on it, then reads that cursor again. */}
+      {current && current.error === null && current.nextCursor && (
+        <div className="mt-3 space-y-2">
+          {moreError !== null && (
+            <Alert
+              role="alert"
+              state="danger"
+              text={`Couldn't load more skills: ${errorLine(moreError, { read: true })}`}
+            />
+          )}
+          <BusyButton type="secondary" htmlType="button" fillWidth busy={loadingMore} onClick={() => void loadMore()}>
+            {moreError !== null ? "Retry" : "Load more"}
+          </BusyButton>
         </div>
       )}
       {editing && (
@@ -484,12 +572,12 @@ function SkillList() {
   );
 }
 
-/** The toolbar's count, from the server's total: "3 skills", or "first 50 of 73 skills"
- *  when the page holds fewer rows than match. */
+/** The toolbar's count, from the server's total: "73 skills", or "50 of 73 skills" while
+ *  the rows drawn are fewer than match. */
 function countText(shown: number, total: number): string {
   const noun = total === 1 ? "skill" : "skills";
   return shown < total
-    ? `first ${shown.toLocaleString()} of ${total.toLocaleString()} ${noun}`
+    ? `${shown.toLocaleString()} of ${total.toLocaleString()} ${noun}`
     : `${total.toLocaleString()} ${noun}`;
 }
 
@@ -521,6 +609,7 @@ function SkillRows({
               <button
                 type="button"
                 data-row-open=""
+                data-key={addressOf(row)}
                 onClick={() => onOpen(row)}
                 className="list-row-open min-w-0 break-all font-mono text-sm text-text"
               >
@@ -598,8 +687,12 @@ function SkillPage({ address }: { address: string }) {
   // Set by a press in the Decision section, until the focus was moved for it.
   const [toDecision, setToDecision] = useState(false);
   const saveReason = useOpReason("skill.save", namespace);
+  // The record time the page reads a namespace's skill at (`?known_as_of=`); a built-in
+  // has no recorded history.
+  const [time, setTime] = usePastTime();
+  const at = team ? time.knownAsOf : null;
 
-  const key = `${identity.org}/${namespace}/${asked}/${reads}`;
+  const key = `${identity.org}/${namespace}/${asked}/${reads}/${at ?? ""}`;
   useAbortableEffect(
     async (signal, live) => {
       // An address that names no skill is the not-found state, with no read.
@@ -609,15 +702,20 @@ function SkillPage({ address }: { address: string }) {
         const detail =
           skill.kind === "builtin"
             ? await getSkill(id, { name: skill.name, kind: skill.kind }, { signal })
-            : await readTeamSkill(id, skill.name, asked, signal);
+            : at
+              ? await readSkillAt(id, skill.name, at, signal)
+              : await readTeamSkill(id, skill.name, asked, signal);
         if (live()) setRead({ key, detail, error: null });
       } catch (e) {
         if (live()) setRead({ key, detail: null, error: e });
       }
     },
-    [identity.org, namespace, skill?.kind, skill?.name, asked, reads],
+    [identity.org, namespace, skill?.kind, skill?.name, asked, reads, at],
   );
   const now = read?.key === key ? read : null;
+  // The answer of a read at a time, found or not: its coverage and what happened since.
+  const then = at ? (now?.detail ?? null) : null;
+  const since = then?.since ? SKILL_SINCE[then.since] : undefined;
   // What the request ledger holds of a namespace's skill: the header's stale labels and
   // the Fetches tab are drawn from this one read. A decision changes what is stale, so
   // it is made again with each read of the skill.
@@ -685,7 +783,6 @@ function SkillPage({ address }: { address: string }) {
   };
   const state = detail?.revision_state ? revisionState(detail.revision_state) : null;
   const decision = detail && reviewable ? lastDecision(detail, revision) : null;
-  const source = team ? sourceLine(detail?.origin?.source) : "";
   const staleCodes = (detail && (usage?.answer?.skills ?? []).find((s) => s.name === detail.name)?.stale) || [];
   const readAgain = () => setReads((n) => n + 1);
   // Opens another revision of the skill on this page. A refusal was of the revision left.
@@ -723,7 +820,14 @@ function SkillPage({ address }: { address: string }) {
         title={detail ? detail.name : "Skills"}
         tab={detail ? TAB_LABEL[shown] : undefined}
         actions={
-          detail && team ? (
+          detail && team && at ? (
+            // The skill of then is read, not written: Edit stays in view with the reason.
+            <Unavailable reason={PAST_READ_ONLY}>
+              <Button type="primary" htmlType="button" iconLeft="pencil">
+                Edit
+              </Button>
+            </Unavailable>
+          ) : detail && team ? (
             <>
               <ArchiveSkillButton
                 target={{ namespace, name: detail.name }}
@@ -752,9 +856,31 @@ function SkillPage({ address }: { address: string }) {
         <StaleBadges codes={staleCodes} />
       </PageHeader>
       <StaleMeanings codes={staleCodes} className="mb-3" />
+      {team && (
+        <div className="mb-4 space-y-2">
+          <PastTimeControl recordOnly time={time} onChange={setTime} coverage={then?.coverage ?? null} />
+          {since && (
+            <div data-testid="skill-since">
+              <Badge size="sm" state={since.state} text={since.text} />
+            </div>
+          )}
+        </div>
+      )}
       {/* One state for a skill that is not there and one the caller may not read, and
-          nothing of the address in it. */}
-      {missing && <Alert role="status" state="info" text="No skill with this name on this server." />}
+          nothing of the address in it. At a time, the same for one that served nothing then. */}
+      {missing && (
+        <Alert
+          role="status"
+          state="info"
+          text={
+            !at
+              ? "No skill with this name on this server."
+              : then?.since === "deleted"
+                ? "The revision published at that time was deleted since. Its text is not kept."
+                : "Nothing was published under this name at that time."
+          }
+        />
+      )}
       {now?.error != null &&
         (isOpAbsent(now.error) ? (
           <NotServed />
@@ -802,29 +928,26 @@ function SkillPage({ address }: { address: string }) {
                     {state && ` · ${state.label}`}
                   </span>
                   {state?.means && <span className="text-xs text-text-muted">{state.means}</span>}
-                  <DeleteSkillButton
-                    target={{
-                      namespace,
-                      name: detail.name,
-                      revision,
-                      served: detail.revision_state === "published",
-                    }}
-                    label="Delete this revision"
-                    // The last revision's delete leaves no skill: back to the list.
-                    onDeleted={() =>
-                      heldRevisions(detail).length > 1 ? showLatest() : navigate("skills", { query: {} })
-                    }
-                  />
+                  {!at && (
+                    <DeleteSkillButton
+                      target={{
+                        namespace,
+                        name: detail.name,
+                        revision,
+                        served: detail.revision_state === "published",
+                      }}
+                      label="Delete this revision"
+                      // The last revision's delete leaves no skill: back to the list.
+                      onDeleted={() =>
+                        heldRevisions(detail).length > 1 ? showLatest() : navigate("skills", { query: {} })
+                      }
+                    />
+                  )}
                 </span>
               </MetaRow>
               <MetaRow label="Author">{detail.author ? authorName(detail.author) : "—"}</MetaRow>
               <MetaRow label="Contributors">{(detail.contributors ?? []).map(authorName).join(", ") || "—"}</MetaRow>
-              {source && (
-                <MetaRow label="Source">
-                  <span className="font-mono break-all">{source}</span>
-                  <span className="block text-xs text-text-muted">declared by the author; Loom did not fetch it</span>
-                </MetaRow>
-              )}
+              <SourceRow detail={detail} />
               {/* Who decided last on this revision, when, and the note they left. */}
               {decision && (
                 <MetaRow label="Last decision">
@@ -838,6 +961,11 @@ function SkillPage({ address }: { address: string }) {
                   {decision.note && <span className="block wrap-anywhere">{decision.note}</span>}
                 </MetaRow>
               )}
+            </MetaList>
+          )}
+          {!team && (
+            <MetaList>
+              <SourceRow detail={detail} />
             </MetaList>
           )}
           {detail.description && !hasListing(detail) && (
@@ -975,6 +1103,31 @@ function SkillPage({ address }: { address: string }) {
   );
 }
 
+/** Where the text of the revision shown lives and how it changes: built into the server, a
+ *  repository its save declared, or Loom alone. The declared repository, path and commit
+ *  show as declared: Loom fetched none of them. */
+function SourceRow({ detail }: { detail: SkillDetail }) {
+  const declared = detail.kind === "builtin" ? "" : sourceLine(detail.origin?.source);
+  return (
+    <MetaRow label="Source">
+      {sourceLabel(detail)}
+      {declared && (
+        <>
+          <span className="block font-mono break-all">{declared}</span>
+          <span className="block text-xs text-text-muted">declared by the author; Loom did not fetch it</span>
+        </>
+      )}
+      <span className="block text-xs text-text-muted">{inline(sourceNote(detail))}</span>
+      {/* On a line of its own: in the sentence, only its colour would tell it from the text. */}
+      <span className="block">
+        <ExternalLink href={docsUrl("features/skills.md", "where-a-skills-text-lives")}>
+          Where a skill's text lives
+        </ExternalLink>
+      </span>
+    </MetaRow>
+  );
+}
+
 /** A namespace's skill as the caller may read it, at `revision` or, with 0, at its latest.
  *  The history is a writer's: the server answers nothing to a read that asks for it from
  *  anyone else. A writer's read answers every file's text with it: what a review checks.
@@ -991,6 +1144,29 @@ async function readTeamSkill(
     ? await getSkill(id, named, { revision, history: true, includeFiles: true, signal })
     : await getLatestSkill(id, name, { includeFiles: true, signal });
   return full.found ? full : getSkill(id, named, { revision, signal });
+}
+
+/** Why a skill read at a record time takes no edit, delete or decision. */
+const PAST_READ_ONLY = "This is the skill as recorded at a past time. Choose Today to edit it.";
+
+/** What happened since to the revision that was published at the time asked. */
+const SKILL_SINCE: Record<string, { text: string; state: BadgeState }> = {
+  ...SINCE,
+  deleted: { text: "removed since", state: "danger" },
+};
+
+/** The revision of a namespace's skill that was published at `knownAsOf`. An answer with
+ *  no coverage is today's skill from a server that did not read the time: it is an error,
+ *  never shown as the skill of then. */
+async function readSkillAt(
+  id: { org: string; namespace: string },
+  name: string,
+  knownAsOf: string,
+  signal: AbortSignal,
+): Promise<SkillDetail> {
+  const answer = await getSkill(id, { name, kind: "team" }, { knownAsOf, signal });
+  if (!answer.coverage) throw new Error(NOT_ANSWERED);
+  return answer;
 }
 
 /** The revision the address names (`?revision=`): a whole number from 1, else 0. */

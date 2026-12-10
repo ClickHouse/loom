@@ -18,6 +18,7 @@ from server.memory.domain import proposal_policy as pp
 from server.memory.domain import proposal_triage as triage
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -482,3 +483,168 @@ async def test_more_pending_rows_than_the_scan_cap_are_refused_before_any_whole_
     with pytest.raises(errors.ValidationError, match="send fewer keys"):
         await bench.decide("reject", hashes)
     assert await bench.table() == before and len(bench.audits) == 1
+
+
+@needs_clickhouse
+async def test_the_local_single_user_accepts_any_proposer(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the one user of a single-user server only this machine reaches cannot
+    accept from the HTTP transport a proposal written without a token or under its own
+    name; when the hash check is waived with independence; or when the accepted row and
+    the audit row do not name the user and say `single_user`."""
+    from server.auth import context
+
+    serve(monkeypatch)
+    monkeypatch.setattr(context, "current_auth", lambda: None)
+    await bench.seed(
+        _row(1, "agent_wrote", "a fact an agent wrote", actor=""),
+        _row(2, "you_wrote", "your fact", actor="human:you"),
+        _row(3, "stale", "read once"),
+    )
+    hashes = {
+        "agent_wrote": sha256_value("a fact an agent wrote"),
+        "you_wrote": sha256_value("your fact"),
+        "stale": sha256_value("something else"),
+    }
+    with from_peer():
+        out = await p.decide(
+            "o", "n", list(hashes), "accept", actor="human:you", approved_sha256=hashes, ch=bench.ch
+        )
+    assert [(r.memory_key, r.decided, r.status) for r in out] == [
+        ("agent_wrote", True, "active"),
+        ("you_wrote", True, "active"),
+        ("stale", False, "proposed"),
+    ]
+    assert out[2].code == triage.CHANGED
+    rows = await bench.ch.query_all(
+        "SELECT memory_key, verified_by FROM loom.memory FINAL WHERE status = 'active' "
+        "ORDER BY memory_key"
+    )
+    assert [(r["memory_key"], r["verified_by"]) for r in rows] == [
+        ("agent_wrote", "human:you"),
+        ("you_wrote", "human:you"),
+    ]
+    [batch] = bench.audits
+    assert [(s["event"], s["memory_key"], s.get("single_user")) for s in batch] == [
+        ("memory.proposal_accept", "agent_wrote", True),
+        ("memory.proposal_accept", "you_wrote", True),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("posture", "peer"),
+    [*((p, "127.0.0.1") for p in NOT_LOCAL), *(("local", h) for h in NOT_THE_USER.values())],
+)
+async def test_no_single_user_accept_elsewhere(
+    monkeypatch: pytest.MonkeyPatch, posture: str, peer: str
+) -> None:
+    """Fails when a call without a token accepts on a server others can reach or with
+    sign-in on, or from another host or the MCP transport of a local one: one 403 and
+    no statement."""
+    from fastapi import HTTPException
+
+    from server.auth import context
+    from tests.unit.ch_fake import RecordingCH
+
+    serve(monkeypatch, **NOT_LOCAL.get(posture, {}))
+    monkeypatch.setattr(context, "current_auth", lambda: None)
+    ch = RecordingCH()
+    with from_peer(peer), pytest.raises(HTTPException) as refused:
+        await p.decide("o", "n", ["k"], "accept", actor="human:you", ch=ch)
+    assert refused.value.status_code == 403
+    assert ch.statements() == []
+
+
+@pytest.mark.parametrize(
+    ("peer", "actor"), [("", "-"), ("10.0.0.7", "-"), ("127.0.0.1", "human:you")]
+)
+async def test_a_local_reject_names_the_user_only_for_its_own_call(
+    monkeypatch: pytest.MonkeyPatch, peer: str, actor: str
+) -> None:
+    """Fails when a reject sent without a token over MCP, or from another host, of a local
+    single-user server is recorded as the user's decision: only the user's own call over
+    HTTP from this machine names `human:you`."""
+    from server.auth import context
+    from server.memory.api.models_proposals import MemoryProposalDecideInput
+    from server.memory.app import proposals_ops
+
+    serve(monkeypatch)
+    monkeypatch.setattr(context, "current_auth", lambda: None)
+    seen: list[str] = []
+
+    async def decide(*args: Any, actor: str, **kw: Any) -> list[Any]:
+        seen.append(actor)
+        return []
+
+    monkeypatch.setattr(p, "decide", decide)
+    with from_peer(peer):
+        await proposals_ops.handle_memory_proposal_decide(
+            MemoryProposalDecideInput(org="o", namespace="n", memory_keys=["k"], decision="reject")
+        )
+    assert seen == [actor]
+
+
+async def test_a_requirement_published_during_an_accept_answers_per_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a required suite's refusal at the commit, for a requirement published
+    after the accept read the suites, fails the whole call, leaves the held key answered
+    as accepted, or drops the rows the suite does not hold."""
+    from server.core.errors import ChecksRequiredError
+    from server.memory import store as memory_repo
+    from server.memory.domain.suite_gate import Held
+    from tests.unit.test_memory_verify import _row as head
+
+    heads = [
+        head(memory_key=key, status="proposed", requires_review=True) for key in ("held", "free")
+    ]
+    rows = [
+        memory_repo.build_memory_version_row(h, status="active", version=h.version + 1)
+        for h in heads
+    ]
+    out = [p.DecideResult(str(h.memory_key), True, "active") for h in heads]
+    refusal = ChecksRequiredError(
+        [
+            Held(
+                memory_key="held",
+                suite="deploys",
+                revision=4,
+                state="failed",
+                passed=1,
+                failed=2,
+                unavailable=0,
+                content_sha256="c" * 64,
+                high=False,
+                identity=memory_repo.identity_key(rows[0]),
+            )
+        ]
+    )
+    inserts: list[list[str]] = []
+
+    async def insert(batch: list[dict[str, Any]], _heads: Any, **_k: Any) -> None:
+        inserts.append([str(r["memory_key"]) for r in batch])
+        if len(inserts) == 1:
+            raise refusal
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
+    written, decided = await p._write_unrefused(rows, heads, "accept", out, ch=None)
+    assert inserts == [["held", "free"], ["free"]]
+    assert written == [rows[1]] and decided == [heads[1]]
+    assert (out[0].decided, out[0].status, out[0].code) == (False, "proposed", "checks_required")
+    assert out[0].reason == triage.checks_reason("deploys", 4, "failed", 2, 0)
+    assert out[0].memory_id == str(heads[0].memory_id)
+    assert out[1].decided and out[1].status == "active"
+
+    # A refusal of the second insert fails the call: the suites changed under it twice.
+    inserts.clear()
+
+    async def always(batch: list[dict[str, Any]], _heads: Any, **_k: Any) -> None:
+        inserts.append([str(r["memory_key"]) for r in batch])
+        raise refusal
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", always)
+    again = [p.DecideResult(str(h.memory_key), True, "active") for h in heads]
+    with pytest.raises(ChecksRequiredError):
+        await p._write_unrefused(rows, heads, "accept", again, ch=None)
+    assert inserts == [["held", "free"], ["free"]]

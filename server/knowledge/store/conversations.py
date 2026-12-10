@@ -251,6 +251,7 @@ class StoredMessage(BaseModel):
 
     role: str
     content: str
+    user_id: str = "-"
     run_id: str
     ts: datetime
     saved_at: datetime | None = None
@@ -281,6 +282,7 @@ async def message_state(
             SELECT count() AS n,
                    argMax(role, ts) AS role,
                    argMax(content, ts) AS content,
+                   argMax(user_id, ts) AS last_user_id,
                    argMax(run_id, ts) AS run_id,
                    max(ts) AS last_ts,
                    max(saved_at) AS last_saved_at,
@@ -306,6 +308,7 @@ async def message_state(
     return StoredMessage(
         role=str(row["role"]),
         content=str(row["content"]),
+        user_id=str(row.get("last_user_id") or "-"),
         run_id=str(row["run_id"]),
         ts=row["last_ts"],
         saved_at=row.get("last_saved_at"),
@@ -329,6 +332,18 @@ class StoredEmbedding(BaseModel):
     foreign: int
     # Include retired versions: a repair must replace them even on a slower clock.
     version_ts: datetime | None = None
+    # Replacement-key-wide (any agent) counts for loom.conversation_embeddings,
+    # whose ORDER BY (org, namespace, embedding_model, thread_id, msg_id) omits agent.
+    key_current: int = 0
+    key_foreign: int = 0
+    # Another agent's live row under this key whose agent holds no live copy of this
+    # exact turn (role and whole content) in loom.conversations. Two agents that
+    # logged the identical turn share one row, which is no conflict; the row's
+    # excerpt never decides it, since different turns can share any prefix.
+    key_other_agent: int = 0
+    # Another agent's live user or assistant turn under this key, in
+    # loom.conversations, that is not this turn: its vector may not be written yet.
+    key_other_turn: int = 0
 
 
 async def embedding_state(
@@ -340,10 +355,13 @@ async def embedding_state(
     *,
     user_id: str,
     embedding_model: str,
+    role: str,
+    content: str,
     ch: _CHClient | None = None,
 ) -> StoredEmbedding:
     """Whether the message has an embedding row under `embedding_model`, and how
-    many of its live rows still lack the saved flag or the owner."""
+    many of its live rows still lack the saved flag or the owner. `role` and
+    `content` are the turn this agent holds under the key."""
     ch = ch or _default_client()
     with own_write_reads():
         row = await ch.query_one(
@@ -353,7 +371,28 @@ async def embedding_state(
                            AND embedding_dim > 0) AS current,
                    countIf(live AND (NOT is_saved OR user_id != {uid:String})) AS unsaved,
                    countIf(live AND user_id NOT IN ('-', '', {uid:String})) AS foreign,
-                   maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts
+                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
+                           AND embedding_dim > 0) AS key_current,
+                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
+                           AND user_id NOT IN ('-', '', {uid:String})) AS key_foreign,
+                   countIf(agent != {agent:String} AND tombstoned_at IS NULL
+                           AND embedding_model = {model:String}
+                           AND agent NOT IN (
+                               SELECT agent FROM loom.conversations
+                               WHERE org = {org:String} AND namespace = {ns:String}
+                                 AND thread_id = {tid:String} AND msg_id = {mid:String}
+                                 AND tombstoned_at IS NULL AND role = {role:String}
+                                 AND lower(hex(SHA256(content))) = {sha:String}))
+                           AS key_other_agent,
+                   maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts,
+                   (SELECT count() FROM loom.conversations
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND thread_id = {tid:String} AND msg_id = {mid:String}
+                      AND agent != {agent:String} AND tombstoned_at IS NULL
+                      AND role IN ('user', 'assistant')
+                      AND NOT (role = {role:String}
+                               AND lower(hex(SHA256(content))) = {sha:String}))
+                       AS key_other_turn
             FROM loom.conversation_embeddings FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND thread_id = {tid:String} AND msg_id = {mid:String}
@@ -366,6 +405,9 @@ async def embedding_state(
                 "mid": msg_id,
                 "uid": user_id,
                 "model": embedding_model,
+                "role": role,
+                # A digest keeps a long turn out of the query parameters.
+                "sha": hashlib.sha256(content.encode()).hexdigest(),
             },
         )
     if not row:
@@ -375,6 +417,10 @@ async def embedding_state(
         unsaved=int(row["unsaved"]),
         foreign=int(row["foreign"]),
         version_ts=row.get("version_ts"),
+        key_current=int(row.get("key_current") or 0),
+        key_foreign=int(row.get("key_foreign") or 0),
+        key_other_agent=int(row.get("key_other_agent") or 0),
+        key_other_turn=int(row.get("key_other_turn") or 0),
     )
 
 
@@ -1289,6 +1335,31 @@ async def thread_titles(
         params={"org": org, "ns": namespace, "ids": thread_ids},
     )
     return {str(t["thread_id"]): str(t.get("title") or "") for t in rows}
+
+
+async def live_threads(
+    org: str,
+    namespace: str,
+    thread_ids: list[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Those of `thread_ids` that hold a live message in the namespace. A deleted or
+    erased thread's tombstoned messages count for nothing. The caller binds a list that
+    fits one parameter."""
+    if not thread_ids:
+        return set()
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT DISTINCT thread_id FROM loom.conversations
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)},
+    )
+    return {str(r["thread_id"]) for r in rows}
 
 
 async def live_messages(

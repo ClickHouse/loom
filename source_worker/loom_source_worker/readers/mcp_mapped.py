@@ -64,6 +64,24 @@ def _optional(value: Any, path: tuple[str, ...] | None) -> str:
     return found
 
 
+def _tags(value: Any, path: tuple[str, ...] | None) -> tuple[str, ...]:
+    """The tags at an optional path: none when the path is unmapped or absent, or its
+    value is not a list of strings that are UTF-8 text. No value there refuses the
+    document."""
+    for key in path or ():
+        value = value.get(key) if isinstance(value, dict) else None
+    if path is None or not isinstance(value, list):
+        return ()
+    try:
+        for tag in value:
+            if not isinstance(tag, str):
+                return ()
+            _size(tag)
+    except ReaderError:
+        return ()
+    return tuple(value)
+
+
 def _cursor(value: Any, path: tuple[str, ...] | None) -> str:
     """The next page's cursor: as `_optional`, and empty too when a member above the
     last key is absent or null. A server may leave out the whole member that holds
@@ -346,6 +364,7 @@ class MappedReader:
                 raise ReaderError("too_large")
         value = self._value(result, fetch.result)
         title = link = revision = ""
+        tags: tuple[str, ...] = ()
         if fetch.result == "text":
             text = _framed(value, fetch.text_frame)
             if fetch.title_regex is not None:
@@ -362,6 +381,7 @@ class MappedReader:
             title = _optional(value, fetch.title_path)
             link = self._link(_optional(value, fetch.link_path))
             revision = _optional(value, fetch.revision_path)
+            tags = _tags(value, fetch.tags_path)
         if _size(text) > self._mapping.limits.max_text_bytes:
             raise ReaderError("too_large")
         if not link and listed is not None:
@@ -377,6 +397,7 @@ class MappedReader:
             or (listed.revision if listed else "")
             or hashlib.sha256(text.encode()).hexdigest(),
             modified_at=listed.modified_at if listed else "",
+            tags=tags,
         )
 
     async def _fetch(self, document_id: str, deadline: float) -> ToolResult:

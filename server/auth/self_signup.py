@@ -79,7 +79,7 @@ async def provision_account(
 
     ch = ch or get_client()
     now = naive_utc_now_seconds()
-    with identity_write():
+    with identity_write(org):
         await ch.insert(
             "loom.namespaces",
             [
@@ -209,7 +209,9 @@ async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> Se
         return await _claim_checked(input, org, namespace, subject, ch)
 
 
-def _valid_signup_email(email: str) -> bool:
+def valid_signup_email(email: str) -> bool:
+    """One plain address: a dot-atom local part of at most 64 bytes and a domain IDNA encodes,
+    with a dot and a top-level label of two letters or more (or `xn--`), 254 bytes in all."""
     local, _, domain = email.rpartition("@")
     if not local.isprintable() or not domain.isprintable():
         return False
@@ -248,7 +250,7 @@ async def _claim_checked(
     await refuse_empowered(ch, org, namespace)
 
     contact_email = input.email.strip().lower()
-    if not _valid_signup_email(contact_email):
+    if not valid_signup_email(contact_email):
         raise HTTPException(
             status_code=400,
             detail={
@@ -684,7 +686,7 @@ async def _provision_agent(
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
     await grant_cache.changed(org, [sa_subject])
-    with identity_write():
+    with identity_write(org):
         await ch.insert(
             "loom.service_accounts",
             [

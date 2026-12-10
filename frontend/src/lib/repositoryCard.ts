@@ -2,6 +2,7 @@ import type { CodeRepoSummary } from "../api";
 import { joinState, type JoinState } from "./joinActions";
 import {
   freshnessOf,
+  heldRole,
   namespaceState,
   type TrackerFreshness,
   type TrackerNamespaceState,
@@ -46,13 +47,35 @@ export function verbForState(st: TrackerNamespaceState): Verb | null {
 }
 
 /** Where the caller stands on a branch — the one rule tracker namespaces share
- * (`lib/joinActions.ts`). */
-export function branchState(r: Pick<CodeRepoSummary, "my_status" | "join_policy">): JoinState {
+ * (`lib/joinActions.ts`). The role its gate admits makes a member (`my_role`): an
+ * inheriting service account's creator's role too, which a join leaves as it is and a
+ * leave cannot end (`leavable`). A branch read with no role (an org-readable repository)
+ * where the caller holds a grant of its own is a member too, with that grant to leave.
+ * Beside that role, a request of its own may wait (`waiting`). A grant of its own on a
+ * branch it does not read is `held` (a delegated token's own its gate ignores), which a
+ * leave ends. A restricted branch the token does not name (`token_scope`) reads as closed:
+ * no join or request admits the token there. */
+export function branchState(
+  r: Pick<CodeRepoSummary, "my_status" | "my_role" | "join_policy" | "unreadable_reason" | "readable">,
+): JoinState {
   return joinState({
-    member: r.my_status === "member",
+    member: !!r.my_role || (leavable(r) && r.readable !== false),
     pending: r.my_status === "pending",
-    join_policy: r.join_policy,
+    held: leavable(r),
+    join_policy: r.unreadable_reason === "token_scope" ? "closed" : r.join_policy,
   });
+}
+
+/** Whether a request of the caller's own waits on a branch where it holds no grant of its
+ *  own (`my_status` pending), which Withdraw ends; an inheriting account may read the
+ *  branch through its creator meanwhile. */
+export function waiting(r: Pick<CodeRepoSummary, "my_status">): boolean {
+  return r.my_status === "pending";
+}
+
+/** Whether the caller holds a grant of their own on a branch, which Leave ends. */
+export function leavable(r: Pick<CodeRepoSummary, "my_status">): boolean {
+  return r.my_status === "member";
 }
 
 /** master first, then release branches newest first, then the rest. */
@@ -136,7 +159,7 @@ export interface RecordFacet {
   restricted: boolean;
   joined: RecordNamespace[];
   pending: RecordNamespace[];
-  /** `member_role: admin` on one of the namespaces. */
+  /** Admin held (`heldRole`) on one of the namespaces. */
   maintained: boolean;
 }
 
@@ -177,7 +200,7 @@ export function buildRecordFacet(
     restricted: namespaces.length > 0 && namespaces.every((n) => n.scope === "private"),
     joined: namespaces.filter((n) => n.state === "member"),
     pending: namespaces.filter((n) => n.state === "pending"),
-    maintained: namespaces.some((n) => n.ns.member_role === "admin"),
+    maintained: namespaces.some((n) => heldRole(n.ns) === "admin"),
   };
 }
 

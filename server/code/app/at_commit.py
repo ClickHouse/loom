@@ -1,5 +1,6 @@
 """`at_commit` on `code.test_gate`, `code.tests_for` and the `lead` block of `code.symbol`
-and `code.grep`: the answer as of an older commit.
+and `code.grep`: the answer as of an older commit. (On `code.edit_context` it places the
+names a caller read at a commit at the indexed head: `symbol.lines_at`.)
 
 The index keeps one live version of each file, definition, edge and facet row: the
 indexed head's. A test the head holds may have come after the commit a reader asks

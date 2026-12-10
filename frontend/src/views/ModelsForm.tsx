@@ -14,7 +14,7 @@ import {
   type ModelStatus,
   type ModelValidation,
 } from "../api/models";
-import { Loading } from "../components/ui";
+import { Loading, Summary } from "../components/ui";
 
 const PROVIDER_LABELS = {
   openai: "OpenAI",
@@ -286,7 +286,7 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
             ))}
         </div>
         <details className="rounded-lg border border-border p-4">
-          <summary className="cursor-pointer font-medium">Advanced models per job</summary>
+          <Summary className="font-medium">Advanced models per job</Summary>
           <p className="my-3 text-sm text-text-muted">
             Leave overrides blank to use the main model. Optional tiers stay off unless configured. Cross-provider
             overrides need that provider's key, or the deployment's AWS credentials for Bedrock.

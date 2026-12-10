@@ -9,6 +9,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   decideProposals,
   getMemoryById,
+  isSingleUser,
   listProposals,
   type MemoryProposal,
   type MemoryById,
@@ -16,7 +17,7 @@ import {
   type ProposalOrder,
   type Scope,
 } from "../../api";
-import { curatorStatus, type CuratorOpinion } from "../../api/curator";
+import { curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
@@ -26,18 +27,23 @@ import { useRowSelection } from "../../lib/useRowSelection";
 import { actorKind, actorName } from "../../lib/tasks";
 import { toast, toastError } from "../../components/Toast";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
+import { CopyButton } from "../../components/CopyButton";
 import { Alert } from "../../components/ui/Alert";
 import { Chip } from "../../components/ui/Chip";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { MetaList, MetaRow } from "../../components/ui/Meta";
+import { TipTarget } from "../../components/ui/TipTarget";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { TableSkeleton } from "../../components/Skeleton";
 import type { SuiteResults } from "../../api/suiteResults";
 import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
+import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
+import { ProposalSameText } from "./ProposalSameText";
+import { ProposalSourceRow } from "./ProposalSource";
 
 const HEADERS = [
   { label: "Fact" },
@@ -80,6 +86,8 @@ interface Read {
 /** The proposal under review and its read. */
 interface Review extends Read {
   proposal: MemoryProposal;
+  /** The proposal's own citation check, read by key; absent until that read answers. */
+  citations?: CitationRead;
 }
 
 /** A decision on the selected rows, as the list held them when its plan opened. */
@@ -142,27 +150,36 @@ export function ProposalsPanel() {
   // Accept and Reject stay in view for a role that cannot decide, with the role it needs.
   const decideReason = callReason("memory.proposal_decide", roleRead, whoami, identity.namespace);
 
-  const acceptReason =
-    decideReason ??
-    (!whoami?.authenticated || !whoami.subject || whoami.is_service_account !== false
-      ? "Acceptance needs an authenticated human administrator."
-      : null);
+  // A person accepts: signed in and no service account, or with sign-in off the single
+  // user of a server only this machine reaches, who has no second person to wait for.
+  const person =
+    whoami?.authenticated === false ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
+  const acceptReason = decideReason ?? (person ? null : "Acceptance needs an authenticated human administrator.");
 
   // Closing a review returns the focus to the row's key (the Modal's opener); after a
   // decision, or with no row behind it (the address opened it), the panel takes it.
   const focusPanel = useRef(false);
 
+  // Counts the reviews opened. A read lands only on the review of its own opening: a row
+  // closed and opened again is the same object, so the proposal does not tell them apart.
+  const openings = useRef(0);
   const openReview = async (proposal: MemoryProposal, fromAddress = false) => {
+    const opening = ++openings.current;
+    const land = (read: Partial<Review>) =>
+      setReview((current) => (current && openings.current === opening ? { ...current, ...read } : current));
     focusPanel.current = fromAddress;
     setNotice(null);
     setReason("");
     // What the review before this one read holds no accept here: this review's own panel
     // reports again when it is drawn.
     setChecksRead(null);
-    setReview({ proposal });
+    // The read by key that found a proposal for the address answered its own check.
+    setReview({ proposal, citations: fromAddress ? proposal.citation_check : undefined });
     setViewParam("key", proposal.memory_key);
-    const read = await readProposal(scope, proposal);
-    setReview((current) => (current?.proposal === proposal ? { proposal, ...read } : current));
+    // A list row's check is its page's, so a row that cites reads its own beside its text.
+    if (!fromAddress && proposal.citation_check)
+      void readCitations(scope, proposal).then((citations) => land({ citations }));
+    land(await readProposal(scope, proposal));
   };
   const closeReview = () => {
     setReview(null);
@@ -211,13 +228,13 @@ export function ProposalsPanel() {
   // no call, and a read that fails leaves the rows without the line. The lines on screen
   // stay until the read answers, so a row changes height once when the list is read again.
   const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
-  const [opinions, setOpinions] = useState<Map<string, CuratorOpinion>>(new Map());
+  const [opinions, setOpinions] = useState<Map<string, OpinionOnProposal>>(new Map());
   useAbortableEffect(
     (signal, live) => {
       const ids = (rows ?? []).map((p) => p.memory_id);
       if (!readsOpinions || ids.length === 0) return void setOpinions(new Map());
       curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
-        .then((r) => live() && setOpinions(new Map((r.opinions?.items ?? []).map((o) => [o.memory_id, o]))))
+        .then((r) => live() && setOpinions(opinionsByProposal(r)))
         .catch(() => live() && setOpinions(new Map()));
     },
     [rows, readsOpinions],
@@ -394,6 +411,12 @@ export function ProposalsPanel() {
             proposal={review.proposal}
             reader={whoami?.subject ?? ""}
             opinion={opinions.get(review.proposal.memory_id)}
+            citations={review.citations}
+            // The read by key opens that proposal's review, or says why it opens none.
+            onOpen={(key) => {
+              setViewParam("key", key);
+              setLinked({ key });
+            }}
           />
         )}
         {review?.error ? (
@@ -580,6 +603,7 @@ export function ProposalsPanel() {
                             <div className="text-sm line-clamp-2">{p.value_preview}</div>
                           )}
                           {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
+                          <ProposalCitations check={p.citation_check} />
                           {canDecide && !inBatch.has(p.memory_id) && (
                             <div className="mt-1 text-xs text-text-muted">{aloneReason(p, perKey)}</div>
                           )}
@@ -630,13 +654,15 @@ function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal
 }
 
 /** The model's opinion on a row, on a line of its own under the advice: the server's words
- *  for the verdict. A row without an opinion draws nothing. */
-function ProposalOpinion({ opinion }: { opinion: CuratorOpinion | undefined }) {
+ *  for the verdict, or for why the stored opinion is withheld. A row with neither draws
+ *  nothing. */
+function ProposalOpinion({ opinion }: { opinion: OpinionOnProposal | undefined }) {
   if (!opinion) return null;
   return (
     <div className="mt-1 text-xs text-text-muted" data-testid="proposal-opinion">
-      Model opinion: {opinion.verdict.title}
-      {opinion.earlier_guide && ". Given under an earlier guide."}
+      {"served" in opinion
+        ? `Model opinion: ${opinion.served.verdict.title}`
+        : `Needs a new opinion: ${opinion.withheld.title}`}
     </div>
   );
 }
@@ -653,16 +679,21 @@ function copySource(proposal: MemoryProposal): string | null {
 
 /** What the reviewer weighs before the text: the key a decision names, the namespace and
  *  the copy rule a rule-made copy came from, who proposed it, through which agent, since
- *  when, how the graded runs that used its key went, the advice on it and, for an
- *  administrator, the model's opinion. */
+ *  when, how the graded runs that used its key went, the advice on it, its citations as
+ *  the read by key counted them (`citations`) and, for an administrator, the model's
+ *  opinion. `onOpen` opens the proposal under another key that holds the same text. */
 function ProposalFacts({
   proposal,
   reader,
   opinion,
+  citations,
+  onOpen,
 }: {
   proposal: MemoryProposal;
   reader: string;
-  opinion?: CuratorOpinion;
+  opinion?: OpinionOnProposal;
+  citations?: CitationRead;
+  onOpen: (key: string) => void;
 }) {
   const actor = proposal.actor ?? "";
   const graded = proposal.graded_passes + proposal.graded_fails > 0;
@@ -673,6 +704,8 @@ function ProposalFacts({
         {proposal.memory_key}
       </MetaRow>
       {source && <MetaRow label="Copied from">{source}</MetaRow>}
+      <ProposalSourceRow proposal={proposal} />
+      <ProposalSameText proposal={proposal} onOpen={onOpen} />
       {actor && (
         <MetaRow label="Proposed by">
           <Proposer actor={actor} reader={reader} />
@@ -699,12 +732,17 @@ function ProposalFacts({
           <ProposalAdvice proposal={proposal} />
         </MetaRow>
       )}
+      <ReviewCitations listed={proposal.citation_check} read={citations} />
       {opinion && (
         <MetaRow label="Model opinion">
-          {opinion.verdict.title}. {opinion.reason.title}.
-          <span className="block text-text-muted">
-            {opinion.earlier_guide && "Given under an earlier guide. "}An opinion is not evidence.
-          </span>
+          {"served" in opinion ? (
+            <>
+              {opinion.served.verdict.title}. {opinion.served.reason.title}.
+              <span className="block text-text-muted">An opinion is not evidence.</span>
+            </>
+          ) : (
+            `Needs a new opinion. ${opinion.withheld.title}.`
+          )}
         </MetaRow>
       )}
     </MetaList>
@@ -795,10 +833,14 @@ interface BatchResult {
 // A plan's list scrolls inside the dialog, which stays within the window.
 const PLAN_LIST = "max-h-[50vh] divide-y divide-border overflow-y-auto rounded-md border border-border";
 
+// How many digits of a hash a plan's row shows: its tip and its copy control hold them all.
+const HASH_SHOWN = 12;
+
 /** The plan of a batch and, once it is sent, its result. A rejection lists each row as the
  *  list showed it and is bound to the listed hashes. An acceptance reads each text whole,
  *  is bound to the hashes of those reads, and leaves out a text it could not read. A plan
- *  shows the key, the proposer and the text, and nothing else of the row. */
+ *  shows the decision, the key, the proposer, the hash the decision sends and the text, and
+ *  nothing else of the row. A row with no hash is left out of the call and says why. */
 function BatchDialog({
   batch,
   scope,
@@ -843,17 +885,24 @@ function BatchDialog({
     };
   }, [plan, org, namespace]);
 
-  const loading = accept && proposals.some((p) => !reads[p.memory_id]);
-  // What the button counts and the call sends: every row of a rejection, and of an
-  // acceptance every text but those that could not be read.
-  const sending = proposals.filter((p) => !(accept && reads[p.memory_id]?.error));
+  // The hash a row shows and its decision sends: of a rejection the one the list served, of
+  // an acceptance the one its full read served. "" while that read is out, when it failed,
+  // and for a row listed with no hash.
+  const hashOf = (p: MemoryProposal): string => {
+    if (!accept) return p.content_sha256;
+    const read = reads[p.memory_id];
+    return (!read?.error && read?.row?.content_sha256) || "";
+  };
+  const awaited = (p: MemoryProposal) => accept && !reads[p.memory_id];
+  const loading = proposals.some(awaited);
+  // What the button counts: the rows with a hash, and those still being read, which hold it
+  // unavailable. Once no read is out these are the rows the call sends.
+  const sending = proposals.filter((p) => awaited(p) || hashOf(p) !== "");
 
   const apply = async () => {
     if (!plan || busy || loading || sending.length === 0) return;
-    // A rejection is bound to each row as it was listed, an acceptance to each full read.
-    const hashes = Object.fromEntries(
-      sending.map((p) => [p.memory_key, (accept ? reads[p.memory_id]?.row?.content_sha256 : p.content_sha256) ?? ""]),
-    );
+    // The hashes the rows show: applying reads nothing, and no key goes out without one.
+    const hashes = Object.fromEntries(sending.map((p) => [p.memory_key, hashOf(p)]));
     setBusy(true);
     try {
       const answer = await decideProposals(
@@ -933,17 +982,41 @@ function BatchDialog({
           >
             {proposals.map((p) => {
               const read = reads[p.memory_id];
+              const hash = hashOf(p);
               return (
                 <li key={p.memory_id} className="px-3 py-2">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                    <span className="font-medium">{verb}</span>
                     <span className="font-mono break-all">{p.memory_key}</span>
                     {p.actor && <Proposer actor={p.actor} reader={accept ? reader : ""} />}
                     {accept && (p.conflict_with ?? []).length > 0 && (
                       <Badge text="Lands in Conflicts when accepted" state="neutral" size="sm" />
                     )}
                   </div>
+                  {hash && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                      <span>
+                        Hash{" "}
+                        <TipTarget tip={<span className="font-mono break-all">{hash}</span>} underline>
+                          <span className="font-mono">{hash.slice(0, HASH_SHOWN)}</span>
+                        </TipTarget>
+                      </span>
+                      <CopyButton
+                        text={hash}
+                        label="Copy"
+                        ariaLabel={`Copy the hash of ${p.memory_key}`}
+                        className="shrink-0"
+                      />
+                    </div>
+                  )}
                   {!accept ? (
-                    <p className="m-0 mt-1 whitespace-pre-wrap break-words text-sm">{p.value_preview}</p>
+                    hash ? (
+                      <p className="m-0 mt-1 whitespace-pre-wrap break-words text-sm">{p.value_preview}</p>
+                    ) : (
+                      <p className="m-0 mt-1 text-sm">
+                        Left out. The list served no hash for this proposal. Decide it from its review.
+                      </p>
+                    )
                   ) : !read ? (
                     <p className="m-0 mt-1 text-sm text-text-muted">Loading full proposal…</p>
                   ) : read.error ? (

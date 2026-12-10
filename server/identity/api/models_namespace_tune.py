@@ -1,13 +1,16 @@
 """Wire models for `namespace.tune`: drafts of the changes to the settings that create a
 namespace's memories and cut and extract its documents, each with its evidence, its real
-target and the write that would apply it. Nothing is applied."""
+target and the write that would apply it. Nothing is applied.
+
+And for `namespace.tune_apply`, which applies the guide and category drafts a person
+selected, each named by its id, and answers what happened to each."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from server.identity.api.models_findings import FindingEvidence
 
@@ -202,8 +205,8 @@ class NamespaceTuneOutput(BaseModel):
     # Categories registered in the namespace now; None when they could not be read.
     categories_registered: int | None = None
     # The operator extraction policy the namespace's extractions run under (the org's,
-    # then the namespace's), for an org admin; None otherwise. A rule whose exact text
-    # (case included) it contains is not drafted again.
+    # then the namespace's), for the org's admin or an admin of the namespace; None
+    # otherwise. A rule whose exact text (case included) it contains is not drafted again.
     extraction_policy: str | None = None
     # Why `extraction_policy` is None, or "".
     extraction_policy_unavailable: str = ""
@@ -217,3 +220,95 @@ class NamespaceTuneOutput(BaseModel):
     # Proposals use no model: every draft is built from the rows, the documents, the
     # audit and the current settings.
     model_used: bool = False
+
+
+class TuneApplyProposal(BaseModel):
+    # One draft a person selected, named as `namespace.tune` answered it. It has no field
+    # for a value or an argument: the server applies the draft it computes itself.
+    model_config = ConfigDict(extra="forbid")
+
+    # The draft's `target`.
+    target: TuneTarget
+    # The draft's `id`.
+    id: str = Field(pattern=r"^[0-9a-f]{16}$")
+    # The draft's `current_revision`: the guide's revision for a guide draft, null for a
+    # category draft.
+    current_revision: int | None = None
+
+
+class NamespaceTuneApplyInput(BaseModel):
+    """Apply the guide and category drafts of `namespace.tune` that a person reviewed,
+    each named by its id. The server computes the drafts again and writes only one it
+    would still propose, through the draft's own op and guard."""
+
+    org: str
+    namespace: str
+    # The drafts to apply, 1 to 20, in the order they are applied.
+    proposals: list[TuneApplyProposal] = Field(min_length=1, max_length=20)
+    # The `min_rows` the drafts were read with (default 5, 2 to 10,000).
+    min_rows: int = Field(default=5, ge=2, le=10_000)
+    # The `max_category_proposals` the drafts were read with (default 5, 0 to 20).
+    max_category_proposals: int = Field(default=5, ge=0, le=20)
+
+    @model_validator(mode="after")
+    def _each_id_once(self) -> NamespaceTuneApplyInput:
+        seen: set[str] = set()
+        for p in self.proposals:
+            if p.id in seen:
+                raise ValueError(f"an id is named twice in `proposals`: {p.id}")
+            seen.add(p.id)
+        return self
+
+
+class TuneUndo(BaseModel):
+    # The guarded write that puts an applied guide draft back.
+    # The op to call: `namespace.guide_set`.
+    op: str
+    # The revision the guide was at, whose text the undo sends as `content`
+    # (`namespace.guide_get` with this `revision` serves it); 0 when there was no guide,
+    # and the undo sends an empty `content`.
+    restore_revision: int
+    # The revision the draft wrote, which the undo sends as `expected_revision`.
+    expected_revision: int
+
+
+TuneApplyStatus = Literal["applied", "noop", "refused", "not_proposed", "not_applicable", "failed"]
+
+
+class TuneApplyResult(BaseModel):
+    # The proposal's `id` and `target` as sent.
+    id: str
+    target: TuneTarget
+    # `applied`: the draft's write ran. `noop`: the namespace already holds what the draft
+    # sets. `refused`: the draft's guard found a change made since the drafts were read.
+    # `not_proposed`: no draft of this target has this id now. `not_applicable`: the
+    # target is not applied by this op. `failed`: the target could not be read, or the
+    # write raised.
+    status: TuneApplyStatus
+    # `PRECONDITION_FAILED` for a refusal, the write's error code for a failure, else "".
+    code: str = ""
+    # What happened in words, or "". It holds no guide text and no category description.
+    detail: str = ""
+    # The guide's revision after this proposal when the guide's write ran; else null,
+    # and always null for a category.
+    revision: int | None = None
+    # For an applied guide draft, the write that undoes it; else null.
+    undo: TuneUndo | None = None
+
+
+class NamespaceTuneApplyOutput(BaseModel):
+    # One result per proposal, in the order sent. One proposal's status never stops the
+    # next, and nothing is rolled back.
+    results: list[TuneApplyResult]
+    # Results with status `applied`.
+    applied: int = 0
+    # Results with status `noop`.
+    noop: int = 0
+    # Results with status `refused`.
+    refused: int = 0
+    # Results with status `not_proposed`.
+    not_proposed: int = 0
+    # Results with status `not_applicable`.
+    not_applicable: int = 0
+    # Results with status `failed`.
+    failed: int = 0

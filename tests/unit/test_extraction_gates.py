@@ -7,9 +7,7 @@ passed."""
 
 from __future__ import annotations
 
-import datetime as dt
 import functools
-import io
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -23,6 +21,7 @@ from bench.docparse.score import heading_scores, score_file, text_scores
 from loom_extractor import Options, ocr, service
 from loom_extractor import extract as _extract
 from tests.fixtures.floor_tables import read_floors
+from tests.fixtures.parquet_files import parquet as _parquet
 from tests.fixtures.xlsx_files import cell, sheet, workbook
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -445,33 +444,6 @@ def _toml_measures() -> dict[tuple[str, str, str], list[tuple[str, float]]]:
 # ---------------------------------------------------------------------------
 # Tables: (file name, bytes, options, gold tables as (columns as (name, type),
 # rows)). A number is compared by its decimal value.
-
-
-def _parquet() -> bytes:
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    utc = dt.UTC
-    table = pa.table(
-        {
-            "id": pa.array([1, 2], pa.int64()),
-            "amount": pa.array([Decimal("12.345"), Decimal("-1.5")], pa.decimal128(18, 3)),
-            "at": pa.array(
-                [dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=utc), None], pa.timestamp("us", tz="UTC")
-            ),
-            "day": pa.array([dt.date(2026, 1, 2), dt.date(2025, 12, 31)]),
-            "opens": pa.array([dt.time(9, 30), dt.time(17, 0)], pa.time64("us")),
-            "tags": pa.array([["a", "b"], []], pa.list_(pa.string())),
-            "owner": pa.array(
-                [{"team": "ops", "size": 3}, None],
-                pa.struct([("team", pa.string()), ("size", pa.int64())]),
-            ),
-            "active": pa.array([True, False]),
-        }
-    )
-    buf = io.BytesIO()
-    pq.write_table(table, buf)
-    return buf.getvalue()
 
 
 def _xlsx_sales() -> bytes:

@@ -1,7 +1,5 @@
 """What every code.* input shares: the identity block, the `namespaces` list rule,
 and the serializer helpers that keep a disclosure off the wire until it fired.
-
-A leaf: it imports nothing from the package.
 """
 
 from __future__ import annotations
@@ -17,13 +15,14 @@ from pydantic import (
     model_validator,
 )
 
+from server.code.domain.lesson import CodeLesson
 from server.core.naming import present
 from server.operations.base import MCP_HIDDEN
 
-# The overlay's own bounds (server/code/app/index/pr_overlay.py): files parsed,
-# bytes per file, bytes of diff.
+# The overlay's own bounds (server/code/app/index/pr_overlay.py): files parsed, characters
+# of diff. A file over `code_ingest_max_file_bytes` is accepted and not parsed
+# (`pr_overlay._capped_read`).
 PR_FILES_MAX = 50
-PR_FILE_MAX_CHARS = 1_000_000
 PR_DIFF_MAX_CHARS = 1_500_000
 
 
@@ -76,7 +75,11 @@ class _LessonsOut(BaseModel):
     # `moved`, or `changed`, `unresolved` or `missing` when that code differs from what the
     # memory was written against; `unlinked` for a row with no link whose text names a
     # file by its path, which the read has no comparison for; '' for a row that names the
-    # file only in `files`. `rev` is the first 12 characters of the commit that link was
+    # file only in `files`. The links are checked against the repository's trunk: on an
+    # answer from another branch a row that check found `fresh` or `moved` reads
+    # `unknown`, with no `rev` or `code_moved`, and a `changed`, `unresolved` or
+    # `missing` row reads as on trunk.
+    # `rev` is the first 12 characters of the commit that link was
     # anchored at, `first_written` the day a row with a code state was first written,
     # which a later write of its text does not move. `code_state` and `rev` describe
     # the repository as indexed, not the caller's checkout. `changed_since` is
@@ -87,7 +90,7 @@ class _LessonsOut(BaseModel):
     # definition), its `state` (with `changed_since` when it changed) and what the
     # memory's text still calls it (`was_path`, with `was_symbol` for a definition);
     # `supersedes_key` the key of the older row it replaces.
-    lessons: list[dict[str, Any]] = Field(default_factory=list)
+    lessons: list[CodeLesson] = Field(default_factory=list)
     # How many rows about those files the lessons' token cap or a cut left out, with
     # the rows another row read for the answer supersedes.
     lessons_left_out: int = 0
@@ -101,8 +104,9 @@ class _PrPostImage(BaseModel):
     the service answers, one with no mirror (yet) included. Read for this
     request only: nothing sent here is written to the index or stored."""
 
-    # Repo-relative path -> the file's full text at the PR's head, for the files
-    # the PR adds or modifies (at most 50, 1,000,000 characters each). Needs `pr_number`.
+    # Repo-relative path -> the file's full text at the PR's head, for the files the PR adds
+    # or modifies (at most 50, within the request body cap; one over
+    # `code_ingest_max_file_bytes` is not parsed). Needs `pr_number`.
     pr_files: dict[str, str] = Field(
         default_factory=dict, max_length=PR_FILES_MAX, json_schema_extra=MCP_HIDDEN
     )
@@ -121,11 +125,9 @@ class _PrPostImage(BaseModel):
             return self
         if not int(getattr(self, "pr_number", 0) or 0):
             raise ValueError("pr_files and pr_diff need the pr_number they belong to")
-        for path, text in self.pr_files.items():
+        for path in self.pr_files:
             if not _safe_path(path):
                 raise ValueError(f"pr_files path {path!r} is not a repo-relative path")
-            if len(text) > PR_FILE_MAX_CHARS:
-                raise ValueError(f"pr_files[{path!r}] is over {PR_FILE_MAX_CHARS} characters")
         return self
 
 

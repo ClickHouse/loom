@@ -18,6 +18,7 @@ from server.memory.app import proposals as p
 from server.memory.domain import proposal_policy as pp
 from server.memory.domain import temporal_sql as ts
 from server.observability.audit import digest
+from tests.unit.memory_store import heads_from
 
 _HASH = sha256_value("candidate fact")
 
@@ -27,8 +28,7 @@ def test_served_statuses_admit_proposed_only_when_asked() -> None:
     assert "proposed" not in ts.served_statuses(include_duplicates=True, include_superseded=True)
     assert ts.served_statuses(include_proposed=True)[-1] == "proposed"
     assert "'proposed'" in ts.served_status_sql(include_proposed=True)
-    assert "'proposed'" not in ts.status_predicate()
-    assert "'proposed'" in ts.status_predicate(include_proposed=True)
+    assert "'proposed'" not in ts.served_status_sql()
 
 
 def test_policy_parses_defaults_and_never_turns_auto_on_by_accident() -> None:
@@ -440,7 +440,7 @@ def test_mark_peers_keeps_a_proposal_on_trial(monkeypatch: pytest.MonkeyPatch) -
         return _proposal_row(mid, "active")
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", _write)
-    monkeypatch.setattr(memory_repo, "get_by_id", _get)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(_get))
     asyncio.run(
         conflicts.mark_peers_conflicted(
             org="o", namespace="ns", new_memory_id="new", peer_ids=["peer"]

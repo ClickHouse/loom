@@ -5,6 +5,7 @@ import ssl
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -86,7 +87,10 @@ def test_a_printed_profile_digest_is_the_one_the_worker_accepts(config):
 
     class Store:
         async def get(self, connection_id):
-            return object()
+            # An operator's record, bound to the printed digest: resolving it loads no
+            # token record.
+            bound = SimpleNamespace(org="tenant", profile_digest=digest)
+            return SimpleNamespace(auth="bearer", binding=bound)
 
     backend = DirectBackend(Store(), _parse_settings(raw).profiles)
 

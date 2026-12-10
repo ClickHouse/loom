@@ -16,6 +16,7 @@ import type {
 } from "../../../api";
 import { ConfirmViewport } from "../../../components/ConfirmDialog";
 import { useDock } from "../../../lib/assistantDock";
+import { ApiError } from "../../../lib/errors";
 import { resetNamespaceRoleCache } from "../../../lib/namespaceRole";
 import { useStore } from "../../../lib/state";
 import { axeViolations } from "../../../test/axe";
@@ -84,10 +85,17 @@ const draft = (over: Partial<TuneProposal>): TuneProposal => ({
   apply: {
     op: "namespace.register_category",
     via: "op",
-    args: { org: "dev", namespace: "team", name: "billing", description: "Memories tagged billing." },
+    args: {
+      org: "dev",
+      namespace: "team",
+      name: "billing",
+      description: "Memories tagged billing.",
+      if_match_sha256: "absent",
+    },
     args_complete: true,
     required_role: "writer",
-    guard: "",
+    guard:
+      "The name must still be unregistered: a category of this name registered since the draft was read refuses the write.",
   },
   ...over,
 });
@@ -153,15 +161,15 @@ vi.mock("../../../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
     isAuthDisabled: () => false,
     auditNamespace: () => auditNamespace(),
+    // A server that does not serve the stored counts: the card is the audit alone
+    // (AuditCard.test.tsx reads them).
+    namespaceFindingsHistory: async () => {
+      throw new ApiError({ status: 404, code: "UNKNOWN_OP" });
+    },
     tuneNamespace: () => tuneNamespace(),
     getNamespaceGuide: () => getNamespaceGuide(),
   };
 });
-const registerCategory = vi.fn(async () => ({ category_id: "c", embedded: true }));
-vi.mock("../../../api/structure", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../api/structure")>()),
-  registerCategory: (...a: unknown[]) => registerCategory(...(a as [])),
-}));
 
 const enc = new TextEncoder();
 /** The chat route's answer, fed event by event. */
@@ -809,21 +817,8 @@ describe("the tune card's actions", () => {
     await userEvent.click(await screen.findByRole("button", { name: TUNE_STARTER }));
     return screen.findByTestId("assistant-review");
   }
-
-  it("registers a category on the person's click, after a confirmation", async () => {
-    const review = await openTune();
-    await userEvent.click(within(review).getByRole("button", { name: "Register this category" }));
-    expect(await screen.findByText(/Register the category billing\?/)).toBeInTheDocument();
-    expect(registerCategory).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Register" }));
-    await waitFor(() =>
-      expect(registerCategory).toHaveBeenCalledWith(
-        { org: "dev", namespace: "team" },
-        "billing",
-        "Memories tagged billing.",
-      ),
-    );
-  });
+  // What the tick boxes, "Apply selected" and the outcomes do is in TuneCard.test.tsx.
+  const applyTune = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url) === "/v1/namespace.tune_apply");
 
   it("puts each draft's heading one level under the card's", async () => {
     const review = await openTune();
@@ -845,11 +840,14 @@ describe("the tune card's actions", () => {
     useStore.setState({ myNamespaces: [row("viewer")] });
     resetNamespaceRoleCache();
     const review = await openTune();
-    const register = within(review).getByRole("button", { name: "Register this category" });
-    expect(register).toHaveAttribute("aria-disabled", "true");
-    await userEvent.click(register);
-    expect(registerCategory).not.toHaveBeenCalled();
-    // The guide draft beside it says the same, from the same gate.
+    const card = screen.getByTestId("assistant-card");
+    expect(within(review).getByRole("checkbox", { name: "Register billing" })).toBeDisabled();
+    const apply = within(card).getByRole("button", { name: "Apply selected (0)" });
+    expect(apply).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(apply);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(applyTune()).toEqual([]);
+    // The guide draft's editor says the same, from the same gate.
     const guide = within(review).getByRole("button", { name: "Review in the guide editor" });
     expect(guide).toHaveAttribute("aria-disabled", "true");
     expect(guide).toHaveAccessibleDescription(/^Needs writer on .+\. An admin of it can grant that\.$/);
@@ -863,10 +861,14 @@ describe("the tune card's actions", () => {
     });
     resetNamespaceRoleCache();
     const review = await openTune();
-    const register = within(review).getByRole("button", { name: "Register this category" });
-    expect(register).toHaveAttribute("aria-disabled", "true");
-    await userEvent.click(register);
-    expect(registerCategory).not.toHaveBeenCalled();
+    const card = screen.getByTestId("assistant-card");
+    expect(within(review).getByRole("checkbox", { name: "Register billing" })).toBeDisabled();
+    const apply = within(card).getByRole("button", { name: "Apply selected (0)" });
+    expect(apply).toHaveAttribute("aria-disabled", "true");
+    expect(apply).toHaveAccessibleDescription(/^Needs writer on team\b/);
+    await userEvent.click(apply);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(applyTune()).toEqual([]);
   });
 
   it("opens a guide draft in the guide editor, on the conflict view when the guide moved since the read", async () => {
@@ -902,14 +904,22 @@ describe("the tune card's actions", () => {
     render(<Panel cannotAnswer="model calls are off" />);
     const card = await screen.findByTestId("assistant-card");
     expect(within(card).getByTestId("assistant-card-provenance")).toHaveTextContent(/^Read /);
-    const register = within(card).getByRole("button", { name: "Register this category" });
-    expect(register).toHaveAttribute("aria-disabled", "true");
-    expect(register).toHaveAccessibleDescription(/^Read again to apply; this read is from /);
+    const tick = () => within(card).getByRole("checkbox", { name: "Register billing" });
+    expect(tick()).toBeDisabled();
+    expect(tick()).toHaveAccessibleDescription(/^Read again to apply; this read is from /);
+    const apply = within(card).getByRole("button", { name: "Apply selected (0)" });
+    expect(apply).toHaveAttribute("aria-disabled", "true");
+    expect(apply).toHaveAccessibleDescription(/^Read again to apply; this read is from /);
+    // The guide draft's editor waits for the same read.
+    expect(within(card).getByRole("button", { name: "Review in the guide editor" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
     await userEvent.click(within(card).getByRole("button", { name: "Read again" }));
     await waitFor(() => expect(tuneNamespace).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(within(card).getByRole("button", { name: "Register this category" })).not.toHaveAttribute("aria-disabled"),
-    );
+    await waitFor(() => expect(tick()).toBeEnabled());
+    await userEvent.click(tick());
+    expect(within(card).getByRole("button", { name: "Apply selected (1)" })).toBeEnabled();
     expect(within(card).getByTestId("assistant-card-provenance")).toHaveTextContent("Loom's own read");
   });
 });

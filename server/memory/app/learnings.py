@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from server.core.datetimes import naive_utc_now
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.pg_lease import PublicationPending
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_learnings import (
@@ -24,8 +24,11 @@ from server.memory.api.models_learnings import (
 from server.memory.api.models_lifecycle import MemoryPromoteInput
 from server.memory.app import blacklist_guard, curator_draft_review
 from server.memory.app.definition_queue import writing
-from server.memory.app.learning_access import private_candidates_visible
-from server.memory.app.provenance import writer_actor
+from server.memory.app.learning_access import (
+    private_candidates_visible,
+    private_candidates_visible_in,
+)
+from server.memory.app.provenance import deciding_actor
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
@@ -185,7 +188,7 @@ async def _private_quality_namespaces(
     if input.namespace:
         return None if await private_candidates_visible(input.org, input.namespace) else []
     names = await learnings_repo.private_candidate_namespaces(where, params)
-    return [name for name in names if await private_candidates_visible(input.org, name)]
+    return await private_candidates_visible_in(input.org, names)
 
 
 async def handle_learnings_review(
@@ -328,7 +331,7 @@ async def _review(
             "status": target_status,
             "proposed_at": row.get("proposed_at") if private else row.get("proposed_at") or now,
             "decided_at": now,
-            "decided_by": writer_actor("learnings-reviewer") if private else input.approver,
+            "decided_by": (deciding_actor() or "learnings-reviewer") if private else input.approver,
             "decision_reason": input.reason,
             "version": version_over(int(row.get("version") or 0)),
         }
@@ -398,7 +401,12 @@ async def _promote(
             # a pinned conflict, a text a deletion refuses or another row states) bubbles
             # up and the candidate stays pending.
             await _do_promote(input.org, input.namespace, promoted, input.approver, input.reason)
-        except (HTTPException, PreconditionFailedError, ValidationError) as refusal:
+        except (
+            HTTPException,
+            PreconditionFailedError,
+            ValidationError,
+            ChecksRequiredError,
+        ) as refusal:
             # No insert is on its way: the org's writer fence is released now. Only a
             # write of unknown outcome leaves it to expire.
             if uncertain is not None and curator_draft_review.outcome_known(refusal):
@@ -517,12 +525,16 @@ async def _promote_via_memory_set(
     (`curator_draft_review.fact`), and once: a repeat that finds it written writes nothing.
     A write that stored no row, because another row states the text, is refused."""
     from server.memory.app.write import handle_memory_set
+    from server.memory.domain.provenance import pipeline_actor
 
     if candidate_row.get("source_kind") == CURATOR_DRAFT_KIND:
         write = curator_draft_review.fact(org, namespace, candidate_row)
         if not await curator_draft_review.written(write):
-            # 409 PRECONDITION_FAILED (a row now under the key) bubbles up.
-            curator_draft_review.require_stored(await handle_memory_set(write))
+            # The reviewer is the row's actor: the token's, else the single user deciding
+            # from the HTTP op transport, whom no token names (`deciding_actor`).
+            with pipeline_actor(deciding_actor()):
+                # 409 PRECONDITION_FAILED (a row now under the key) bubbles up.
+                curator_draft_review.require_stored(await handle_memory_set(write))
         return
     deserialized = _proposed_value(candidate_row)
 
@@ -625,4 +637,4 @@ async def _do_promote_to_knowledge(
 def learnings_review_audit_subject(input: LearningsReviewInput, response: Any) -> dict[str, Any]:
     from server.observability import audit
 
-    return {**audit.input_subject(input), "approver": writer_actor("learnings-reviewer")}
+    return {**audit.input_subject(input), "approver": (deciding_actor() or "learnings-reviewer")}

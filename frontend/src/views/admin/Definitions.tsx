@@ -5,6 +5,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
+  allowBoth,
   declareAppliesTo,
   listDefinitionDisputes,
   listDefinitions,
@@ -380,18 +381,145 @@ function AppliesToDialog({
   );
 }
 
-/** Whether a dispute's definitions are alternatives. Any other state, one this build does not
- *  hold and none (a server that tells none apart) need review. */
-const isAlternatives = (dispute: DefinitionDispute) => dispute.state === "alternatives";
+// `resolved: false` carries no cause, so the message names each one an admin can meet.
+const NOT_RECORDED =
+  "Not recorded: this server does not record it for definitions, a definition is gone, or the two were once marked as a conflict. After a conflict, declare what each applies to, or edit or delete one.";
+const EDITED =
+  "A definition changed after the list was read, so nothing was recorded. Close this and decide on the text as it reads now.";
 
-/** A dispute's badge. A memo over the flag: Click UI's Badge measures its text on every render. */
-const StateBadge = memo(function StateBadge({ alternatives }: { alternatives: boolean }) {
-  return alternatives ? (
-    <Badge text="Alternatives" state="neutral" size="sm" />
-  ) : (
-    <Badge text="Needs review" state="warning" size="sm" />
+/**
+ * The dialog in which an admin records that the two definitions of a name both apply, with
+ * the reason. The decision is sent under the hash each claim was read with, so it is about
+ * the two texts on screen. A recorded decision is reported to `onRecorded`; a refused one
+ * stays open with what happened, and `onRefused` reads the list behind it again.
+ */
+function AllowBothDialog({
+  claims: [first, second],
+  onRecorded,
+  onRefused,
+  onClose,
+}: {
+  claims: [DefinitionClaim, DefinitionClaim];
+  onRecorded: () => void;
+  onRefused: () => void;
+  onClose: () => void;
+}) {
+  const identity = useIdentity();
+  const id = useId();
+  const [reason, setReason] = useState("");
+  // Shown once a save was tried without one.
+  const [missing, setMissing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  const save = async () => {
+    if (busy) return;
+    const why = reason.trim();
+    setMissing(!why);
+    if (!why) return;
+    setBusy(true);
+    setRefusal(null);
+    try {
+      if (await allowBoth(identity, first, second, why)) {
+        toast("Recorded", "ok");
+        onRecorded();
+        onClose();
+        return;
+      }
+      setRefusal(NOT_RECORDED);
+      onRefused();
+    } catch (e) {
+      setRefusal(moved(e) ? EDITED : `Couldn't record it: ${errorLine(e)}`);
+      // The list behind the dialog shows a definition as it was: read it again.
+      if (moved(e)) onRefused();
+    }
+    setBusy(false);
+  };
+
+  return (
+    <Modal
+      open
+      onOpenChange={(open) => !open && !busy && onClose()}
+      title="Allow both definitions"
+      description="Records that both definitions apply as they read now. An edit to either one ends the decision, and the name needs review again."
+      className="w-full max-w-[520px]"
+    >
+      <form
+        noValidate
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <div className="break-all font-mono text-xs text-text-muted">
+          {first.memory_key}
+          <br />
+          {second.memory_key}
+        </div>
+        <TextField
+          id={`${id}reason`}
+          label="Reason"
+          value={reason}
+          onChange={setReason}
+          {...fieldError(`${id}reason-error`, missing && !reason.trim() ? "Say why both apply." : null)}
+        />
+        {refusal && <Alert role="alert" state="danger" text={refusal} />}
+        <ModalFooter>
+          <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button type="primary" htmlType="submit" loading={busy}>
+            Allow both
+          </Button>
+        </ModalFooter>
+      </form>
+    </Modal>
   );
+}
+
+/** What a dispute's state asks of the reader: nothing when its definitions are alternatives
+ *  or an admin allowed them. Any other state, one this build does not hold and none (a
+ *  server that tells none apart) need review. */
+type Standing = "alternatives" | "allowed" | "review";
+const standingOf = ({ state }: DefinitionDispute): Standing =>
+  state === "alternatives" || state === "allowed" ? state : "review";
+
+const BADGES = {
+  alternatives: <Badge text="Alternatives" state="neutral" size="sm" />,
+  allowed: <Badge text="Allowed" state="success" size="sm" />,
+  review: <Badge text="Needs review" state="warning" size="sm" />,
+};
+
+/** A dispute's badge. A memo over the standing: Click UI's Badge measures its text on every render. */
+const StateBadge = memo(function StateBadge({ standing }: { standing: Standing }) {
+  return BADGES[standing];
 });
+
+/** The decisions recorded for a dispute's definitions, one line each: who allowed the pair
+ *  and why, or that a definition changed since. A pair is named where the dispute holds
+ *  more than one. */
+function Decisions({ dispute }: { dispute: DefinitionDispute }) {
+  const exceptions = dispute.exceptions ?? [];
+  if (exceptions.length === 0) return null;
+  const named = dispute.claims.length > 2;
+  return (
+    <div className="mb-3 space-y-1 text-xs text-text-muted wrap-anywhere">
+      {exceptions.map((e) => (
+        <p key={`${e.memory_key_a} ${e.memory_key_b}`} className="m-0">
+          {e.current ? "Both apply" : "Changed since it was allowed"}
+          {named && (
+            <span className="font-mono">
+              {" "}
+              ({e.memory_key_a}, {e.memory_key_b})
+            </span>
+          )}
+          . Allowed by {e.allowed_by} <ListTime time={e.allowed_at} />: {e.reason}
+        </p>
+      ))}
+    </div>
+  );
+}
 
 const plural = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1 ? one : many}`;
 
@@ -403,19 +531,36 @@ const plural = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1
  * without the read shows no section. `setReason` is why the caller cannot edit a definition,
  * and `governed` says whether the definition under a key is governed (null: not known).
  * `onAnswered` gets the store's version each read that answered, or failed, was started at.
+ *
+ * A name that needs review and holds exactly two definitions offers Allow both, an admin's
+ * decision that both apply (`allowReason` is why the caller cannot record one); the list
+ * is read again after it, and `onAllowed` hears of a recorded one. With more definitions
+ * the name says what settles it instead.
+ *
+ * `term` filters the read to the one name it holds: a line above the list says so, with
+ * the button that drops it (`onClearTerm`). A server that did not apply the filter
+ * answered every name, and the line says that instead.
  */
 function DisputesSection({
   reason,
   setReason,
+  allowReason,
   governed,
   onOpen,
   onAnswered,
+  onAllowed,
+  term,
+  onClearTerm,
 }: {
   reason: string | null;
   setReason: string | null;
+  allowReason: string | null;
   governed: (key: string) => boolean | null;
   onOpen: (key: string) => void;
   onAnswered: (version: number) => void;
+  onAllowed?: () => void;
+  term: string | null;
+  onClearTerm?: () => void;
 }) {
   const identity = useIdentity();
   const memoriesVersion = useStore((s) => s.memoriesVersion);
@@ -425,12 +570,20 @@ function DisputesSection({
   const [reload, setReload] = useState(0);
   // The claim whose Applies to dialog is open.
   const [scoping, setScoping] = useState<DefinitionClaim | null>(null);
+  // The two claims whose Allow both dialog is open.
+  const [allowing, setAllowing] = useState<[DefinitionClaim, DefinitionClaim] | null>(null);
   const heading = useId();
   // Those that need review first; each group keeps the server's order.
   const disputes = useMemo(
-    () => [...(read?.disputes ?? [])].sort((a, b) => Number(isAlternatives(a)) - Number(isAlternatives(b))),
+    () =>
+      [...(read?.disputes ?? [])].sort(
+        (a, b) => Number(standingOf(a) !== "review") - Number(standingOf(b) !== "review"),
+      ),
     [read],
   );
+  const readAgain = () => setReload((n) => n + 1);
+  // The name the list on screen was read for.
+  const readFor = useRef(term);
 
   useAbortableEffect(
     (signal, live) => {
@@ -440,16 +593,24 @@ function DisputesSection({
         return;
       }
       setError(null);
-      listDefinitionDisputes({ org: identity.org, namespace: identity.namespace }, { signal })
+      if (readFor.current !== term) {
+        // What is held answers another name.
+        readFor.current = term;
+        setRead(null);
+      }
+      listDefinitionDisputes({ org: identity.org, namespace: identity.namespace }, { term, signal })
         .then((r) => live() && setRead(r))
         .catch((e) => live() && (isOpAbsent(e) ? setAbsent(true) : setError(e)))
         .finally(() => live() && onAnswered(memoriesVersion));
     },
-    [identity.org, identity.namespace, reload, memoriesVersion, reason],
+    [identity.org, identity.namespace, reload, memoriesVersion, reason, term],
   );
 
   if (absent) return null;
   const found = read?.disputes.length ?? 0;
+  // A server that filters by no name names the field it did not apply.
+  const unfiltered = !!term && !!read?.ignored_args?.includes("term");
+  const noneOfTerm = !!term && !unfiltered && !error && read !== null && found === 0;
   return (
     <section aria-labelledby={heading} className="mb-6">
       <SectionHeading
@@ -458,6 +619,24 @@ function DisputesSection({
         level={2}
         caption={found > 0 ? `${fmtInt(found)} found` : undefined}
       />
+      {term && !reason && (
+        <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <p className="m-0 min-w-0 wrap-anywhere" role="status">
+            {unfiltered ? (
+              "This server did not apply the name filter."
+            ) : noneOfTerm ? (
+              `No definitions of "${term}" differ.`
+            ) : (
+              <>
+                Name: <span className="font-mono">{term}</span>
+              </>
+            )}
+          </p>
+          <Link component="button" type="button" size="sm" onClick={onClearTerm}>
+            Clear the name filter
+          </Link>
+        </div>
+      )}
       {reason ? (
         <p className="m-0 text-sm text-text-muted">{reason}</p>
       ) : error ? (
@@ -473,7 +652,7 @@ function DisputesSection({
         </LoadingSkeleton>
       ) : (
         <>
-          {found === 0 ? (
+          {noneOfTerm ? null : found === 0 ? (
             <p className="m-0 text-sm text-text-muted">
               No name has definitions that differ, among {fmtInt(read.compared)} compared.
             </p>
@@ -487,15 +666,35 @@ function DisputesSection({
                   header={
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <div className="min-w-0 font-mono text-sm wrap-anywhere">{d.names.join(" · ")}</div>
-                      <StateBadge alternatives={isAlternatives(d)} />
+                      <StateBadge standing={standingOf(d)} />
                     </div>
                   }
                 >
+                  <Decisions dispute={d} />
                   <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 md:grid-cols-2">
                     {d.claims.map((c) => (
                       <Claim key={c.memory_key} claim={c} setReason={setReason} onOpen={onOpen} onScope={setScoping} />
                     ))}
                   </ul>
+                  {standingOf(d) === "review" &&
+                    (d.claims.length === 2 ? (
+                      <div className="mt-3">
+                        <Unavailable reason={allowReason}>
+                          <Button
+                            type="secondary"
+                            htmlType="button"
+                            aria-label={`Allow both… ${d.names.join(", ")}`}
+                            onClick={() => setAllowing([d.claims[0], d.claims[1]])}
+                          >
+                            Allow both…
+                          </Button>
+                        </Unavailable>
+                      </div>
+                    ) : (
+                      <p className="m-0 mt-3 text-xs text-text-muted">
+                        More than two definitions hold this name: declare what each applies to, or correct them.
+                      </p>
+                    ))}
                 </Panel>
               ))}
             </div>
@@ -512,6 +711,9 @@ function DisputesSection({
                 </p>
                 <p className="m-0">
                   Definitions meant for different teams or products are alternatives once each says which it applies to.
+                </p>
+                <p className="m-0">
+                  An admin can allow two definitions that both apply. The decision holds until either one is edited.
                 </p>
               </>
             )}
@@ -539,6 +741,17 @@ function DisputesSection({
       {scoping && (
         <AppliesToDialog claim={scoping} governed={governed(scoping.memory_key)} onClose={() => setScoping(null)} />
       )}
+      {allowing && (
+        <AllowBothDialog
+          claims={allowing}
+          onRecorded={() => {
+            readAgain();
+            onAllowed?.();
+          }}
+          onRefused={readAgain}
+          onClose={() => setAllowing(null)}
+        />
+      )}
     </section>
   );
 }
@@ -555,8 +768,21 @@ function DisputesSection({
  * `listReason` is why the caller cannot read the list (the role it needs, or that the role is
  * not known yet); with one the list shows it and reads nothing. The differing names are a
  * viewer's read with their own reason; when the two reasons are one, one line says it.
+ * `onAllowed` hears of each decision an admin records that two definitions both apply.
+ * `term` is the name the differing names are filtered to, and `onClearTerm` drops it; the
+ * list of shared definitions is not filtered.
  */
-export function DefinitionsPanel({ listReason }: { listReason: string | null }) {
+export function DefinitionsPanel({
+  listReason,
+  onAllowed,
+  term = null,
+  onClearTerm,
+}: {
+  listReason: string | null;
+  onAllowed?: () => void;
+  term?: string | null;
+  onClearTerm?: () => void;
+}) {
   const identity = useIdentity();
   const inspect = useStore((s) => s.inspect);
   const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
@@ -569,6 +795,8 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
   const disputesReason = callReason("memory.definitions.disputes", roleRead, whoami, identity.namespace);
   // Declaring what a definition applies to is an edit of it: a writer's.
   const setReason = callReason("memory.set", roleRead, whoami, identity.namespace);
+  // Recording that two definitions both apply is an admin's decision.
+  const allowReason = callReason("conflicts.resolve", roleRead, whoami, identity.namespace);
   const [list, setList] = useState<DefinitionList | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -660,9 +888,13 @@ export function DefinitionsPanel({ listReason }: { listReason: string | null }) 
           <DisputesSection
             reason={disputesReason}
             setReason={setReason}
+            allowReason={allowReason}
             governed={governed}
             onOpen={(key) => open(key, key)}
             onAnswered={setCompared}
+            onAllowed={onAllowed}
+            term={term}
+            onClearTerm={onClearTerm}
           />
           <SectionHeading
             label="Shared definitions"

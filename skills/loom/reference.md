@@ -193,7 +193,7 @@ the billing service".
 
 | Op | Use it to |
 |---|---|
-| `conflicts.list`‡, `conflicts.resolve`‡ | Contradictions waiting for a decision; settle one (admin). |
+| `conflicts.list`, `conflicts.resolve` | Contradictions waiting for a decision; settle one (admin, or a workload trust's agent on its own namespace). |
 | `blacklist.add`†, `blacklist.list`‡ | Refuse a pattern the user never wants stored (422 `BLACKLISTED`). |
 | `namespace.validate` | An integrity report for the namespace; fix the findings on keys you wrote. |
 | `namespace.audit` | Find whole-namespace mistakes (documents as memories, hash keys, coordination as memory). |
@@ -241,5 +241,5 @@ facts stay in memory. `context.pack` loads it at session start.
 | Op | Use it to |
 |---|---|
 | `namespace.list_mine` | The namespaces your token reaches. |
-| `grants.create`, `grants.list` | Share a namespace with another agent or person (`grants.create`: admin); list the grants. |
+| `grants.invite`†, `grants.create`, `grants.list` | Add a person by login handle or email (`grants.invite`†, which grants at once or answers a link to pass on); share with a service account or an end user's `user:<id>`, or on a collection with a group, an agent or everyone (`grants.create`); both admin. List the grants. |
 | `erasure.request`, `erasure.status`†‡ | Erase everything about a user or subject, across every table that can hold memory content (org admin for a user, admin for a namespace). |

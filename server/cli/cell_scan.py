@@ -58,8 +58,16 @@ LOG_TABLES = frozenset(
         "loom.agent_events_private",
         # A request refused at validation writes its row with the org it named.
         "loom.code_search_trace",
+        # Names, not this deployment's orgs: an uploaded bundle's are the source
+        # deployment's, which no check here placed, and an import's are those its map
+        # names (the target orgs, and the orgs of its subjects' keys).
+        "loom.instance_transfer_orgs",
+        # A model call's spend is metered under the org a `loom` command's --org names,
+        # which no check may have placed: a typo would pin its name to this cell.
+        "loom.usage_meter",
         # Refreshable views reading loom.agent_events.
         "loom.agent_cost_rollup_daily",
+        "loom.agent_spend_hourly",
         "loom.subject_last_seen",
         "loom_telemetry.sli_minute",
     }
@@ -91,6 +99,11 @@ _PG_MARGIN_S = 5.0  # not a setting: a margin over --scan-budget
 _UNKNOWN_TABLE_CODES = frozenset({60, 81})  # UNKNOWN_TABLE, UNKNOWN_DATABASE
 
 _sleep = asyncio.sleep  # the seam the retry tests replace
+
+# Org-keyed tables whose rows show no data of the org here: the org registry's replica
+# holds a row for each org placed on the cell, suspended and deleted ones too, so a row
+# there places nothing.
+NOT_ORG_DATA = frozenset({"loom.orgs"})
 
 
 def pg_quote(name: str) -> str:
@@ -298,18 +311,19 @@ async def detached_tables(
 
 
 async def list_postgres(conn: Any) -> tuple[list[str], list[Refusal]]:
-    """Every table of schema `loom` with an `org` column (`cell_triggers.ORG_TABLES`), and
-    the refusals: one erasure does not classify, and a classified table the listing leaves
-    out (a partition, or a relation of another kind) whose `pg_attribute` shows an `org`
-    column."""
-    names = [f"loom.{r['relname']}" for r in await conn.fetch(ORG_TABLES)]
+    """Every table of schema `loom` with an `org` column (`cell_triggers.ORG_TABLES`) but
+    `NOT_ORG_DATA`, and the refusals: one erasure does not classify, and a classified table
+    the listing leaves out (a partition, or a relation of another kind) whose
+    `pg_attribute` shows an `org` column."""
+    listed = [f"loom.{r['relname']}" for r in await conn.fetch(ORG_TABLES)]
+    names = [n for n in listed if n not in NOT_ORG_DATA]
     known = pg_classified()
     refusals = [
         Refusal(f"postgres {n}", "missing from erasure's table classification")
         for n in names
         if n not in known
     ]
-    for name in sorted(known - set(names)):
+    for name in sorted(known - set(listed)):
         has_org = await conn.fetchval(
             "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) "
             "AND attname = 'org' AND attnum > 0 AND NOT attisdropped)",

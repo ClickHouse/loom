@@ -53,6 +53,7 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
 from tests.unit.schema_ddl import column_names
+from tests.unit.single_user import serve
 
 ORG, NS = "acme", "code-acme-app"
 FOLDER = "1AbCdEfGhIjKlMnOp"
@@ -340,9 +341,16 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
     # The pending count is shown, never the mined documents' addresses.
     # The fields only a source assigned to a worker subject fills stay empty.
-    assigned_only = {"reason", "verified_at", "copies_expired_at", "next_due_at"}
+    assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
+    assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only)
+    # A source that is not assigned is in none of the list's counts.
+    assert listed.copy_counts.model_dump() == {
+        "expired_sources_week": 0,
+        "silent_sources": 0,
+        "withheld_sources": 0,
+    }
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.documents[0].source_uri == "https://x/1"
@@ -731,8 +739,11 @@ def test_audit_subjects_carry_no_credential() -> None:
         "items": items,
         "include": ["docs"],
         "config": {"folder_ids": [FOLDER]},
+        "mine_decisions": True,
         "dry_run": False,
     }
+    unmined = add.audit_subject(_add(mine_decisions=False), response)  # type: ignore[misc]
+    assert unmined == {**subject, "mine_decisions": False}
     rotate = OPERATIONS_BY_NAME["knowledge.source.rotate"]
     body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="design-decks", credential=SECRET)
     assert SECRET not in json.dumps(rotate.audit_subject(body, {"name": "design-decks"}))  # type: ignore[misc]
@@ -1151,6 +1162,25 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
     with pytest.raises(ValidationError, match="which this operation does not manage") as refused:
         asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
     assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
+    assert fake.rows == before
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"mine_decisions": True}, {"mine_decisions": False}, {"include": ["pdf"]}],
+    ids=["mining-on", "mining-off", "include"],
+)
+def test_a_pause_beside_another_change_of_a_worker_source_is_refused_as_one(fake, change):
+    """Fails when `paused` beside another change of a worker source writes a row, or is
+    answered with that change's own refusal instead of the worker source's."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key], credential_mode="worker", access=domain.MIRRORED_ACCESS
+    )
+    before = dict(fake.rows)
+    body = _update(paused=True, **change)
+    assert _code(app.handle_knowledge_source_update(body)) == "SOURCE_WORKER_OWNED"
     assert fake.rows == before
 
 
@@ -1978,7 +2008,11 @@ def test_update_records_the_items_it_added_and_removed() -> None:
         "added": [{"type": "file", "id": FILE}],
         "removed": [],
         "include": None,
+        "mine_decisions": None,
     }
+    # The switch is recorded as the call set it.
+    off = op.audit_subject(_update(mine_decisions=False), {**response, "added": []})  # type: ignore[misc]
+    assert (off["mine_decisions"], off["added"]) == (False, [])
 
 
 def test_parse_links_answers_each_link_and_reads_no_store(fake: _Store) -> None:
@@ -2968,7 +3002,9 @@ def test_a_folder_entry_and_a_drive_entry_of_one_id_remove_the_drive_once(
 
 def test_an_update_naming_nothing_says_what_to_name(fake: _Store, fleet: Any) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
-    with pytest.raises(BadConfigError, match="^name an item, a link or include to change"):
+    with pytest.raises(
+        BadConfigError, match="^name an item, a link, include or mine_decisions to change"
+    ):
         asyncio.run(app.handle_knowledge_source_update(_update()))
 
 
@@ -3102,3 +3138,16 @@ def test_sync_now_answers_when_the_turn_can_start(
     assert out.starts_after == "2026-01-01T12:05:00+00:00"
     fake.rows[MARK] = dataclasses.replace(fake.rows[MARK], access=domain.MIRRORED_ACCESS)
     assert asyncio.run(app.start_soon(fake.rows[MARK], fake.states["design-decks"])) == ""
+
+
+def test_the_local_single_user_is_the_sources_creator(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source added without a token on a single-user server only this
+    machine reaches records no creator, or records `you` on any other server."""
+    serve(monkeypatch, bind_host="0.0.0.0")
+    asyncio.run(app.handle_knowledge_source_add(_add(name="elsewhere")))
+    assert fake.rows[(ORG, NS, "elsewhere")].created_by == ""
+    serve(monkeypatch)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    assert fake.rows[(ORG, NS, "design-decks")].created_by == "you"

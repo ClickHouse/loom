@@ -12,11 +12,12 @@ own and is offered the sources that name it across its org (`_offers_across`), i
 namespaces where its token holds the writer role (`_row_of`).
 
 Inside the turn `stored` lists the source's copies (ids, revisions and hashes, never
-text), `put` writes one document as the source's copy at the source's own address
-(`assigned_uri`), and a commit's `observations` retire the copies of documents the
-upstream no longer serves (`domain.source_worker_observations`). A copy is the sync's
-document: its actor is `SYNC_WORKER_ACTOR`, set here from the proved turn, and its
-metadata names the calling subject.
+text), all of them or those of the documents a call names, `put` writes one document
+as the source's copy at the source's own address (`assigned_uri`), and a commit's
+`observations` retire the copies of documents the upstream no longer serves
+(`domain.source_worker_observations`). A copy is the sync's document: its actor is
+`SYNC_WORKER_ACTOR`, set here from the proved turn, and its metadata names the calling
+subject.
 
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
@@ -78,9 +79,8 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerStoredOutput,
     KnowledgeSourceWorkerTurn,
 )
-from server.knowledge.app import source_retirements, writes
+from server.knowledge.app import copy_freshness, source_retirements, writes
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.mcp_worker_live import display_link
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.domain import convert
 from server.knowledge.domain import source_worker_observations as observations
@@ -96,6 +96,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     decode_assigned_source,
 )
+from server.knowledge.domain.source_fields import stored_date, stored_link
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
@@ -600,6 +601,9 @@ async def handle_knowledge_source_worker_commit(
             detail=after,
         )
         if input.done:
+            # A turn that ended without an error verified the source: this process
+            # reads the new stamp on its next request and serves the copies again.
+            copy_freshness.forget(src.org, src.namespace)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)
@@ -710,14 +714,23 @@ async def handle_knowledge_source_worker_stored(
     turn = await current(input.org, input.namespace, domain.normalize_name(input.name), input.claim)
     src = turn.src
     prefix = assigned_prefix(src.source_id)
+    after = prefix + input.after if input.after else ""
     with sequential_reads():  # the turn's own uploads are listed
-        rows = await store.assigned_stored(
-            src.org,
-            src.namespace,
-            src.source_id,
-            prefix + input.after if input.after else "",
-            input.limit + 1,  # one more says whether a page follows
-        )
+        if input.document_ids:
+            # An address is built from the turn's own source id: an id names a copy of
+            # this source or nothing.
+            asked = {assigned_uri(src.source_id, one) for one in input.document_ids}
+            rows = await store.assigned_stored_at(
+                src.org, src.namespace, src.source_id, [uri for uri in asked if uri > after]
+            )
+        else:
+            rows = await store.assigned_stored(
+                src.org,
+                src.namespace,
+                src.source_id,
+                after,
+                input.limit + 1,  # one more says whether a page follows
+            )
     answer = KnowledgeSourceWorkerStoredOutput()
     size = 0
     for row in rows[: input.limit]:
@@ -737,17 +750,18 @@ async def handle_knowledge_source_worker_stored(
     return answer
 
 
-def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str]:
-    """The stored link and the stored title of an upload, or invalid input. No message
-    echoes a field."""
+def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str]:
+    """The stored link, the stored source date ('' for none) and the stored title of an
+    upload, or invalid input. No message echoes a field."""
     for field in ("document_id", "revision"):
         if len(getattr(input, field).encode("utf-8", "replace")) > MAX_ITEM_ID_BYTES:
             raise ValidationError(f"{field}: at most {MAX_ITEM_ID_BYTES} bytes")
     link = ""
     if input.source_link:
-        link = display_link(input.source_link) or ""
+        link = stored_link(input.source_link) or ""
         if not link:
             raise ValidationError("source_link: '' or an https link with a host and no user name")
+    date = ""
     if input.modified_at:
         try:
             aware = datetime.fromisoformat(input.modified_at).tzinfo is not None
@@ -755,7 +769,13 @@ def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str]:
             aware = False
         if not aware:
             raise ValidationError("modified_at: '' or an ISO 8601 time with an offset")
-    return link, observations.clean_title(input.title)
+        # A time outside the range a document stores costs the copy its date, not the
+        # document: the worker counts a refused put as a failed document.
+        date = stored_date(input.modified_at) or ""
+    if any(map(observations.reserved_tag, input.tags)):
+        # The three tags that mark a copy are the server's to set.
+        raise ValidationError("tags: no tag starts with `source:`, `source-id:` or `source-kind:`")
+    return link, date, observations.clean_title(input.title)
 
 
 async def handle_knowledge_source_worker_put(
@@ -773,7 +793,7 @@ async def handle_knowledge_source_worker_put(
         raise ValidationError(e.rule) from None
     if sha256_text(text) != input.text_sha256:
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
-    link, title = _checked_upload(input)
+    link, modified_at, title = _checked_upload(input)
     uri = assigned_uri(src.source_id, input.document_id)
     with sequential_reads():  # a replica behind a person's write would say free
         held = await store.document_at(src.org, src.namespace, uri)
@@ -805,8 +825,8 @@ async def handle_knowledge_source_worker_put(
         "ingested_from": input.document_id,
         "ingested_format": observations.MIME_TYPES[input.mime_type],
     }
-    if input.modified_at:
-        metadata["source_modified_at"] = input.modified_at
+    if modified_at:
+        metadata["source_modified_at"] = modified_at
     request = KnowledgeUpsertInput(
         org=src.org,
         namespace=src.namespace,
@@ -818,6 +838,7 @@ async def handle_knowledge_source_worker_put(
             "source-kind:design_doc",
             domain.source_tag(src.name),
             domain.source_id_tag(src.source_id),
+            *input.tags,
         ],
         metadata=metadata,
         source_class="imported",
@@ -828,6 +849,7 @@ async def handle_knowledge_source_worker_put(
                 request,
                 author=src.worker_subject,
                 commit_guard=functools.partial(_commit_guard, turn),
+                duplicate_hints=False,  # no caller reads a sync write's answer
             )
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put

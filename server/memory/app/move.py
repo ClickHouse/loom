@@ -20,6 +20,7 @@ from fastapi import HTTPException
 import server.memory.store as memory_repo
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.errors import ChecksRequiredError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetInput
@@ -230,7 +231,12 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
             else _value_text(set_input.value)[:_PREVIEW_CHARS],
             sensitivity=source.sensitivity,
         )
-    set_out = await write_mod.handle_memory_set(set_input)
+    try:
+        set_out = await write_mod.handle_memory_set(set_input)
+    except ChecksRequiredError as e:
+        # The request named a row, not a value: the hash of a `high` row stays unserved.
+        e.mark_value_carried(False)
+        raise
     dest_id = await _destination_id(set_out, set_input)
     if input.keep_redirect:
         await _redirect_source(source, dest_id, get_client())

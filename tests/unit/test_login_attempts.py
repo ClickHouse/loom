@@ -442,14 +442,18 @@ def test_a_release_leaves_the_window_with_its_attempt(
 def test_the_keys_known_over_their_limit_stay_bounded(
     auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(attempts, "_KNOWN_OVER_MAX", 3)
+    monkeypatch.setattr(attempts._known_over, "maxsize", 3)
+
+    def known() -> list[int]:
+        return [i for i in range(6) if ("login.address", f"k{i}") in attempts._known_over]
+
     for i in range(5):
         attempts._remember_over(("login.address", f"k{i}"))
-    assert list(attempts._known_over) == [("login.address", f"k{i}") for i in (2, 3, 4)]
+    assert known() == [2, 3, 4]
     # Seen over again: it is now the newest, and the oldest goes first.
     attempts._remember_over(("login.address", "k2"))
     attempts._remember_over(("login.address", "k5"))
-    assert list(attempts._known_over) == [("login.address", f"k{i}") for i in (4, 2, 5)]
+    assert known() == [2, 4, 5]
 
 
 def test_a_limit_this_process_is_too_busy_to_check_still_refuses(

@@ -185,7 +185,6 @@ def _input(**over: Any) -> MemorySearchInput:
         {"memory_type": "decision"},
         {"tags": ["x"]},
         {"category": "c"},
-        {"as_of": NOW},
         {"min_body_chars": 10},
         {"recent_first": 2},
         {"anchor_first": 1},
@@ -735,7 +734,7 @@ async def test_a_parked_definition_must_still_be_governed_for_its_query(
     async def clear(*args: Any) -> list[bool]:
         return [False] * len(args[-1])
 
-    monkeypatch.setattr(output, "_stale_flags", clear)
+    monkeypatch.setattr(output.pg_validation, "stale_flags", clear)
     monkeypatch.setattr(output, "withheld_definition_flags", clear)
     hits, next_offset, dropped = await output._parked_slice(_input(top_k=1), page, 0, {"n"})
     assert [h.memory_key for h in hits] == ([] if lapse else ["definition/arr"])
@@ -791,7 +790,7 @@ async def test_governed_pages_apply_the_requested_bodies_and_budget(
         return await task
 
     monkeypatch.setattr(search_pages, "load_page", load)
-    monkeypatch.setattr(output, "_stale_flags", clear)
+    monkeypatch.setattr(output.pg_validation, "stale_flags", clear)
     monkeypatch.setattr(output, "withheld_definition_flags", clear)
     monkeypatch.setattr(term_leg, "outcome", finish_read)
     for budget in (200, 4000):
@@ -944,13 +943,14 @@ async def test_parked_oversized_source_is_not_hydrated_by_the_shared_label_check
     governed_first: bool,
 ) -> None:
     from server.memory.app import definitions, search_pages
-    from server.memory.app.search import output
+    from server.memory.app.search import guidance, output
     from server.memory.store import reads
 
     store["rows"] = [_row("definition/arr", "ARR")]
     leg = await term_leg._read("o", "n", "what is ARR", set(), None, "m")
     ordinary = _hit("definition/ordinary", 0.5)
     ordinary.namespace = "n"
+    ordinary.version = 1
     ordinary._row_identity = ("_shared", "-", "-")
     tail = [leg.hits[0], ordinary] if governed_first else [ordinary, leg.hits[0]]
     page = json.loads(
@@ -994,11 +994,17 @@ async def test_parked_oversized_source_is_not_hydrated_by_the_shared_label_check
     async def fresh(*args: Any) -> list[bool]:
         return [False] * len(args[-1])
 
+    async def shared_heads(
+        org: str, keys: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        return {key: {"version": 1} for key in keys}
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
     monkeypatch.setattr(reads.pg, "enabled", lambda: True)
     monkeypatch.setattr(reads.pg_memory, "heads_for_identity", heads)
     monkeypatch.setattr(reads, "_hydrate", hydrate)
     monkeypatch.setattr(term_leg, "source_reasons", definitions.source_reasons)
-    monkeypatch.setattr(output, "_stale_flags", fresh)
+    monkeypatch.setattr(output.pg_validation, "stale_flags", fresh)
     hits, next_offset, dropped = await output._parked_slice(_input(top_k=2), page, 0, {"n"})
     assert "definition/arr" not in hydrated
     assert "definition/ordinary" in hydrated

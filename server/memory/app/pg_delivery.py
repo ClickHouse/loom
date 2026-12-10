@@ -14,13 +14,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any
 
 from server.core import ch_errors, pg, pg_lease
 from server.core.error_summary import error_summary
-from server.memory.store import pg_memory, pg_publish
+from server.memory.store import pg_memory, pg_publish, refusals
 from server.memory.store.pg_memory import Claimed
 from server.memory.store.rows import (
     IdentityKey,
@@ -85,10 +86,12 @@ async def publish_audit_outbox(limit: int) -> int:
     rows wait for their claim to end. Returns how many were published."""
     published = claimed = 0
     while claimed < limit:
-        rows, start_by = await pg_memory.claim_outbox(limit - claimed)
-        if not rows:
+        rows, parked, start_by = await pg_memory.claim_outbox(limit - claimed)
+        if not rows and not parked:
             break
-        claimed += len(rows)
+        claimed += len(rows) + parked
+        if not rows:
+            continue  # the claim only parked rows: others may be due
         error = await _publish_audits(rows, start_by)
         if error is None:
             published += len(rows)
@@ -107,6 +110,12 @@ async def publish_audit_outbox(limit: int) -> int:
             else:
                 await _refused([row], error)
     return published
+
+
+async def oldest_owed_audit_ts() -> datetime | None:
+    """The oldest `ts` of an audit row Postgres owes ClickHouse and will publish (None:
+    none): the audit verifier closes no window at or after it."""
+    return await pg_memory.oldest_owed_audit_ts()
 
 
 async def _stops_pass(error: Exception) -> bool:
@@ -140,6 +149,7 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.memory.app import after_write
+    from server.memory.app.embed_queue import queue_written
 
     ch = get_client()
     deadline = min(c.deadline for c in claims)
@@ -161,6 +171,10 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
         retried=True,
         ch=ch,
     )
+    # A restore's rows are committed with no search document owed, and a request queues
+    # only a batch it published itself. Here, before anything below can fail: a retry
+    # no longer owes the memory row. Never raises.
+    await queue_written(_rows_to_queue(claims), ch=ch)
     owed = [c for c in claims if c.targets & pg_memory.SEARCH_DOC]
     held = await pg_publish.held_documents(
         claims[0].org, claims[0].namespace, [pg_publish.document_id(c.row) for c in owed], ch=ch
@@ -204,6 +218,39 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
     if withheld:
         await pg_memory.release([c for c in owed if _key(c) in withheld])
     return len(claims) - len(withheld)
+
+
+def _rows_to_queue(claims: list[Claimed]) -> list[dict[str, Any]]:
+    """The memory rows of this publish to queue for the embedding worker
+    (`_stored_without_vector`), less those of a key whose newest revision here gets its
+    document from a claim of this publish (`_served`): a `memory.set` and a pin of it,
+    or a restored row and a `memory.set` over it. The queue reads the key's head, so
+    its stub would land at that document's version just before the document does."""
+    rows = [c.row for c in claims if _stored_without_vector(c)]
+    if not rows:
+        return rows
+    newest: dict[IdentityKey, dict[str, Any]] = {}
+    for c in claims:
+        key = identity_key(c.row)
+        if key not in newest or int(c.row["version"]) > int(newest[key]["version"]):
+            newest[key] = c.row
+    documented = {
+        identity_key(c.row)
+        for c in claims
+        if c.targets & pg_memory.SEARCH_DOC and _served(c, newest) is not None
+    }
+    return [row for row in rows if identity_key(row) not in documented]
+
+
+def _stored_without_vector(c: Claimed) -> bool:
+    """Whether this publish stores `c`'s memory row, live and embedded, with no search
+    document owed of its own: a restored row, which has no vector, or a copy of a
+    revision (a pin, a touch, a status), which that revision's document serves."""
+    return (
+        c.targets & pg_memory.SEARCHED == pg_memory.MEMORY_ROW
+        and c.row.get("tombstoned_at") is None
+        and pg_memory.embedded(c.row)
+    )
 
 
 async def _still_heads(claims: list[Claimed], deadline: float) -> list[Claimed]:
@@ -304,7 +351,9 @@ async def publish_claims(claims: list[Claimed], *, worker: bool = True) -> tuple
     row, publishes a stub of it. A pass that ends without an outcome for a claim
     (ClickHouse unavailable, a Postgres outage, a cancellation) releases it: taken over
     again, it counts no attempt (`pg_memory.release`); the worker's cancelled pass keeps
-    the mark of the publish that was running (`_Pass`)."""
+    the mark of the publish that was running (`_Pass`). The claims of a namespace an
+    erasure holds (`refusals.RefusalLocked`) are released the same way, and the pass
+    goes on to the next namespace."""
     run = _Pass(worker=worker)
     # A namespace at a time, the one holding the oldest claim first (`claim_due`'s order).
     groups: dict[tuple[str, str], list[Claimed]] = {}
@@ -313,7 +362,11 @@ async def publish_claims(claims: list[Claimed], *, worker: bool = True) -> tuple
     try:
         for group in groups.values():
             run.check_time()
-            await _publish_namespace(group, run)
+            try:
+                await _publish_namespace(group, run)
+            except refusals.RefusalLocked:
+                log.info("pg_delivery: an erasure holds %s; its claims wait", _ns(group[0]))
+                await pg_memory.release(group)
     except _Stopped:
         await pg_memory.release(claims)
     except asyncio.CancelledError:
@@ -351,7 +404,9 @@ async def _publish_namespace(group: list[Claimed], run: _Pass) -> None:
         except Exception as e:  # each claim is tried on its own below
             why = error_summary(e)
             if await ch_errors.refused_nothing(e, probe=run.worker):
-                log.warning("pg_delivery: ClickHouse unavailable (%s); pass stopped", why)
+                busy = isinstance(e, (pg.PgPoolBusyError, pg.PgSessionBusyError))
+                cause = "Postgres connections all in use" if busy else "ClickHouse unavailable"
+                log.warning("pg_delivery: %s (%s); pass stopped", cause, why)
                 raise _Stopped from e
             log.warning("pg_delivery: a batch of %s failed (%s); one at a time", _ns(batch[0]), why)
     async for c in _one_by_one([*alone, *batch], run):
@@ -436,13 +491,15 @@ def _ns(c: Claimed) -> tuple[str, str]:
     return (c.org, c.namespace)
 
 
-async def deliver_namespace(org: str, namespace: str) -> int:
-    """Publish a few of the namespace's deliveries whose lease ran out, now
-    (LOOM_PG_ADMISSION_HELP_ROWS, oldest first): what an admission waiting on them does
-    instead of waiting for the next pass. Never raises: another writer's revision that
-    fails is the delivery worker's to retry, and the admission keeps waiting."""
+async def deliver_namespace(org: str, namespace: str, seqs: Sequence[int] | None = None) -> int:
+    """Publish a few of the namespace's deliveries whose lease ran out (of `seqs` alone when
+    given), now (LOOM_PG_ADMISSION_HELP_ROWS, oldest first): what an admission waiting on
+    them does instead of waiting for the next pass. Never raises: another writer's revision
+    that fails is the delivery worker's to retry, and the admission keeps waiting."""
     try:
-        claims = await pg_memory.claim_due(settings.pg_admission_help_rows, scope=(org, namespace))
+        claims = await pg_memory.claim_due(
+            settings.pg_admission_help_rows, scope=(org, namespace), seqs=seqs
+        )
         landed, _ = await publish_claims(claims, worker=False) if claims else (0, 0)
         return landed
     except Exception as e:  # noqa: BLE001 — someone else's delivery must not fail this write

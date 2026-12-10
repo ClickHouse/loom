@@ -64,9 +64,12 @@ namespace is not healthy. From anywhere else, call `namespace.audit` over HTTP o
 Read `summary` first:
 
 - a `get_search_ratio` in the hundreds means the namespace is used as a key-value store
-  (reads of procedures, which are read back by key on purpose, are left out of it, and
-  `gets` leaves out the reads of a repository's test cost row, key
-  `repo:<id>/test-cost/pytest`, which a coding-agent plugin's prompt hook sends in a
+  (`searches` counts `memory.search`, `memory.ask` and `search.query`, the op behind the
+  MCP tool `loom_search`; reads of procedures, which are read back by key on purpose, are
+  left out of it, and `gets` leaves out the reads of a repository's test cost row, key
+  `repo:<id>/test-cost/pytest`, command conventions row, key
+  `repo:<id>/command-flags/shell`, and command cost row, key
+  `repo:<id>/command-cost/shell`, which a coding-agent plugin's prompt hook sends in a
   session whatever its agent does);
 - `unembedded_rows` above zero means rows search can never find.
 
@@ -86,15 +89,16 @@ warnings among `exact_key_store`, `double_encoded_values`, `unembedded_rows` and
 
 Write one section per finding. Only codes the audit returned get a section.
 
-| Finding                                                                 | What changes                                                             | How                                                                                                                                                    |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `double_encoded_values`, `json_prefix_excerpts`, `hash_keys`            | the row moves to a readable key with a claim-first value                 | decode once; claim sentence, source line, the rest as short lines; `memory.move` with `value`, `tags`, `entities`, `valid_at`, `if_match_sha256`       |
-| `oversized_values`, `episodic_blobs`                                    | the body becomes a document or a blob; a one-paragraph row keeps the key | `knowledge.upsert` (Markdown, `source_uri=loom://<org>/<ns>/<key>`) or `context.offload`, then `memory.move` the old key with the paragraph as `value` |
-| `unembedded_rows`                                                       | the value is split or shortened so it embeds                             | as `oversized_values`; `namespace.validate` lists them among its `unembedded` rows                                                                     |
-| `coordination_as_memory`                                                | the block goes to working memory; the old key keeps answering            | `working_memory.set`, then `memory.move` with `keep_redirect=true`                                                                                     |
-| `hand_rolled_index_rows`                                                | the rows stay readable and gain `tags`; the writer stops producing them  | tags only (`memory.update_by_id`); no move                                                                                                             |
-| `exact_key_store`, `version_churn`                                      | the writer changes                                                       | list the keys for the owner                                                                                                                            |
-| `telemetry_unavailable`, `index_backlog`, `intentional_exact_key_reads` | nothing: the deployment's state, or a workflow                           | no rework; for `telemetry_unavailable` rerun once the ledger covers the window, for a stalled `index_backlog` check the embedding worker               |
+| Finding                                                                 | What changes                                                             | How                                                                                                                                                                                                                                  |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `double_encoded_values`, `json_prefix_excerpts`, `hash_keys`            | the row moves to a readable key with a claim-first value                 | decode once; claim sentence, source line, the rest as short lines; `memory.move` with `value`, `tags`, `entities`, `valid_at`, `if_match_sha256`                                                                                     |
+| `oversized_values`, `episodic_blobs`                                    | the body becomes a document or a blob; a one-paragraph row keeps the key | `knowledge.upsert` (Markdown, `source_uri=loom://<org>/<ns>/<key>`) or `context.offload`, then `memory.move` the old key with the paragraph as `value`                                                                               |
+| `unembedded_rows`                                                       | the value is split or shortened so it embeds                             | as `oversized_values`; `namespace.validate` lists them among its `unembedded` rows                                                                                                                                                   |
+| `coordination_as_memory`                                                | the block goes to working memory; the old key keeps answering            | `working_memory.set`, then `memory.move` with `keep_redirect=true`                                                                                                                                                                   |
+| `hand_rolled_index_rows`                                                | the rows stay readable and gain `tags`; the writer stops producing them  | tags only (`memory.update_by_id`); no move                                                                                                                                                                                           |
+| `exact_key_store`, `version_churn`                                      | the writer changes                                                       | list the keys for the owner                                                                                                                                                                                                          |
+| `telemetry_unavailable`, `index_backlog`, `intentional_exact_key_reads` | nothing: the deployment's state, or a workflow                           | no rework; for `telemetry_unavailable` rerun once the ledger covers the window, for a stalled `index_backlog` check the embedding worker                                                                                             |
+| `namespace_over_scan_ceiling`                                           | the writers send new rows to narrower namespaces                         | list the namespace's size for the owner; [search cost per tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant) says why deletes do not shrink it, how to retire a namespace, and when a search over it is refused |
 
 The mentor (`mentor.brief`) names three more shapes that are data changes. They are
 reworked under the same rules, with the hint's `evidence` as the count:

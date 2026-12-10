@@ -180,7 +180,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         "warning",
         "A write flagged as semantically colliding with an existing fact, "
         "still unresolved past conflict_age_seconds. Resolve it with "
-        "conflicts.resolve (keep / replace / allow) or in the dashboard's Review queue.",
+        "conflicts.resolve (revise / contract / allow) or in the dashboard's Review queue.",
         f"""
         SELECT count() OVER () AS total, memory_key,
                toString(memory_id) AS memory_id,
@@ -590,6 +590,18 @@ def _code_unlinked(params: dict[str, Any]) -> Callable[[str], Awaitable[list[dic
         return [{"total": len(found), **m} for m in found[: params["lim"]]]
 
     return rows
+
+
+def meaning(check: str) -> str:
+    """The detail sentence of a check; '' for a check this build does not know."""
+    if check in _CHECKS:
+        return _CHECKS[check][1]
+    if check in _CODE_UNLINKED:
+        return _CODE_UNLINKED[check][1]
+    return {
+        "code_links_stale": _CODE_LINKS_STALE[1],
+        "code_rename_edits": _CODE_RENAME_EDITS[1],
+    }.get(check, "")
 
 
 async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceValidateOutput:

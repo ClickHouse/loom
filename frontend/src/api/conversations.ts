@@ -176,6 +176,9 @@ export interface LearningEntry {
   source_kind?: string;
   // The agent an `assistant_turn` rule is for; "" otherwise.
   agent?: string;
+  // `curator_draft` rows: the server's hash of `proposed_value`, echoed as `approvedSha256`
+  // to accept the draft; "" otherwise.
+  content_sha256?: string;
   status: LearningStatus;
   proposed_at: string;
   decided_at: string | null;
@@ -206,6 +209,8 @@ export async function reviewLearning(
   candidate_id: string,
   decision: ReviewDecision,
   reason: string = "",
+  // To accept a curator draft: the `content_sha256` its list row served.
+  approvedSha256?: string,
 ): Promise<{
   candidate_id: string;
   new_status: LearningStatus;
@@ -218,6 +223,7 @@ export async function reviewLearning(
     candidate_id,
     decision,
     reason,
+    ...(approvedSha256 ? { approved_sha256: approvedSha256 } : {}),
   });
 }
 

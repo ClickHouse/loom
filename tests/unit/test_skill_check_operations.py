@@ -50,7 +50,7 @@ def _op(name: str, role: Role = Role.VIEWER) -> Operation:
 REGISTRY = index_by_name(
     [
         OPERATIONS_BY_NAME["memory.set"],
-        OPERATIONS_BY_NAME["conflicts.resolve"],
+        OPERATIONS_BY_NAME["conflicts.allowlist_remove"],
         _op("notes.read"),
         _op("notes.write", Role.WRITER),
     ]
@@ -58,7 +58,7 @@ REGISTRY = index_by_name(
 GROUPS = frozenset(name.split(".")[0] for name in REGISTRY)
 
 BODY = """
-Save with `memory.set`, or the tool `loom_memory_set`. An admin runs `conflicts.resolve`.
+Save with `memory.set`, or the tool `loom_memory_set`. An admin runs `conflicts.allowlist_remove`.
 
 ```bash
 loom call notes.read            # reached by name
@@ -66,7 +66,7 @@ loom call notes.gone            # no build holds it
 ```
 
 Not code: notes.write and loom_notes_write stay out of the report.
-Tools: `loom_op`, `loom_activate`, `loom_notes_read`, `loom_conflicts_resolve`, `loom_nope`.
+Tools: `loom_op`, `loom_activate`, `loom_notes_read`, `loom_conflicts_allowlist_remove`, `loom_nope`.
 A path is not an op: `docs/notes.read`, `other.read`.
 """
 
@@ -83,13 +83,13 @@ def test_known_and_unknown_names_are_each_reported_once_at_their_first_mention()
     assert set(report) == {
         "memory.set",
         "loom_memory_set",
-        "conflicts.resolve",
+        "conflicts.allowlist_remove",
         "notes.read",
         "notes.gone",
         "loom_op",
         "loom_activate",
         "loom_notes_read",
-        "loom_conflicts_resolve",
+        "loom_conflicts_allowlist_remove",
         "loom_nope",
     }
     assert report["memory.set"] == {
@@ -119,7 +119,7 @@ def test_known_and_unknown_names_are_each_reported_once_at_their_first_mention()
 def test_how_mcp_serves_a_known_name_is_one_of_three() -> None:
     report = _report([("SKILL.md", FRONT + BODY)])
     # An op MCP hides is `none`, whatever role it needs.
-    hidden = report["conflicts.resolve"]
+    hidden = report["conflicts.allowlist_remove"]
     assert (hidden["known"], hidden["mcp"], hidden["required_role"]) == (True, "none", "ADMIN")
     # An op on no roster is called by name through `loom_op`.
     by_name = report["notes.read"]
@@ -143,7 +143,7 @@ def test_a_tool_name_carries_the_facts_of_the_op_it_derives_from() -> None:
             "",
         )
     # The tool name of a hidden op is not a tool the build lists.
-    assert report["loom_conflicts_resolve"]["known"] is False
+    assert report["loom_conflicts_allowlist_remove"]["known"] is False
 
 
 def test_an_upload_op_is_served_over_mcp_only_where_the_deployment_serves_it() -> None:

@@ -13,7 +13,7 @@ statement."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from server.core.datetimes import naive_utc_now
@@ -24,9 +24,10 @@ from server.memory.domain.curator import MODE_OFF
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
 SCAN_CAP = 2000
 
+# `age` counts the days that have passed whole; `dateDiff` counts the midnights between.
 _PENDING_SQL = """
     SELECT count() AS pending,
-           if(count() = 0, 0, dateDiff('day', min(created_at), now())) AS oldest_days
+           if(count() = 0, 0, age('day', min(created_at), now())) AS oldest_days
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
@@ -118,6 +119,18 @@ _SERVED_DAYS_SQL = """
     LIMIT {lim:UInt32}
 """
 
+# A range of the sort key (org, namespace, memory_id, agent, day) for each id, with the
+# cutoff `_SERVED_DAYS_SQL` binds.
+_SERVED_DAYS_OF_SQL = """
+    SELECT toString(memory_id) AS id, uniqExact(day) AS days
+    FROM loom.memory_served_daily
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND memory_id IN {ids:Array(UUID)}
+      AND day > {since:Date}
+    GROUP BY memory_id
+    LIMIT {lim:UInt32}
+"""
+
 # The totals hold one row a memory, so the probe is bounded by the namespace's memories
 # and not by its events.
 _USAGE_LABELLED_SQL = """
@@ -147,8 +160,8 @@ _USED_SQL = """
 async def proposal_queue(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """The namespace's pending proposals: how many (`pending`) and the days the oldest
-    has waited (`oldest_days`, 0 when none)."""
+    """The namespace's pending proposals: how many (`pending`) and the whole days the
+    oldest has waited (`oldest_days`, 0 when none)."""
     row = await (ch or _default_client()).query_one(
         _PENDING_SQL, params={"org": org, "ns": namespace}
     )
@@ -323,18 +336,49 @@ async def served_days(
     """Up to `limit` of the namespace's memory ids served on at least `min_days` of the
     last `window_days` days, today among them, the id of the most days first: each with
     its `id` and `days`. Whatever the row is now: the caller keeps the live ones."""
-    # `day` is the UTC date a served row is written with; the cutoff is bound in it too.
-    since = naive_utc_now().date() - timedelta(days=window_days)
     return await (ch or _default_client()).query_all(
         _SERVED_DAYS_SQL,
         params={
             "org": org,
             "ns": namespace,
-            "since": since,
+            "since": _served_since(window_days),
             "min_days": int(min_days),
             "lim": int(limit),
         },
     )
+
+
+def _served_since(window_days: int) -> date:
+    """The date before the first of the last `window_days` days, today among them.
+    `day` is the UTC date a served row is written with; the cutoff is bound in it too."""
+    return naive_utc_now().date() - timedelta(days=window_days)
+
+
+async def served_days_of(
+    org: str,
+    namespace: str,
+    ids: Sequence[str],
+    *,
+    window_days: int,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """The days of the last `window_days`, today among them, each of `ids` was served
+    on: an id served on none has no entry."""
+    if not ids:
+        return {}
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        _SERVED_DAYS_OF_SQL,
+        {
+            "org": org,
+            "ns": namespace,
+            "ids": sorted(set(ids)),
+            "since": _served_since(window_days),
+            "lim": len(ids),
+        },
+        "ids",
+    )
+    return {str(r["id"]): int(r["days"]) for r in rows}
 
 
 async def usage_labelled(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
@@ -414,16 +458,23 @@ async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) ->
 # value column: under FINAL it would be read for every row scanned. `created_at` holds
 # whole seconds, so the version, the nanosecond of the row's last write, orders the
 # proposals of one second, and the id those of one version.
-_OPINION_ROWS_SQL = """
+_OPINION_ROWS = """
     SELECT toString(memory_id) AS id, memory_key, version, content_sha256
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
       AND user_id = '-' AND session_id = '-'
-      AND sensitivity != 'high'
+      AND sensitivity != 'high'"""
+_OPINION_ROWS_ORDER = """
     ORDER BY created_at DESC, version DESC, memory_id
     LIMIT {lim:UInt32}
 """
+_OPINION_ROWS_SQL = _OPINION_ROWS + _OPINION_ROWS_ORDER
+# The same rows among the ids named: an id of a row that is decided, marked high, filed
+# under a user or a session, or of another namespace answers nothing.
+_OPINION_ROWS_BY_ID_SQL = (
+    _OPINION_ROWS + "\n      AND memory_id IN {ids:Array(UUID)}" + _OPINION_ROWS_ORDER
+)
 
 # The text of the rows named, as the startup context prints a value, cut in the
 # statement so a long value is never read into the server. The rows are named by id and
@@ -447,15 +498,22 @@ _OPINION_TEXTS_SQL = """
 
 
 async def opinion_rows(
-    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    limit: int,
+    ids: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's pending proposals a model may be asked about,
     the newest first and, of those created in one second, the last written first: each
     with its `id`, `memory_key`, live `version` and the stored `content_sha256` as text.
-    No value is read."""
-    rows = await (ch or _default_client()).query_all(
-        _OPINION_ROWS_SQL, params={"org": org, "ns": namespace, "lim": int(limit)}
-    )
+    With `ids`, only those among the ids named. No value is read."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    sql = _OPINION_ROWS_SQL
+    if ids is not None:
+        sql, params["ids"] = _OPINION_ROWS_BY_ID_SQL, list(ids)
+    rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         {
             "id": str(r["id"]),

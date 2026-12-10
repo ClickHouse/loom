@@ -5,11 +5,13 @@ side legs run concurrently, then the hits are merged, fused and finished.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Sequence
 from typing import Any
 
+from server.core import tenant_slots
+from server.core.background import gather_or_cancel
+from server.core.hashing import hash_text
 from server.core.repo_base import _default_client
 from server.memory.app.retrieval.chunks import _search_memory_chunks
 from server.memory.app.retrieval.fact_rank import (
@@ -214,7 +216,8 @@ async def _gather_legs(
         else None
     )
     optional_tasks = [t for t in (chunks_task, lexical_task, records_task) if t is not None]
-    gathered = await asyncio.gather(rows_task, *optional_tasks)
+    # A failing leg stops its siblings: none scans on after the request's slot is back.
+    gathered = await gather_or_cancel(rows_task, *optional_tasks)
     rows = gathered[0]
     chunk_hits, lexical_pool, record_hits = _split_gathered(
         gathered, chunks_task is not None, lexical_task is not None, records_task is not None
@@ -243,6 +246,7 @@ def _fact_rows_to_hits(
             valid_at=_iso_date(str(r.get("valid_at", ""))),
             status=str(r.get("status") or ""),
             version=int(r.get("version") or 0),
+            content_sha256=hash_text(r.get("content_sha256")),
             created_at=_iso_date(str(r.get("created_at", ""))),
             source_resource_id=str(r.get("source_resource_id") or ""),
             source_class=str(r.get("source_class") or ""),
@@ -398,9 +402,15 @@ async def vector_search(
         memory_type / user_id / run_id filters.
       - rank_score: per-mode formula + entity-match bonus.
       - ORDER BY rank_score DESC, distance ASC, LIMIT top_k.
-    """
-    ch = ch or _default_client()
 
+    Runs on the request's vector-scan slot (`tenant_slots.vector_scan`): RateLimitedError
+    (429) when it is the request's first scan of the org and the org's share is in use.
+    """
+    with tenant_slots.vector_scan(q.org):
+        return await _vector_search(q, ch or _default_client())
+
+
+async def _vector_search(q: SearchQuery, ch: _CHClient) -> list[SearchHit]:
     q = _apply_plane_mask(q)
 
     # BM25 precursor: per-token IDF, corpus avgdl
@@ -470,7 +480,8 @@ async def vector_search_trace(
         LIMIT {{top_k:UInt32}}
         SETTINGS query_plan_direct_read_from_text_index = 0
     """
-    rows = await ch.query_all(sql, params=params)
+    with tenant_slots.vector_scan(q.org):
+        rows = await ch.query_all(sql, params=params)
     return [
         SearchTraceHit(
             memory_key=r["memory_key"],

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby, pairwise
 from typing import Any, TypedDict, cast
@@ -26,11 +26,16 @@ from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk, embedding_text
 from server.knowledge.domain.extract.structural import StructuralChunk
 from server.knowledge.domain.live_chunks import (
-    LIVE_CHUNK_SQL,
     OF_REVISION_SQL,
     SUPERSESSIONS_TABLE,
+    live_chunk_sql,
 )
 from server.knowledge.domain.section_value import is_noise
+
+# Liveness for a statement of this module, which reads the one namespace it binds as
+# `ns`; the second form is for a statement that also fixes the model it binds as `em`.
+_LIVE_SQL = live_chunk_sql(namespace="ns")
+_LIVE_OF_MODEL_SQL = live_chunk_sql(namespace="ns", model="em")
 
 
 class ChunkRow(BaseModel):
@@ -253,7 +258,7 @@ async def list_for_doc(
           AND embedding_model = {em:String}
           AND source_uri = {uri:String}
           AND """
-        + LIVE_CHUNK_SQL
+        + _LIVE_OF_MODEL_SQL
         + """
         ORDER BY chunk_idx ASC
         """,
@@ -343,7 +348,7 @@ async def _record_supersessions(
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND {" AND ".join(where)}
-              AND {LIVE_CHUNK_SQL}{guard}
+              AND {_LIVE_SQL}{guard}
             """,
             params=params,
             settings=limit,
@@ -372,7 +377,7 @@ async def count_active_for_doc(
           AND namespace = {ns:String}
           AND source_uri = {uri:String}
           AND """
-        + LIVE_CHUNK_SQL
+        + _LIVE_SQL
         + """
         """,
         params={"org": org, "ns": namespace, "uri": source_uri},
@@ -404,7 +409,7 @@ async def embedding_models(
 
 # The live chunks of a source's revision `{rev:UInt64}`, of any version up to
 # `{v:UInt64}`: what a document row at that version serves.
-_SERVED_SQL = f"doc_version <= {{v:UInt64}} AND {OF_REVISION_SQL} AND {LIVE_CHUNK_SQL}"
+SERVED_SQL = f"doc_version <= {{v:UInt64}} AND {OF_REVISION_SQL} AND {_LIVE_SQL}"
 
 
 async def count_revision(
@@ -422,7 +427,7 @@ async def count_revision(
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.chunks WHERE org = {org:String}"
         " AND namespace = {ns:String} AND source_uri = {uri:String}"
-        f" AND {_SERVED_SQL}",
+        f" AND {SERVED_SQL}",
         params={"org": org, "ns": namespace, "uri": source_uri, "rev": revision, "v": upto_version},
     )
     return int(row["n"]) if row else 0
@@ -443,7 +448,7 @@ async def first_written_s(
     row = await ch.query_one(
         "SELECT count() AS n, toUnixTimestamp(min(created_at)) AS s FROM loom.chunks"
         " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
-        f" AND {_SERVED_SQL}",
+        f" AND {SERVED_SQL}",
         params={"org": org, "ns": namespace, "uri": source_uri, "rev": revision, "v": upto_version},
     )
     return int(row["s"]) if row and int(row["n"]) else None
@@ -459,6 +464,7 @@ async def copy_revision(
     to_namespace: str,
     to_version: int,
     to_revision: int,
+    stamp: tuple[int, int, int],
     ch: _CHClient | None = None,
 ) -> bool:
     """Copy the live chunks of the source's `revision`, of any version up to
@@ -476,16 +482,21 @@ async def copy_revision(
         "to_ns": to_namespace,
         "to_v": to_version,
         "to_rev": to_revision,
+        "rd": stamp[0],
+        "ord": stamp[1],
+        "wd": stamp[2],
     }
-    picked = f"namespace = {{ns:String}} AND {_SERVED_SQL}"
+    picked = f"namespace = {{ns:String}} AND {SERVED_SQL}"
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
-    # against for a later move of them.
+    # against for a later move of them. `stamp` is the target's retention stamps
+    # (`retention_days`, `org_retention_days`, `warm_days`), never the source's.
     await ch.execute(
         "INSERT INTO loom.chunks SELECT * REPLACE ({to_ns:String} AS namespace,"
         f" {{to_v:UInt64}} AS doc_version, {_WITH_REVISION_SQL} AS chunk_metadata,"
-        " now() AS created_at)"
+        " now() AS created_at, {rd:UInt16} AS retention_days,"
+        " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days)"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
         f" AND source_uri = {{uri:String}} AND {picked})",
         params=params,
@@ -509,7 +520,7 @@ async def count_version(
     ch = ch or _default_client()
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}"
-        f" AND source_uri = {{uri:String}} AND doc_version = {{v:UInt64}} AND {LIVE_CHUNK_SQL}",
+        f" AND source_uri = {{uri:String}} AND doc_version = {{v:UInt64}} AND {_LIVE_SQL}",
         params={"org": org, "ns": namespace, "uri": source_uri, "v": doc_version},
     )
     return int(row["n"]) if row else 0
@@ -545,7 +556,7 @@ async def count_active_by_uri(
           AND namespace = {ns:String}
           AND source_uri IN {uris:Array(String)}
           AND """
-        + LIVE_CHUNK_SQL
+        + _LIVE_SQL
         + older
         + """
         GROUP BY source_uri
@@ -553,6 +564,35 @@ async def count_active_by_uri(
         params=params,
     )
     return {r["source_uri"]: int(r["n"]) for r in rows}
+
+
+async def live_versions_by_uri(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    embedding_model: str,
+    ch: _CHClient | None = None,
+) -> dict[str, set[int]]:
+    """The versions of each source that hold live chunks under `embedding_model`, in one
+    query; a source with none is absent."""
+    if not source_uris:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT source_uri, groupUniqArray(doc_version) AS versions FROM loom.chunks"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND source_uri IN {uris:Array(String)} AND embedding_model = {em:String}"
+        f" AND {_LIVE_OF_MODEL_SQL} GROUP BY source_uri LIMIT {{n:UInt32}}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": source_uris,
+            "em": embedding_model,
+            "n": len(source_uris),
+        },
+    )
+    return {str(r["source_uri"]): {int(v) for v in r["versions"]} for r in rows}
 
 
 async def delete_versions(
@@ -638,35 +678,46 @@ async def mark_docs_superseded(
     )
 
 
+def _excluded(exclude: Callable[[dict[str, Any]], str] | None, params: dict[str, Any]) -> str:
+    """` AND <term>` for the rows a scan leaves out, its values set in `params`; ''
+    when it leaves out none."""
+    term = exclude(params) if exclude is not None else ""
+    return f" AND {term}" if term else ""
+
+
 async def find_doc_duplicate_clusters(
     org: str,
     namespace: str,
     *,
     limit: int = 50,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DocDuplicateCluster]:
     """List live docs grouped by `content_sha256` where the cluster
     has more than one distinct `source_uri`. Excludes empty hashes.
-    Ordered by cluster size desc.
+    Ordered by cluster size desc. `exclude` sets its values in the statement's
+    parameters and returns a term over `namespace` and `source_uri` for the rows the
+    scan leaves out; '' leaves out none.
     """
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     rows = await ch.query_all(
-        """
+        f"""
         SELECT
             content_sha256,
             count() AS doc_count,
             groupArray(50)((doc_id, source_uri, title, ingested_at)) AS docs
         FROM loom.documents FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
           AND superseded_at IS NULL
-          AND content_sha256 != ''
+          AND content_sha256 != ''{_excluded(exclude, params)}
         GROUP BY content_sha256
         HAVING uniqExact(source_uri) > 1
         ORDER BY doc_count DESC
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "lim": int(limit)},
+        params=params,
     )
     return cast(list[DocDuplicateCluster], rows)
 
@@ -676,13 +727,16 @@ async def find_chunk_duplicate_clusters(
     namespace: str,
     *,
     limit: int = 50,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[ChunkDuplicateCluster]:
     """List chunks grouped by `content_sha256` where the cluster spans
     more than one `source_uri` — the boilerplate-overlap signal. Higher
-    cardinality than doc clustering, so callers opt in.
+    cardinality than doc clustering, so callers opt in. `exclude` is
+    `find_doc_duplicate_clusters`'s.
     """
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     rows = await ch.query_all(
         """
         SELECT
@@ -694,15 +748,17 @@ async def find_chunk_duplicate_clusters(
         WHERE org = {org:String}
           AND namespace = {ns:String}
           AND """
-        + LIVE_CHUNK_SQL
+        + _LIVE_SQL
         + """
-          AND content_sha256 != ''
+          AND content_sha256 != ''"""
+        + _excluded(exclude, params)
+        + """
         GROUP BY content_sha256
         HAVING uri_count > 1
         ORDER BY chunk_count DESC
         LIMIT {lim:UInt32}
         """,
-        params={"org": org, "ns": namespace, "lim": int(limit)},
+        params=params,
     )
     return cast(list[ChunkDuplicateCluster], rows)
 
@@ -774,7 +830,7 @@ async def count_matching_chunk_hashes(
           AND content_sha256 IN {hashes:Array(String)}
           AND source_uri != {ex:String}
           AND """
-        + LIVE_CHUNK_SQL
+        + _LIVE_SQL
         + """
         """,
         params={

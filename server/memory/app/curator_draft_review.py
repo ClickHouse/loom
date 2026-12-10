@@ -10,6 +10,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core.errors import (
     AuthInsufficientError,
+    ChecksRequiredError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -19,7 +20,7 @@ from server.identity.app.reviewers import NotAReviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_learnings import LearningsReviewInput
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import deciding_actor
 from server.memory.domain.definitions import CURATOR_DRAFT_MIGRATION
 from server.tasks.domain.session_runs import PASS_AGENT
 
@@ -31,13 +32,20 @@ _REFUSED_BEFORE_INSERT = frozenset(
 )
 
 
-async def require_fleet() -> None:
-    """An older build lists a draft to every reader of the namespace, so no draft is
-    reviewed while one may serve."""
+async def fleet_ready() -> bool:
+    """Whether every live replica keeps a draft from everyone but the namespace's
+    administrators: it has the migration that adds the draft's evidence. A fleet that
+    cannot be read is not ready (`fleet_at`)."""
     from server.auth.machines import fleet_at
     from server.core.ch import get_client
 
-    if not await fleet_at(get_client(), CURATOR_DRAFT_MIGRATION):
+    return await fleet_at(get_client(), CURATOR_DRAFT_MIGRATION)
+
+
+async def require_fleet() -> None:
+    """An older build lists a draft to every reader of the namespace, so no draft is
+    reviewed while one may serve."""
+    if not await fleet_ready():
         raise OverloadedError(
             "not every replica keeps a curator's draft private; retry after the rollout",
             retry_after_s=30,
@@ -79,11 +87,12 @@ def refuse_other_decision(input: LearningsReviewInput, row: dict[str, Any]) -> N
 
 async def require_acceptance(input: LearningsReviewInput, row: dict[str, Any]) -> None:
     """Refuse a promotion unless a person who administers the namespace accepts, under
-    their own name, the text `learnings.list` served them. Writes nothing."""
+    their own name, the text `learnings.list` served them (on a single-user server only
+    this machine reaches, the one user, `reviewers.reviewer_subjects`). Writes nothing."""
     if (input.destination or "memory") != "memory":
         raise ValidationError("a curator draft is promoted only to memory")
     try:
-        await reviewer_subjects(input.org, input.namespace, writer_actor())
+        await reviewer_subjects(input.org, input.namespace, deciding_actor())
     except NotAReviewer as e:
         raise AuthInsufficientError("A human administrator must review the draft.") from e
     if not input.approved_sha256 or input.approved_sha256 != content_sha256(row):
@@ -100,7 +109,8 @@ async def require_acceptance(input: LearningsReviewInput, row: dict[str, Any]) -
 def fact(org: str, namespace: str, row: dict[str, Any]) -> MemorySetInput:
     """The write that makes an accepted draft a fact: the curator's namespace-wide row
     under the draft's key, written only where no row is, resting on the document the
-    draft cites. The row's `actor` is the reviewer, stamped from the review's token."""
+    draft cites. The row's `actor` is the reviewer: the review's token, else the single
+    user deciding from the HTTP op transport (`provenance.deciding_actor`)."""
     cited = pointer(row) or {}
     write = MemorySetInput(
         org=org,
@@ -154,9 +164,10 @@ def require_stored(answer: MemorySetOutput) -> None:
 def outcome_known(refusal: Exception) -> bool:
     """Whether a refused promotion left no insert on its way. `memory.set` raises its
     refusal codes before its insert and checks a text against the namespace's deletions
-    before each insert it sends, and `require_stored` raises after the write's answer.
+    before each insert it sends, a required regression suite refuses at the commit
+    before any insert, and `require_stored` raises after the write's answer.
     Any other failure leaves the write's outcome unknown."""
-    if isinstance(refusal, PreconditionFailedError):
+    if isinstance(refusal, PreconditionFailedError | ChecksRequiredError):
         return True
     if isinstance(refusal, ValidationError):
         return refusal.extra.get("reason") == "forgotten"

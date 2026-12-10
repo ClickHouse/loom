@@ -34,12 +34,13 @@ from server.core.retirement import ProcessStopping, get_gate
 from server.observability.traffic_class import bind_background
 from server.settings import settings
 from server.workers import leader, pass_context, status_store
+from server.workers.pass_waits import pass_waits
 from server.workers.registry import (
     FIRST_PASS_DUE_TIMEOUT_SECONDS,
     WorkerSpec,
     enabled_workers,
 )
-from server.workers.status import get_registry, set_worker_identity
+from server.workers.status import get_registry, public_counts_of, set_worker_identity
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +68,41 @@ class _FailureStreaks:
         self.private = 0
         self.ordinary += 1
         return self.ordinary
+
+
+# How long before its deadline a pass logs where it waits (`_bounded_pass`).
+# not a setting: close enough to the cut that the chains are the ones it is cancelled in
+_WAITS_LEAD_S = 1.0
+
+
+def _log_waits(ctx: pass_context.PassContext, supervisor_task: asyncio.Task[Any] | None) -> None:
+    """Log where the tasks still running for the pass `ctx` wait, one line per distinct
+    await chain, at WARNING: the pass may still finish in time, and the deadline's own
+    line is the ERROR. A private pass logs nothing: its work stays out of shared
+    diagnostics."""
+    if ctx.private_work:
+        return
+    lines, more = pass_waits(ctx, supervisor_task)
+    for line in lines:
+        log.warning("%s: pass near its deadline waits in %s", ctx.worker, line)
+    if more:
+        log.warning("%s: pass near its deadline waits in %d more chains", ctx.worker, more)
+
+
+async def _bounded_pass(spec: WorkerSpec, ctx: pass_context.PassContext, deadline: float) -> None:
+    """Run the pass under `deadline` (TimeoutError past it). A pass still running a second
+    before the deadline logs where each of its tasks waits."""
+    waits = None
+    if deadline > _WAITS_LEAD_S:
+        waits = asyncio.get_running_loop().call_later(
+            deadline - _WAITS_LEAD_S, _log_waits, ctx, asyncio.current_task()
+        )
+    try:
+        async with asyncio.timeout(deadline):
+            await spec.pass_callable()
+    finally:
+        if waits is not None:
+            waits.cancel()
 
 
 def _record_cancelled(spec: WorkerSpec, started: float, ctx: Any, state: Any, streak: int) -> None:
@@ -296,17 +332,16 @@ class WorkerSupervisor:
                     # steps run under (`pass_context.git_fetch_timeout_s`).
                     ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
                     deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
-                    async with asyncio.timeout(deadline):
-                        await spec.pass_callable()
+                    await _bounded_pass(spec, ctx, deadline)
                 in_pass = False
                 failures.ordinary = _after_pass(
                     spec, acc, ctx, state, started=started, streak=failures.ordinary
                 )
                 retry_streak = failures.completed(ctx)
                 # A clean pass that found nothing sleeps the
-                # spec's idle interval; a pass that did work keeps the
-                # interval; one that noted a failed leg retries sooner on a
-                # long-interval worker.
+                # spec's idle interval, one that left work its behind interval;
+                # a pass that did work keeps the interval; one that noted a
+                # failed leg retries sooner on a long-interval worker.
                 await self._sleep_or_drain(
                     next_interval_seconds(
                         spec,
@@ -418,14 +453,18 @@ def next_interval_seconds(
     """How long a finished pass holds the loop. A clean pass
     that marked itself idle (`pass_context.mark_idle()`: no stub, no orphan,
     no unentitied row) on a spec with an `idle_interval_seconds` waits that
-    long. A pass with a noted failed leg on a worker whose interval is longer
-    than `worker_partial_retry_s` retries after that long, doubled for each
-    further failing pass in a row (`streak`), never past the interval. Every other
-    pass waits the interval, so the poll follows the work instead of running
-    hundreds of empty passes an hour."""
+    long, and one that marked itself behind (`pass_context.mark_behind()`) on a
+    spec with a `behind_interval_seconds` waits that long. A pass with a noted failed
+    leg on a worker whose interval is longer than `worker_partial_retry_s` retries
+    after that long, doubled for each further failing pass in a row (`streak`), never
+    past the interval. Every other pass waits the interval, so the poll follows the
+    work instead of running hundreds of empty passes an hour."""
     idle = spec.idle_interval_seconds
     if idle is not None and idle > 0 and not partial and ctx is not None and ctx.idle:
         return float(idle)
+    behind = spec.behind_interval_seconds
+    if behind is not None and behind > 0 and not partial and ctx is not None and ctx.behind:
+        return float(behind)
     interval = float(spec.interval_seconds)
     if partial and interval > settings.worker_partial_retry_s:
         return min(interval, settings.worker_partial_retry_s * float(2 ** max(streak - 1, 0)))
@@ -738,7 +777,11 @@ def _record_status_row(
             resume_cursor=state.cursor if state is not None else "",
             namespace=ctx.namespace if ctx is not None else "",
             partial_failures=noted,
-            detail=status_store.detail_text(outcome, {"degraded": True} if degraded else None),
+            # The counts the pass declared (pass_context.public_counts) ride beside its
+            # outcome, so one declared by a pass that did no private work is kept too.
+            detail=status_store.detail_text(
+                outcome, {**({"degraded": True} if degraded else {}), **public_counts_of(ctx)}
+            ),
         )
         if state is not None:
             state.trigger = "interval" if success else "retry_backoff"
@@ -758,6 +801,10 @@ def _record_private_status(
     try:
         failed = not success or bool(ctx.count) or error is not None or cancelled
         at, _ = status_store.wall_from_monotonic(started)
+        # The declared counts and the code, never a duration, an outcome or an error's
+        # text; a pass that declared none leaves the detail empty.
+        counts = public_counts_of(ctx)
+        code = "SYNC_FAILED" if failed else "ok"
         status_store.record_pass(
             name,
             status="failed" if failed else "ok",
@@ -769,6 +816,7 @@ def _record_private_status(
             resume_cursor=state.cursor if state is not None else "",
             namespace=ctx.namespace,
             trigger=state.trigger if state is not None else "",
+            detail=status_store.detail_text({"code": code, **counts}) if counts else "",
         )
         if state is not None:
             state.trigger = "interval" if success else "retry_backoff"

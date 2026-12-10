@@ -29,7 +29,7 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics
+from server.core import diagnostics, request_work
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     QUANTIZED_SETTING,
@@ -49,7 +49,7 @@ from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
-from server.core.errors import OverloadedError
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.traffic_context import traffic_class_var
@@ -100,11 +100,10 @@ def query_tag(tag: str) -> Iterator[None]:
         query_tag_var.reset(token)
 
 
-# The ClickHouse `quota_key` of the verified caller, `<org>:<subject>`, so a
-# server quota keyed by it gives each tenant its own bucket. Set only from the
-# verified token (`server.auth.context.quota_key_for`), never from a request
-# body; every query of the request carries it, and so does the ledger work the
-# MCP transport detaches for it (`mcp_runs`).
+# The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
+# caller (`server.auth.context.quota_key_for`, '' with auth off), `<org>:` for a read
+# the org's callers share (`org_quota_key`). Never taken from a request body; the
+# ledger work the MCP transport detaches (`mcp_runs`) keeps its request's key.
 quota_key_var: ContextVar[str] = ContextVar("ch_quota_key", default="")
 
 
@@ -250,6 +249,10 @@ class _CoordinationTransport:
 _coordination_session: ContextVar[_CoordinationSession | None] = ContextVar(
     "ch_coordination_session", default=None
 )
+
+
+def _unreported(_stage: str) -> None:
+    """A coordination session whose caller times nothing."""
 
 
 @contextmanager
@@ -518,15 +521,17 @@ def _apply_class_timeout(out: dict[str, Any], cls: str) -> dict[str, Any]:
     return out
 
 
-# The slot gate. One asyncio.Semaphore the size of the
-# connection pool per process; a statement that cannot get a slot inside
-# `ch_pool_wait_ms` fails the request with 503 OVERLOADED instead of queueing
-# in the HTTP connector for the length of a read timeout. The counts below
-# feed the `loom.ch.pool.*` gauges.
-_POOL_WAITERS = 0
+# The slot gate. One asyncio.Semaphore the size of the connection pool per process; a
+# statement that cannot get a slot inside `ch_pool_wait_ms` (twice, 1 s apart, in a
+# `bulk_share()` block) is refused with 503 OVERLOADED instead of queueing in the HTTP
+# connector for the length of a read timeout. The counts below, and the share's
+# (`bulk_share()`), feed the `loom.ch.pool.*` gauges.
 _POOL_IN_USE = 0
+_SHARE_IN_USE = 0
 _POOL_TIMEOUTS_TOTAL = 0
 _OVERLOADED_LOG_EVERY_S = 5.0
+# not a setting: the Retry-After the 503 promises; the share's retry waits the same pause
+_POOL_RETRY_AFTER_S = 1
 
 
 class _Refusals:
@@ -549,9 +554,37 @@ class _Refusals:
         return since
 
 
-# No pool slot within ch_pool_wait_ms; ClickHouse short of the server's or the user's memory.
+class _Waiting:
+    """The statements waiting for one gate's slots, for its gauge."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    async def acquire(self, sem: asyncio.Semaphore, timeout_s: float) -> bool:
+        """One of `sem`'s slots within `timeout_s` (0: no ceiling); False when none came."""
+        if not sem.locked():
+            await sem.acquire()
+            return True
+        self.count += 1
+        try:
+            if timeout_s > 0:
+                await asyncio.wait_for(sem.acquire(), timeout=timeout_s)
+            else:
+                await sem.acquire()
+        except TimeoutError:
+            return False
+        finally:
+            self.count -= 1
+        return True
+
+
+# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline;
+# ClickHouse short of the server's or the user's memory.
 _POOL_REFUSALS = _Refusals()
 _SHORT_OF_MEMORY = _Refusals()
+# Statements waiting for a pool slot, and for a share slot.
+_POOL_WAITING = _Waiting()
+_SHARE_WAITING = _Waiting()
 # Reads whose body the client pulls at its own pace (`raw_stream`) wait on this
 # gate instead, so slow downloads cannot take the pool's slots. The connector
 # has room for them beside the pool.
@@ -560,6 +593,15 @@ STREAM_SLOTS = 4
 # the request pool, so a busy request pool cannot starve liveness writes and reads.
 # The connector has room for it beside the pool and `STREAM_SLOTS`.
 HEARTBEAT_SLOTS = 1
+# Coordination sessions (`CHClient.coordination_session`) wait on this gate, so a
+# streamed read its client pulls slowly cannot hold a proof back. Each session owns a
+# transport of its own, outside the connector: its statements take no pool slot. A
+# constant, as the two above: nothing in a deployment's shape sets another value.
+# Requests share a proof (`server.knowledge.store.mirror_latch`), so the depth bounds a
+# request's wait and not the proofs a second: a request waits for a slot and then for
+# its proof, inside five seconds. More slots shorten the wait for one when proofs are
+# slow: two serve a proof of up to two seconds, and a slower one needs four.
+PROOF_SLOTS = 4
 
 _heartbeat_slot_var: ContextVar[bool] = ContextVar("ch_heartbeat_slot", default=False)
 
@@ -578,7 +620,7 @@ def heartbeat_slot() -> Iterator[None]:
 
 class BusyError(OverloadedError):
     """A best-effort statement was refused before it was sent (`best_effort()`): its kind
-    already held its share of the pool, or the pool had no slot free at once."""
+    already held all of its slots, or the pool had no slot free at once."""
 
 
 # The bound of a best-effort statement sent once its block's deadline has passed.
@@ -596,7 +638,7 @@ class BestEffortSlots:
 
 @dataclass
 class BestEffortClaim:
-    """One best-effort task's share of its kind's slots.
+    """One best-effort task's claim on its kind's slots.
 
     - `deadline` (a `time.monotonic()` instant, 0 = none): each statement is bounded on
       the server and in the client by what is left of it, so work cut at its caller's wall
@@ -632,14 +674,60 @@ def best_effort(claim: BestEffortClaim) -> Iterator[None]:
         _best_effort_var.reset(token)
 
 
+# not a setting: the `readonly` level at which a statement may still carry its own settings
+_READ_ONLY_WITH_SETTINGS = 2
+
+_stops_when_cut_var: ContextVar[bool] = ContextVar("ch_stops_when_cut", default=False)
+
+
+@contextmanager
+def stops_when_cut() -> Iterator[None]:
+    """Every read statement in this block is sent with `readonly = 2`, so ClickHouse stops
+    it when its task is cancelled. A cancelled task closes the statement's connection, and
+    ClickHouse stops a statement whose client is gone only when the statement is read-only
+    (`cancel_http_readonly_queries_on_client_close`, which the driver sets); any other
+    statement runs on to its class deadline after its slot was released. For a read a
+    caller cuts at a deadline of its own. A statement of a coordination session or of the
+    analyst carries no such setting, and neither does shared work started in the block
+    (`shared_work()`, `shared_context()`): its answer is every request's."""
+    token = _stops_when_cut_var.set(True)
+    try:
+        yield
+    finally:
+        _stops_when_cut_var.reset(token)
+
+
+_bulk_share_var: ContextVar[bool] = ContextVar("ch_bulk_share", default=False)
+
+
+@contextmanager
+def bulk_share() -> Iterator[None]:
+    """Every statement in this block that takes a pool slot first takes one of the process's
+    share slots (half the pool, at least one), waiting for one up to its class deadline
+    (`class_timeout_s`; 0 is no ceiling) instead of the pool's `ch_pool_wait_ms`, then its
+    pool slot as any statement. A pool wait that runs out is tried once more after
+    `_POOL_RETRY_AFTER_S`. For work that starts more statements at once than the pool holds
+    and needs every answer: the review brief's stored sections. A statement of a
+    `best_effort()` block, a coordination session or a heartbeat takes no share slot, and
+    the share is off when the pool gate is."""
+    token = _bulk_share_var.set(True)
+    try:
+        yield
+    finally:
+        _bulk_share_var.reset(token)
+
+
 def shared_context() -> Context:
-    """A copy of the current context without its `best_effort()` block, for a task whose
-    work outlives the block or is shared beyond it: a load other requests join, a
-    deferred write. Its statements hold no slot of the block's share, are never refused
-    for it and keep no deadline of the block's; a `statement_timeout()` around the block
-    (a claim's bound) still applies."""
+    """A copy of the current context without its `best_effort()`, `bulk_share()` or
+    `stops_when_cut()` block, for a task whose work outlives the block or is shared beyond
+    it: a load other requests join, a deferred write. Its statements hold none of a
+    best-effort claim's slots, are never refused for them and keep no deadline of the
+    claim's, take no slot of the pool's share and are sent as any read; a
+    `statement_timeout()` around the block (a claim's bound) still applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
+    ctx.run(_bulk_share_var.set, False)
+    ctx.run(_stops_when_cut_var.set, False)
     return ctx
 
 
@@ -647,18 +735,39 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()` block, so a refusal is never kept as everyone's answer."""
+    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, so a refusal is never
+    kept as everyone's answer and the fill never queues behind one request's share."""
     token = _best_effort_var.set(None)
+    share_token = _bulk_share_var.set(False)
+    cut_token = _stops_when_cut_var.set(False)
     try:
         yield
     finally:
+        _stops_when_cut_var.reset(cut_token)
+        _bulk_share_var.reset(share_token)
         _best_effort_var.reset(token)
+
+
+@contextmanager
+def _service_identity() -> Iterator[None]:
+    """Neither the coordination session nor the analyst's login, for a statement the
+    client sends for the service itself: the analyst's grants cover its own tables and
+    caps, never `loom._migrations`, so the schema guard's ledger read would be refused
+    there and the guard would fail open for the rest of its TTL."""
+    session = _coordination_session.set(None)
+    analyst = _analyst_var.set(None)
+    try:
+        yield
+    finally:
+        _analyst_var.reset(analyst)
+        _coordination_session.reset(session)
 
 
 def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
     """The 503 for a statement ClickHouse ran short of shared memory for, counted, with
     ClickHouse's line logged when one is due: the answer carries none of it."""
     since = _SHORT_OF_MEMORY.count()
+    request_work.note_ch_refused()
     if since is not None:
         log.warning(
             "ch %s: ClickHouse is short of memory (%d statements since last line, %d in "
@@ -671,13 +780,27 @@ def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
     return OverloadedError("ClickHouse is short of memory; retry shortly", retry_after_s=5)
 
 
+def pool_has_room(slots: int) -> bool:
+    """Whether `slots` more statements would each take a pool slot at once: that many are
+    free and no statement waits for one, or the gate is off. For optional work beside a
+    request's own reads, which starts only then: a statement that waits for a slot stands
+    in the queue ahead of the reads sent after it."""
+    limit = int(settings.ch_pool_maxsize)
+    if limit <= 0 or int(settings.ch_pool_wait_ms) <= 0:
+        return True
+    return _POOL_WAITING.count == 0 and limit - _POOL_IN_USE >= slots
+
+
 def pool_reading() -> dict[str, int]:
-    """`{limit, in_use, waiters, overloaded_total, timeouts_total}` for this
-    process — a snapshot, no store touched."""
+    """This process's `limit`, `in_use`, `waiters`, `share_in_use`, `share_waiters`,
+    `overloaded_total` and `timeouts_total`, a snapshot with no store touched. Share waiters
+    (`bulk_share()`) are not pool waiters."""
     return {
         "limit": int(settings.ch_pool_maxsize),
         "in_use": _POOL_IN_USE,
-        "waiters": _POOL_WAITERS,
+        "waiters": _POOL_WAITING.count,
+        "share_in_use": _SHARE_IN_USE,
+        "share_waiters": _SHARE_WAITING.count,
         "overloaded_total": _POOL_REFUSALS.total,
         "timeouts_total": _POOL_TIMEOUTS_TOTAL,
     }
@@ -705,7 +828,9 @@ def statement_settings(
     class also carries that class's settings from
     LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS (`priority`, `max_threads`, …) — the
     caller's own `extra` wins on a name it already sets, and neither setting
-    changes which rows the statement returns."""
+    changes which rows the statement returns. A statement of a coordination
+    session carries none of them: a proof is never queued behind the reads of
+    a class above its caller's."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -733,15 +858,21 @@ def statement_settings(
         out.update(analyst[2])
         return _with_request_query_id(out)
     tclass = traffic_class_var.get()[0]
-    if tclass and is_read_statement(sql):
+    if tclass and session is None and is_read_statement(sql):
         for name, value in traffic_class_settings(tclass).items():
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
+    if cls == "read" and session is None and _stops_when_cut_var.get():
+        out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
     if session is not None:
+        # The first statement of a session creates it and every later one requires it:
+        # the flag turns here, as the statement is handed to the driver, so exactly one
+        # statement of a session is sent unchecked, whatever is sent at once.
+        checked, session.checked = session.checked, True
         out.update(
             session_id=session.identifier,
-            session_check=int(session.checked),
+            session_check=int(checked),
             session_timeout=30,
             use_query_cache=0,
             use_query_condition_cache=0,
@@ -893,42 +1024,45 @@ def start_guard(deadline_ms_sql: str) -> str:
     )
 
 
-def late_send(e: BaseException, what: str) -> Exception | None:
+class LateSendError(BackendUnavailableError):
+    """A send the start guard refused for starting after its deadline (`late_send`)."""
+
+
+def late_send(e: BaseException, what: str) -> LateSendError | None:
     """The answer to `what` refused for starting after its deadline (`start_guard`), or
     None for any other error."""
-    from server.core.errors import BackendUnavailableError
-
     if not is_throw_if_refusal(e, DEADLINE_MESSAGE):
         return None
-    return BackendUnavailableError(f"{what} reached the server too late; retry")
+    return LateSendError(f"{what} reached the server too late; retry")
 
 
-def _fenced_statement(
-    table: str,
-    columns: list[str],
-    type_names: list[str],
-    stored: frozenset[str] | None,
-    deadline: float,
-) -> str:
-    """The INSERT a carried batch, or one sent under a lease, is sent as. ClickHouse
-    judges the guard when the query starts, against the receiving server's metadata:
-    a carried one that starts after an ALTER added a column the rows lack (held by a
-    proxy, a retry) is refused (`FENCE_MESSAGE`) instead of resetting it, and any that
-    starts after `deadline` (server clock, epoch seconds: `DEADLINE_MESSAGE`). One that
-    started in time is bounded by its `max_execution_time` (`write_limit_s`)."""
-    cols = ", ".join(quote_identifier(c) for c in columns)
-    structure = ", ".join(
-        f"{quote_identifier(c)} {t}" for c, t in zip(columns, type_names, strict=True)
-    )
+def _fenced_condition(table: str, stored: frozenset[str] | None, deadline: float) -> str:
+    """The guard a carried batch, or one sent under a lease, is inserted under.
+    ClickHouse judges it when the query starts, against the receiving server's
+    metadata: a carried one that starts after an ALTER added a column the rows lack
+    (held by a proxy, a retry) is refused (`FENCE_MESSAGE`) instead of resetting it,
+    and any that starts after `deadline` (server clock, epoch seconds:
+    `DEADLINE_MESSAGE`). One that started in time is bounded by its
+    `max_execution_time` (`write_limit_s`)."""
     fence = (
         ""
         if stored is None
         else f"throwIf(({_stray_columns_sql(table, stored)}) != 0, "
         f"{sql_string(FENCE_MESSAGE)}) = 0 AND "
     )
+    return f"{fence}{start_guard(str(round(deadline * 1000)))}"
+
+
+def _fenced_statement(table: str, columns: list[str], type_names: list[str], condition: str) -> str:
+    """The INSERT a guarded batch is sent as: the rows in the request body, read
+    through `input()`, land only while `condition` (`_fenced_condition`) holds."""
+    cols = ", ".join(quote_identifier(c) for c in columns)
+    structure = ", ".join(
+        f"{quote_identifier(c)} {t}" for c, t in zip(columns, type_names, strict=True)
+    )
     return (
         f"INSERT INTO {qualify(table)} ({cols}) SELECT {cols} FROM input({sql_string(structure)}) "
-        f"WHERE {fence}{start_guard(str(round(deadline * 1000)))} FORMAT Native\n"
+        f"WHERE {condition} FORMAT Native\n"
     )
 
 
@@ -966,6 +1100,21 @@ def _as_utc_instant(value: Any) -> Any:
     return value
 
 
+def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
+    """The 503 for a statement refused before it was sent, counted in `overloaded_total` and
+    on the request, with a log line when one is due."""
+    since = _POOL_REFUSALS.count()
+    request_work.note_ch_refused()
+    if since is not None:
+        log.warning(
+            "ch %s: %s; %d refused by the pool or its share since the last line — 503 OVERLOADED",
+            op_name,
+            why,
+            since,
+        )
+    return OverloadedError(message, retry_after_s=_POOL_RETRY_AFTER_S)
+
+
 async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
     """One of `slots`, or 503 OVERLOADED after `ch_pool_wait_ms`. Each caller
     (ClickHouse streams, the document bucket's streams and transfers) passes
@@ -981,7 +1130,7 @@ async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
 
         raise OverloadedError(
             f"every {what} of this process is busy; retry shortly",
-            retry_after_s=1,
+            retry_after_s=_POOL_RETRY_AFTER_S,
         ) from None
 
 
@@ -991,6 +1140,28 @@ async def _make_driver(
     configuration = dict(configuration)
     if coordination:
         configuration["query_retries"] = 0
+    client_settings = {
+        "async_insert": 0,
+        "wait_for_async_insert": 1,
+        "insert_deduplicate": 0,
+        # Vector scans can otherwise bypass the filesystem cache in Cloud.
+        "enable_filesystem_cache": 1,
+        "session_timezone": "UTC",
+        **({"use_query_cache": 0, "use_query_condition_cache": 0} if coordination else {}),
+    }
+    if settings.storage == "chdb":
+        from server.core.chdb import AsyncChdbClient
+
+        return cast(
+            AsyncClient,
+            NamedClient(
+                AsyncChdbClient(
+                    size=connector_limit,
+                    database=configuration["database"],
+                    client_settings=client_settings,
+                )
+            ),
+        )
     driver = await clickhouse_connect.get_async_client(
         **configuration,
         compress=True,
@@ -1001,15 +1172,7 @@ async def _make_driver(
         connector_limit_per_host=connector_limit,
         # Retire idle sockets before the load balancer closes them.
         keepalive_timeout=float(settings.ch_keepalive_timeout),
-        settings={
-            "async_insert": 0,
-            "wait_for_async_insert": 1,
-            "insert_deduplicate": 0,
-            # Vector scans can otherwise bypass the filesystem cache in Cloud.
-            "enable_filesystem_cache": 1,
-            "session_timezone": "UTC",
-            **({"use_query_cache": 0, "use_query_condition_cache": 0} if coordination else {}),
-        },
+        settings=client_settings,
     )
     try:
         client = cast(AsyncClient, NamedClient(driver))
@@ -1030,10 +1193,19 @@ class CHClient:
     _inflight: dict[int, int]
     _retired: dict[int, AsyncClient]
     _slots: asyncio.Semaphore | None
+    _share_slots: asyncio.Semaphore | None
     _stream_slots: asyncio.Semaphore
     _heartbeat_slots: asyncio.Semaphore
+    _proof_slots: asyncio.Semaphore
+    # What `server.knowledge.store.mirror_latch` shares between requests: for each kind of
+    # proof the group whose proof has not taken a slot yet, and every proof task alive.
+    proof_waiting: dict[str, Any]
+    proof_tasks: set[asyncio.Task[None]]
+    # For each kind of proof, the decided answer kept for later requests
+    # (`mirror_latch.KeptAnswer`).
+    kept_answers: dict[str, Any]
     _reconnect_lock: asyncio.Lock
-    _coordination_idle: _CoordinationTransport | None
+    _coordination_idle: list[_CoordinationTransport]
     _disconnecting: bool
 
     def __init__(self) -> None:
@@ -1055,38 +1227,55 @@ class CHClient:
         if "_slots" not in d:
             limit = int(settings.ch_pool_maxsize)
             d["_slots"] = asyncio.Semaphore(limit) if limit > 0 else None
+            d["_share_slots"] = asyncio.Semaphore(max(1, limit // 2)) if limit > 0 else None
         d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
         d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
-        d.setdefault("_coordination_idle", None)
+        d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
+        d.setdefault("proof_waiting", {})
+        d.setdefault("proof_tasks", set())
+        d.setdefault("kept_answers", {})
+        # Transports the last proofs returned, at most `PROOF_SLOTS`: a full gate of
+        # proofs builds no driver.
+        d.setdefault("_coordination_idle", [])
         d.setdefault("_disconnecting", False)
         if "_reconnect_lock" not in d:
             d["_reconnect_lock"] = asyncio.Lock()
 
     @asynccontextmanager
-    async def coordination_session(self) -> AsyncIterator[None]:
+    async def coordination_session(
+        self, *, stage: Callable[[str], None] | None = None
+    ) -> AsyncIterator[None]:
         """Own one transport while keeping the checked session and original client pin.
 
-        Every step still attests the backend; a checked session is never recreated.
+        The session sends no statement of its own. The caller's first statement creates
+        the ClickHouse session (`session_check=0`) and every later one requires it
+        (`session_check=1`): a session is never recreated, and one that sends no
+        statement creates none. Every step still attests the backend.
+        It holds one of the `PROOF_SLOTS` until the block exits, and its statements take
+        no pool slot and no traffic-class settings.
+        `stage` is told `gate` and `channel` as the wait for a slot and the channel open
+        each begin: a session refused while it is entered never reaches its caller, so
+        the caller times the entry by these names. `channel` stays ahead of the session's
+        first statement: a shared proof closes its group and starts its deadline there.
         """
-        self._ensure_state()
-        if (
-            _coordination_session.get() is not None
-            or _analyst_var.get() is not None
-            or self._disconnecting
-        ):
+        report = stage or _unreported
+        if self.coordination_refused():
             raise CoordinationSessionLost()
         session = _CoordinationSession(self, self.client, self.generation, uuid.uuid4().hex)
         configuration = dict(self._connection_config)
-        # Lifetime capacity shares the caller's proof deadline, not a statement's wait.
-        await self._stream_slots.acquire()
+        report("gate")
+        # No statement's wait bounds this one. A proof's first session waits for as long
+        # as a request waits for the proof, each inside its own deadline; a later
+        # session of the same proof waits inside the proof's deadline.
+        await self._proof_slots.acquire()
         token = _coordination_session.set(session)
         failed = True
         try:
 
             async def open_channel() -> None:
                 # Own it before the guarded call's final generation/identity check.
-                idle, self._coordination_idle = self._coordination_idle, None
-                if idle is not None:
+                while self._coordination_idle:
+                    idle = self._coordination_idle.pop()
                     if idle.current(self):
                         session.channel = idle.channel
                         return
@@ -1095,9 +1284,8 @@ class CHClient:
                     configuration, connector_limit=1, coordination=True
                 )
 
+            report("channel")
             await self._with_retry("coordination_session", open_channel, cls="read")
-            await self.query_one("SELECT 1 AS coordination_ready")
-            session.checked = True
             yield
             failed = False
         finally:
@@ -1107,7 +1295,19 @@ class CHClient:
             try:
                 await self._return_coordination_transport(session, configuration, reusable)
             finally:
-                self._stream_slots.release()
+                self._proof_slots.release()
+
+    def coordination_refused(self) -> bool:
+        """Whether `coordination_session` refuses the caller where it stands: inside a
+        session, under an analyst identity, or on a client that is disconnecting. A
+        caller whose session is entered by another task asks this itself, since that
+        task carries none of its context."""
+        self._ensure_state()
+        return (
+            _coordination_session.get() is not None
+            or _analyst_var.get() is not None
+            or self._disconnecting
+        )
 
     async def _return_coordination_transport(
         self, session: _CoordinationSession, configuration: dict[str, Any], reusable: bool
@@ -1120,14 +1320,10 @@ class CHClient:
         if not reusable or not transport.current(self):
             # A failed or still-running proof must never lend its channel to another owner.
             session.channel._force_close()
-        elif self._coordination_idle is None:
-            self._coordination_idle = transport
         else:
-            try:
-                await session.channel.close()
-            except BaseException:
-                session.channel._force_close()
-                raise
+            # Returned while the session still holds its slot, and a driver is built only
+            # when none is idle: the gate keeps this list at `PROOF_SLOTS`.
+            self._coordination_idle.append(transport)
 
     @property
     def connected(self) -> bool:
@@ -1136,6 +1332,7 @@ class CHClient:
     async def connect(self) -> None:
         limit = int(settings.ch_pool_maxsize)
         # Streaming reads and heartbeats have slots beside the pool; 0 is unbounded.
+        # A coordination session opens a transport of its own and needs no room here.
         connector_limit = limit + STREAM_SLOTS + HEARTBEAT_SLOTS if limit > 0 else 0
         configuration = connection_kwargs()
         client = await _make_driver(configuration, connector_limit=connector_limit)
@@ -1144,13 +1341,26 @@ class CHClient:
         self._client = client
         self._connection_config = configuration
         self._disconnecting = False
-        await _probe_vector_state(self)
+        # Shared work: it fills process-wide state, and a reconnect may run inside a
+        # statement that holds a share slot or a best-effort claim's width slot, which the
+        # probe must not wait on.
+        with shared_work():
+            await _probe_vector_state(self)
 
     async def disconnect(self) -> None:
         self._ensure_state()
         self._disconnecting = True
-        idle, self._coordination_idle = self._coordination_idle, None
+        idle, self._coordination_idle = self._coordination_idle, []
+        # Tests and the CLI may connect again to another server or database, so the kept
+        # answers go. _reconnect keeps them: a serving process's settings do not change.
+        self.kept_answers.clear()
+        proofs = list(self.proof_tasks)
+        for proof in proofs:
+            proof.cancel()
         try:
+            # A cancelled proof refuses its requests and returns its slot and its channel
+            # before the drivers close.
+            await asyncio.gather(*proofs, return_exceptions=True)
             retired = list(self._retired.values())
             self._retired.clear()
             for old in retired:
@@ -1162,11 +1372,13 @@ class CHClient:
                 await self._client.close()
                 self._client = None
         finally:
-            if idle is not None:
+            for kept, transport in enumerate(idle):
                 try:
-                    await idle.channel.close()
+                    await transport.channel.close()
                 except BaseException:
-                    idle.channel._force_close()
+                    # A close that was cut short leaves no kept transport open.
+                    for unclosed in idle[kept:]:
+                        unclosed.channel._force_close()
                     raise
 
     @property
@@ -1263,41 +1475,61 @@ class CHClient:
             self._inflight[gen] = self._inflight.get(gen, 1) - 1
             await self._retire_if_done(gen)
 
-    async def _acquire_slot(self, op_name: str) -> bool:
-        """Take one pool slot or raise 503 OVERLOADED after `ch_pool_wait_ms`.
-        Returns whether a slot was taken (False when the gate is off)."""
-        global _POOL_WAITERS, _POOL_IN_USE
+    async def _acquire_slot(self, op_name: str, *, retry: bool = False) -> bool:
+        """Take one pool slot or raise 503 OVERLOADED after `ch_pool_wait_ms`; with `retry`
+        (a share holder), a second wait after `_POOL_RETRY_AFTER_S` before refusing. Returns
+        whether a slot was taken (False when the gate is off)."""
+        global _POOL_IN_USE
         sem = self._slots
         wait_ms = int(settings.ch_pool_wait_ms)
         if sem is None or wait_ms <= 0:
             return False
-        if sem.locked():
-            _POOL_WAITERS += 1
-            try:
-                await asyncio.wait_for(sem.acquire(), timeout=wait_ms / 1000.0)
-            except TimeoutError:
-                since = _POOL_REFUSALS.count()
-                if since is not None:
-                    log.warning(
-                        "ch %s: no pool slot within %d ms (%d refused since last line; "
-                        "limit %d, in use %d, waiting %d) — 503 OVERLOADED",
-                        op_name,
-                        wait_ms,
-                        since,
-                        int(settings.ch_pool_maxsize),
-                        _POOL_IN_USE,
-                        _POOL_WAITERS - 1,
-                    )
-                raise OverloadedError(
-                    "every ClickHouse connection of this process is busy; retry shortly",
-                    retry_after_s=1,
-                ) from None
-            finally:
-                _POOL_WAITERS -= 1
-        else:
-            await sem.acquire()
+        took = await _POOL_WAITING.acquire(sem, wait_ms / 1000.0)
+        if not took and retry:
+            # Back off as a client does after a 503, out of the queue, so the requests
+            # waiting behind it go first.
+            await asyncio.sleep(_POOL_RETRY_AFTER_S)
+            took = await _POOL_WAITING.acquire(sem, wait_ms / 1000.0)
+        if not took:
+            raise _refusal(
+                op_name,
+                f"no pool slot within {wait_ms} ms (limit {int(settings.ch_pool_maxsize)}, "
+                f"in use {_POOL_IN_USE}, waiting {_POOL_WAITING.count})",
+                "every ClickHouse connection of this process is busy; retry shortly",
+            )
         _POOL_IN_USE += 1
         return True
+
+    async def _acquire_share(self, op_name: str, cls: str) -> asyncio.Semaphore | None:
+        """Take one share slot for a statement of a `bulk_share()` block, waiting up to
+        `class_timeout_s(cls)` (0: no ceiling), or raise 503 OVERLOADED. Returns the share
+        the slot was taken from, or None outside a block or when the share or the pool gate
+        is off."""
+        global _SHARE_IN_USE
+        sem = self._share_slots
+        if sem is None or not _bulk_share_var.get() or int(settings.ch_pool_wait_ms) <= 0:
+            return None
+        limit = class_timeout_s(cls)
+        started = time.monotonic()
+        took = await _SHARE_WAITING.acquire(sem, limit)
+        request_work.note_share_wait((time.monotonic() - started) * 1000.0)
+        if not took:
+            raise _refusal(
+                op_name,
+                f"no share slot within {limit:g} s (share in use {_SHARE_IN_USE}, "
+                f"waiting {_SHARE_WAITING.count})",
+                "the share of this process's ClickHouse connections that wide fan-outs may "
+                "hold stayed busy past the statement's deadline; retry shortly",
+            )
+        _SHARE_IN_USE += 1
+        request_work.note_share_held(1)
+        return sem
+
+    def _release_share(self, share: asyncio.Semaphore) -> None:
+        global _SHARE_IN_USE
+        _SHARE_IN_USE -= 1
+        request_work.note_share_held(-1)
+        share.release()
 
     def _release_slot(self) -> None:
         global _POOL_IN_USE
@@ -1312,18 +1544,15 @@ class CHClient:
         # whose refusal would leave the guard idle for every request until its next refresh.
         session = _coordination_session.get()
         if session is None:
-            with shared_work():
+            with shared_work(), _service_identity():
                 await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
             return
         try:
             session.check(self)
-            # The advisory ledger refresh uses the global client, outside the proof.
-            token = _coordination_session.set(None)
-            try:
-                with shared_work():
-                    await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
-            finally:
-                _coordination_session.reset(token)
+            # The advisory ledger refresh uses the global client, outside the proof and
+            # outside the analyst's login.
+            with shared_work(), _service_identity():
+                await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
             session.check(self)
         except BaseException:
             session.closed = True
@@ -1345,6 +1574,7 @@ class CHClient:
         claim = await self._hold_best_effort(op_name)
         session = _coordination_session.get()
         took = False
+        share: asyncio.Semaphore | None = None
         took_heartbeat = False
         if session is not None:
             session.inflight += 1
@@ -1354,8 +1584,13 @@ class CHClient:
             if _heartbeat_slot_var.get():
                 await acquire_slot(self._heartbeat_slots, "heartbeat connection")
                 took_heartbeat = True
-            else:
-                took = await self._acquire_slot(op_name)
+            elif session is None:
+                # A coordination session holds one of `PROOF_SLOTS` and sends on its own
+                # transport: its statements wait for no pool slot. A best-effort statement
+                # never waits, so it takes no share slot.
+                if claim is None:
+                    share = await self._acquire_share(op_name, cls)
+                took = await self._acquire_slot(op_name, retry=share is not None)
             if session is not None:
                 session.check(self)
                 result = await self._bounded(op_name, cls, fn)
@@ -1373,6 +1608,8 @@ class CHClient:
                 self._heartbeat_slots.release()
             if took:
                 self._release_slot()
+            if share is not None:
+                self._release_share(share)
             if claim is not None:
                 claim.slots.in_use -= 1
                 claim.width.release()
@@ -1389,6 +1626,7 @@ class CHClient:
         if claim.slots.in_use >= claim.slots.limit or (pool is not None and pool.locked()):
             claim.width.release()
             claim.refused = True
+            request_work.note_ch_refused()
             raise BusyError(f"no ClickHouse slot free for best-effort work ({op_name})")
         claim.slots.in_use += 1
         claim.held = True
@@ -1422,8 +1660,6 @@ class CHClient:
                 except Exception as retry_error:
                     if not is_transient_network_error(retry_error):
                         raise
-                    from server.core.errors import BackendUnavailableError
-
                     raise BackendUnavailableError(
                         "ClickHouse is unavailable; check /v1/health and the server logs, "
                         "then restart it with `loom up`.",
@@ -1664,15 +1900,21 @@ class CHClient:
             session.closed = True
             raise CoordinationSessionLost()
         await self._guard_schema("insert", "", "write", insert_table=table)
-        from server.core import rmt_carry
+        from server.core import retention_stamps, rmt_carry
 
+        # Every row of a table under namespace retention leaves with its target's stamps.
+        await retention_stamps.stamp_rows(self, table, rows)
         if not rmt_carry.carries(table):
             await self._insert_batch(table, rows, settings, required)
-            return
-        async with rmt_carry.writing():
-            # A version row keeps the columns a newer build's migration added.
-            for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
-                await self._insert_batch(table, batch, settings, required)
+        else:
+            async with rmt_carry.writing():
+                # A version row keeps the columns a newer build's migration added.
+                for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
+                    await self._insert_batch(table, batch, settings, required)
+        # Once per call, after the last batch; a stamp that fails fails the write.
+        from server.core import write_stamps
+
+        await write_stamps.stamp_direct(table, rows)
 
     async def _insert_batch(
         self,
@@ -1717,14 +1959,26 @@ class CHClient:
         deadline: float,
     ) -> Any:
         """A carried or leased batch, sent as `_fenced_statement` in place of the
-        driver's plain INSERT (the first block carries the statement)."""
+        driver's plain INSERT (the first block carries the statement). chDB has no
+        request body for `input()` to read, so on Lite the chDB client stages the rows
+        and selects them under the same guard (`AsyncChdbClient.fenced_insert`)."""
         ctx = await self.client.create_insert_context(
             table, columns, column_type_names=type_names, settings=settings
         )
         types = [t.name for t in ctx.column_types]
-        statement = _fenced_statement(
-            table, list(ctx.column_names), types, stored, deadline
-        ).encode()
+        condition = _fenced_condition(table, stored, deadline)
+        # Only the chDB client has `fenced_insert`.
+        chdb_fenced_insert = getattr(self.client, "fenced_insert", None)
+        if chdb_fenced_insert is not None:
+            return await chdb_fenced_insert(
+                qualify(table),
+                data,
+                column_names=list(ctx.column_names),
+                column_type_names=types,
+                condition=condition,
+                settings=settings,
+            )
+        statement = _fenced_statement(table, list(ctx.column_names), types, condition).encode()
         blocks = ctx.next_block
 
         def fenced() -> Any:
@@ -1780,7 +2034,6 @@ class CHClient:
         token = (settings or {}).get("insert_deduplication_token") or insert_dedup_token(
             table, list(rows[0].keys()), rows, uuid.uuid4().hex
         )
-        settings = dedup_settings(token, settings)
         from server.core import rmt_carry
 
         send_clock = None
@@ -1790,14 +2043,18 @@ class CHClient:
             send_clock = await rmt_carry.measure_send_clock(self)
 
         async def _q() -> None:
-            attempt = query_settings(settings)
             # A carried batch is guarded by the lists it was built against: one
             # that arrives after an ALTER added a column it lacks lands nothing.
             stored = rmt_carry.fence_columns(table) if rmt_carry.carries(table) else None
             # One sent under a lease starts by the lease's end and runs no longer than an
             # erasure waits for it (`pg.insert_bound_s`), carried or not.
             leased = rmt_carry.sent_under_lease()
-            if stored is None and not leased:
+            guarded = stored is not None or leased
+            # A guarded batch is one synchronous statement whatever mode its caller
+            # asked for, and the token's switch follows the mode the batch is sent in.
+            mode = {**(settings or {}), "async_insert": 0} if guarded else settings
+            attempt = query_settings(dedup_settings(token, mode))
+            if not guarded:
                 res = await self.client.insert(
                     table,
                     data,
@@ -1806,7 +2063,7 @@ class CHClient:
                     settings=_with_request_query_id(_apply_class_timeout(attempt, "write")),
                 )
             else:
-                fenced = _apply_class_timeout({**attempt, "async_insert": 0}, "write")
+                fenced = _apply_class_timeout(attempt, "write")
                 if leased or "max_execution_time" not in fenced:
                     fenced["max_execution_time"] = write_limit_s()
                 fenced = _with_request_query_id(fenced)
@@ -1830,8 +2087,6 @@ class CHClient:
                     )
                     rmt_carry.note_ended(str(fenced["query_id"]))
                 except Exception as e:
-                    from server.core.errors import BackendUnavailableError
-
                     if error_code(e) not in (None, *_NOT_ENDED_CODES):
                         # The server's own error for this query: it is over.
                         rmt_carry.note_ended(str(fenced["query_id"]))
@@ -1987,6 +2242,9 @@ PROJECTED_TABLES: frozenset[str] = frozenset(
         # the credit's `consumer` column; a
         # build ahead of the service's schema keeps writing the credit.
         "loom.memory_usage_events",
+        # the receipt's `consumer` column; a build ahead of the service's schema
+        # keeps the receipt, which then reads as naming no consumer.
+        "loom.read_receipts",
     }
 )
 # (table, column) pairs already warned about — one line per process.
@@ -2018,6 +2276,8 @@ class ExternalCHClient(CHClient):
             password=password,
         )
         self._slots = asyncio.Semaphore(2)
+        # no brief reads a record database: its two slots take no share
+        self._share_slots = None
 
     async def connect(self) -> None:
         # A record database has no Loom schema or vector-capability probes.

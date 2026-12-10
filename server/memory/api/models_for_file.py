@@ -43,6 +43,7 @@ from pydantic import BaseModel, Field
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.trust import VerificationState
+from server.memory.domain.use_guidance import UseGuidance
 
 
 class MemoryForFileInput(BaseModel):
@@ -116,6 +117,7 @@ class _MemoryForFileHit(BaseModel):
     # (gone). '' when it holds no such link; `rendered` marks its line `unlinked` when
     # its text names a file by its path.
     code_state: CodeState | Literal[""] = ""
+    use_guidance: UseGuidance | None = None
     # The row's links to code in the file that are now at another path or symbol than it
     # was written against, each with where the code is and what the row's text still calls
     # it (`was_path`, `was_symbol`); `rendered` names them on the row's line.
@@ -163,3 +165,7 @@ class MemoryForFileOutput(BaseModel):
     # rows the op records as served to the agent. Not in the MCP result, which would
     # repeat `rendered`.
     printed: list[_MemoryForFilePrintedRow] = Field(default_factory=list)
+    # Rows the read selected that the memory authority no longer serves at the revision
+    # read (rewritten, retired, deleted, redacted or expired since): dropped with no
+    # refill, so a short answer says why. 0 with ClickHouse as the only authority.
+    stale_dropped: int = 0

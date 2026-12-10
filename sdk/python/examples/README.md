@@ -68,6 +68,10 @@ the curator, the reviewer and the grader are scripted, and no call is answered b
 model. The [workflow guide](../../../docs/guides/knowledge-factory-workflow.md) has the
 commands, what a pass proves, what the run does not exercise and the cleanup.
 
+The folder `knowledge_factory_fixture/two-source/` holds a two-source reporting case, a
+`case.json` and three documents, that `knowledge_factory_two_source.py` loads and checks;
+another harness can read `case.json` as it stands.
+
 ## software_factory_memory.py
 
 A software-factory memory reference for an implementation agent handing source evidence

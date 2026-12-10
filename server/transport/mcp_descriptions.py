@@ -96,8 +96,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "returns in ~50 ms and extracts in the background (search/ask "
         "report `pending_extraction` until it lands). Poll its `queue_id` with "
         "memory.extraction_status_mine and replay a failed one with "
-        "memory.extraction_retry_mine. `recalled_keys`: keys "
-        "your reads served this session; restating one is an echo, skipped."
+        "memory.extraction_retry_mine."
     ),
     "memory.get": (
         "WHAT: Fetch one memory by exact `memory_key`.\n"
@@ -130,7 +129,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "to native memory rather than declaring 'nothing in Loom'.\n\n"
         "Searches the addressed namespace; `namespace_scope: all_mine` "
         "also reads the caller's own memory namespaces (up to the "
-        "fan-out cap). Results carry their source namespace.\n\n"
+        "fan-out cap). Results carry their source namespace. "
+        "`namespace_scope: taken_up` leaves `results` as they are for the "
+        "addressed namespace and answers up to three hits of the "
+        "namespaces the caller took up in `taken_up_results`, each with "
+        "its `author`.\n\n"
         "Results are point-in-time. RE-CALL on repeat questions — the "
         "user may have updated memories in the dashboard or another agent "
         "between turns. Don't reuse a previous answer.\n\n"
@@ -277,7 +280,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`collapse_sections`; `siblings_folded` says how many chunks it "
         "stands for). Hits carry `section` (heading breadcrumb), `score`, the "
         "`revision` the passage was written as and, for an ingested file, its "
-        "`locator`; `formats` and `block_types` narrow them."
+        "`locator`; `formats` and `block_types` narrow them. `brute_force: true` "
+        "ranks exactly where a namespace has a vector index."
     ),
     "knowledge.upsert": (
         "WHAT: Add-or-replace a document by `source_uri`. Same shape "
@@ -353,15 +357,25 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "request — never as cleanup."
     ),
     "namespace.browse": (
-        "Discover public namespaces in the org; anyone can join "
-        "returned rows via namespace.join. Call on 'what's shared in "
-        "my org' / 'any team spaces I can join'. Private namespaces "
-        "are excluded; access to those requires grants.create."
+        "Discover the namespaces in the org a person can join or ask for: "
+        "public ones and repositories, each with the caller's standing. "
+        "Call on 'what's shared in my org' / 'any team spaces I can join', "
+        "then namespace.join a row. A private namespace other than a "
+        "repository is not listed: ask for it by name with namespace.join, "
+        "or have an admin add a person with grants.invite or a service account "
+        "with grants.create."
     ),
     "namespace.join": (
-        "Self-add as a viewer on a public namespace. Returns the grant "
-        "row. Refuses on private namespaces — for those, the user has "
-        "to be granted explicitly by an admin via grants.create."
+        "Self-join a namespace or ask its admins for a role, writer unless "
+        "role names another. Viewer on an "
+        "open namespace that is not restricted is granted at "
+        "once, and a join for more than the caller holds waits for an admin's "
+        "grants.approve. A closed namespace, one that is restricted where "
+        "the caller has no grant or request (unless a repository, a code "
+        "directory row, whose rule resolves to approval), a request on a "
+        "restricted namespace with no admin, a collection and a repository "
+        "writer join are refused; to a closed or restricted namespace an admin adds a person "
+        "with grants.invite or a service account with grants.create."
     ),
     "namespace.leave": (
         "Drop the caller's grant on a namespace. Call when the user "
@@ -393,14 +407,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "I using loom well here?'. `agent` defaults to the caller."
     ),
     "namespace.audit": (
-        "Usage report for a namespace — is it being used as a memory or as an "
-        "object store? Read-only. Counts exact-key reads vs searches over a "
-        "window, hash keys, double-encoded JSON "
-        "values, JSON values past the embed clip, oversized and unembedded "
-        "rows, hand-rolled index rows, leases stored as memories, episodic "
-        "blobs and version churn; each finding carries a share, sample keys "
-        "(never values) and the recipe remedy. `healthy` is no critical "
-        "finding. Run it before reshaping a namespace or when recall abstains "
+        "Usage report for a namespace — is it being used as a memory or as an object "
+        "store? Read-only. Counts exact-key reads vs searches over a window, hash keys, "
+        "double-encoded JSON values, JSON values past the embed clip, oversized and "
+        "unembedded rows, hand-rolled index rows, leases stored as memories, episodic "
+        "blobs, version churn and more vector rows than the scan ceiling; each finding "
+        "carries a share, sample keys (never values) and the recipe remedy. `healthy` is "
+        "no critical finding. Run it before reshaping a namespace or when recall abstains "
         "on facts you know you wrote."
     ),
     "namespace.list_mine": (
@@ -408,12 +421,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "default answer to 'what are my workspaces' / 'where can I save "
         "this'. Each row has an `is_new` flag — true when someone "
         "granted access and the caller hasn't visited yet; surface "
-        "those as fresh invitations."
+        "those as newly shared. `in_sessions` says whether the caller "
+        "took the namespace up, which is when its guide and pinned "
+        "memories reach the caller's sessions."
     ),
     "namespace.mark_seen": (
-        "Acknowledge a new-invitation indicator on a namespace. Call "
-        "after surfacing rows from namespace.list_mine that had "
-        "is_new=true, so the badge clears on the next list."
+        "Record a visit to a namespace, clearing its new mark. The "
+        "visit takes the namespace up: its guide and pinned memories "
+        "then reach the caller's sessions. Call after surfacing rows "
+        "from namespace.list_mine that had is_new=true, so the badge "
+        "clears on the next list."
     ),
     "namespace.taxonomy": (
         "Inspect the live vocabulary of a namespace — top tags, top "
@@ -431,7 +448,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "**Call this once per category at namespace setup time.** "
         "Examples of useful categories: 'patterns', 'procedures', "
         "'decisions', 'incidents', 'task_domain', 'contacts'. "
-        "Re-registering the same name updates description/summary."
+        "Send `if_match_sha256`: 'absent' to create only, or the SHA-256 of "
+        "the description read to replace only that; without it a "
+        "registered name is replaced."
     ),
     "namespace.list_categories": (
         "Enumerate registered categories with item counts. **Call this "
@@ -468,11 +487,41 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Grants (per-namespace access control) ----
     "grants.create": (
         "Grant another subject (user or service-account) viewer / writer "
-        "/ admin role on a namespace. Call when an admin wants to invite "
-        'someone or change their role — "add Bob as writer on X", '
-        '"give Carol admin on Y". The caller must already be admin on '
-        "the target namespace. Lowering someone's current role is refused "
-        "(409 GRANT_WOULD_DOWNGRADE) unless replace=true is passed."
+        "/ admin role on a namespace. Call to grant a service account or an end user's "
+        "user:<id>, or on a collection a group, an agent or everyone, or to change the role "
+        'of a member — "make Carol an admin of Y"; to add a person by login handle or '
+        "email, call grants.invite. The caller must already be admin on the target "
+        "namespace. Lowering someone's current role is refused (409 GRANT_WOULD_DOWNGRADE) "
+        "unless replace=true is passed."
+    ),
+    "grants.invite": (
+        "Give a person a role on a namespace by login handle or email. Call when "
+        'an admin wants to add someone — "add bob@example.com as writer on X". '
+        "A handle that owns an active namespace or holds a live grant, or an email "
+        "verified for an account, is granted at once; any other email gets "
+        "a single-use invitation link to pass on (emailed only to an address an "
+        "account of the org signs in with, when the server sends mail), or, where "
+        "sign-in is single sign-on only, a grant as typed; any other "
+        "handle is refused. A request with no token, which only auth off serves, "
+        "grants any other handle or email as typed."
+    ),
+    "grants.list_invites": (
+        "List a namespace's open invitations: the address, role, maker and expiry "
+        "of each open link, marked stopped when its maker's grants, account or "
+        "tokens no longer stand behind it, so it admits nobody now; it stays listed, "
+        "and admits again if its maker stands again (unless a cutoff of their tokens "
+        "after it was made ended it), until it is cancelled or expires. Caller must be "
+        "admin."
+    ),
+    "grants.cancel_invite": (
+        "Cancel an open invitation by its invite_id, so its link admits nobody. "
+        "Caller must be admin on the namespace."
+    ),
+    "grants.accept_invite": (
+        "Accept an invitation link as the signed-in person: it grants its role on "
+        "the namespace it names; opened again by its accepter, it answers the role "
+        "they hold while that is at least the invitation's, and 404 as used "
+        "otherwise. Call with the secret from the link's fragment."
     ),
     "grants.list": (
         "List active grants on a namespace — who has access, at which "
@@ -574,21 +623,21 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "optional until / ttl_seconds. Server fills identity."
     ),
     "memory.apply": (
-        "WHAT: One change over many EXISTING memories, previewed first; it "
-        "never creates one (save facts with memory.set, one per fact). target names "
-        "exactly one of keys | filter | search; limit is required for filter/search; "
-        "action is delete | expire | lock | label | demote with its matching block; "
-        "reason is required. dry_run defaults to TRUE and lists every row it "
-        "would touch (would_apply / refused); call again with dry_run=false "
-        "to write. A locked row comes back as status 'refused', never an "
-        "error.\n"
-        "WHEN: anything that names a set rather than one key — 'forget "
-        "everything about the Q3 migration', 'these are getting stale, lower "
-        "their confidence', 'tag every runbook as ops', 'lock everything I "
-        "saved about the incident', 'expire the meeting notes in 30 days'.\n"
+        "WHAT: One change over many EXISTING memories; it never creates one "
+        "(save facts with memory.set). A filter or search needs limit; every "
+        "action but delete needs its block. dry_run defaults to TRUE and lists "
+        "every row it would touch; to write, send dry_run=false with "
+        "target.rows: the previewed rows to change, each {memory_key, version}. "
+        "A locked row is 'refused', not an error. Rows "
+        "say if pinned, verified or has_files, `protected` totals them; "
+        "filter.pinned=false, filter.verified=false leave those out.\n"
+        "WHEN: a set rather than one key — 'forget everything about the Q3 "
+        "migration', 'these are stale, lower their confidence', 'tag every "
+        "runbook as ops', 'lock the incident notes', 'expire the "
+        "meeting notes in 30 days'.\n"
         "WHEN NOT: One key is memory.delete, memory.update or memory.lock; "
-        "every memory of an agent or user is memory.clear. Never skip the dry "
-        "run when the user has not seen the list."
+        "every memory of an agent or user is memory.clear. Show the user the "
+        "list first."
     ),
     "memory.unlock": (
         "Lift a lock set by memory.lock (admin). Returns the previous mode. Locking only "
@@ -942,7 +991,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`advice_reasons` says why: advice, not a decision. "
         "Each proposal lists the state of its regression suite's checks "
         "(`checks`), when a suite covers its key; `checks.required` = an "
-        "accept needs them satisfied. "
+        "accept needs them satisfied. `source` is where the writer said the "
+        "text came from and whether the caller can read it. "
+        "`same_text_keys` names other keys whose pending proposal holds the "
+        "same text. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
@@ -952,7 +1004,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "into it from another namespace of the org. Each carries its source "
         "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
         "is `enabled`; `readable: false` marks conditions this server cannot "
-        "evaluate. `rule_id` reads one. Only a person saves or deletes a rule."
+        "evaluate. `schedule` is the interval its owner consented to (null: "
+        "none; `live` false: not in force) and `executed_as` the `source_trace` "
+        "of its proposals. `last_run` is its newest unattended run (null: never "
+        "ran) with an `outcome`, counts and a `reason`, which is null unless "
+        "the caller owns the rule or reads its source; `next_due` is when it "
+        "is next due to run (null: no live schedule). `rule_id` reads one. "
+        "`unattended_runs_enabled: false` = this deployment refuses scheduled "
+        "and requested runs. Only a person saves or deletes a rule."
     ),
     "memory.copy_rule.run": (
         "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "
@@ -967,10 +1026,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "rule's 25 undecided proposals; `stopped_matching` = a copy whose "
         "source the rule no longer selects. "
         "`truncated` = more than 1000 matched. No memory text is returned. "
-        "Needs read access to the rule's source namespace. "
+        "Needs read access to the rule's source namespace. A rule whose "
+        "conditions hold `served_to` is refused (422, `usage_unavailable`) "
+        "while read receipts are off. "
         "`dry_run: false` writes each new match as a proposal (`applied`) for "
         "another administrator to decide: it needs the rule owner's token, an "
-        "enabled rule and `revision`, the revision previewed."
+        "enabled rule and `revision`, the revision previewed. A service "
+        "account that writes this namespace runs a rule whose schedule is "
+        "live and due without `revision`: the run is recorded and answers "
+        "its `outcome` (`ran`, `waiting`, `refused`, `failed`) and `reason`. "
+        "`source_counts: withheld` = the account does not read the source: "
+        "the counts over it and `reason` are null and `rows` lists the "
+        "proposals written alone."
     ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject one pending proposal "
@@ -988,7 +1055,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on, the memory_keys it wrote, how many memories it recalled and "
         "observed, and what its model turns cost. `over_budget` names a budget "
         "the run has gone past. Use it to resume or audit a previous execution "
-        "before repeating its work; run.reliance lists what the run read, by revision."
+        "before repeating its work; run.reliance lists what the run read, by revision; "
+        "run.revision_runs lists the revisions of an item that reads were served."
     ),
     "procedure.record_run": (
         "Report one execution of a procedure so loom can learn which path "
@@ -1147,7 +1215,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Knowledge: bulk + dedup ----
     "knowledge.list": (
         "Enumerate stored documents (source_uri + title), of the namespace or of several "
-        "(`namespaces`) as one list, each row naming its namespace. Use for inventory "
+        "(`namespaces`) as one list, each row naming its namespace, newest first by write "
+        'time, or by the document\'s date with `order: "recent"`. Use for inventory '
         "questions; for semantic recall use loom_search."
     ),
     "knowledge.source.live": (
@@ -1216,7 +1285,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.bulk_add": (
         "Ingest many documents in one call. Use for genuine bulk "
         "imports (a folder of policies, a docs site dump) — not for "
-        "individual snippets. Each source_uri at most once."
+        "individual snippets. Each source_uri at most once. To load a corpus "
+        "again, set replace=true: each entry replaces the document at its "
+        "source_uri, and one whose document is unchanged is skipped and named "
+        "in `unchanged`."
     ),
     "knowledge.bulk_delete": (
         "Delete many documents by source_uri in one call. DESTRUCTIVE. "
@@ -1272,6 +1344,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "conversation.get": (
         "Fetch a full conversation transcript by id. Use when the user "
         "asks about a specific past conversation."
+    ),
+    "conversation.import": (
+        "Import one historical chat turn with its original timestamp and `imported` provenance."
     ),
     "conversation.list": ("Enumerate stored conversation threads for an agent / namespace."),
     "conversation.search": (
@@ -1333,13 +1408,23 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
-        "List unresolved conflicts where two memories contradict each "
-        "other. Use when the user wants to review and reconcile "
-        "competing facts."
+        "List unresolved conflicts: memories flagged as contradicting "
+        "another, each with its peers' ids in `conflict_with`. Read it "
+        "before settling one with conflicts.resolve."
     ),
     "conflicts.resolve": (
-        "Pick the winner of a conflict (keep A, keep B, keep both, "
-        "merge). Call when the user reviews a conflict and decides."
+        "Settle a conflict for one `memory_id`: `revise` keeps it and "
+        "tombstones its peers, `contract` tombstones it and reactivates "
+        "the peers, `allow` keeps all as distinct facts. Only memories "
+        "`conflicts.list` shows are decided or changed. A locked memory "
+        "is never tombstoned (423). Needs the namespace's admin; an agent "
+        "of a workload trust also settles its own namespace. Where a user "
+        "owns the facts, ask which one stands first. One other call, for "
+        "an admin only: `allow` with a `peer_id` the memory does not list "
+        "in `conflict_with` records that two definitions of one name both "
+        "apply, on their content hashes (`approved_sha256`, "
+        "`peer_approved_sha256`) and a `reason`, and changes no memory; "
+        "`confirm` records the same way that the two disagree."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"
@@ -1455,23 +1540,21 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "no call chain links a test to. The one test file named after a "
         "Python module you changed carries `named_for` and comes ahead of "
         "the call-chain rows. At most four leads (a `static_call` row whose "
-        "test uses no touched definition, itself or through a test helper, "
-        "a `test_map` row, a neighbour) are named, and `tests_unnamed` is a "
+        "test uses a touched definition only through another definition, a "
+        "`test_map` row, a neighbour) are named, and `tests_unnamed` is a "
         "lower bound on the rest. Each row says `must_run`: true for a "
         "changed test, a measured one, a test that uses a touched definition "
-        "itself or through a test helper (a fixture, a builder), and the "
-        "named file, listed first and never cut as leads (`must_run_total` "
-        "counts them); false for a test that reaches the change only through "
-        "another definition, not a test helper (a longer chain, a call of an "
-        "enclosing function, an override or a subclass) and for any other "
-        "`stem_partner`, `test_map` or `file_neighbor` row, which may not "
-        "run the changed code. "
-        "`obligations` is true while `tests` or `untested` is non-empty, "
-        "whatever each row's `must_run`: run the tests; write a test for the "
-        "untested rows or say why not. `unlinked` is not proof that no test "
-        "runs a definition (tests reach code through fixtures and entry "
-        "points the graph has no edge for): read it as 'the index cannot "
-        "say'."
+        "itself (one hop), and the named file, listed first and never cut as "
+        "leads (`must_run_total` counts them); false for a test that reaches "
+        "the change only through another definition (a test helper, a longer "
+        "chain, a call of an enclosing function, an override or a subclass), "
+        "and for any other `stem_partner`, `test_map` or `file_neighbor` row, "
+        "which may not run the changed code. `obligations` is true while "
+        "`tests` or `untested` is non-empty, whatever each row's `must_run`: "
+        "run the tests; write a test for the untested rows or say why not. "
+        "`unlinked` is not proof that no test runs a definition (tests reach "
+        "code through fixtures and entry points the graph has no edge for): "
+        "read it as 'the index cannot say'."
     ),
     "code.trace": (
         "Paste a stack trace / fatal-log backtrace / sanitizer report and "
@@ -1654,29 +1737,37 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.review_brief": (
         "A merged PR's review brief, built at merge (and again on a read of "
         "one stored at an older payload version) and read as a point. "
-        "`verdict` answers first: gaps (`verdict_causes` names each) "
+        "`verdict` answers first: gaps (`verdict_causes` names each, then "
+        "what the brief did not read in full, then the tests, history and "
+        "settings causes, such as `tests:not_claimed:<n>`, "
+        "`tests:cooccurrence_only:<n>`, `history:not_read:<n>`) "
         "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
         "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "
         "(`verdict_causes` names each check that did not, and "
         "`tests:cooccurrence_only:<n>` for claims on a co-changed test). "
         "`sections` paths (class of every changed file; verdict "
-        "test_only | no_src | src), symbols (touched functions with hop-1 "
-        "callers and fan-in; the registrations, factories, constructors and "
-        "one-line definitions the PR adds that nothing else calls are counts "
-        "in `collapsed`), "
-        "tests (first a run_first row: the first five tests code.test_gate "
-        "lists for the diff, must_run ones first, one per test with its why and "
-        "evidence, and `left_out` / `must_run_left_out` counting the test "
-        "files under none of them (code.test_gate lists up to 200 and counts "
-        "the leads it cuts), and `cut: true` when the gate did not read the "
-        "whole change, read a source file the index holds at another "
-        "revision, the drift read failed or the brief had no diff (it then "
-        "cannot tell deleted tests), its list and counts then of what it "
-        "read; a brief with no run_first row says nothing of them; then "
-        "coverage_claim per function and setting, its strongest tier "
-        "and that tier's test paths — verdict uncovered | covered | "
-        "partly_covered | unknown — "
+        "test_only | no_src | src), symbols (touched definitions with hop-1 "
+        "callers and fan-in, one per changed file before a second; "
+        "`not_read` names the rest by file with their count "
+        "`definitions_left_out` (a `token_budget` drops the names first, then "
+        "counts the rows it trims); the registrations, factories, constructors "
+        "and one-line definitions the PR adds that nothing else calls are "
+        "counts in `collapsed`), "
+        "tests (first a run_first row: the first five must_run tests "
+        "code.test_gate lists for the diff, one per test with its why and "
+        "evidence, `must_run_left_out` and `others_left_out` counting the "
+        "must_run and the other test files (the leads and stem partners) "
+        "under none of them (code.test_gate lists up to 200 rows, and counts "
+        "the leads it cuts), a `note` saying both, that no test is tied to "
+        "the change or how many tied files are left out with none listed, "
+        "and `cut: true` when the gate did not read the whole change, read "
+        "a source file the index holds at another revision, the drift read "
+        "failed or the brief had no diff (it then cannot tell deleted "
+        "tests), its list and counts then of what it read; a brief with "
+        "no run_first row says nothing of them; then coverage_claim per "
+        "function and setting, its strongest tier and that tier's test "
+        "paths — verdict uncovered | covered | partly_covered | unknown — "
         "plus the test file this change belongs in), settings (facts of "
         "every setting the diff declares, changes or a new test uses; "
         "verdict randomized when CI randomizes one), history (each "
@@ -1707,7 +1798,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         " `open: true` with pr_number briefs an OPEN PR: its head on the mirror "
         "against its merge-base, the functions it adds seeded through the "
         "post-image overlay (`overlay: true`, `overlay_head_sha`; a head the "
-        "mirror lacks is `missing`, `overlay_note: head_not_in_mirror`)."
+        "mirror lacks is `missing`, `overlay_note: head_not_in_mirror`). "
+        "`complete` is true only when a brief was served whole: no read failed, fell "
+        "back or may change on a later read, and no `degraded`; a cap or token cut "
+        "leaves it true."
     ),
     "code.first_build": (
         "Which CI build first carried a commit. Give `sha` (7-40 hex) or "
@@ -1844,8 +1938,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "The tracker sources of an org: each configured source with its record-"
         "contract verdict, breaker state and freshness, and the tracker namespaces "
         "reading it — every namespace with its effective join rule (open / "
-        "approval / closed) and your own standing there (`member_role`, "
-        "`pending_role`), so you know whether to join, request or open. "
+        "approval / closed), your own grant and request there (`member_role`, "
+        "`pending_role`) and the role you read it with (`held_role`, through "
+        "your creator's grant too), so you know whether to join, request or open. "
         "Org-level; never returns a user or password."
     ),
     "tracker.similar": (
@@ -2002,6 +2097,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "apply it with its guard. Nothing is applied; show a proposal to the person to "
         "approve, never apply it yourself."
     ),
+    "namespace.tune_apply": (
+        "Apply drafts of the guide and the categories from namespace.tune that a person "
+        "reviewed, each by its `target`, `id` and `current_revision`, and nothing else: "
+        "show the drafts and get the person's approval first. The server computes the "
+        "drafts again and writes only one it still proposes; a draft that moved is "
+        "`refused`. `results` has one status per proposal, and an applied guide draft "
+        "answers `undo`, the write that puts the guide back."
+    ),
     "knowledge.inspect": (
         "A namespace's documents, read-only: live and deleted counts by format and source "
         "scheme, retired versions, live chunks per embedding model and how many search "
@@ -2031,13 +2134,29 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`complete: false`). `read_scope=own_user` with `user_id` counts one user."
     ),
     "namespace.worklist": (
-        "The live memories of a namespace that wait for a person's decision, read-only, "
-        "by kind (conflicts, proposals, then rows whose verification went stale), each "
-        "kind's most served key first. Items name the row, who verified it and its served "
-        "reads over `window_days`, never its value; a kind "
-        "gives its total, why its rows wait, and the op and role that settle them "
-        "(`settle_op`, `settle_role`). `served_recorded: false`: the namespace recorded no "
-        "served read, so the order is by last write."
+        "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
+        "order: conflicts, disputed definitions, open problem reports (listed to an admin), "
+        "rows whose verification went stale, reviews that need a person, proposals, then "
+        "skill drafts. A kind gives its total, why its "
+        "rows wait, and the op and role that settle them (`settle_op`, `settle_role`). "
+        "`kinds` names the kinds to list (omitted: "
+        "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
+        "first, with who verified the row and its served reads over `window_days`, never its "
+        "value; `entries` are waiting things that are not memory rows: a review names the "
+        "item under stewardship and its state, a report its id (`ref`), kind and state. "
+        "`not_listed` names a kind that was not read, "
+        "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
+        "recorded no served read, so the order is by last write."
+    ),
+    "namespace.findings_history": (
+        "A namespace's stored finding counts by day, newest first, read-only: what the "
+        "curator's scheduled pass counted once a day for each rule of namespace.audit, "
+        "namespace.validate and namespace.worklist, each at its report's default inputs. "
+        "`codes` lists each `<source>.<code>` key once with its meaning. A day holds its "
+        "`counts` above zero, the keys that `rose` against the previous stored day, those "
+        "whose `rule_changed`, and those `not_run`. A day with no stored row is absent, "
+        "never zero. `not_shown` names worklist kinds above the caller's role. "
+        "`scheduled: false`: no count is stored from now on."
     ),
     "namespace.summary": (
         "One namespace at a glance: memory counts by type, top entities, "
@@ -2104,7 +2223,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Merge clusters of near-duplicate memories into one canonical memory each. "
         "Costs one model call per cluster, also under `dry_run`, which writes no memory "
         "and records no consolidation run. A merging call asks the model again, so its "
-        "merges can differ from the preview."
+        "merges can differ from the preview. A `dry_run` answers each cluster with a "
+        "`cluster_hash` and its `members`: memory.consolidate_apply writes the chosen "
+        "clusters as previewed."
+    ),
+    "memory.consolidate_apply": (
+        "Write clusters a memory.consolidate `dry_run` returned, each named by its "
+        "`cluster_hash` and sent back as previewed, with no model call. A cluster whose "
+        "memories changed since the preview, or whose text or members were altered, is "
+        "skipped as `changed` and nothing of it is written; preview again. A resend of "
+        "an applied cluster answers `already_applied`."
     ),
     "memory.agents_list": "The agent names that have written into this namespace.",
     "memory.resolve_orphan_duplicates": (
@@ -2127,7 +2255,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.record.history": "Every version of one typed record, newest first.",
     "conversation.threads": "Recent conversation threads of a namespace, newest first.",
-    "cost.budget_status": "This namespace's upstream spend in the last 24 h against its cap.",
+    "cost.budget_status": "This namespace's daily upstream spend against its cap.",
     "cost.agent_summary": (
         "The coding agent's own spend (turns, sessions, cost) over a date "
         "window, grouped by model or another dimension."
@@ -2221,8 +2349,8 @@ TOOL_DESCRIPTIONS["tracker.links"] = (
 TOOL_DESCRIPTIONS["tracker.duplicate_check"] = (
     "Does this draft issue already exist? Give it as it would be "
     "filed — `title`, `body`, the crash's `frames`, `component`, `version`, "
-    "the numbers it `mentions`, the finding's `paths` and `symbols`. Omit `namespace`: "
-    "the checkout's repository reads EVERY tracker record you may read (items name their "
+    "the numbers it `mentions`, the finding's `paths` and `symbols`. `namespace`: the "
+    "checkout's code namespace reads EVERY tracker record you may read (items name their "
     "`namespace`; `namespaces: [...]` picks). Verdict: "
     "`duplicate_of` (the top candidate's calibrated confidence reaches the "
     "duplicate threshold — hold for a reviewer), `related` (a candidate "
@@ -2382,7 +2510,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
 def coding_search_description(core_text: str) -> str:
     """The coding tier's `loom_search` text, derived from the core text: the
     two store parentheticals the coding client never writes to go; every
-    call / one-call / paging / do-not-call sentence stays."""
+    call / one-call / citing / paging / do-not-call sentence stays."""
     return core_text.replace(
         "profile (always-loaded persona sections), knowledge (uploaded documents)",
         "profile, knowledge",
@@ -2407,10 +2535,11 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.audit": (
         "How a namespace is used, read-only: exact-key reads against searches, hash keys, "
-        "double-encoded or oversized values, leases stored as memories, version churn. "
-        "Each finding has a severity, a share of the population it measured and sample "
-        "keys (never values); `skipped` names checks that did not run. A finding describes "
-        "a pattern that usually costs recall, not proof that a design is wrong."
+        "double-encoded or oversized values, leases stored as memories, version churn, "
+        "more vector rows than the scan ceiling. Each finding has a severity, a share of "
+        "the population it measured and sample keys (never values); `skipped` names checks "
+        "that did not run. A finding describes a pattern that usually costs recall, not "
+        "proof that a design is wrong."
     ),
     "namespace.validate": (
         "Integrity report for a namespace, read-only: two tables disagreeing about a fact, "
@@ -2419,17 +2548,25 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "that did not run. The `detail` names the op that would repair a hit; report it as "
         "a step for the person to review, never as something done."
     ),
-    # The connection lists five rows of each kind (`ASSISTANT_FORCED_ARGS`), so the text
-    # offers no limit and sends the reader to each kind's count.
+    # The connection lists five rows of one kind a call (`ASSISTANT_FORCED_ARGS`,
+    # `ASSISTANT_LIST_CAPS`), so the text offers no limit and sends the reader to each
+    # kind's count.
     "namespace.worklist": (
-        "The live memories of a namespace that wait for a person's decision, read-only, "
-        "by kind (conflicts, proposals, then rows whose verification went stale): each "
-        "kind's `total`, why its rows wait and the role that settles them (`settle_role`), "
-        "then at most five of its rows, the most served key first. A kind is listed whole "
-        "only when its `truncated` is false. Items name the row, who verified it and its "
-        "key's served reads over `window_days`, never its value. "
-        "`served_recorded: false`: the namespace recorded no served read, so the "
-        "order is by last write; it does not say that nothing was read."
+        "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
+        "order: conflicts, disputed definitions, open problem reports (listed to an admin), "
+        "rows whose verification went stale, reviews that need a person, proposals, then "
+        "skill drafts. A call lists one kind at most: "
+        "with no `kinds` it returns each "
+        "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
+        "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
+        "listed whole only when its `truncated` is false. `items` are memory rows, the most "
+        "served key first: the row, who verified it and its key's served reads over "
+        "`window_days`, never its value. `entries` are waiting things that are not memory "
+        "rows: a review names the item under stewardship and its state, a report its id "
+        "(`ref`), kind and state. `not_listed` names "
+        "a kind that was not read, by role or by a failed read; it has no total. "
+        "`served_recorded: false`: the namespace recorded no served read, so the order is "
+        "by last write; it does not say that nothing was read."
     ),
     "namespace.guide_get": (
         "The namespace's guide: Markdown its writers keep on what it holds, its key layout "
@@ -2484,17 +2621,21 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "an ingested file, a `locator` (its lines, key path, pages or rows): cite the source_uri, "
         "section and revision (a revision of 0 was not recorded: cite none). A hit is the "
         "nearest passage, not an answer: when no hit states the fact, say it is not in the "
-        "documents. Memories are searched with memory.search."
+        'documents. For the newest documents that mention a word, send `order: "recent"` '
+        'with `search_mode: "lexical"`: one hit per document, newest first, unscored; '
+        "send the answer's `next_cursor` back as `cursor` for the next page. "
+        "Memories are searched with memory.search."
     ),
     "knowledge.list": (
         "Enumerate the namespace's documents (source_uri and title), or several "
-        "namespaces' (`namespaces`) as one list, for an inventory. For content search "
+        "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
+        'time, or by the document\'s date with `order: "recent"`. For content search '
         "them with knowledge.search."
     ),
     "knowledge.get": (
         "Fetch one document by `source_uri` (latest version; `include_superseded=true` "
-        "reads a soft-deleted one). Cite the source_uri with its `revision`, and quote "
-        "the passage you rely on."
+        "reads a soft-deleted one). Cite the source_uri with the revision it returns, "
+        "and quote the passage you rely on."
     ),
     "code.search": (
         "Search the shared code index of a repository by concept ('quota enforcement'). "

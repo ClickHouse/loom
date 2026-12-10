@@ -151,7 +151,7 @@
         "assistant_price_model": {
           "default": "",
           "type": "string",
-          "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model. The operator verifies its rate."
+          "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model, or for the `local` provider on a server off the inference gateway the $0 `local` price. The operator verifies its rate."
         },
         "assistant_provider": {
           "default": "",
@@ -181,12 +181,18 @@
           "default": 24,
           "minimum": 1,
           "type": "integer",
-          "description": "Most recent sealed windows recounted every pass (at least 1)."
+          "description": "Most recent sealed windows recounted, at most once per `audit_verifier_interval_seconds` (at least 1)."
         },
         "audit_checkpoint_window_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted every pass: a short recount is a deletion, which per-row hashes cannot see."
+          "description": "Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted at most once per `audit_verifier_interval_seconds`: a short recount is a deletion, which per-row hashes cannot see."
+        },
+        "audit_verifier_behind_interval_seconds": {
+          "default": 60,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between audit verifier passes while closed windows wait to be verified (a catch-up), instead of `audit_verifier_interval_seconds`."
         },
         "audit_verifier_enabled": {
           "default": true,
@@ -202,7 +208,13 @@
           "default": 500000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most audit rows one verifier pass checks; past it the newest go unchecked and the pass says so."
+          "description": "Most audit rows one verifier pass checks; the rest waits for the next pass, which comes after `audit_verifier_behind_interval_seconds`."
+        },
+        "audit_verify_span_windows": {
+          "default": 24,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most audit windows the verifier walks in one keyset read (a span); a merged part is read about once per span instead of once per window (at least 1)."
         },
         "auth_attempts_concurrency": {
           "default": 8,
@@ -225,7 +237,7 @@
         "auth_required": {
           "default": true,
           "type": "boolean",
-          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected and the SPA synthesizes a local identity. identity_provider=single-user forces auth off regardless."
+          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, a call without one acts as the single user, and so does the dashboard. identity_provider=single-user forces auth off regardless."
         },
         "background_workers": {
           "default": "auto",
@@ -297,7 +309,7 @@
           "default": 8,
           "minimum": 1,
           "type": "integer",
-          "description": "Similarity reads one request runs at once (at least 1): a bulk write's conflict checks, and a coding capture's reads of the stored memories nearest its facts."
+          "description": "Similarity reads one request runs at once (at least 1): a bulk write's conflict checks and value-update peer reads, and a coding capture's reads of the stored memories nearest its facts."
         },
         "bulk_conflict_check_max_entries": {
           "default": 200,
@@ -532,7 +544,7 @@
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "memory.search on a namespace this process wrote within this many seconds reads with select_sequential_consistency from the start. 0 = off (the empty-pool retry remains the backstop)."
+          "description": "Seconds a namespace counts as just written: its reads at the search barrier and facts.traverse use select_sequential_consistency (docs/architecture/clickhouse.md#read-your-writes). 0 = off (the empty-pool retry remains the backstop)."
         },
         "ch_reader_user": {
           "default": "",
@@ -601,7 +613,12 @@
           "maximum": 256,
           "minimum": 1,
           "type": "integer",
-          "description": "Keeper holders a fenced writer acquires or releases at once (1–256), capped by a bounded HTTP connection pool."
+          "description": "Keys a fenced writer takes or releases at once (1–256), capped by a bounded HTTP connection pool; when none is held, they are taken in one insert and released in one delete."
+        },
+        "chdb_path": {
+          "default": "~/.loom/lite",
+          "type": "string",
+          "description": "The directory chDB keeps Loom's data in with `storage=chdb`; one process opens it."
         },
         "clickstack_database": {
           "default": "",
@@ -1086,6 +1103,20 @@
           "type": "integer",
           "description": "A file's chunk descriptions in flight at once; 1 = serial."
         },
+        "code_disk_check_interval_s": {
+          "default": 0.5,
+          "maximum": 60,
+          "minimum": 0.05,
+          "type": "number",
+          "description": "Seconds between free-space samples of the code_min_free_disk_gb reserve while a job runs, 0.05 to 60; a longer period lets a fast writer pass the reserve between two samples."
+        },
+        "code_edit_context_diff_reads": {
+          "default": 64,
+          "maximum": 64,
+          "minimum": 8,
+          "type": "integer",
+          "description": "Files a `diff` code.edit_context takes, and the definitions and the runs in no definition it answers per call; 8 to 64, the most the `diff_batch` budget prices."
+        },
         "code_egress_connect_timeout_s": {
           "default": 15.0,
           "exclusiveMinimum": 0,
@@ -1169,7 +1200,7 @@
           "default": 0.5,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value near that serves such a call no `lead` block."
+          "description": "Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s, scaled by LOOM_LATENCY_BUDGET_MULTIPLIER and overrides), so a value near that serves such a call no `lead` block."
         },
         "code_entry_lock_wait_s": {
           "default": 14400.0,
@@ -1180,7 +1211,7 @@
         "code_extractor_rechunk_concurrency": {
           "default": 4,
           "type": "integer",
-          "description": "Files a re-chunk re-derives at once. A re-derive waits mostly on its ClickHouse reads and writes, so raising this shortens a heal roughly in proportion, at that much more concurrent load on the cluster."
+          "description": "Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one interpreter, so raising this barely shortens a heal (32 at once healed at about the rate 4 does) and adds that much concurrent load on the cluster."
         },
         "code_extractor_rechunk_enabled": {
           "default": true,
@@ -1434,7 +1465,7 @@
         "code_ingest_max_file_bytes": {
           "default": 1000000,
           "type": "integer",
-          "description": "Files above this size are recorded (index_error) and not chunked. 0 = no cap."
+          "description": "Files above this size are recorded (index_error) and not chunked, and an open PR's overlay does not parse them. 0 = no cap."
         },
         "code_ingest_max_files_per_commit": {
           "default": 500,
@@ -1541,6 +1572,12 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds a repository's error-code table is cached for message search."
+        },
+        "code_min_free_disk_gb": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "GiB a code-index job leaves free on the filesystems it writes: the C/C++ full index stops at or below it. Positive; sampled, not reserved."
         },
         "code_mirror_clone_wait_s": {
           "default": 10.0,
@@ -1832,12 +1869,12 @@
         "code_sandbox_max_pids": {
           "default": 2048,
           "type": "integer",
-          "description": "Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide)."
+          "description": "Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC, no higher than kern.maxprocperuid) leaves; a job is refused when its share is under 64 (or under this value, when it is lower)."
         },
         "code_sandbox_memory_mb": {
           "default": 16384,
           "type": "integer",
-          "description": "Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses."
+          "description": "Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses. Linux only: macOS refuses to lower the limit."
         },
         "code_sandbox_required": {
           "default": false,
@@ -2012,6 +2049,11 @@
           "default": "scip-python",
           "type": "string",
           "description": "The scip-python binary: a name looked up on PATH, or a path."
+        },
+        "code_scip_stop_on_failed_document": {
+          "default": false,
+          "type": "boolean",
+          "description": "True fails the compiler-tier pass on a document that fails to parse or convert; false skips and logs it, and its file's compiler rows stay, marked stale."
         },
         "code_scip_ts_delta_enabled": {
           "default": true,
@@ -2352,7 +2394,7 @@
         "code_search_query_max_tokens": {
           "default": 48,
           "type": "integer",
-          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, and the functions_first kind prior ranks functions first). Under the cap nothing changes. 0 = off."
+          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, the functions_first kind prior ranks functions first, and a name that a report with a pasted block writes without an owner places no class, struct or Java record and no member function named after one). Under the cap nothing changes. 0 = off."
         },
         "code_search_report_prose": {
           "default": false,
@@ -2423,7 +2465,7 @@
         "code_self_service_platform_admin_only": {
           "default": false,
           "type": "boolean",
-          "description": "True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to platform admins: a token scoped to namespaces, or a trusted caller acting for another subject, is refused too. False: each op's own role decides."
+          "description": "True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to a token that wields platform_admin (docs/architecture/security.md, who wields platform_admin). False: each op's own role decides."
         },
         "code_setting_control": {
           "default": "",
@@ -2546,7 +2588,7 @@
         "code_symbol_uses_hub_fan_in": {
           "default": 200,
           "type": "integer",
-          "description": "Fan-in at or above which the `uses` block says `skipped: hub` instead of listing sites. 0 = never."
+          "description": "Fan-in at or above which the `uses` block says `skipped: hub` instead of listing sites, and a review brief marks a touched function `hub` and reads its history after the others'. 0 = never."
         },
         "code_test_gate_run_templates": {
           "default": "",
@@ -2675,6 +2717,11 @@
           "type": "integer",
           "description": "Only threads with a turn in the last this-many hours are titled."
         },
+        "copy_rule_runs_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off: the schedule's worker runs no rule from its next pass on, and a service account's `memory.copy_rule.run` is refused; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand."
+        },
         "cors_origins": {
           "default": "",
           "type": "string",
@@ -2713,18 +2760,18 @@
         "default_daily_cost_cap_usd": {
           "default": 1.0,
           "type": "number",
-          "description": "Daily LLM spend cap per namespace, USD: the workers and request steps that check it skip or refuse their model work once the rolling 24 h cost reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
+          "description": "Daily LLM spend cap per namespace, USD: the workers and request steps that check it skip or refuse their model work once the cost of the current hour and the 24 before it reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
         },
         "default_daily_user_cost_cap_usd": {
           "default": 0.0,
           "minimum": 0,
           "type": "number",
-          "description": "Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive."
+          "description": "Separate daily cap per named user_id within a namespace, over the same hours, USD; 0 disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive."
         },
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
+          "description": "Where an auth-off call that names no namespace lands, and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,
@@ -2779,7 +2826,7 @@
         "document_blob_min_age_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds an original must have gone unwritten before the sweep may remove it. A write stores its original before the document row that names it, so a younger original may belong to a write still in flight. Erasure ignores it and deletes every original of its scope. With a bucket, the settings refuse one under a minimum: a write's upload budget plus its row insert's retries (906 s at the defaults; a much larger value leaves room for what the minimum does not count), or an unbounded write timeout, read timeout or pool wait."
+          "description": "Seconds an original must have gone unwritten before the sweep may remove it. A write stores its original before the document row that names it, so a younger original may belong to a write still in flight. A namespace's erasure deletes every original of its scope; a user's deletes every object of their originals except another user's write of the same bytes, and keeps the catalog row of such a write recorded less than this ago, whose row may land late. With a bucket, the settings refuse one under a minimum: a write's upload budget plus its row insert's retries (906 s at the defaults; a much larger value leaves room for what the minimum does not count), or an unbounded write timeout, read timeout or pool wait."
         },
         "document_extractor_max_artifact_bytes": {
           "default": 67108864,
@@ -2925,12 +2972,12 @@
         "embedding_worker_orphan_full_scan_seconds": {
           "default": 1800,
           "type": "integer",
-          "description": "Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass."
+          "description": "Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass. The full join queues only a key with no live embedding row. A key that holds a vector of other text is queued by the other passes alone: at 0 it keeps that vector until it is written again or `memory.reindex` runs with `force`."
         },
         "embedding_worker_orphan_recent_seconds": {
           "default": 900,
           "type": "integer",
-          "description": "Age window, seconds, of the memories a non-full orphan pass checks."
+          "description": "Age window, seconds, of the memories a non-full orphan pass checks. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or these passes find nothing. The full scan then queues a key with no live embedding row, and a key that holds a vector of other text, which these passes alone queue, keeps it until it is written again or `memory.reindex` runs with `force`. 0 = full join every pass, with the same result."
         },
         "entity_communities_enabled": {
           "default": false,
@@ -3170,6 +3217,12 @@
           "type": "number",
           "description": "Seconds a subject's grant rows are cached for the namespace gate, which caps a token's claim at the grant it holds there. The backstop: a grant change reaches other processes through the per-org grant watermark (acl_watermark_poll_seconds), and this bounds one whose watermark row was never written. SCIM and bot final decisions use this TTL from read start. A complete enforced-cell SCIM check has a separate 30-second ceiling, so its cross-process observation bound is the larger of this TTL and that check's budget; a smaller positive read timeout reduces the latter."
         },
+        "graph_relink_interval_s": {
+          "default": 3600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between sweeps of the graph relink worker, which links each fact a memory holds by its key's link alone to the memory's row (at least 60)."
+        },
         "hsts_max_age_seconds": {
           "default": 31536000,
           "minimum": 0,
@@ -3215,7 +3268,7 @@
           "default": 10.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one call to an identity provider may take: OIDC discovery, the token and revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user issuer's JWKS fetch."
+          "description": "Seconds one call to an identity provider may take: OIDC discovery, the token, revocation and UserInfo endpoints, its signing keys, a machine issuer's discovery, and an end-user issuer's JWKS fetch."
         },
         "inference_customer_format": {
           "default": "{org}",
@@ -3319,11 +3372,42 @@
           "type": "number",
           "description": "Seconds one agents.connected answer per (org, namespace, window, caller) is reused: the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of agent_events."
         },
+        "instance_bundle_retention_hours": {
+          "default": 72,
+          "maximum": 8760,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Hours a bundle stored for an instance transfer (an export, an upload) is kept before it expires, 1 to 8760 (a year); its ledger row stays 30 days longer."
+        },
         "instance_heartbeat_seconds": {
           "default": 10.0,
           "minimum": 1.0,
           "type": "number",
           "description": "Seconds between this process's loom.instances heartbeats, each of which also compares it with the deployment's published configuration. A row not renewed for three intervals is not live."
+        },
+        "instance_transfer_interval_seconds": {
+          "default": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between instance-transfer passes. A pass runs one queued transfer."
+        },
+        "instance_transfer_max_pass_seconds": {
+          "default": 21600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds one export, upload or import may run before its pass is cancelled; a transfer stopped three times is failed (a cancelled run counts, one a rollback held does not)."
+        },
+        "instance_transfer_work_dir": {
+          "default": "",
+          "type": "string",
+          "description": "Where a transfer writes its bundle, which it holds twice (the files and their tar); \"\" = the system temp dir."
+        },
+        "invite_ttl_seconds": {
+          "default": 604800,
+          "maximum": 2592000,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever opens it."
         },
         "jwt_audience": {
           "default": "loom-platform",
@@ -3361,8 +3445,9 @@
         },
         "jwt_leeway_seconds": {
           "default": 30,
+          "maximum": 300,
           "type": "integer",
-          "description": "Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID tokens, seconds; small enough to give replay no useful post-exp window."
+          "description": "Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID tokens, seconds; at most 300; an ended session's revocation is sized for this cap."
         },
         "jwt_revocation_cache_ttl_seconds": {
           "default": 30.0,
@@ -3911,6 +3996,12 @@
           "type": "integer",
           "description": "Seconds a source assigned to a worker subject keeps its copies after its last turn with no error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep. Lowering it retires the copies of sources not verified within it."
         },
+        "knowledge_source_worker_copy_withhold_seconds": {
+          "default": 129600,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds after which the copies of a source assigned to a worker subject stop being served when its last turn with no error (`sync.verified_at`) is older. They are served again when a turn ends with no error, and nothing is deleted. The smaller of this and `knowledge_source_worker_copy_max_age_seconds` applies. Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn: at 36 hours a source that lists everything once a day and misses one turn is still served."
+        },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
           "exclusiveMinimum": 0,
@@ -3966,6 +4057,18 @@
           "minimum": 60,
           "type": "integer",
           "description": "Seconds an upload stays ingestible; the originals sweep keeps its bytes until then, and knowledge.ingest refuses it after."
+        },
+        "knowledge_vector_index_max_namespaces_per_org": {
+          "default": 4,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the HNSW index off for the deployment: no search uses an index and the index worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a rollback to a build without the index."
+        },
+        "knowledge_vector_index_min_chunks": {
+          "default": 200000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast."
         },
         "langfuse_capture_io_level": {
           "default": "off",
@@ -4134,6 +4237,11 @@
           ],
           "type": "string",
           "description": "Root log level. (Bind host/port are flags of `loom serve`, not settings.)"
+        },
+        "mail_from": {
+          "default": "",
+          "type": "string",
+          "description": "The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
         },
         "max_request_bytes": {
           "default": 33554432,
@@ -4600,7 +4708,7 @@
         "memory_ask_synth_budget_cheap_ratio": {
           "default": 0.7,
           "type": "number",
-          "description": "Fraction of the namespace's 24 h cost cap at which the cascade routes every ask cheap, with no escalation. 0 = off."
+          "description": "Fraction of the namespace's daily cost cap at which the cascade routes every ask cheap, with no escalation. 0 = off."
         },
         "memory_ask_synth_budget_ratio": {
           "default": 0.75,
@@ -4726,15 +4834,6 @@
           "minimum": 0,
           "type": "integer",
           "description": "Supersession pairs one bulk write follows on the triple plane in the request; the rest are recorded for the projection repair to follow. 0 = the repair follows all."
-        },
-        "memory_bulk_peer_read": {
-          "default": "batched",
-          "enum": [
-            "batched",
-            "per_fact"
-          ],
-          "type": "string",
-          "description": "How a bulk write reads each fact's conflict and value-update peers: batched = one join per memory_write_candidate_batch facts; per_fact = memory.set's codes-first read per fact, for large namespaces (it may pick another last peer where distances tie)."
         },
         "memory_calibration_namespace_miss_ttl_s": {
           "default": 60.0,
@@ -5398,12 +5497,12 @@
         "memory_search_embed_bound_retries": {
           "default": 1,
           "type": "integer",
-          "description": "Retries of a query embedding after a timed-out first attempt, each bounded by `memory_search_embed_bound_s`."
+          "description": "Retries of a search's embed after a timed-out first attempt, each bounded by `memory_search_embed_bound_s`."
         },
         "memory_search_embed_bound_s": {
           "default": 2.5,
           "type": "number",
-          "description": "Per-attempt bound (seconds) on the query embedding; after the retries the search answers 503 EMBED_TIMEOUT. 0 = unbounded."
+          "description": "Per-attempt bound (seconds) on every embed a search makes. After the retries the query embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion phrase, date-difference operand) drops its leg, and an entity's embed drops that entity's boost. 0 = unbounded."
         },
         "memory_search_entity_boost_max_pairs": {
           "default": 400,
@@ -5590,6 +5689,12 @@
           "type": "number",
           "description": "Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The backstop when rerank is bypassed or fails."
         },
+        "memory_search_org_vector_slots": {
+          "default": 128,
+          "minimum": 0,
+          "type": "integer",
+          "description": "An org's requests scanning memory vectors past which a new one answers 429, across the deployment (each process takes its share). 0 = no cap."
+        },
         "memory_search_page_ttl_s": {
           "default": 1800,
           "minimum": 1,
@@ -5599,7 +5704,7 @@
         "memory_search_per_key_cap": {
           "default": 3,
           "type": "integer",
-          "description": "Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap; the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch."
+          "description": "Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap; the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch. Above 1, the newest of a key's ranked rows takes the last place the block keeps for the key when rank alone leaves it out; top_k can end before that place."
         },
         "memory_search_pool_multiplier_deep": {
           "default": 5,
@@ -5661,7 +5766,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds memory.search's reranker endpoint (a named endpoint of rerank_endpoints_json, or builtin:cohere) may take to answer; past it the search keeps its input order and says so in `degraded`. builtin:openai is an LLM call and waits llm_request_timeout_s."
+          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere or builtin:openai) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`."
         },
         "memory_search_sensitivity_demote": {
           "default": 0.1,
@@ -5785,12 +5890,6 @@
           "type": "integer",
           "description": "Most memories one usage-fold pass folds."
         },
-        "memory_usage_fold_max_pending_mutations": {
-          "default": 20,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Backpressure: a pass is skipped — watermark untouched — while the destination table already carries this many unfinished mutations on the connected replica. Every lightweight UPDATE is a patch part plus a Keeper log entry; enough of them pending on a large table can expire replicas' Keeper sessions and leave them read-only."
-        },
         "memory_usage_fold_pass_time_budget_s": {
           "default": 120.0,
           "exclusiveMinimum": 0,
@@ -5818,6 +5917,18 @@
           "default": 30000,
           "type": "integer",
           "description": "A searchable memory.set value serializing longer than this many chars gets one advisory line (the write still lands): only the first EXCERPT_LIMIT chars are embedded, and past the embedder's 8,191-token cap nothing is. 30,000 chars ≈ 8k tokens. 0 disables."
+        },
+        "memory_vector_index_max_namespaces_per_org": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Namespaces of one org whose memory search vectors get an HNSW index in loom.memory_vectors, the largest first. 0 turns the memory index off: no write copies a vector into it and the index worker drops every partition. Set 0 and wait for loom.memory_vectors to empty before a rollback to a build without the index."
+        },
+        "memory_vector_index_min_rows": {
+          "default": 600000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "loom.memory_embeddings rows a namespace must hold before its memory vectors are indexed: past the largest read set the exact scan was measured at. An indexed namespace keeps its index until it holds fewer than half as many."
         },
         "memory_webhook_ack_timeout_seconds": {
           "default": 10.0,
@@ -5941,11 +6052,6 @@
           "type": "integer",
           "description": "Leases (max pass plus lease margin each) after a webhook.remove in which delivery passes still mark the removed memory webhook's events dead."
         },
-        "memory_write_candidate_batch": {
-          "default": 6,
-          "type": "integer",
-          "description": "Facts per batched candidate lookup (conflict and value-update peers) on the write path; matches the per-fact concurrency so wall time stays flat. 0 = one statement per fact."
-        },
         "mentor_max_hints_per_session": {
           "default": 6,
           "type": "integer",
@@ -5960,6 +6066,11 @@
           "default": 600,
           "type": "integer",
           "description": "Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a column type change) to finish on every replica; past it the file fails unrecorded."
+        },
+        "migrate_view_drain_timeout_s": {
+          "default": 900,
+          "type": "integer",
+          "description": "Seconds a migration that changes a refreshable view's query waits, with the view stopped, for a refresh still running on any replica; past it the file fails unrecorded and the view stays stopped until a retry."
         },
         "model_calls_off_drop_per_pass": {
           "default": 500,
@@ -6012,7 +6123,7 @@
           "default": 200,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one erasure saga purges, oldest write first (at least 1)."
+          "description": "Namespaces one erasure saga purges (at least 1)."
         },
         "namespace_gc_idle_hours": {
           "default": 24,
@@ -6052,6 +6163,37 @@
           "minimum": 0,
           "type": "integer",
           "description": "Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash."
+        },
+        "namespace_retention_cache_ttl_s": {
+          "default": 60,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds a writer keeps a namespace's and its org's retention for the stamps it writes on each row; a change reaches new rows within this time."
+        },
+        "namespace_scan_ceiling_rows": {
+          "default": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on `degraded` and namespace.audit flags it; 0 = off."
+        },
+        "namespace_scan_size_max_counts": {
+          "default": 8,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Vector row counts for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound running at once per process; a write or search that finds this many skips its refresh."
+        },
+        "namespace_scan_size_max_namespaces": {
+          "default": 4096,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it the oldest count goes."
+        },
+        "namespace_scan_size_ttl_s": {
+          "default": 300,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before counting again."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,
@@ -6154,7 +6296,7 @@
         "oidc_backchannel_base_url": {
           "default": "",
           "type": "string",
-          "description": "Origin used for server-side sign-in calls to the issuer, preserving its Host header. Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged."
+          "description": "Origin used for server-side sign-in calls to the issuer, sending the issuer's Host and its scheme and host (with its port, when the issuer URL has one) as X-Forwarded-Proto and X-Forwarded-Host. Empty uses the issuer directly; browser redirects and bot-trust key fetches are unchanged."
         },
         "oidc_client_id": {
           "default": "",
@@ -6184,7 +6326,7 @@
         "oidc_platform_admin_group": {
           "default": "",
           "type": "string",
-          "description": "IdP group (exact `groups` entry, verified ID token) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
+          "description": "IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the token has none) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
         },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",
@@ -6251,6 +6393,16 @@
           "type": "integer",
           "description": "Days the `procedure_plane` check of ops.health reads: it warns when ≥ `ops_procedure_plane_min_packs` packs flowed and none showed a procedure while procedures exist, or when success retention over ≥ `ops_procedure_plane_min_pairs` pairs is below `ops_procedure_plane_retention_warn`."
         },
+        "org_registry_required": {
+          "default": false,
+          "type": "boolean",
+          "description": "Make this cell's org registry required: once every live process runs its gate and the router's org directory holds every org placed here, an org with no registry row answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell."
+        },
+        "org_reserved_names": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated org names, beside the built-in list (www, api, admin, ...) and the cells' own host labels, that only a platform admin's org.create may take; read by the router. \"\" = the built-in list alone."
+        },
         "orphan_vector_reconcile_enabled": {
           "default": true,
           "type": "boolean",
@@ -6259,7 +6411,7 @@
         "orphan_vector_reconcile_grace_seconds": {
           "default": 600,
           "type": "integer",
-          "description": "Seconds before an unmatched embedding counts as orphaned, so a write whose two rows land apart is not taken for a deletion."
+          "description": "Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves alone a younger memory whose key holds no embedding row, or one of other text (not a failed write)."
         },
         "orphan_vector_reconcile_interval_seconds": {
           "default": 600,
@@ -6309,7 +6461,7 @@
         "otel_excluded_urls": {
           "default": "/v1/health",
           "type": "string",
-          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path."
+          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and /worker-connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path."
         },
         "otel_exporter": {
           "default": "",
@@ -6331,16 +6483,22 @@
           "type": "integer",
           "description": "Write a gauge point only when its value changed or this many seconds after the last write; 0 = every export. The ClickHouse exporter only (LOOM_OTEL_EXPORTER=ch); OTLP exports every point. Off because gauge tiles fill gaps with 0 and would draw a sawtooth."
         },
+        "otel_invariants_orgs_per_pass": {
+          "default": 200,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Registered orgs one census pass reads; an org with no registry row is read in the slice its name sorts into. 0 = every org in each pass."
+        },
         "otel_invariants_probe_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between the state probe's whole-table readings (embed backlog, integrity invariants), taken on the lease holder only. The invariants read 0 and exist to catch drift, so an hour is enough; each reading is one FINAL pass over memory, memory_embeddings and entity_vectors."
+          "description": "Seconds between passes of the state probe's census (embed backlog, integrity invariants), taken on the lease holder only. The invariants read 0 and exist to catch drift, so an hour is enough; each pass is one FINAL pass over memory, memory_embeddings and entity_vectors for one slice of orgs. The invariant gauges read the sums of the last full rotation and the embed backlog each org's last reading. A process's first rotation runs a pass at every state-probe refresh (30 s)."
         },
         "otel_metrics_cardinality_limit": {
           "default": 20000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most series per metric; past it, new attribute sets join one `otel.metric.overflow` series. Request metrics need about operations x namespaces x transports x outcomes."
+          "description": "Most series per metric; past it, new attribute sets join one `otel.metric.overflow` series. loom.requests and loom.request.duration need operations x 3 transports x 3 status classes; loom.request.errors error codes x 3 transports x 2."
         },
         "otel_metrics_delta_temporality": {
           "default": false,
@@ -6368,6 +6526,17 @@
           "minimum": 300,
           "type": "integer",
           "description": "Seconds a password set-up link stays valid, at most a week (it sets a password once)."
+        },
+        "past_time_retained_from": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether an answer for another time reports where the namespace's retained history starts (`coverage.kinds[].retained_from`). On, each such read computes the oldest version of the namespace, which reads the namespace's whole version range; off, the read only checks that the history reaches the time asked."
+        },
+        "pg_acquire_wait_ms": {
+          "default": 250,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Milliseconds a request waits for a pooled Postgres connection or a dedicated session when every one is in use, before it answers 503 OVERLOADED."
         },
         "pg_admission_deadline_ms": {
           "default": 3000,
@@ -6415,28 +6584,40 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a memory commit or a `memory.redact` waits for a lock (its namespace's generation, which an erasure of the scope holds while it runs) before answering a retryable 503, so a long erasure does not hold every pooled connection it blocks; also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
+          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its organization's or namespace's refusal lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
+        },
+        "pg_dedicated_long_max_sessions": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock) at once; more wait."
+        },
+        "pg_dedicated_max_sessions": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, the capacity read) and a CLI command's work at once; more wait."
         },
         "pg_delivery_batch_rows": {
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Deliveries one delivery pass publishes; also the expired deletion evidence and settled knowledge deliveries one pass sweeps, and the revisions one payload clearing batch checks."
+          "description": "Deliveries one delivery pass publishes, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
         },
         "pg_delivery_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Background delivery of committed memory revisions and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers)."
+          "description": "Background delivery of committed memory revisions and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention sweep workers run whatever it says."
         },
         "pg_delivery_idle_interval_seconds": {
           "default": 10,
           "type": "integer",
-          "description": "Seconds between delivery passes that found nothing."
+          "description": "Seconds between delivery and retention sweep passes that found nothing."
         },
         "pg_delivery_interval_seconds": {
           "default": 2,
           "type": "integer",
-          "description": "Seconds between delivery passes while there is work."
+          "description": "Seconds between delivery and retention sweep passes while there is work."
         },
         "pg_delivery_lease_seconds": {
           "default": 30,
@@ -6471,6 +6652,12 @@
           "type": "integer",
           "description": "Document ids an erasure reads from ClickHouse per statement, and keeps as deletion evidence per insert: what one page of a large scope holds in memory."
         },
+        "pg_erasure_page_rows": {
+          "default": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user erasure the organization's, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of the namespaces it removes rows from."
+        },
         "pg_lease_margin_seconds": {
           "default": 1.0,
           "minimum": 0,
@@ -6496,15 +6683,15 @@
         },
         "pg_pool_max_size": {
           "default": 20,
-          "minimum": 1,
+          "minimum": 2,
           "type": "integer",
-          "description": "Most connections the Postgres pool opens per process; a request waits for one."
+          "description": "Most connections the Postgres pool opens per process; at least 2, what one request holds at once (a search's validation reads two side by side)."
         },
         "pg_pool_min_size": {
-          "default": 2,
+          "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Connections the Postgres pool keeps open per process."
+          "description": "Connections the Postgres pool keeps open per process; 0 = opened on first use."
         },
         "pg_projection_wait_ms": {
           "default": 2000,
@@ -6535,7 +6722,13 @@
           "default": 5000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a Postgres statement may run, and a request may wait for a pooled connection, before it fails."
+          "description": "Milliseconds a Postgres statement may run, and a background task may wait for a pooled connection or a dedicated session, before it fails."
+        },
+        "pg_sweep_rescan_seconds": {
+          "default": 600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between a retention sweep's walks from the head of its index, which find the rows left below its cursor (one a concurrent sweep skipped, a job saved with an older time, a delivery settled after its lease)."
         },
         "platform_admins": {
           "default": "",
@@ -6562,10 +6755,21 @@
           "type": "string",
           "description": "History policy over the agent trace: \"off\" reads/writes nothing; \"shadow\" records verdicts in loom.policy_decisions without blocking; \"enforce\" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do."
         },
+        "policy_namespace_rows_ttl_seconds": {
+          "default": 300,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Seconds before a process recounts a namespace's live rows (a breadth fraction's denominator); the old count is served up to twice this while the recount runs."
+        },
         "procedure_strike_limit": {
           "default": 3,
           "type": "integer",
           "description": "`procedure.evolve` quarantines a procedure whose trace log ends in this many consecutive failed runs (out of procedure.match and the pack until a run succeeds). 0 = off."
+        },
+        "process_cache_entries": {
+          "default": "",
+          "type": "string",
+          "description": "JSON map {cache name: entries}, each replacing the cap of the process cache it names (the `cache` attribute of loom.cache.evictions); \"\" keeps every default."
         },
         "profile_consolidation_cooldown_seconds": {
           "default": 86400,
@@ -6627,7 +6831,7 @@
           "default": 30.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`."
+          "description": "Seconds a hosted provider check (the dashboard's Models & keys validate and save) waits for its probe call before it reports `timeout`; a local embedding check has no deadline."
         },
         "public_base_url": {
           "default": "",
@@ -6767,7 +6971,7 @@
         "restricted_serve": {
           "default": true,
           "type": "boolean",
-          "description": "Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by an unscoped, undelegated, non-impersonating platform administrator. False refuses every restricted read while ingest continues."
+          "description": "Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by a token that wields platform_admin (docs/architecture/security.md, who wields platform_admin). False refuses every restricted read while ingest continues."
         },
         "retention_agent_events_days": {
           "default": 0,
@@ -6797,22 +7001,22 @@
         "retention_memory_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.memory` rows are kept; 0 = forever. The Postgres authority refuses it."
+          "description": "Days a memory key and its version history are kept, from the key's first write; 0 = forever. The Postgres authority refuses it."
         },
         "retention_memory_embeddings_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority refuses it."
+          "description": "Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are kept; 0 = forever. The Postgres authority refuses it."
         },
         "retention_reconcile_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0): rows already past a new TTL leave at their part's next merge or a manual MATERIALIZE TTL."
+          "description": "The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc worker."
         },
         "retention_reconcile_interval_seconds": {
           "default": 300,
           "type": "integer",
-          "description": "Seconds between TTL re-apply passes."
+          "description": "Seconds between TTL re-apply passes, and between retention_recalc passes."
         },
         "retrieval_judge_model": {
           "default": "gpt-6.1-sol",
@@ -6846,7 +7050,7 @@
           "default": 60,
           "minimum": 1,
           "type": "integer",
-          "description": "Placement calls one cell may make in a minute, counted by each router replica."
+          "description": "Placement calls one cell may make in a minute, and apart from them its placement reads, counted by each router replica."
         },
         "router_shared_host": {
           "default": "",
@@ -6884,6 +7088,12 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds the schema status (applied against shipped migrations) is cached for the health probe."
+        },
+        "search_scope_ceiling_rows": {
+          "default": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Vector rows (every memory_embeddings row of the namespace, about two a memory) past which a memory.search or memory.search_trace that reads the whole namespace answers 422 SCOPE_TOO_LARGE and a search with namespace_scope taken_up that reads its namespaces whole leaves a taken-up namespace unread; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only flags writes and may be set lower."
         },
         "search_trace_log_enabled": {
           "default": false,
@@ -6968,6 +7178,22 @@
           "minimum": 0,
           "type": "number",
           "description": "Seconds a process keeps serving after SIGTERM while /v1/health/ready answers 503, so the load balancer stops routing to it before its port closes. Size it to the LB's probe interval × failure threshold. 0 = stop at once."
+        },
+        "smtp_timeout_seconds": {
+          "default": 10.0,
+          "exclusiveMinimum": 0,
+          "maximum": 30,
+          "type": "number",
+          "description": "Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request."
+        },
+        "storage": {
+          "default": "clickhouse",
+          "enum": [
+            "clickhouse",
+            "chdb"
+          ],
+          "type": "string",
+          "description": "Where the ClickHouse engine runs: `clickhouse` connects to a server (`ch_host` and the rest); `chdb` runs it inside the Loom process with its data in `chdb_path` (Loom Lite, `loom lite`), and the connection settings are not read."
         },
         "storage_authority": {
           "default": "clickhouse",
@@ -7504,12 +7730,12 @@
         "tracker_live_bisect_budget_ms": {
           "default": 6000,
           "type": "integer",
-          "description": "Budget of the bisect candidate read, which scans a release range's diffs, ms: a triage step, not an interactive one."
+          "description": "Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, ms: triage steps, not interactive ones."
         },
         "tracker_live_budget_ms": {
           "default": 300,
           "type": "integer",
-          "description": "Caller-side budget per read, ms: past it the read is `tracker_unavailable` and counts against the breaker."
+          "description": "Caller-side budget of a tracker read that names none of its own, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker."
         },
         "tracker_live_cache_ttl_s": {
           "default": 300.0,
@@ -7519,7 +7745,7 @@
         "tracker_live_checks_budget_ms": {
           "default": 8000,
           "type": "integer",
-          "description": "Budget of the per-test history read, ms: play scans the whole window by its time key, far past the 300 ms interactive budget."
+          "description": "Budget of the CI-checks reads behind the test signal (a test's history, the fail-hour baseline, its co-failure hours), ms: far past the 300 ms default."
         },
         "tracker_live_serve": {
           "default": true,
@@ -7529,12 +7755,12 @@
         "tracker_live_text_budget_ms": {
           "default": 900,
           "type": "integer",
-          "description": "Budget of the text-index reads (similar bugs, threads, changelog, PRs by path, area escalations / incidents by term), ms; above the 300 ms interactive budget."
+          "description": "Budget of the tracker reads that ask for it, the text-index and graph reads among them, ms; above the 300 ms default."
         },
         "tracker_live_timeout_s": {
           "default": 1.5,
           "type": "number",
-          "description": "Per-statement `max_execution_time` on the remote, seconds; the client's receive timeout is this plus 5 s."
+          "description": "`max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s."
         },
         "tracker_org": {
           "default": "",
@@ -7718,6 +7944,12 @@
           "type": "integer",
           "description": "How long a namespace's registry class is kept in the process cache."
         },
+        "transcript_export_max_content_chars": {
+          "default": 8000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum characters kept per imported turn from a Claude or ChatGPT data export after client-side secret redaction."
+        },
         "trusted_callers": {
           "default": "",
           "type": "string",
@@ -7731,13 +7963,20 @@
         "usage_fold_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Fold loom.memory_usage_totals onto the ranking columns (reinforcement boost, memory.list sort_by=score, auto-promote gate); off, they freeze at write-time values."
+          "description": "Fold loom.memory_usage_totals onto the search reinforcement boost and, under the Postgres authority, the usage counter rows, which memory.get and memory.bulk_get serve; off, those freeze at their last fold. Other reads of the usage counters take the totals."
         },
         "usage_fold_interval_seconds": {
           "default": 300,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds between usage-fold passes."
+          "description": "Seconds between usage-fold passes; under the Postgres authority, how far memory.get's and memory.bulk_get's usage counters can lag the totals."
+        },
+        "usage_meter_flush_interval_s": {
+          "default": 60.0,
+          "maximum": 300,
+          "minimum": 10,
+          "type": "number",
+          "description": "Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing record): a crash loses at most this much metering; read at each pass."
         },
         "vector_codes_state_probe_seconds": {
           "default": 60,
@@ -7792,6 +8031,24 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further failing pass in a row, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week."
+        },
+        "workers_child_pg_dedicated_long_max_sessions": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "pg_dedicated_long_max_sessions of the workers child this process starts; 0 = this process's own."
+        },
+        "workers_child_pg_dedicated_max_sessions": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "pg_dedicated_max_sessions of the workers child this process starts; 0 = this process's own."
+        },
+        "workers_child_pg_pool_max_size": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "pg_pool_max_size of the workers child this process starts (server/workers/child.py): 0 = this process's own, else at least 2."
         },
         "workers_child_retirement_timeout_s": {
           "default": 1.0,

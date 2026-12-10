@@ -1,6 +1,7 @@
 """Assigned-source sync with many sources in one org, against ClickHouse and the server:
 every source's first import, all of them expired at once, the retirement queue drained
-and every source imported again.
+and every source imported again; and the rows an upload reads beside the documents other
+writers hold in its namespace.
 
 A turn is driven op by op as the worker package's engine sends it (`run_turn`: claim,
 stored, a put a document, a commit a page, the last commit): that package is not installed
@@ -12,8 +13,9 @@ back in time through `ch_client`, as a silent worker and a waited-out entry leav
 them: two pages of the retirement queue, so each drain pages across passes).
 `LOOM_LOAD_LEG=deep` or `saturation` runs one measured leg, which no CI job runs;
 `LOOM_LOAD_BUSY`, `LOOM_LOAD_LATE` and `LOOM_LOAD_LISTED` size the saturation leg (50, 5
-and 200 without them). The first test and each leg print one `document-worker-load` line
-of JSON with what they measured."""
+and 200 without them). `LOOM_LOAD_OTHERS` sizes the upload-reads test (2000 without
+it). The first test, the upload-reads test and each leg print one `document-worker-load`
+line of JSON with what they measured."""
 
 from __future__ import annotations
 
@@ -53,7 +55,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes
 from server.knowledge.app.assigned_sources import handle_knowledge_source_worker_assign
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL, has_live_chunks_sql
+from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL, has_live_chunks_sql
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, turn_lease_name
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
@@ -61,7 +63,7 @@ from server.memory.domain.provenance import pipeline_actor
 from server.operations.base import Role
 from server.settings import settings
 from server.workers import pass_context
-from tests.integration._eventually import overrides_adopted
+from tests.integration._eventually import overrides_adopted, within_cache_life
 from tests.integration._resources import unique_org
 
 SOURCES = int(os.environ.get("LOOM_LOAD_SOURCES", "80"))
@@ -86,6 +88,12 @@ SLOW = 2
 # The measured legs: the copies of the removed source and of the expired one, and the
 # first tenant's sources, the late tenant's and the documents each lists.
 DEEP_REMOVED, DEEP_EXPIRED = 5000, 2000
+# The upload-reads test: the documents other writers hold in the source's namespace, and
+# the rows one upload's statements over `loom.documents` alone may read beyond its
+# source's copies. A read over the namespace's document hashes is such a statement and
+# reads every one of those documents.
+OTHERS = int(os.environ.get("LOOM_LOAD_OTHERS", "2000"))
+READ_ROWS_ROOM = 1000
 BUSY = int(os.environ.get("LOOM_LOAD_BUSY", "50"))
 LATE = int(os.environ.get("LOOM_LOAD_LATE", "5"))
 LISTED = int(os.environ.get("LOOM_LOAD_LISTED", "200"))
@@ -216,7 +224,7 @@ class _Pace:
 class _Http:
     """The turn ops over the server's HTTP transport, for one org. `paced` keeps each
     request under the org's default bucket of its class; a 429 is counted, never sent
-    again."""
+    again. `served` holds the request id of each answered call, by op."""
 
     def __init__(self, base: str, client: httpx.AsyncClient, *, paced: bool = True) -> None:
         self._base, self._client = base, client
@@ -226,6 +234,7 @@ class _Http:
             else {}
         )
         self.refused: Counter[str] = Counter()
+        self.served: dict[str, list[str]] = {}
 
     async def __call__(self, source: _Source, op: str, body: dict[str, Any]) -> dict[str, Any]:
         cls = ratelimit.op_class_for(OPS + op)
@@ -240,6 +249,7 @@ class _Http:
             self.refused[cls] += 1
             raise _Refused
         assert answer.status_code == 200, answer.text[:300]
+        self.served.setdefault(op, []).append(answer.headers["X-Request-Id"])
         return dict(answer.json())
 
 
@@ -434,7 +444,7 @@ async def _import(call: _Call, sources: list[_Source], documents: int, **how: An
 
 def _copies(ch_client: Any, org: str) -> tuple[int, int]:
     """The live copies the sync wrote in `org`, and how many of them can be searched."""
-    searchable = has_live_chunks_sql("org = {org:String}")
+    searchable = has_live_chunks_sql("org = {org:String}", LIVE_CHUNK_SQL_ALL)
     (row,) = ch_client.query(
         f"SELECT count(), countIf({searchable}) FROM loom.documents FINAL "
         "WHERE org = {org:String} AND actor = {actor:String} AND superseded_at IS NULL",
@@ -449,7 +459,7 @@ def _live(ch_client: Any, org: str) -> tuple[set[tuple[str, str]], set[tuple[str
     held = []
     for table, live in (
         ("loom.documents FINAL", "superseded_at IS NULL"),
-        ("loom.chunks", LIVE_CHUNK_SQL),
+        ("loom.chunks", LIVE_CHUNK_SQL_ALL),
     ):
         rows = ch_client.query(
             f"SELECT DISTINCT namespace, source_uri FROM {table} "
@@ -635,8 +645,10 @@ async def test_every_source_imports_expires_and_imports_again(
     """Fails when a source's first turn does not import its documents, a second claim of
     a source in its turn is answered one, a poll is refused, a copy or a chunk of one
     survives its source's expiry, a member's own document inside or outside a source's
-    key range does not, a drain of the queue needs more passes than it is given or a
-    pass outruns its bound, or an expired source's next turn is not a full import."""
+    key range does not, a member's document inside an expired source's key range is
+    found before that source's next turn ends without an error or is not found after
+    it, a drain of the queue needs more passes than it is given or a pass outruns its
+    bound, or an expired source's next turn is not a full import."""
     if "LOOM_LOAD_SOURCES" not in os.environ:
         # At one page of the queue or less no drain reads a second page across passes.
         assert SOURCES > queue.PAGE_SIZE
@@ -673,10 +685,14 @@ async def test_every_source_imports_expires_and_imports_again(
         assert _copies(ch_client, org) == (0, 0), retired
         assert _live(ch_client, org) == (own, own)
         assert _entries(ch_client, org) == SOURCES
+        # A member's document inside an expired source's key range is stored (`_live`
+        # above) and not found until the source's next turn ends without an error.
         for source in sample:
-            assert _found(control_plane_url, mint_test_token, source) == {
-                uri for home, uri in own if home == source.namespace
-            }
+            assert await within_cache_life(
+                lambda source=source: (  # type: ignore[misc]
+                    _found(control_plane_url, mint_test_token, source) == {"ledgers/signal.md"}
+                )
+            )
         waits = await _turn(call, sources[0], DOCUMENTS)
         assert waits.outcome == "none"  # no turn while an upload may still be in flight
 
@@ -695,7 +711,12 @@ async def test_every_source_imports_expires_and_imports_again(
         }
         assert _copies(ch_client, org) == (total, total)
         for source in sample:  # its copies beside the member's two documents
-            assert len(_found(control_plane_url, mint_test_token, source)) == min(DOCUMENTS + 2, 50)
+            assert await within_cache_life(
+                lambda source=source: (  # type: ignore[misc]
+                    len(_found(control_plane_url, mint_test_token, source))
+                    == min(DOCUMENTS + 2, 50)
+                )
+            )
         assert not call.refused, call.refused
     _say(
         "import-expire-import",
@@ -782,6 +803,88 @@ async def _seeded(source: _Source, copies: int) -> None:
     assert await store.count_assigned_copies(source.org, source.namespace, source.source_id) == (
         copies
     )
+
+
+async def _others_wrote(source: _Source, documents: int) -> None:
+    """`documents` documents a member of the source's home adds there, each with its
+    chunk, at addresses outside the source's key range."""
+    member = AuthInfo(
+        subject="wes",
+        org=source.org,
+        namespaces=(source.namespace,),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+    token = current_auth_var.set(member)
+    try:
+        for start in range(0, documents, 500):
+            await writes.handle_knowledge_bulk_add(
+                KnowledgeBulkAddInput(
+                    org=source.org,
+                    namespace=source.namespace,
+                    entries=[
+                        {
+                            "source_uri": f"ledgers/signal-{n}.md",
+                            "content": _text(source, n),
+                            "title": f"Ledger {n}",
+                        }
+                        for n in range(start, min(documents, start + 500))
+                    ],
+                )
+            )
+    finally:
+        current_auth_var.reset(token)
+
+
+def _upload_reads(ch_client: Any, since: datetime, requests: list[str]) -> dict[str, int]:
+    """The reads of the uploads `requests` names by request id, from `system.query_log`:
+    how many uploads read, and the most statements, the most rows and the most rows read
+    by statements over `loom.documents` alone that one upload ran, each summed over that
+    upload's reads. A statement that reads `loom.documents` and another table counts in
+    the rows and not in the last figure."""
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    (row,) = ch_client.query(
+        "SELECT count(), max(statements), max(every_row), max(document_rows) FROM ("
+        "SELECT count() AS statements, sum(read_rows) AS every_row, "
+        "sumIf(read_rows, tables = ['loom.documents']) AS document_rows FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND query_kind = 'Select' "
+        "AND event_time >= {since:DateTime} "
+        "AND startsWith(log_comment, {op:String}) "
+        "AND splitByChar(' ', log_comment)[2] IN {requests:Array(String)} "
+        "GROUP BY splitByChar(' ', log_comment)[2])",
+        parameters={
+            "since": since.replace(tzinfo=None, microsecond=0),
+            "op": f"{OPS}put ",
+            "requests": requests,
+        },
+    ).result_rows
+    names = ("uploads", "statements", "read_rows", "document_rows")
+    return dict(zip(names, map(int, row), strict=True))
+
+
+@pytest.mark.asyncio
+async def test_a_puts_read_rows_do_not_grow_with_the_namespace(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the statements of one upload that read `loom.documents` alone read more
+    rows than the source's copies plus READ_ROWS_ROOM while other writers hold OTHERS
+    documents in its namespace. The bound is on those statements: a point read of
+    `loom.chunks` reads one granule of a merged part, the neighbours' chunks included,
+    whatever the namespace holds, so the rows of a whole upload are printed and not
+    bounded."""
+    org = worker_source_org(unique_org("worker-load-shared"))
+    async with _in_process(), httpx.AsyncClient(timeout=120) as client:
+        (source,) = await _fleet(ch_client, mint_test_token, org, 1)
+        await _others_wrote(source, OTHERS)
+        since = datetime.now(UTC)
+        call = _Http(control_plane_url, client)
+        report = await _turn(call, source, PER_TURN)
+        assert report.uploaded == PER_TURN
+        assert _copies(ch_client, org) == (PER_TURN, PER_TURN)
+    reads = _upload_reads(ch_client, since, call.served["put"])
+    _say("upload-reads", others=OTHERS, **reads)
+    assert reads["uploads"] == PER_TURN
+    assert reads["document_rows"] <= PER_TURN + READ_ROWS_ROOM, reads
 
 
 @pytest.mark.skipif(LEG != "deep", reason="a measured leg: LOOM_LOAD_LEG=deep runs it")

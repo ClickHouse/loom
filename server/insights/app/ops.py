@@ -709,11 +709,29 @@ async def handle_projection_failures_retry(
 
 
 async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitiesOutput:
+    from server.observability.budgets import held_budget_ms
+    from server.observability.consumer import current_consumer
     from server.operations.capabilities import capability_snapshot
 
     snap = capability_snapshot()
+    # the consumer this request resolves to (token claim, else the body's `consumer`, else
+    # the subject class), as enforcement resolves it for every request
+    consumer = current_consumer()
+
+    def held(name: str, spec: dict[str, Any]) -> dict[str, Any]:
+        shapes = spec["shape_budgets_p99_ms"]
+        return {
+            "held_budget_ms": held_budget_ms(name, spec["budget_p99_ms"], consumer=consumer),
+            "held_shape_budgets_ms": {
+                shape: held_budget_ms(name, ms, consumer=consumer) for shape, ms in shapes.items()
+            },
+        }
+
     return OpsCapabilitiesOutput(
         build_commit=snap["build_commit"],
         schema_version=snap["schema_version"],
-        ops=[OpCapability(name=name, **spec) for name, spec in snap["ops"].items()],
+        ops=[
+            OpCapability(name=name, **spec, **held(name, spec))
+            for name, spec in snap["ops"].items()
+        ],
     )

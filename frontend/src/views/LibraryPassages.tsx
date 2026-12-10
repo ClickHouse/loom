@@ -1,22 +1,33 @@
 /**
  * Finding a passage inside the Library's documents (`knowledge.search`), each hit cited
  * as an agent would cite it: its document, the revision it was read from and where it
- * sits (lines, a key, pages or slides, a sheet's rows). A hit opens its document.
+ * sits (lines, a key, pages or slides, a sheet's rows). A hit opens its document, and
+ * one whose document names a link at its source has that link beside it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { type Identity, type KnowledgeHit, type SyncedFrom, searchKnowledge } from "../api";
+import {
+  type Coverage,
+  type Identity,
+  type KnowledgeHit,
+  type KnowledgeSearchResult,
+  type SyncedFrom,
+  searchKnowledge,
+} from "../api";
+import { NOT_ANSWERED, SINCE } from "../components/PastTimeControl";
 import { Alert } from "../components/ui/Alert";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
+import { ListTime } from "../components/ui/ListTime";
 import { displayLink } from "../lib/displayLink";
-import { parseChTime, relativeTime, truncate } from "../lib/format";
+import { andList, parseChTime, relativeTime, truncate } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { citation } from "../lib/locator";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowNav } from "../lib/useRowNav";
+import { MAYBE_DELETED } from "./DocumentAtTime";
 
 // The passages a search lists first, and how many more each "Show more" adds.
 const TOP_K = 10;
@@ -39,6 +50,39 @@ function countText(hits: KnowledgeHit[] | null, done: boolean): string {
   return `${hits.length} passage${hits.length === 1 ? "" : "s"}`;
 }
 
+// The methods that rank a search's vector leg, by the settings dialog's names without
+// the gloss on brute force, the approximate one first.
+const METHOD_LABELS = [
+  ["hnsw", "HNSW index"],
+  ["brute_force", "Brute force"],
+] as const;
+
+// Why a search ranked an indexed namespace by brute force, for each word the server sends.
+// A word a later server sends has none and is not shown.
+const SKIP_WORDS = new Map([
+  ["building", "index building"],
+  ["merging", "index merging"],
+  ["filtered", "filtered search"],
+  ["page_size", "large page"],
+  ["requested", "brute force requested"],
+  ["unverified", "index not verified"],
+  ["failed", "index failed"],
+]);
+
+/** What ranked the vector leg of the search on screen, and why any indexed namespace was
+ *  scanned (in a search of several places, with the place); "" for a search with no vector
+ *  leg and for a server that does not say. */
+function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: string) => string): string {
+  const ranked = found.vector_methods ?? [];
+  const methods = METHOD_LABELS.filter(([method]) => ranked.includes(method)).map(([, label]) => label);
+  if (!methods.length) return "";
+  const why = (found.vector_index_skipped ?? []).flatMap((skip) => {
+    const words = SKIP_WORDS.get(skip.reason);
+    return words ? [placeLabel ? `${words} in ${placeLabel(skip.namespace)}` : words] : [];
+  });
+  return `Vector search method: ${andList(methods)}${why.length ? ` (${why.join(", ")})` : ""}.`;
+}
+
 /** A hit's name among the others: its document and its chunk. */
 function hitKey(h: KnowledgeHit): string {
   // Two places can hold the same address.
@@ -58,11 +102,16 @@ function shortName(uri: string): string {
 
 /** Where an imported copy is from and how old its text is at most: its source, and
  *  `synced_at` (an assigned source's last verified turn, an MCP worker copy's last read
- *  that matched its text), never later than now, whatever the two clocks say. */
-function fromText(synced: SyncedFrom): string {
+ *  that matched its text), never later than now, whatever the two clocks say. A copy
+ *  whose source is not syncing says so: its text may be behind the source's. */
+function fromText(synced: SyncedFrom, notSyncing: boolean): string {
   const at = parseChTime(synced.synced_at);
   const checked = at ? relativeTime(new Date(Math.min(at.getTime(), Date.now())).toISOString()) : "";
-  return [synced.name && `from ${synced.name}`, checked ? `checked ${checked}` : "last check unknown"]
+  return [
+    synced.name && `from ${synced.name}`,
+    checked ? `checked ${checked}` : "last check unknown",
+    notSyncing && "source not syncing",
+  ]
     .filter(Boolean)
     .join(", ");
 }
@@ -89,6 +138,8 @@ export function LibraryPassages({
   notSearched = 0,
   placeLabel,
   navEnabled,
+  knownAsOf = null,
+  onCoverage,
   onHitsShown,
   onOpen,
 }: {
@@ -107,13 +158,19 @@ export function LibraryPassages({
   placeLabel?: (namespace: string) => string;
   /** The arrows move through the hits (off while a dialog is open). */
   navEnabled: boolean;
+  /** The record time the search reads at; null searches the documents as they are now. */
+  knownAsOf?: string | null;
+  /** Told the coverage of the answer on screen; null when it has none. */
+  onCoverage?: (coverage: Coverage | null) => void;
   /** Told whether hits show, so the list below hands its row keys over to them. */
   onHitsShown: (shown: boolean) => void;
   /** Open the document a hit is from, in the place it is in. */
   onOpen: (sourceUri: string, namespace?: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<KnowledgeHit[] | null>(null);
+  // The answer on screen: its hits, and how their vector leg was ranked.
+  const [answer, setAnswer] = useState<KnowledgeSearchResult | null>(null);
+  const hits = answer?.results ?? null;
   // What the hits on screen answer: the query searched, how many were asked for, and
   // whether asking for more found none (the op keeps one hit per section, so a short
   // answer is no sign that nothing is left).
@@ -123,8 +180,17 @@ export function LibraryPassages({
   const searching = useRef<AbortController | null>(null);
   // The places the hits on screen were searched in.
   const searchedFor = useRef("");
-  // A search still running when the panel goes (another place) is dropped.
-  useEffect(() => () => searching.current?.abort(), []);
+  // A search still running when the panel goes (another place) is dropped, and the
+  // coverage reported for its hits goes with them.
+  const reportCoverage = useRef(onCoverage);
+  reportCoverage.current = onCoverage;
+  useEffect(
+    () => () => {
+      searching.current?.abort();
+      reportCoverage.current?.(null);
+    },
+    [],
+  );
   const shown = !!hits?.length;
   const rowNav = useRowNav({ enabled: navEnabled && shown });
   const listEl = useRef<HTMLOListElement | null>(null);
@@ -151,7 +217,13 @@ export function LibraryPassages({
   const want = useRef<string | null>(null);
   // A search asked for while the places were still being read.
   const parked = useRef(false);
-  const placesKey = [identity.org, everywhere ? "everywhere" : "here", identity.namespace, ...namespaces].join("\n");
+  const placesKey = [
+    identity.org,
+    everywhere ? "everywhere" : "here",
+    knownAsOf ?? "",
+    identity.namespace,
+    ...namespaces,
+  ].join("\n");
   const search = async (q: string, topK: number) => {
     if (!q) return;
     want.current = q;
@@ -162,20 +234,32 @@ export function LibraryPassages({
     setBusy(!unavailable);
     setError(unavailable ?? null);
     if (parked.current) {
-      setHits(null);
+      setAnswer(null);
+      onCoverage?.(null);
       return;
     }
     // Hits of other places do not stand for these: a failure here keeps only these places'.
-    if (searchedFor.current !== placesKey) setHits(null);
+    // Their coverage goes with them: it describes the answer that left the screen.
+    if (searchedFor.current !== placesKey) {
+      setAnswer(null);
+      onCoverage?.(null);
+    }
     searchedFor.current = placesKey;
     const ctrl = new AbortController();
     searching.current = ctrl;
     try {
-      const found = await searchKnowledge(identity, q, topK, { signal: ctrl.signal, namespaces });
+      const found = await searchKnowledge(identity, q, topK, {
+        signal: ctrl.signal,
+        namespaces,
+        ...(knownAsOf ? { knownAsOf } : {}),
+      });
+      // No block: today's passages from a server that did not read the time.
+      if (knownAsOf && !found.coverage) throw new Error(NOT_ANSWERED);
       if (!ctrl.signal.aborted) {
+        onCoverage?.(found.coverage ?? null);
         const before = new Set(q === asked.query ? (hits ?? []).map(hitKey) : []);
-        const added = found.some((h) => !before.has(hitKey(h)));
-        setHits(found);
+        const added = found.results.some((h) => !before.has(hitKey(h)));
+        setAnswer(found);
         setAsked({ query: q, topK, done: topK > TOP_K && !added });
       }
     } catch (e) {
@@ -209,6 +293,8 @@ export function LibraryPassages({
     fallback: () => fieldEl.current,
   });
   const count = countText(hits, asked.done);
+  // Beside the count of the hits it ranked; a search that found none says only that.
+  const method = shown && answer ? methodText(answer, placeLabel) : "";
 
   // Built once per answer, not per keystroke in the field above it.
   const list = useMemo(
@@ -218,10 +304,15 @@ export function LibraryPassages({
           {hits.map((h, i) => {
             const cited = citation(h);
             const synced = h.synced_from;
-            // An imported copy is known by its document's title: its address is a hash.
-            const name = synced?.title || shortName(h.source_uri);
-            const from = synced ? fromText(synced) : "";
-            const link = displayLink(synced?.link);
+            // A passage is headed by its document's title, else its address's last part.
+            const name = h.title || shortName(h.source_uri);
+            // The whole address too, so two documents of one name tell apart; an imported
+            // copy's address is a hash, which tells a reader nothing.
+            const address = !synced && name !== h.source_uri ? h.source_uri : "";
+            const from = synced ? fromText(synced, h.use_guidance?.freshness?.source === "not_syncing") : "";
+            // Only a link that passed the check becomes an `href`.
+            const link = displayLink(h.source_link);
+            const dated = parseChTime(h.source_modified_at) ? h.source_modified_at : null;
             // A key the citation already names is not named again.
             const matched = (h.keys_matched ?? []).filter((k) => k !== h.locator?.key_path);
             const excerptId = `${PASSAGES_PANEL_ID}-excerpt-${i}`;
@@ -234,11 +325,14 @@ export function LibraryPassages({
                     data-hit-key={hitKey(h)}
                     // Named by what the row shows but the excerpt, which is its description.
                     aria-label={[
-                      `Open ${synced?.title || h.source_uri}`,
+                      `Open ${h.title || h.source_uri}`,
+                      h.title && address,
                       from,
                       h.section,
                       cited,
                       matched.length ? `matched ${matched.join(", ")}` : "",
+                      h.since === "changed" ? SINCE.changed.text : "",
+                      h.restored_since ? MAYBE_DELETED : "",
                     ]
                       .filter(Boolean)
                       .join(", ")}
@@ -248,16 +342,17 @@ export function LibraryPassages({
                   >
                     <span className="flex flex-wrap items-center gap-2 text-sm">
                       <span className="font-medium break-all">{name}</span>
-                      {/* The whole address too, so two files of one name tell apart. */}
-                      {!synced && name !== h.source_uri && (
-                        <span className="min-w-0 truncate font-mono text-xs text-text-muted">{h.source_uri}</span>
-                      )}
+                      {address && <span className="min-w-0 truncate font-mono text-xs text-text-muted">{address}</span>}
                       {from && <span className="text-text-muted">{from}</span>}
                       {h.section && <span className="text-text-muted">{h.section}</span>}
                       {placeLabel && h.namespace && (
                         <span className="text-text-muted">in {placeLabel(h.namespace)}</span>
                       )}
                       {cited && <Badge size="sm" state="neutral" text={cited} />}
+                      {h.since === "changed" && (
+                        <Badge size="sm" state={SINCE.changed.state} text={SINCE.changed.text} />
+                      )}
+                      {h.restored_since && <Badge size="sm" state="warning" text={MAYBE_DELETED} />}
                       {matched.map((k) => (
                         <Badge key={k} size="sm" state="neutral" text={k} />
                       ))}
@@ -266,12 +361,20 @@ export function LibraryPassages({
                       {excerpt(h.content)}
                     </span>
                   </button>
-                  {/* Beside the open button, never inside it; only a link that passed the check. */}
-                  {link && (
-                    <div className="mt-1 text-xs">
-                      <ExternalLink href={link} size="sm" className="list-row-control">
-                        Current document<span className="sr-only">{`: ${name}`}</span>
-                      </ExternalLink>
+                  {/* Beside the open button, never inside it: the row opens the document in
+                      Loom, the link opens it at its source. */}
+                  {(link || dated) && (
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+                      {dated && (
+                        <span>
+                          Source date <ListTime time={dated} quiet />
+                        </span>
+                      )}
+                      {link && (
+                        <ExternalLink href={link} size="sm" className="list-row-control">
+                          Source link<span className="sr-only">{`: ${name}`}</span>
+                        </ExternalLink>
+                      )}
                     </div>
                   )}
                 </ListRow>
@@ -288,7 +391,10 @@ export function LibraryPassages({
       <div className="space-y-3">
         <p id={`${PASSAGES_PANEL_ID}-hint`} className="text-xs text-text-muted">
           {/* No claim of what it searches while the places could not be read. */}
-          {!unavailable && `${hint(everywhere, waiting, namespaces.length + 1, notSearched)} `}
+          {!unavailable &&
+            (knownAsOf
+              ? "Searches the passages this library held at the time set. "
+              : `${hint(everywhere, waiting, namespaces.length + 1, notSearched)} `)}
           Each passage is cited by the revision it was read from and its place.
         </p>
         <form
@@ -315,7 +421,7 @@ export function LibraryPassages({
         {error && <Alert role="alert" state="danger" text={error} />}
         {/* In the page from the start, so a screen reader announces each new count. */}
         <p role="status" className="text-xs text-text-muted">
-          {count}
+          {method ? `${count}. ${method}` : count}
         </p>
         {shown && list}
         {more && hits && (

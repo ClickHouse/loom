@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -19,9 +20,17 @@ from fastapi import HTTPException
 
 from server.core import namespace_write_marks
 from server.core.ch import CHClient, get_client
-from server.core.datetimes import naive_utc_now
+from server.core.cursors import (
+    decode_bound_cursor,
+    encode_bound_cursor,
+    not_issued,
+    sent_instant,
+)
+from server.core.datetimes import as_aware_utc, naive_utc_now
+from server.core.errors import ChecksRequiredError
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
+from server.core.past_time import bound_time, record_bound_ns
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -36,6 +45,7 @@ from server.memory.api.models_bulk import (
 )
 from server.memory.api.models_crud import MemoryRedactInput, MemoryRedactOutput, MemorySetInput
 from server.memory.api.models_temporal import (
+    HeldFor,
     MemoryBacklinksInput,
     MemoryBacklinksOutput,
     MemoryDigestsInput,
@@ -58,13 +68,17 @@ from server.memory.api.models_temporal import (
     _OutlineSession,
 )
 from server.memory.app import webhooks
+from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.decision_schema import is_decision
+from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
-from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.provenance import CURATED_DOC_UNNAMED
+from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
-from server.memory.domain.temporal_sql import status_predicate
+from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store.history import HistoryTarget
+from server.memory.store.history import HistoryTarget, HistoryVersion
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
 from server.observability.budget_shape import note_budget_shape
@@ -385,66 +399,95 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     )
 
 
-async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutput:
-    """Version history of one memory_key, newest-first, including
-    tombstoned/redacted rows — the audit trail. Read from the append-only mirror
-    loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
-    the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
-    a write that answered at its commit among them, and reads sequentially when it waited.
-    """
-    from contextlib import nullcontext
+# The most versions one further reading of a history page takes.
+# not a setting: it is the largest `limit` the wire model admits for one page.
+_HISTORY_READ_MAX = 500
 
-    import server.memory.store as memory_repo
-    from server.core.ch import sequential_reads
-    from server.memory.app.search import pg_validation
-    from server.memory.store import pg_memory
 
-    behind = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
-    with sequential_reads() if behind else nullcontext():
-        rows = await memory_repo.list_history(
-            memory_repo.Identity(
-                org=input.org,
-                namespace=input.namespace,
-                agent=input.agent,
-                user_id=input.user_id,
-                session_id=input.session_id,
-            ),
-            input.memory_key,
-            limit=input.limit,
-            scope=request_scope(),
-        )
-    out_rows = [
-        _MemoryHistoryRow(
-            memory_id=r.memory_id,
-            version=r.version,
-            value=memory_repo.parse_memory_value(r.value),
-            confidence=float(r.confidence),
-            source_trace=r.source_trace,
-            pinned=bool(r.pinned),
-            created_at=r.created_at,
-            expires_at=r.expires_at,
-            tombstoned_at=r.tombstoned_at,
-            redacted_at=r.redacted_at,
-            redaction_reason=r.redaction_reason,
-            content_sha256=_content_sha256_of_stored(r.value) if r.value else "",
-            actor=r.actor,
-            source_class=r.source_class,
-            agent=r.agent,
-            written_at=_version_time(r.version),
-            status=r.status,
-            conflict_with=list(r.conflict_with),
-            tags=list(r.tags),
-            verified_at=r.verified_at,
-            verified_by=r.verified_by,
-            verified_sha256=r.verified_sha256,
-            lock_mode=r.lock_mode,
-            lock_reason=r.lock_reason,
-            lock_until=r.lock_until,
-        )
-        for r in rows
+def _history_cursor_scope(input: MemoryHistoryInput) -> list[str]:
+    """What a cursor of this request is bound to: the op, the identity, the key and the
+    period as sent. A cursor reads back only under them."""
+    return [
+        "memory.history",
+        input.org,
+        input.namespace,
+        input.agent,
+        input.user_id,
+        input.session_id,
+        input.memory_key,
+        sent_instant(input.since),
+        sent_instant(input.until),
     ]
-    # Every served version of a row with any 'high' version is audited, as memory.get audits
-    # the head: the version before a sweep labelled the row holds the same value unlabelled.
+
+
+def _history_below(input: MemoryHistoryInput) -> int | None:
+    """The version a page continues below: the last one the page before covered."""
+    if input.cursor is None:
+        return None
+    _, extra = decode_bound_cursor(input.cursor, _history_cursor_scope(input))
+    if not extra.isdigit():
+        raise not_issued()
+    return int(extra)
+
+
+def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
+    import server.memory.store as memory_repo
+
+    withheld = guard.withholds(r)
+    valid_from, valid_basis = world_start(r)
+    written_at = _version_time(r.version)
+    return _MemoryHistoryRow(
+        memory_id=r.memory_id,
+        version=r.version,
+        value=None if withheld else memory_repo.parse_memory_value(r.value),
+        confidence=float(r.confidence),
+        source_trace=r.source_trace,
+        pinned=bool(r.pinned),
+        created_at=r.created_at,
+        expires_at=r.expires_at,
+        tombstoned_at=r.tombstoned_at,
+        redacted_at=guard.redacted_at(r),
+        redaction_reason=guard.redaction_reason(r),
+        content_sha256=_content_sha256_of_stored(r.value) if r.value and not withheld else "",
+        withheld="refused" if guard.refused(r) else None,
+        actor=r.actor,
+        source_class=r.source_class,
+        agent=r.agent,
+        written_at=written_at,
+        status=r.status,
+        conflict_with=list(r.conflict_with),
+        tags=list(r.tags),
+        verified_at=r.verified_at,
+        verified_by=r.verified_by,
+        verified_sha256=r.verified_sha256,
+        lock_mode=r.lock_mode,
+        lock_reason=r.lock_reason,
+        lock_until=r.lock_until,
+        valid_from=valid_from,
+        valid_basis=valid_basis,
+        valid_to=None if r.valid_to is None else as_aware_utc(r.valid_to),
+        # A tombstone records a delete, dated by `tombstoned_at`, whatever it carries.
+        retired_at=None
+        if r.tombstoned_at is not None
+        else retirement_time(r.version, r.invalid_at),
+        amend=is_correction(str(r.source_trace or "")),
+        held_for=None
+        if written_at is None
+        else HeldFor(
+            start=as_aware_utc(written_at),
+            end=None if r.next_version is None else bound_time(r.next_version),
+        ),
+    )
+
+
+async def _audit_high_history(
+    input: MemoryHistoryInput, rows: list[HistoryVersion], guard: HistoryGuard
+) -> None:
+    """Every served version of a row with any 'high' version is audited, as memory.get
+    audits the head: the version before a sweep labelled the row holds the same value
+    unlabelled."""
+    import server.memory.store as memory_repo
+
     high_ids = {str(r.memory_id) for r in rows if r.sensitivity == "high"}
     plain_ids = {str(r.memory_id) for r in rows} - high_ids
     high_ids |= await memory_repo.high_memory_ids(
@@ -453,8 +496,8 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     audited = [
         {"memory_key": input.memory_key, "memory_id": str(r.memory_id), "version": r.version}
         for r in rows
-        # a redacted version served no value
-        if str(r.memory_id) in high_ids and r.redacted_at is None
+        # a redacted or withheld version served no value
+        if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
     ]
     if audited:
         note_budget_shape("audited")
@@ -465,7 +508,72 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         actor=writer_actor(input.agent),
         subjects=audited,
     )
-    return MemoryHistoryOutput(rows=out_rows)
+
+
+async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutput:
+    """Version history of one memory_key, newest-first, including
+    tombstoned/redacted rows — the audit trail. Read from the append-only mirror
+    loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
+    the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
+    a write that answered at its commit among them, and reads sequentially when the barrier
+    says so.
+
+    `since` and `until` keep the revisions recorded in that period, and `cursor`
+    continues below the last revision the page before covered. Every page passes the
+    guards (`history_guard`). A page whose revisions the guards all hide reads on, and
+    `next_cursor` is set only by a page that lists a revision, so a key the guards hide
+    answers every page as a key that was never written.
+    """
+    from contextlib import nullcontext
+
+    import server.memory.store as memory_repo
+    from server.core.ch import sequential_reads
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    started_s = int(time.time())
+    cursor_scope = _history_cursor_scope(input)
+    below = _history_below(input)
+    after_ns = None if input.since is None else record_bound_ns(input.since)
+    through_ns = None if input.until is None else record_bound_ns(input.until)
+    identity = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+    )
+    sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    reach = input.limit
+    while True:
+        with sequential_reads() if sequential else nullcontext():
+            rows = await memory_repo.list_history(
+                identity,
+                input.memory_key,
+                limit=reach + 1,
+                scope=request_scope(),
+                after_ns=after_ns,
+                through_ns=through_ns,
+                below=below,
+            )
+        more, rows = len(rows) > reach, rows[:reach]
+        guard = await history_guard(input.org, input.namespace, input.memory_key, rows, started_s)
+        listed = [r for r in rows if not guard.hides(r)]
+        if listed or not more:
+            break
+        below, reach = rows[-1].version, _HISTORY_READ_MAX
+    last = rows[-1].version if rows else 0
+    if len(listed) > input.limit:
+        # A further reading takes more revisions than the page holds.
+        more, listed = True, listed[: input.limit]
+        last = listed[-1].version
+    next_cursor = None
+    if more and listed:
+        next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
+    await _audit_high_history(input, listed, guard)
+    return MemoryHistoryOutput(
+        rows=[_history_row(r, guard) for r in listed], next_cursor=next_cursor
+    )
 
 
 async def fetch_timeline(
@@ -500,7 +608,7 @@ async def fetch_timeline(
         # the only thing that says it is gone.
         "tombstoned_at IS NULL",
         "(expires_at IS NULL OR expires_at > now())",
-        status_predicate(),
+        served_status_sql(),
     ]
     params: dict[str, Any] = {
         "org": org,
@@ -706,6 +814,7 @@ async def redact_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
+    records = await _purge_decision_records(org, target, [version, *copies], head_now)
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
         target.namespace,
@@ -726,7 +835,7 @@ async def redact_version(
     shared_keys = await _scrub_shared_copies(org, target, head_now)
     from server.memory.app.definition_review import redact_candidates
 
-    await redact_candidates(org, target, head_now)
+    await redact_candidates(org, target, head_now, copies)
     await _scrub_profile_derivatives(org, target, profiles, through=through)
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
@@ -747,12 +856,59 @@ async def redact_version(
         [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
         + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
     )
+    # A `loom authority migrate` pre-copy holds the version too: the namespace leaves it,
+    # to be copied again, redacted, by the next pass. The profiles and the shared copies
+    # share the namespace. After the announcement, as it alone needs the copy's Postgres:
+    # when it fails, the caller's retry removes it, and receivers already heard.
+    from server.core import authority_copy
+
+    if (copy := await authority_copy.marker()) is not None:
+        await authority_copy.forget(copy, org, [target.namespace])
     return MemoryRedactOutput(
         redacted=True,
         redacted_at=now,
         cache_rows_deleted=cache_rows,
         precedent_rows_deleted=precedent_rows,
+        records_deleted=records,
     )
+
+
+async def _purge_decision_records(
+    org: str, target: HistoryTarget, redacted: list[int], head_now: MemoryRow | None
+) -> int:
+    """Delete the typed records of the `redacted` versions of a decision's key, the named
+    version and its later copies (`redaction_lineage.records_of_versions`); returns how
+    many records. A version of any other memory reads no record table, and a key with no
+    record of its writer reads nothing more. A failed read or purge raises: the
+    redaction is not reported as made with a record left."""
+    import server.memory.store as memory_repo
+
+    # A journal revision whose payload was cleared names no type: it is read as a decision.
+    if target.memory_type is not None and not is_decision(target.memory_type, target.tags):
+        return 0
+    key = (
+        org,
+        target.namespace,
+        target.agent,
+        target.user_id,
+        target.session_id,
+        target.memory_key,
+    )
+    records = await memory_repo.decision_records(key)
+    if not records:
+        return 0
+    live = head_now.version if head_now is not None else None
+    memory_ids = {target.memory_id}
+    if head_now is not None:
+        memory_ids.add(str(head_now.memory_id))  # a key written again takes a new id
+    history = await memory_repo.key_versions(key, sorted(memory_ids))
+    record_ids = records_of_versions(history, redacted, records, live=live)
+    if not record_ids:
+        return 0
+    await memory_repo.purge_decision_records(org, target.namespace, target.memory_key, record_ids)
+    # A delete moves no write mark: a record read answered before the purge is not reused.
+    await namespace_write_marks.bump(org, target.namespace, "record")
+    return len(record_ids)
 
 
 async def quotes_a_redacted_key(org: str, namespace: str, keys: list[str]) -> bool:
@@ -947,7 +1103,7 @@ async def handle_memory_import_curated(
     rows: list[MemoryImportCuratedRow] = []
     written = merged = rejected = skipped = 0
 
-    source_uri = (input.source_uri or "").strip() or "curated_doc"
+    source_uri = (input.source_uri or "").strip() or CURATED_DOC_UNNAMED
     base_tags = ["source-kind:curated_doc"] + list(input.extra_tags)
 
     for heading, body in sections:
@@ -981,6 +1137,19 @@ async def handle_memory_import_curated(
 
         try:
             result = await handle_memory_set(set_input)
+        except ChecksRequiredError as e:
+            # The other sections are still written; this one waits for the suite's results.
+            rows.append(
+                MemoryImportCuratedRow(
+                    memory_key=memory_key,
+                    section_heading=heading,
+                    bytes_written=0,
+                    verdict="rejected_checks_required",
+                    rejection_reason=e.message,
+                )
+            )
+            rejected += 1
+            continue
         except HTTPException as e:
             detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
             code = (detail or {}).get("code") if isinstance(detail, dict) else None

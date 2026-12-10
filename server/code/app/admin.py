@@ -15,15 +15,19 @@ from server.code.api.models_ingest import (
 )
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.domain.calibration_probes import Probes, Unit, sample_probes
-from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.index.repos import (
+    INDEXED_ELSEWHERE,
+    externally_indexed,
+    repo_for_namespace,
+)
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError, ValidationError, caller_text
-from server.core.paths import REPO_ROOT
+from server.core.paths import CODE_CALIBRATION_PROBES
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
-_PROBES_PATH = REPO_ROOT / "bench" / "fixtures" / "code_calibration_probes.jsonl"
+_PROBES_PATH = CODE_CALIBRATION_PROBES
 # not a setting: below this many probes the distractors' 90th percentile rests on one
 # or two pairs, and the fixed corpus is the better estimate
 MIN_NAMESPACE_PROBES = 20
@@ -33,15 +37,24 @@ async def handle_code_reindex(input: CodeReindexInput) -> CodeReindexOutput:
     """Operator repair: move the git watermark (e.g. back N commits after a
     bad pass, or to a specific sha). The ingest worker re-walks from there;
     all writes are idempotent upserts, so re-walking is always safe. A
-    namespace no repository entry indexes is refused: no ingest walks it."""
+    namespace no repository entry indexes is refused: no ingest walks it. So is
+    an entry another Loom instance indexes (`INDEXED_ELSEWHERE`): no ingest of
+    this deployment walks it either."""
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
     if not input.git_head or len(input.git_head) != 40:
         raise ValidationError("git_head must be a full 40-char commit sha")
-    if repo_for_namespace(org, ns) is None:  # as code.refresh: not configured is a 404
+    cfg = repo_for_namespace(org, ns)
+    if cfg is None:  # as code.refresh: not configured is a 404
         raise NotFoundError(
             f"namespace {org}/{ns} has no repository entry, so no ingest walks it; "
             "code.repos lists the indexed namespaces"
+        )
+    if externally_indexed(cfg):
+        raise ValidationError(
+            f"{org}/{ns} {INDEXED_ELSEWHERE}: its indexed commit moves only when that "
+            "instance ships",
+            code="INDEXED_ELSEWHERE",
         )
     repo = CodeRepo()
     previous = await repo.get_state(org, ns, "git_head")

@@ -520,17 +520,43 @@ def samples(on_p99, off_p99, on_rps=90.1, off_rps=100):
     ]
 
 
-def test_statistics_use_difference_of_arm_medians_and_throughput_not_time():
+def test_statistics_pair_the_arm_p99s_and_judge_throughput_not_time():
     result = gate._statistics(samples([2, 12, 22, 32, 102], [1, 6, 51, 61, 71]))
-    assert result["p99_delta_ms"] == -29
     assert result["paired_p99_differences_ms"] == [1, 6, -29, -29, 31]
-    assert result["latency_within_limit"] is True
+    assert result["p99_delta_ms"] == pytest.approx(-5.25)  # pairs 1-4
     # Time increases 10.99%, but the original rows/second gate passes at 9.9% loss.
     assert result["throughput_loss"] == pytest.approx(0.099)
     assert result["throughput_within_limit"] is True
-    failed = gate._statistics(samples([20] * 5, [1] * 5, 89, 100))
-    assert failed["latency_within_limit"] is failed["throughput_within_limit"] is False
+    assert gate._statistics(samples([1] * 5, [1] * 5, 89, 100))["throughput_within_limit"] is False
     assert gate._quantile(list(range(2000)), 0.99) == 1979
+
+
+@pytest.mark.parametrize(
+    ("on", "off", "verdict"),
+    [
+        ([1] * 5, [1] * 5, "pass"),
+        ([11] * 5, [1] * 5, "pass"),  # four 10 ms rises: the budget itself passes
+        ([20] * 5, [1] * 5, "fail"),
+        # Pair 0 runs on the empty namespace: its -100 ms does not offset four 19 ms rises.
+        ([1, 20, 20, 20, 20], [101, 1, 1, 1, 1], "fail"),
+        # One nightly's arm p99s: pairs 1-4 rise 19, 16, 1 and 46 ms, inside the run-to-run spread.
+        ([383.4, 481.9, 450.3, 500.1, 503.3], [439.7, 462.8, 434.7, 499.3, 457.6], "unresolved"),
+    ],
+)
+def test_the_latency_verdict_reads_the_bounds_of_the_pairs_after_the_first(on, off, verdict):
+    assert gate._statistics(samples(on, off))["latency_verdict"] == verdict
+
+
+def test_the_capture_reads_every_statistics_field(monkeypatch):
+    import sys
+
+    from scripts.gates.testsupport.cell_trigger import fixture
+
+    monkeypatch.setitem(sys.modules, "fixture", fixture)
+    from scripts.gates.testsupport.cell_trigger import capture
+
+    fields = set(gate._statistics(samples([1] * 5, [1] * 5)))
+    assert set(capture.STATISTICS.split()) == fields | {"kind"}
 
 
 @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf")])
@@ -541,7 +567,7 @@ def test_invalid_throughput_cannot_become_passing_number(value):
 
 @pytest.mark.asyncio
 async def test_actual_production_worker_body_runs_five_times_with_unchanged_batch(monkeypatch):
-    from server.core import idempotency, pg
+    from server.core import pg
     from server.llm import customer
     from server.memory.app import pg_delivery as publish
     from server.memory.store import pg_memory
@@ -561,13 +587,7 @@ async def test_actual_production_worker_body_runs_five_times_with_unchanged_batc
         return 2, 0
 
     monkeypatch.setattr(publish, "publish_claims", publish_claims)
-    for module, name in (
-        (idempotency, "sweep_expired"),
-        (pg_memory, "sweep_erasure_evidence"),
-        (pg_memory, "sweep_settled"),
-        (publish, "publish_audit_outbox"),
-    ):
-        monkeypatch.setattr(module, name, AsyncMock(return_value=0))
+    monkeypatch.setattr(publish, "publish_audit_outbox", AsyncMock(return_value=0))
     times = iter([0, 2_000_000_000])
     monkeypatch.setattr(gate.time, "perf_counter_ns", lambda: next(times))
     events = []
@@ -1028,9 +1048,18 @@ async def test_restore_preserves_primary_failure_and_survives_second_cancellatio
         await asyncio.gather(task, return_exceptions=True)
 
 
-@pytest.mark.parametrize("cleanup_failure", [False, True])
-def test_final_verdict_follows_native_cleanup_and_artifact_close(
-    monkeypatch, tmp_path, capsys, cleanup_failure
+@pytest.mark.parametrize(
+    ("cleanup_failure", "latency", "throughput", "verdict"),
+    [
+        (False, "pass", True, "PASS"),
+        (False, "unresolved", True, "PASS"),
+        (False, "fail", True, "FAIL"),
+        (False, "unresolved", False, "FAIL"),
+        (True, "pass", True, "INVALID"),
+    ],
+)
+def test_final_verdict_follows_the_latency_verdict_native_cleanup_and_artifact_close(
+    monkeypatch, tmp_path, capsys, cleanup_failure, latency, throughput, verdict
 ):
     import sys
 
@@ -1061,9 +1090,10 @@ def test_final_verdict_follows_native_cleanup_and_artifact_close(
     def native(*_a, **_kw):
         order.append("native_cleanup")
         return {
-            "latency_within_limit": True,
-            "throughput_within_limit": True,
+            "latency_verdict": latency,
+            "throughput_within_limit": throughput,
             "p99_delta_ms": 0.0,
+            "p99_delta_bounds_ms": [-1.0, 1.0],
             "throughput_loss": 0.0,
         }
 
@@ -1076,10 +1106,14 @@ def test_final_verdict_follows_native_cleanup_and_artifact_close(
             raise OSError("secret-token")
 
     monkeypatch.setattr(gate.os, "fsync", sync)
-    assert gate.main() == int(cleanup_failure)
+    assert gate.main() == int(verdict != "PASS")
     final = capsys.readouterr().out
     assert "secret-token" not in final
-    assert json.loads(final)["verdict"] == ("INVALID" if cleanup_failure else "PASS")
+    record = json.loads(final)
+    assert record["verdict"] == verdict
+    if not cleanup_failure:
+        assert record["latency_verdict"] == latency
+        assert record["p99_delta_bounds_ms"] == [-1.0, 1.0]
     assert '"verdict": "PASS"' not in output.read_text()
 
 
@@ -2391,7 +2425,7 @@ def native_guard_edges(monkeypatch, config, events):
     monkeypatch.setattr(cell, "_deployment_id", "")
     monkeypatch.setattr(cell, "_code_orgs", None)
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(ch, "get_client", Client)
     monkeypatch.setattr(pg_profile, "check_configured", AsyncMock())
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="deployment"))
@@ -2486,9 +2520,10 @@ def test_receipt_orchestration_refuses_before_clients_and_keeps_the_real_native_
     )
     monkeypatch.setattr(server.wiring, "wire", lambda: events.append("wire"))
     summary = {
-        "latency_within_limit": True,
+        "latency_verdict": "pass",
         "throughput_within_limit": True,
         "p99_delta_ms": 0.0,
+        "p99_delta_bounds_ms": [0.0, 0.0],
         "throughput_loss": 0.0,
     }
 

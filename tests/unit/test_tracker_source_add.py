@@ -45,6 +45,7 @@ from server.tracker.domain import contract as rc
 from server.tracker.store.source import contract_reports as reports
 from tests.unit._hosts import resolves
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
+from tests.unit.single_user import serve
 
 REAL_HOST_REFUSAL = ob.host_refusal  # captured before the fixture replaces it
 REAL_RESOLVE = hosts._resolve
@@ -101,7 +102,11 @@ class _Ch:
         if "FROM loom.qa_sources" in sql:
             return self._sources()
         if "classification = 'restricted'" in sql:  # the directory's restricted set
-            return [r for r in self.namespace_rows if r.get("classification") == "restricted"]
+            return [
+                {**r, "restricted": True, "closed": False}
+                for r in self.namespace_rows
+                if r.get("classification") == "restricted"
+            ]
         if "FROM loom.namespaces" in sql:
             return [r for r in self.namespace_rows if r["namespace"] in p.get("names", [])]
         if "FROM loom.namespace_grants" in sql:
@@ -1010,6 +1015,23 @@ async def test_a_delegated_token_needs_its_own_grant_and_its_creators(
 
 
 @pytest.mark.asyncio
+async def test_a_delegated_tokens_inherited_write_claim_does_not_stand_for_its_namespaces(
+    _cfg, _active_creator
+) -> None:
+    """A child's write claim, inherited whole from its parent, names the restricted
+    namespace and its own namespaces leave it out: refused, though it and its creator
+    hold admin there; with the namespace in its own namespaces it is admitted."""
+    ch = _cfg
+    await handle_tracker_source_add(_restricted_only())  # alice holds admin there
+    ch.grant_admin("sa:bot", _PRIVATE)
+    with pytest.raises(AuthInsufficientError):
+        await _rotate_as(
+            _token(creator="alice", namespaces=("team-a",), write_namespaces=(_PRIVATE,))
+        )
+    await _rotate_as(_token(creator="alice", namespaces=(_PRIVATE,), write_namespaces=(_PRIVATE,)))
+
+
+@pytest.mark.asyncio
 async def test_a_change_needs_every_namespace_and_inspect_needs_one(_cfg, monkeypatch) -> None:
     """set_mapping and rotate change what every namespace of the source reads, so
     they need all of them, the public one too; inspecting by name reads the
@@ -1284,3 +1306,30 @@ async def test_the_listing_reports_the_classification_the_checks_use(_cfg) -> No
         row["classification"] = "standard"
     ch.namespace_rows.extend(rows)
     assert await classifications() == ["standard"]
+
+
+@pytest.mark.asyncio
+async def test_the_local_single_user_registers_and_administers_a_source(_cfg, monkeypatch) -> None:
+    """Fails when a source added without a token on a single-user server only this
+    machine reaches names no registrant, grants the user no admin on its namespaces, or
+    lists without the user's role, so the dashboard hides the source's actions."""
+    ch = _cfg
+    serve(monkeypatch)
+    token = current_auth_var.set(None)
+    try:
+        out = await handle_tracker_source_add(_add_input())
+        listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
+    finally:
+        current_auth_var.reset(token)
+    assert out.my_role == "admin"
+    (row,) = ch.inserted["loom.qa_sources"]
+    assert row["created_by"] == "you"
+    grants = {
+        (g["subject"], g["namespace"], g["role"]) for g in ch.inserted["loom.namespace_grants"]
+    }
+    assert grants == {
+        ("you", "tracker-clickstack", "admin"),
+        ("you", "tracker-stack-private", "admin"),
+    }
+    cs = next(s for s in listed.sources if s["name"] == "clickstack")
+    assert {n["member_role"] for n in cs["namespaces"]} == {"admin"}

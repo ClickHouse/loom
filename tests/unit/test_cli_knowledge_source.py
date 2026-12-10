@@ -20,7 +20,7 @@ LINK = "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp"
 def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
     seen: list[tuple[str, dict[str, Any]]] = []
 
-    def _call(args: Any, op: str, body: dict[str, Any]) -> int:
+    def _call(args: Any, op: str, body: dict[str, Any], **_how: Any) -> int:
         seen.append((op, body))
         return 0
 
@@ -31,6 +31,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
+    base |= {"no_mining": False, "mining": None, "paused": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -239,6 +240,28 @@ def _run(argv: list[str]) -> int:
     return int(args.func(args))
 
 
+def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A flag that sent nothing would leave mining on; an update without a flag that sent
+    a value would change a switch nobody named."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert _run(add) == 0 and "mine_decisions" not in calls[-1][1]
+    assert _run([*add, "--no-mining"]) == 0 and calls[-1][1]["mine_decisions"] is False
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert _run([*update, "--link", LINK]) == 0 and "mine_decisions" not in calls[-1][1]
+    assert _run([*update, "--no-mining"]) == 0 and calls[-1][1]["mine_decisions"] is False
+    assert _run([*update, "--mining"]) == 0 and calls[-1][1]["mine_decisions"] is True
+    sent = len(calls)
+    with pytest.raises(SystemExit) as refused:
+        _run([*update, "--mining", "--no-mining"])
+    assert refused.value.code == 2 and len(calls) == sent
+    assert "not allowed with" in capsys.readouterr().err
+
+
 def test_remove_without_confirm_sends_nothing(
     calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -343,3 +366,130 @@ def test_sync_now_prints_a_refusal_as_the_other_source_commands_do(
     printed = capsys.readouterr()
     line = "knowledge.source.sync_now → HTTP 404 SOURCE_NOT_FOUND: no document source 'decks'"
     assert printed.err.strip() == line and printed.out == ""
+
+
+UPDATE = ["update", "--namespace", "docs", "--org", "acme", "--name", "handbook"]
+
+
+def test_pause_and_resume_send_the_flag_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a pause sends an item, link or include key beside `paused` (the server
+    refuses a worker source any other change), or when the two flags are accepted together."""
+    sent = _answers(monkeypatch, 200, {"name": "handbook", "copies": "kept"})
+    assert _run([*UPDATE, "--pause"]) == 0
+    assert _run([*UPDATE, "--resume"]) == 0
+    call = {"op": "knowledge.source.update", "org": "acme", "namespace": "docs"}
+    assert sent == [
+        {**call, "name": "handbook", "paused": True},
+        {**call, "name": "handbook", "paused": False},
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        "handbook: paused. Stored copies are kept and are not served while it is paused.",
+        "handbook: resumed. Stored copies are kept.",
+    ]
+    with pytest.raises(SystemExit) as refused:
+        _run([*UPDATE, "--pause", "--resume"])
+    assert refused.value.code == 2 and len(sent) == 2
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        ["--link", LINK],
+        ["--item-json", '{"type": "file", "id": "f1"}'],
+        ["--remove-link", LINK],
+        ["--remove-item-json", '{"type": "file", "id": "f1"}'],
+        ["--include", "pdf"],
+        ["--no-mining"],
+    ],
+)
+def test_pause_with_an_item_flag_is_an_argument_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], other: list[str]
+) -> None:
+    """Fails when a pause beside another change reaches the server, or drops the change."""
+    sent = _answers(monkeypatch, 200, {"name": "handbook", "copies": "kept"})
+    for flag in ("--pause", "--resume"):
+        assert _run([*UPDATE, flag, *other]) == 2
+    assert sent == []
+    assert "--pause and --resume are given alone" in capsys.readouterr().err
+
+
+WITHHELD, DELETED = "2030-01-02T00:00:00+00:00", "2030-01-09T00:00:00+00:00"
+EXPIRING = (
+    f"Its copies are withheld after {WITHHELD} and deleted on {DELETED} unless it is "
+    "resumed and verified."
+)
+
+
+@pytest.mark.parametrize(
+    ("copies", "sentence"),
+    [
+        ({"copies": "kept"}, "Stored copies are kept."),
+        (
+            {"copies": "expiring", "copies_withheld_at": WITHHELD, "copies_delete_at": DELETED},
+            EXPIRING,
+        ),
+        ({"copies": "retiring"}, "Its stored copies will be removed."),
+        ({"copies": "none"}, "Nothing is stored for this source."),
+        # A word a later server sends is printed as sent; an empty one prints nothing.
+        ({"copies": "archived"}, "archived"),
+        ({"copies": ""}, ""),
+    ],
+)
+def test_each_copies_word_prints_its_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    copies: dict[str, str],
+    sentence: str,
+) -> None:
+    """Fails when a word prints another word's sentence, when `remove` puts the sentence
+    on standard output (its JSON would not parse), or when an empty word prints a line."""
+    answer = {"name": "handbook", "enabled": True, "starts_after": "", **copies}
+    _answers(monkeypatch, 200, answer)
+    assert _run([*UPDATE, "--resume"]) == 0
+    assert capsys.readouterr().out.strip() == f"handbook: resumed. {sentence}".strip()
+    assert _run(["sync-now", *UPDATE[1:]]) == 0
+    shown = capsys.readouterr().out.splitlines()
+    assert shown[3:] == ([sentence] if sentence else []) and len(shown[:3]) == 3
+    assert _run(["remove", *UPDATE[1:], "--confirm", "handbook"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.strip() == sentence
+
+
+def test_a_paused_refusal_names_the_resume_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal leaves its reader without the command that resumes the
+    source, or names another source or namespace in it."""
+    message = (
+        "source 'handbook' is paused; resume it with knowledge.source.update "
+        "(paused: false), then ask again"
+    )
+    _answers(monkeypatch, 409, {"detail": {"code": "SOURCE_PAUSED", "message": message}})
+    assert _run(["sync-now", *UPDATE[1:]]) == 1
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.splitlines() == [
+        f"knowledge.source.sync_now → HTTP 409 SOURCE_PAUSED: {message}",
+        "Resume it: loom knowledge source update --name handbook --namespace docs --resume",
+    ]
+
+
+@pytest.mark.parametrize("command", [["sync-now"], ["update", "--pause"], ["update", "--resume"]])
+def test_a_server_that_cannot_pause_says_not_changed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: list[str]
+) -> None:
+    """Fails when the refusal of a server that manages no worker source reads as a
+    change, or tells its reader that a retry cannot help while a rollout is under way."""
+    refusal = {"code": "SOURCE_WORKER_OWNED", "message": "retrying does not change that"}
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([command[0], *UPDATE[1:], *command[1:]]) == 1
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.strip() == (
+        "Not changed: the server that answered does not pause or refresh worker sources "
+        "yet. Try again."
+    )
+    # An item change the server refuses for a worker source keeps the server's line.
+    assert _run([*UPDATE, "--link", LINK]) == 1
+    assert "HTTP 422 SOURCE_WORKER_OWNED" in capsys.readouterr().err

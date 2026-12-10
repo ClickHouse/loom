@@ -7,7 +7,7 @@ run the job and read the status. It also says how old a copy can be and what eac
 asks of whom.
 
 The worker is `run_once` in the `loom-source-worker` package
-([source worker](../../source_worker/README.md#two-ways-to-run-the-package)). The host's
+([source worker](../../source_worker/README.md#three-ways-to-run-the-package)). The host's
 job calls it with two functions of its tool channel. The worker holds no credential,
 opens no listener, starts no model turn and raises no notice: what needs a person is in
 the summary it returns. The contract of the two functions and the trust of a host
@@ -119,9 +119,10 @@ Each turn also sends Loom one `claim`, the `stored` pages, one `put` a changed d
   ended, or `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (86,400) for a `listed`
   source that is not asked for changes. `knowledge.source.sync_now` makes it due at once.
   A change reaches Loom on the first run of the job after the source is due.
-- **Every hit says its age.** A search hit of a copy carries `synced_from`: the source,
-  the upstream's title, link and document id, the subject that uploaded it and
-  `synced_at`, the last time the worker read the source without an error.
+- **Every hit says its age.** A search hit of a copy carries the upstream's title and
+  link (`title`, `source_link`) and `synced_from`: the source, the upstream's document
+  id, the subject that uploaded it and `synced_at`, the last time the worker read the
+  source without an error.
 - **Copies are retired past the age bound.** When no turn ended without an error for
   `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` (seven days at the default), Loom
   retires the source's copies; the next turn imports them again
@@ -129,9 +130,22 @@ Each turn also sends Loom one `claim`, the `stored` pages, one `put` a changed d
   An agent's machine that is parked for longer than the bound loses its copies until it
   runs again.
 
-A deployment can lower the bound to 86,400 seconds once the retirement worker's
-`silent_over_day` count has stayed 0 for four weeks: until then some source goes a day
-without a turn, and the lower bound would retire its copies. Keep the bound above
+A deployment can lower the bound to 86,400 seconds once no pass of the retirement worker
+has counted a silent source for four weeks: until then some source goes a day without a
+turn, and the lower bound would retire its copies. Read the worker's 28-day reading as a
+platform administrator:
+
+```bash
+loom workers status --worker knowledge_source_retire
+```
+
+The bound can go down when `counts_28d.silent_over_day_max` is 0 and
+`counts_28d.first_pass_at` is four weeks back; a later `first_pass_at` means the reading
+covers less than the four weeks. The dashboard's Health page shows the same reading on
+the worker's row, and `GET /v1/admin/workers.status` answers it on the
+`knowledge_source_retire` entry
+([what the counts are](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
+Keep the bound above
 `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` plus a turn's bound while a `listed`
 source is not asked for changes.
 

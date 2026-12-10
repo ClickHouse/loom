@@ -1,7 +1,7 @@
 """One idempotency decision for both transports (`gates.idempotency_check`):
 the key is scoped to the verified caller, or for an anonymous call to the
-authorized org; the validated input is hashed; a non-idempotent op or a
-call without a key never reads the cache."""
+authorized org; the validated input is hashed; a non-idempotent op, one that
+keeps no replay (`replays`) or a call without a key never reads the cache."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ async def _handler(inp: Any) -> _Out:
     return _Out()
 
 
-def _op(idempotent: bool = True) -> Operation:
+def _op(idempotent: bool = True, replays: bool = True) -> Operation:
     return Operation(
         name="memory.test_idem_probe",
         input_model=_In,
@@ -38,6 +38,7 @@ def _op(idempotent: bool = True) -> Operation:
         handler=_handler,
         idempotent=idempotent,
         required_role=Role.WRITER,
+        replays=replays,
     )
 
 
@@ -63,6 +64,7 @@ def _decide(op: Operation, auth: AuthInfo | None, key: str, inp: _In, **kw: Any)
 def test_no_key_or_a_non_idempotent_op_reads_nothing(reads: list[Any]) -> None:
     assert _decide(_op(), None, "", _In()) == gates.Replay()
     assert _decide(_op(idempotent=False), None, "k", _In()) == gates.Replay()
+    assert _decide(_op(replays=False), None, "k", _In()) == gates.Replay()
     assert reads == []
 
 

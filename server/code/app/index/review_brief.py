@@ -20,18 +20,21 @@ tokens, truncated}`:
 
 - `paths` — the class of every changed path and whether
                 the change is test-only;
-- `symbols`   — the functions the hunks touch, with hop-1 call sites and
-                weekly fan-in; the wiring the PR adds that nothing but a registry
-                or its own class reaches (`WIRING_KINDS`) is a count per kind in
-                `collapsed`, not a row, and is claimed like any other row;
+- `symbols`   — the definitions the hunks touch, read one per changed file
+                before a second, each file's most-called first, with hop-1 call
+                sites and weekly fan-in; the ones past `MAX_SYMBOL_ROWS` are named
+                by file in `not_read`, stored as the payload's `symbols_not_read`
+                and served in the section; the wiring the PR adds that nothing but a
+                registry or its own class reaches (`WIRING_KINDS`) is a count per
+                kind in `collapsed`, not a row, and is claimed like any other row;
 - `tests`     — the first tests code.test_gate lists for the diff, one per test
                 with the reason it is there and how many were left out; a coverage
-                claim per touched function and setting, with the claim's strongest
+                claim per touched definition and setting, with the claim's strongest
                 evidence tier and only the tests of that tier; and the test file this
                 PR's fingerprint belongs in;
 - `settings`  — the facts of every setting the diff declares, changes in the
                 history file or uses in a new stateless test;
-- `history`   — each touched function's regression record;
+- `history`   — each touched definition's regression record;
 - `blame`     — the merged PRs that last touched the lines this PR deleted
                 at the parent of the merge commit;
 - `qa`        — the tracker record at the PR and its symbols, when bound;
@@ -46,9 +49,11 @@ tokens, truncated}`:
                 token check against the diff; read on every call and never stored
                 (`rationale_section`).
 
-Tiers select sections; a positive request budget trims whole rows, largest section
-first. A trimmed section keeps its verdict and says `truncated`. The read answers
-with one `verdict` before any section (`brief_verdict`), from the whole brief.
+Tiers select sections; a positive request budget trims the largest section first, by
+whole rows; the symbols section drops `not_read`'s names first, counts each row it trims
+in its file's `not_read` count, and drops the counts last (`apply_budget`). A trimmed
+section keeps its verdict and says `truncated`. The read answers with one `verdict`
+before any section (`brief_verdict`), from the whole brief.
 
 Pure helpers (diff parsing, section verdicts, tiering, canonical JSON) are
 module functions; the reads go through the caller's `call(op, body)` — the op
@@ -71,6 +76,7 @@ from server.code.domain.anchor import bare_name, mentions
 from server.code.domain.index.coverage_claim import COVERED_BY, PR_COOCCURRENCE
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_UNREAD, CAUSE_UNMAPPED
 from server.code.domain.index.verdicts import ABSTAIN_VERDICTS, VERDICT_NO_SEEDS_IN_HUNKS
+from server.code.domain.lines_since import Hunk, HunkIndex
 from server.memory.domain import code_change
 
 logger = logging.getLogger(__name__)
@@ -81,7 +87,7 @@ logger = logging.getLogger(__name__)
 # builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
 # a brief of this version by its own rules, so a new cause ships its reading there first
 # (rolling-upgrades rule 103).
-PAYLOAD_VERSION = 4
+PAYLOAD_VERSION = 7
 
 SECTION_ORDER: tuple[str, ...] = (
     "paths",
@@ -127,7 +133,6 @@ RESTRICTED = "restricted"  # qa: bound namespace is restricted; never cached her
 
 # Per-PR read caps: the brief is built once, but on the ingest path it sits
 # between a merge and the watermark advance, so every fan-out is bounded.
-MAX_SYMBOL_ROWS = 30
 MAX_COVERAGE_SYMBOLS = 6
 MAX_HISTORY_SYMBOLS = 6
 MAX_SETTINGS = 8
@@ -137,6 +142,9 @@ MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's and CodeTestGateInput.diff's 
 # The changed files the brief's impact and test-gate reads seed from.
 # not a setting: CodeImpactInput.files' and CodeTestGateInput.files' max_length
 SEED_FILES = 50
+# The touched definitions the symbols section reads, one per file before a second.
+# not a setting: it bounds a stored row list
+MAX_SYMBOL_ROWS = 50
 # The rows of code.test_gate the tests to run first are picked from.
 # not a setting: CodeTestGateInput.limit's maximum
 GATE_ROWS = 200
@@ -468,6 +476,91 @@ def reversed_diff(diff: str) -> str:
     return "\n".join(out + block["+"] + block["-"])
 
 
+@dataclass
+class _DiffHunk:
+    """A hunk header of the diff `placed_old_side` places: its line index in the output
+    (None when its file is not in `since`), its file, the header and the markers of its
+    first and last body lines."""
+
+    at: int | None
+    path: str
+    header: re.Match[str]
+    first: str = ""
+    last: str = ""
+
+
+def placed_old_side(diff: str, since: dict[str, list[Hunk]]) -> tuple[str, set[str]]:
+    """(`diff` with the old side of each hunk of a file in `since` moved to where its lines
+    are at a later commit, the files of `since` that cannot be placed so). `since` holds a
+    file's `-U0` hunks from the diff's old side to that later commit. A hunk is placed when
+    the later commit changed none of its old lines, context lines included, and inserted no
+    line between two of them, nor next to lines it adds before its first old line or after
+    its last (`HunkIndex.moved_start`); a file with a hunk that is not keeps its line
+    numbers, as does one of `since` the diff names by no header (a path git quotes). Other
+    files pass unchanged."""
+    out: list[str] = []
+    hunks: list[_DiffHunk] = []
+    seen: set[str] = set()
+    old = path = ""
+    cur = _Cursor()
+    for line in diff.split("\n"):
+        out.append(line)
+        if cur.in_hunk() and _hunk_line(cur, line):
+            if hunks and hunks[-1].at is not None and not line.startswith("\\"):
+                mark = line[:1] or " "
+                hunks[-1].first = hunks[-1].first or mark
+                hunks[-1].last = mark
+            continue
+        _between_hunks(cur, line)
+        m = _HUNK_HEADER.match(line)
+        if line.startswith("diff "):
+            old = path = ""
+        elif line.startswith("--- "):
+            old = line
+        elif line.startswith("+++ "):
+            path = _side_path(line, "b/") or _side_path(old, "a/")
+            seen.add(path)
+        elif m:
+            hunks.append(_DiffHunk(len(out) - 1 if path in since else None, path, m))
+    indexed = {p: HunkIndex(h) for p, h in since.items()}
+    unplaced = since.keys() - seen
+    moved: list[tuple[int, str, str]] = []  # (line index, path, the header placed)
+    for h in hunks:
+        if h.at is None or h.path in unplaced:
+            continue
+        count = int(h.header.group(2) or 1)
+        start = indexed[h.path].moved_start(
+            int(h.header.group(1)), count, before=h.first == "+", after=h.last == "+"
+        )
+        if start is None:
+            unplaced.add(h.path)
+            continue
+        old_count, new_count = h.header.group(2), h.header.group(4)
+        old_len = f",{old_count}" if old_count is not None else ""
+        new_len = f",{new_count}" if new_count is not None else ""
+        header = f"@@ -{start}{old_len} +{h.header.group(3)}{new_len} @@{h.header.group(5)}"
+        moved.append((h.at, h.path, header))
+    # a file is placed whole or not at all
+    for i, p, header in moved:
+        if p not in unplaced:
+            out[i] = header
+    return "\n".join(out), unplaced
+
+
+def placed_runs(
+    runs: dict[str, list[tuple[int, int]]], since: dict[str, list[Hunk]]
+) -> dict[str, list[tuple[int, int]]]:
+    """`DiffFacts.added` with the runs of each file in `since` moved as `placed_old_side`
+    moves its hunks. `since` holds only the files `placed_old_side` placed: a run lies
+    inside a placed hunk, so both its ends move by the same lines."""
+    out = dict(runs)
+    for p, hunks in since.items():
+        if p in runs:
+            s = HunkIndex(hunks)
+            out[p] = [(s.line(a), s.line(b)) for a, b in runs[p]]
+    return out
+
+
 def _setting_names(body: str, *, marker: str, path: str) -> list[tuple[str, str]]:
     """The setting names one changed line names, with the class of the
     evidence: `declared` / `obsoleted` in a settings-defining file, `history`
@@ -557,9 +650,10 @@ def section(
     note: str = "",
     failed: list[str] | None = None,
 ) -> dict[str, Any]:
-    """One section. `failed` names the reads of it that raised (`failure_cause`), which are
-    among its `causes` too unless no verdict rests on the read (`code.test_home`,
-    `code.test_gate`); the key rides only when there are any."""
+    """One section. `failed` names the reads of it that raised (`failure_cause`), or the
+    PR's diff when the brief needed it and did not read it, so the brief is not of its
+    change; they are among its `causes` too unless no verdict rests on the read
+    (`code.test_home`, `code.test_gate`). The key rides only when there are any."""
     rows = rows or []
     out: dict[str, Any] = {
         "status": status if rows or status != SERVED else EMPTY,
@@ -595,17 +689,20 @@ def refused(exc: BaseException) -> bool:
 
 
 def failed_reads(sections: dict[str, dict[str, Any]]) -> list[str]:
-    """`<section>:<read>` for each read of the brief's sections that raised (a section's
-    `failed`). A brief with any is served and not stored, so the next read builds it
-    again."""
+    """`<section>:<read>` for each of the brief's sections' `failed` reads (`section`). A
+    brief with any is served and not stored, so the next read builds it again."""
     return [
         f"{name}:{c}" for name, sec in sections.items() for c in (sec or {}).get("failed") or []
     ]
 
 
 def failed_section(op: str, exc: BaseException) -> dict[str, Any]:
-    cause = failure_cause(op, exc)
-    return section(FAILED, verdict="unknown", causes=[cause], failed=[cause])
+    return failed_of([failure_cause(op, exc)])
+
+
+def failed_of(causes: list[str]) -> dict[str, Any]:
+    """A section that rests on reads that failed, `causes`, and serves nothing else."""
+    return section(FAILED, verdict="unknown", causes=causes, failed=causes)
 
 
 def tier_sections(
@@ -635,8 +732,10 @@ def apply_budget(
 ) -> tuple[dict[str, dict[str, Any]], int]:
     """Trim whole rows, largest section first, until the served sections fit
     the budget. Every section keeps its verdict (and `rows_total`); a
-    trimmed one says `truncated`. Deterministic: ties break on the order of `names`
-    (SERVED_ORDER)."""
+    trimmed one says `truncated`. In the symbols section each `not_read` group, last
+    first, drops its `definitions` and keeps its count; then each row, last first, adds
+    one to its file's count, so every file stays named until the counts go, last first.
+    Deterministic: ties break on the order of `names` (SERVED_ORDER)."""
     out: dict[str, dict[str, Any]] = {}
     for n in names:
         sec = sections.get(n) or section(
@@ -645,21 +744,56 @@ def apply_budget(
             note="the build had no such section",
         )
         out[n] = {**sec, "rows": list(sec.get("rows") or [])}
-        out[n]["tokens"] = estimate_tokens(out[n]["rows"])
+        if NOT_READ in sec:
+            # copies: the budget edits the groups
+            out[n][NOT_READ] = [dict(g) for g in sec[NOT_READ]]
+        out[n]["tokens"] = _served_tokens(out[n])
+    # the symbols section's stored groups: the counts of trimmed rows go after them
+    stored_groups = len(sections.get("symbols", {}).get(NOT_READ) or [])
     total = sum(int(s["tokens"]) for s in out.values())
     while budget and total > budget:
         biggest = max(
-            (n for n in names if out[n]["rows"]),
+            (n for n in names if out[n]["rows"] or out[n].get(NOT_READ)),
             key=lambda n: (int(out[n]["tokens"]), -names.index(n)),
             default=None,
         )
         if biggest is None:
             break
-        out[biggest]["rows"].pop()
-        out[biggest]["truncated"] = True
-        out[biggest]["tokens"] = estimate_tokens(out[biggest]["rows"])
+        sec = out[biggest]
+        groups = sec.get(NOT_READ) or []
+        named = [g for g in groups if "definitions" in g]
+        if named:
+            del named[-1]["definitions"]
+        elif sec["rows"]:
+            row = sec["rows"].pop()
+            if biggest == "symbols":
+                _count_left_out(sec, row["path"], stored_groups)
+        else:
+            groups.pop()
+            if not groups:
+                # no empty list: the cause and `truncated` still say what is left out
+                del sec[NOT_READ]
+        sec["truncated"] = True
+        sec["tokens"] = _served_tokens(sec)
         total = sum(int(s["tokens"]) for s in out.values())
     return out, total
+
+
+def _count_left_out(sec: dict[str, Any], path: str, at: int) -> None:
+    """Counts one more definition of `path` in the section's `not_read`. A file not
+    counted yet goes in at `at`, after the stored groups, so the files of the rows
+    trimmed keep the rows' order and the last row's file is the first count dropped."""
+    groups = sec.setdefault(NOT_READ, [])
+    for g in groups:
+        if g["path"] == path:
+            g["definitions_left_out"] += 1
+            return
+    groups.insert(at, {"path": path, "definitions_left_out": 1})
+
+
+def _served_tokens(sec: dict[str, Any]) -> int:
+    """The tokens of a section's rows and its `not_read`."""
+    return estimate_tokens(sec["rows"]) + estimate_tokens(sec.get(NOT_READ) or [])
 
 
 def decisions_of(sections: dict[str, dict[str, Any]]) -> dict[str, bool]:
@@ -684,19 +818,27 @@ BriefVerdict = Literal[
 ]
 BRIEF_VERDICTS: tuple[BriefVerdict, ...] = get_args(BriefVerdict)
 # The causes a build adds when a fan-out cap, or a request the op refuses (`refused`),
-# left subjects out: `not_claimed:<n>` on `tests` (touched functions and settings no
-# coverage claim was read for), `not_read:<n>` on `symbols` (touched functions past
-# `MAX_SYMBOL_ROWS`), `history`, `settings` and `blame`.
+# left subjects out: `not_claimed:<n>` on `tests` (touched definitions and settings no
+# coverage claim was read for), `not_read:<n>` on `symbols` (touched definitions it did
+# not read, named in the section's `not_read` unless impact's list left them out),
+# `history`, `settings` and `blame`.
 NOT_CLAIMED = "not_claimed"
 NOT_READ = "not_read"
+# The payload key of the symbols section's `not_read`, served in the section.
+SYMBOLS_NOT_READ = "symbols_not_read"
 # Symbols causes for lines mapped onto no row at their commit: changed source files that
-# differ between the commit the diff's old side is and the one the index rows are at
-# (`drifted:<n>`), changed source files the index holds no row of (`ungraphed:<n>`), and
-# changed files whose row records an index error, whose symbol rows are an older
-# commit's or none (`index_error:<n>`)
+# differ between the commit the diff's old side is and the one the index rows are at, and
+# whose lines `placed_old_side` does not place there (`drifted:<n>`), changed source files
+# the index holds no row of (`ungraphed:<n>`), and changed files whose row records an index
+# error, whose symbol rows are an older commit's or none (`index_error:<n>`)
 DRIFTED = "drifted"
 UNGRAPHED = "ungraphed"
 INDEX_ERROR = "index_error"
+# Set on a brief the build would not store: a read failed or fell back, or a later read may
+# build it differently. Never in a stored row, since such a brief is not stored.
+HELD_BACK = "held_back"
+# Why a brief of a posted post-image has no diff.
+NO_DIFF_POSTED = "no pr_diff posted"
 # A history or settings row that did not decide (`unknown:<n>`)
 UNDECIDED = "unknown"
 # The tests cause the verdict adds when it reads the brief, for `covered_by` claims whose
@@ -719,21 +861,24 @@ def brief_verdict(
 ) -> tuple[BriefVerdict, list[str]]:
     """(verdict, causes) of a brief over every section it holds, served or not, in order:
 
-    - `gaps`: a touched function or setting is uncovered, a touched function has a
+    - `gaps`: a touched definition or setting is uncovered, a touched definition has a
       regression record, a setting CI randomizes, or a design decision to read against
       the diff (`rationale` says `check`); the causes name each, as the `decisions`
-      key that holds it or `rationale_check`;
+      key that holds it or `rationale_check`, then what the brief did not read in full,
+      as the first `unsettled` below names it, then the causes of `tests` (with
+      `tests:cooccurrence_only:<n>`), `history` and `settings`;
     - `unsettled`, when what the brief is of was not read in full: no changed path
-      (`paths:no_paths`), an unread diff (`paths:diff_unread`), a symbols read that
-      could not answer (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised)
-      or was cut (`symbols:not_read:<n>`), a changed source line in no function it
-      holds (`symbols:unmapped_changes`), a changed source file whose new side was not
+      (`paths:no_paths`), an unread diff (`paths:diff_unread`) or one git read with no line
+      of the changed files (`paths:diff_empty`), a symbols read that could not answer
+      (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised) or was cut
+      (`symbols:not_read:<n>`), a changed source line in no function and placed on no
+      definition (`symbols:unmapped_changes`), a changed source file whose new side was not
       read to place the lines the diff adds (`symbols:new_side_unread`), whose lines are
       mapped onto rows of another commit (`symbols:drifted:<n>`) or that has no row
       (`symbols:ungraphed:<n>`), a changed file whose row records an index error
-      (`symbols:index_error:<n>`), an open PR's overlay that was off
-      (`overlay:<reason>`) or partial (`overlay:partial`), a brief stored at an older
-      payload `version`, built by rules that have changed since (`brief:v<n>`);
+      (`symbols:index_error:<n>`), an open PR's overlay that was off (`overlay:<reason>`) or
+      partial (`overlay:partial`), a brief stored at an older payload `version`, built by
+      rules that have changed since (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
     - `unsettled`, when a check did not run in full, did not decide or rests on a
@@ -760,8 +905,6 @@ def brief_verdict(
         ("rationale_check", v[RATIONALE] == "check"),
     )
     gaps = [name for name, hit in hits if hit]
-    if gaps:
-        return "gaps", gaps
     symbols = sections.get("symbols") or {}
     unread = [f"paths:{c}" for c in (sections.get("paths") or {}).get("causes") or []]
     if v["paths"] == "no_paths":
@@ -787,26 +930,29 @@ def brief_verdict(
         unread.append(f"overlay:{overlay_note.split(':', 1)[0] if off else 'partial'}")
     if version < PAYLOAD_VERSION:
         unread.append(f"brief:v{version}")
-    if unread:
-        return "unsettled", list(dict.fromkeys(unread))
-    if v["paths"] in ("test_only", "no_src"):
-        return "no_source_change", []
+    unread = list(dict.fromkeys(unread))
+    # the checks that did not run in full, decide or rest on more than a co-change
+    causes_of = {
+        n: list((sections.get(n) or {}).get("causes") or [])
+        for n in ("tests", "history", "settings")
+    }
     # A claim whose strongest test only changed in a PR with the source is a lead, not
     # proof: the claim op says `covered_by` on it, the brief does not settle on it
-    tests = sections.get("tests") or {}
     co_changed = sum(
         1
-        for r in tests.get("rows") or []
+        for r in (sections.get("tests") or {}).get("rows") or []
         if r.get("verdict") == COVERED_BY and r.get("strongest_tier") == PR_COOCCURRENCE
     )
-    tests_causes = list(tests.get("causes") or [])
     if co_changed:
-        tests_causes.append(f"{COOCCURRENCE_ONLY}:{co_changed}")
-    checks = [f"tests:{c}" for c in tests_causes] + [
-        f"{n}:{c}"
-        for n in ("history", "settings")
-        for c in (sections.get(n) or {}).get("causes") or []
-    ]
+        causes_of["tests"].append(f"{COOCCURRENCE_ONLY}:{co_changed}")
+    checks = [f"{n}:{c}" for n, causes in causes_of.items() for c in causes]
+    if gaps:
+        # a gap on what was read says nothing of the rest: name what was not read too
+        return "gaps", list(dict.fromkeys([*gaps, *unread, *checks]))
+    if unread:
+        return "unsettled", unread
+    if v["paths"] in ("test_only", "no_src"):
+        return "no_source_change", []
     if v[RATIONALE] not in _SETTLED_RATIONALE:
         checks.append(f"rationale:{v[RATIONALE] or 'not_requested'}")
     if v["tests"] not in ("covered", "no_subjects"):
@@ -957,12 +1103,12 @@ def settings_verdict(rows: list[dict[str, Any]]) -> str:
 
 
 def history_verdict(rows: list[dict[str, Any]]) -> str:
-    """`regressions` only on function-level evidence — a fix PR that NAMES
-    the function (title, body or a review comment in its span; QA's diff
-    match when bound), a revert, or an issue traced back to a PR touching
-    it. A fix that merely touched the file is `file_fixes`: on a hot file
-    nearly every window holds one, so it decides nothing. `clean` when the
-    window holds neither."""
+    """`regressions` on a fix PR that NAMES the function (the tracker record's diff match,
+    else a review comment in its span), a revert that touched it (or, without the tracker
+    record, its file), or an issue traced back to a PR touching it. A fix that merely
+    touched the file, its title naming the function or not, is `file_fixes`: on a hot file
+    nearly every window holds one, so it decides nothing. `clean` when the window holds
+    neither."""
     if not rows:
         return "no_symbols"
     if any(
@@ -1176,6 +1322,9 @@ class BriefInputs:
     title: str
     changed_paths: list[str]
     diff: str
+    # the PR changed files but their diff could not be read; an empty diff git returned
+    # counts as read
+    diff_unread: bool
     parent_sha: str = ""
     indexed_commit: str = ""
     path_prefixes: tuple[str, ...] = ()
@@ -1184,10 +1333,26 @@ class BriefInputs:
     open: bool = False
     head_sha: str = ""  # an open PR's head: the commit its diff is read at
     # The changed paths inside the indexed prefixes, tests aside, that differ between the
-    # commit the diff's old side is and the one the index rows are at, and the read of
-    # them that raised (`failure_cause`)
+    # commit the diff's old side is and the one the index rows are at, including those
+    # `build_brief` may place (`hunks_since_merge`), and the drift read that raised
+    # (`failure_cause`)
     drifted: tuple[str, ...] = ()
     drift_failed: str = ""
+    # The files of `drifted` whose `-U0` hunks between those two commits were read:
+    # `build_brief` places their diff lines at the rows' commit (`placed_old_side`) and
+    # takes the ones it places out of `drifted`
+    hunks_since_merge: dict[str, list[Hunk]] = field(default_factory=dict)
+    # The history section reads the record as it stood before this time (ISO-8601, the
+    # PR's merge), as code.symbol_history's `before`; "" = up to the indexed head
+    history_before: str = ""
+    # Why the PR's diff was not read (`failure_cause`, `git_diff:no_git_mirror`)
+    diff_failed: str = ""
+
+    @property
+    def diff_empty(self) -> bool:
+        """The PR changed files and git read their diff with no line in it, as for a merge
+        whose changes were on its branch already."""
+        return bool(self.changed_paths) and not self.diff and not self.diff_unread
 
 
 # ---------------------------------------------------------------------------
@@ -1206,6 +1371,9 @@ def serve(
     tier = tier if tier in TIERS else DEFAULT_TIER
 
     stored = dict(payload.get("sections") or {})
+    not_read = payload.get(SYMBOLS_NOT_READ)
+    if not_read and "symbols" in stored:
+        stored["symbols"] = {**stored["symbols"], NOT_READ: not_read}
     names = tier_sections(tier, requested, present=set(stored))
     out, used = apply_budget(stored, names, budget)
     return out, used, budget
@@ -1231,6 +1399,7 @@ __all__ = [
     "SEED_FILES",
     "SERVED",
     "SERVED_ORDER",
+    "SYMBOLS_NOT_READ",
     "TIERS",
     "UNDECIDED",
     "UNGRAPHED",
@@ -1251,6 +1420,8 @@ __all__ = [
     "has_check",
     "names_in",
     "parse_diff",
+    "placed_old_side",
+    "placed_runs",
     "rationale_section",
     "refused",
     "reversed_diff",

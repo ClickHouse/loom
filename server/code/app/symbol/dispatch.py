@@ -8,10 +8,11 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app.candidates import overrides_of
-from server.code.app.ttl_cache import TtlCache
+from server.code.app.symbol.resolve import walk_ids
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 
 
@@ -76,7 +77,9 @@ async def _dispatch_missing(
 
 
 # (has live `overrides` edges, the failed read's kind or "")
-_OVR_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(3600.0)
+_OVR_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(
+    3600.0, name="code.override_probe"
+)
 # How long a namespace probe's fail-closed answer after a read error is kept.
 PROBE_ERROR_TTL_S = 30.0
 
@@ -186,13 +189,10 @@ async def _dispatch_seeds(
         #    relationships). When present they are authoritative and the
         #    hierarchy walk below is skipped for this seed.
         try:
+            # an overload's lent compiler ids hold the compiler tier's overrides edges
+            ids = walk_ids(s)
             ov = await repo.edges_for_symbols(
-                org,
-                ns,
-                [str(s["symbol_id"])],
-                direction="callees",
-                edge_kinds=["overrides"],
-                limit=10,
+                org, ns, ids, direction="callees", edge_kinds=["overrides"], limit=10 * len(ids)
             )
         except Exception as err:  # noqa: BLE001 — the walk goes on without the exact edges
             degradations.partial("code_index", "override_edges_unread", err)

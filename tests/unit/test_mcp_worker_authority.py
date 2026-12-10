@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import ssl
 import time
 import unittest
 from dataclasses import replace
@@ -235,6 +236,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             signing_key=signing_key,
             grant_seconds=5,
             max_response_bytes=4096,
+            tls=ssl.create_default_context(),
             _transport=httpx.MockTransport(answer),
         )
         self.addAsyncCleanup(channel.close)
@@ -311,6 +313,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             signing_key=signing_key,
             grant_seconds=5,
             max_response_bytes=4096,
+            tls=ssl.create_default_context(),
             _transport=httpx.MockTransport(answer),
         )
         self.addAsyncCleanup(channel.close)
@@ -494,6 +497,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             signing_key=signing_key,
             grant_seconds=5,
             max_response_bytes=4096,
+            tls=ssl.create_default_context(),
             _transport=httpx.MockTransport(answer),
         )
         self.addAsyncCleanup(channel.close)
@@ -815,3 +819,66 @@ async def test_a_caller_with_no_account_standing_answers_denied() -> None:
                 assert str(refused) == "denied"
             else:
                 raise AssertionError("standing answered without account standing")
+
+
+async def test_an_unreadable_protection_proof_is_raised_by_a_live_read() -> None:
+    """Fails when a live source read answers a protection proof that was not read as one
+    of its closed statuses, which a caller does not resend."""
+    from unittest.mock import AsyncMock, patch
+
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.auth.session_protection import request_declaration
+    from server.core import request_tail, request_work
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.api.models_source_live import KnowledgeSourceLiveInput
+    from server.knowledge.app import mcp_worker_protected as protected
+    from server.knowledge.app.mcp_worker_live_op import read_source_live
+    from server.operations.base import Role
+
+    unread = BackendUnavailableError(
+        "Session protection state could not be confirmed; retry shortly",
+        operation="session_protection",
+        retry_after_s=5,
+    )
+    require = AsyncMock(side_effect=unread)
+
+    def unused(*args):
+        raise AssertionError("the directory was read before the protection check")
+
+    directory = protected.LiveSourceDirectory(
+        unused, unused, unused, unused, unused, unused, unused
+    )
+    auth = AuthInfo(
+        subject="bob",
+        org="org",
+        namespaces=("collection",),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+    scope = {"type": "http", "headers": [(b"x-loom-session-protection", b"v1")]}
+    answers: list[object] = []
+
+    async def downstream(scope, _receive, _send) -> None:
+        with request_declaration(scope), request_work.http_owner(scope):
+            set_current_auth(auth)
+            try:
+                request_work.begin()
+                request = KnowledgeSourceLiveInput(
+                    org="org", namespace="collection", name="documents", resource_id="urn:exact"
+                )
+                try:
+                    answers.append(await read_source_live(request, directory))
+                except BackendUnavailableError as error:
+                    answers.append(error)
+            finally:
+                set_current_auth(None)
+
+    with (
+        patch.object(type(protected.settings), "auth_actually_required", return_value=True),
+        patch.object(protected.settings, "knowledge_mirrored_sources_enabled", True),
+        patch.object(protected.session_admission, "require", require),
+    ):
+        await request_tail.RequestTailMiddleware(downstream)(scope, None, AsyncMock())
+    assert answers == [unread]
+    require.assert_awaited_once_with(auth)

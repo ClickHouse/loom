@@ -5,9 +5,11 @@ on the namespace and a classification the deployment's workers may read. The mod
 of an `assist` pass needs a model provider, the org's model calls, an unspent share of
 the namespace's daily cost cap and a guide. A repeated question of such a pass is
 counted as `draftable` only where knowledge gaps are on, the namespace keeps query text,
-holds a document written for no one user and mirrors no document source. The worker's
-tick and pass, the model step, the question walk and `curator.status` read each through
-the function here, so the `setup` list of the answer says what the worker reads. Each
+holds a document written for no one user and mirrors no document source, and an answer
+to one is drafted only while fewer drafted answers than the cap wait for review. The
+worker's tick and pass, the model step, the question walk, the draft step and
+`curator.status` read each through the function here, so the `setup` list of the answer
+says what the worker reads. Each
 takes the namespace it is asked about, and one that reads the deployment alone ignores
 it. A prerequisite that cannot be read is not met (docs/architecture/curator.md).
 """
@@ -30,6 +32,7 @@ from server.memory.api.models_curator import CuratorSetup
 from server.memory.app.decision_extract import no_model_error
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
+from server.memory.store import learnings
 from server.observability import capture_consent, degradations
 from server.observability.budget import namespace_over_cap
 from server.settings import settings
@@ -55,6 +58,13 @@ async def fleet_ready(org: str = "", namespace: str = "") -> bool:
     """Every live replica has the migration that adds the mode. A fleet that cannot be
     read is not ready (`fleet_at`)."""
     return await fleet_at(get_client(), codes.CURATOR_MODE_MIGRATION)
+
+
+async def counts_ready() -> bool:
+    """Every live replica has the migration that adds the finding counts' table. A pass
+    stores its counts only then; it is no prerequisite of the pass, so it is in neither
+    `GATES` nor `codes.SETUP`. A fleet that cannot be read is not ready (`fleet_at`)."""
+    return await fleet_at(get_client(), codes.FINDING_COUNTS_MIGRATION)
 
 
 async def mode_on(org: str, namespace: str) -> bool:
@@ -129,6 +139,13 @@ async def no_mirrored_source(org: str, namespace: str) -> bool:
     return not await source_access.has_active_mirrored_sources(org, namespace)
 
 
+async def under_draft_cap(org: str, namespace: str) -> bool:
+    """Fewer than `DRAFT_OPEN_MAX` of the curator's drafted answers wait for review in
+    the namespace. A decided draft is not counted."""
+    limit = codes.DRAFT_OPEN_MAX + 1
+    return await learnings.open_curator_drafts(org, namespace, limit=limit) < codes.DRAFT_OPEN_MAX
+
+
 # The read of each prerequisite `codes.SETUP` lists: what it answers is true for one that
 # is met.
 GATES: dict[str, Callable[[str, str], Awaitable[object]]] = {
@@ -144,6 +161,7 @@ GATES: dict[str, Callable[[str, str], Awaitable[object]]] = {
     "capture_on": capture_on,
     "shared_documents": shared_documents,
     "no_mirrored_source": no_mirrored_source,
+    "under_draft_cap": under_draft_cap,
 }
 
 

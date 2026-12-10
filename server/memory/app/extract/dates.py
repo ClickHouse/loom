@@ -26,13 +26,21 @@ from server.memory.domain.extraction_temporal import (
 )
 
 
+def cited_turn_iso(indices: list[int] | None, stamps: list[str]) -> str | None:
+    """The time of the latest stamped message among `indices`, as the ISO text a fact
+    is anchored with (`apply_message_timestamps`); None when none of them is stamped.
+    `stamps` holds each message's `_message_stamp`."""
+    cited = [stamps[i] for i in (indices or []) if 0 <= i < len(stamps) and stamps[i]]
+    return max(cited).replace(" ", "T") + ":00" if cited else None
+
+
 def apply_message_timestamps(
     facts: list[ExtractedFact], messages: list[dict[str, object]]
 ) -> list[ExtractedFact]:
-    """Deterministic per-turn anchoring: a fact whose cited
-    source messages all carry timestamps, and which the extractor left
-    unanchored or anchored only to the day, takes the latest cited
-    message's timestamp as temporal_anchor and valid_at. Never overrides an
+    """Deterministic per-turn anchoring: a fact that cites a
+    timestamped message, and which the extractor left
+    unanchored or anchored only to the day, takes the latest timestamped
+    cited message's time as temporal_anchor and valid_at. Never overrides an
     anchor with a time of day or a different date the model chose."""
     if not facts or not messages:
         return facts
@@ -41,19 +49,17 @@ def apply_message_timestamps(
         return facts
     out: list[ExtractedFact] = []
     for f in facts:
-        idxs = [i for i in (f.source_message_indices or []) if 0 <= i < len(stamps) and stamps[i]]
-        if not idxs:
+        iso = cited_turn_iso(f.source_message_indices, stamps)  # latest cited turn
+        if iso is None:
             out.append(f)
             continue
-        stamp = max(stamps[i] for i in idxs)  # latest cited turn
-        iso = stamp.replace(" ", "T") + ":00"
         anchor = f.temporal_anchor
-        day_only = anchor is None or (anchor.endswith("T00:00:00") and anchor[:10] == stamp[:10])
+        day_only = anchor is None or (anchor.endswith("T00:00:00") and anchor[:10] == iso[:10])
         if not day_only:
             out.append(f)
             continue
         valid = f.valid_at
-        valid_day_only = valid is None or (valid.endswith("T00:00:00") and valid[:10] == stamp[:10])
+        valid_day_only = valid is None or (valid.endswith("T00:00:00") and valid[:10] == iso[:10])
         out.append(replace(f, temporal_anchor=iso, valid_at=iso if valid_day_only else valid))
     return out
 
@@ -93,8 +99,7 @@ def _apply_temporal_anchor_backstop(
     out: list[ExtractedFact] = []
     changed = False
     for f in facts:
-        idxs = [i for i in (f.source_message_indices or []) if 0 <= i < len(stamps) and stamps[i]]
-        said_on = max(stamps[i] for i in idxs)[:10] if idxs else (observation_date or "")[:10]
+        said_on = (cited_turn_iso(f.source_message_indices, stamps) or observation_date or "")[:10]
         # The phrase lives in the turn; the model's value may have dropped the
         # weekday ("happening on 2024-10-08 at 2:00 PM next week"). When a
         # cited turn names a weekday, the turn decides; otherwise the value.

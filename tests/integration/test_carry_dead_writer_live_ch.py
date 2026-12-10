@@ -26,7 +26,12 @@ from server.core import rmt_carry
 from server.core.ch import CHClient
 from server.core.ch_errors import error_code
 
-pytestmark = pytest.mark.usefixtures("ch_target_required")
+pytestmark = [
+    pytest.mark.usefixtures("ch_target_required"),
+    pytest.mark.lite_differs(
+        "kills a second writer process mid-INSERT; Lite serves one process per data directory"
+    ),
+]
 
 _WRITER = """
 import asyncio, sys

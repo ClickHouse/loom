@@ -112,6 +112,7 @@ The keys refused by name configure the host that runs the skill: its tools, hook
 | `bom_before_frontmatter` | A byte-order mark before the first `---`: a host that reads `---` only as the file's first bytes loads no name and no description        |
 | `key_not_in_format`      | An allowed key outside the open format's own: accepted here, refused by a strict reader of the format                                    |
 | `literal_namespace`      | The checked namespace's own name written out as a whole word ([the namespace token](#the-namespace-token))                               |
+| `original_namespace`     | On the answer of a fork: the name of the namespace the skill was forked from, written out as a whole word ([a fork](#a-fork))            |
 
 ## The content hash
 
@@ -143,14 +144,50 @@ An unknown name has `known=false` and the other fields empty. `mcp` is a fact of
 
 `operations` is empty for a package over its byte or file limit.
 
-The report never refuses and never changes `ok`. It is a match on names, not a reading of the text, and it has known false matches:
+Five operations answer the report. `skill.check`, `skill.save` and `skill.fork` read the text and answer each name at its first mention; a save and a fork store the names. `skill.get` and a publish through [`skill.decide`](#a-decision) answer the stored names of a revision, judged against the build that answers: a stored name has no place in the text, so `path` is empty and `line` is 0.
+
+The report never refuses and never changes `ok`. It is a match on names, not a reading of the text, and it has known false matches, [counted on the repository's skills](#measured-on-the-repositorys-skills):
 
 - **An example value.** A code span that shows a made-up key or setting shaped like a tool name is reported as an unknown tool.
-- **A name written with a wildcard.** `tracker.source.*` is taken as `tracker.source`, which no build holds.
+- **A name written with a wildcard.** `tracker.source.*` is taken as `tracker.source` and `loom_code_*` as the tool `loom_code_`; no build holds either.
 - **A section that names removed things on purpose.** A migration note that lists retired ops reports each as unknown.
 - **A file name.** A code span such as `memory.md` is a dotted name whose first segment is an op group.
 
 A tool name qualified by a host (a server prefix before `loom_`) is not matched, and argument names are not checked.
+
+### Measured on the repository's skills
+
+`tests/unit/test_skill_operations_measured.py` runs the report over every skill folder this repository tracks and compares each name with a table of labels, one entry a skill text, decided by reading the text. It counts three things:
+
+- **A false match**: an answered name the text does not mean as an operation or tool.
+- **A miss**: a name the text means as an operation or tool, written outside a code span or behind a host's prefix, which the report does not answer.
+- **Not served**: a name the text means as an operation or tool that the build's registry lacks.
+
+| Skill text                                                        | Names answered | False matches | Misses | Not served |
+| ----------------------------------------------------------------- | -------------- | ------------- | ------ | ---------- |
+| `.claude/skills/loom-bench`                                       | 1              | 0             | 0      | 0          |
+| `.claude/skills/loom-debug`                                       | 2              | 0             | 0      | 0          |
+| `.claude/skills/loom-file-issue`                                  | 3              | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/improve-loom-for-my-repo` | 4              | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-code`                | 22             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-memory`              | 31             | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-mentor`              | 68             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-optimize`            | 14             | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-setup`               | 1              | 0             | 0      | 0          |
+| `server/transport/served_skills/loom-memory`                      | 30             | 1             | 0      | 0          |
+| `skills/loom`                                                     | 118            | 0             | 0      | 0          |
+| `skills/loom-code`                                                | 24             | 0             | 0      | 0          |
+| `skills/loom-memory`                                              | 32             | 1             | 0      | 0          |
+| `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
+| Total                                                             | 355            | 4             | 0      | 0          |
+
+26 skill texts are measured; 12 of them name no operation and have no row. 9 more folders are copies that answer the same names as a text above and are counted once.
+
+A miss is looked for with the report's own two patterns, run over every line of the Markdown files, and one more pattern for a tool name behind a host's prefix. A name that also stands in a code span is answered and is no miss, and an operation a text describes without its name is not counted.
+
+The counts are those of a build with `mcp_code_upload_tools` off, the default. No repository skill names a tool that setting adds, so they are the same with it on.
+
+`python -m pytest tests/unit/test_skill_operations_measured.py` reproduces the counts. It fails when a row, the total or the sentence under the table differs from the labels, and when a repository skill names an operation or tool the labels lack.
 
 ## The command
 
@@ -189,21 +226,21 @@ A memory namespace holds skills of its own beside the built-in ones. `skill.save
 
 `loom.skills` holds one row per act on a skill (`schemas/migrations/128_skills.sql`). It is a MergeTree sorted by `(org, namespace, name, seq)`: a row is never replaced, so no read needs `FINAL`, and the rows of one skill are one range of the key.
 
-| Column                           | Holds                                                                                |
-| -------------------------------- | ------------------------------------------------------------------------------------ |
-| `seq`                            | The act's place among the acts of its name, from 1                                   |
-| `act`                            | `save`, `publish`, `reject`, `archive` or `delete`                                   |
-| `revision`, `content_sha256`     | The revision the act names, and the [content hash](#the-content-hash) of its files   |
-| `description`, `listed`          | The frontmatter `description`; `listed` is 0 when `disable-model-invocation` is true |
-| `content`, `files`               | The text of `SKILL.md`, and the other files by path                                  |
-| `op_names`                       | The names of the [operations report](#the-operations-report), in its order           |
-| `contributors`                   | The subjects behind the revision's unpublished text, the saver last                  |
-| `note`, `origin`                 | The saver's note, and the `source` the save declared, as JSON                        |
-| `agent`, `user_id`, `session_id` | `-`: a skill belongs to its namespace                                                |
-| `actor`, `source_class`          | Set by the server: from the token, and from the downgrade the request declared       |
-| `build_commit`, `at`             | The build that wrote the row, and when                                               |
+| Column                           | Holds                                                                                                    |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `seq`                            | The act's place among the acts of its name, from 1                                                       |
+| `act`                            | `save`, `publish`, `reject`, `archive` or `delete`                                                       |
+| `revision`, `content_sha256`     | The revision the act names, and the [content hash](#the-content-hash) of its files                       |
+| `description`, `listed`          | The frontmatter `description`; `listed` is 0 when `disable-model-invocation` is true                     |
+| `content`, `files`               | The text of `SKILL.md`, and the other files by path                                                      |
+| `op_names`                       | The names of the [operations report](#the-operations-report), in its order                               |
+| `contributors`                   | The subjects behind the revision's unpublished text, the saver last                                      |
+| `note`, `origin`                 | The saver's note, and as JSON the `source` a save declared or the `forked_from` a fork recorded          |
+| `agent`, `user_id`, `session_id` | `-`: a skill belongs to its namespace                                                                    |
+| `actor`, `source_class`          | Set by the server: from the token, and from the downgrade the request declared, or `imported` for a fork |
+| `build_commit`, `at`             | The build that wrote the row, and when                                                                   |
 
-`skill.save` writes `save` rows. `skill.delete` writes a `delete` row and, when it takes the served revision away or deletes the whole of an archived skill, an `archive` row above it. `skill.decide` writes `publish`, `reject` and `archive` rows. The fold reads all five.
+`skill.save` and `skill.fork` write `save` rows. `skill.delete` writes a `delete` row and, when it takes the served revision away or deletes the whole of an archived skill, an `archive` row above it. `skill.decide` writes `publish`, `reject` and `archive` rows. The fold reads all five.
 
 Every statement on the table is in `server/identity/store/skills.py`. None filters, counts or orders by a rule of the fold: the removal of a delete takes the acts it removes from its caller, and the session listing's read takes the acts it returns every row of and the acts it leaves out. Only the read of one revision's text selects `content` or `files`: a listing, a save and a delete read the acts without their text.
 
@@ -214,23 +251,24 @@ The rows record acts, never a state. `server.identity.domain.skill_state.fold` i
 - **The served revision.** Among the rows that are not a `save`, a `reject` or a `delete`, the highest `seq` decides. It serves only when every row of that `seq` is a `publish` of one revision and one hash, and that revision is not void.
 - **Each revision's state.** `draft` (no decision names it), `published` (it is served), `rejected`, `superseded` (it was published and another revision is served) or `withdrawn` (it was published and nothing is served). A decision names a revision by number and hash, so text never reads as decided under a hash it does not have.
 - **The skill's state.** `published` when a revision is served, `archived` when a row that decides serves nothing, and `unpublished` otherwise.
-- **The open draft.** The latest revision, when its state is `draft`.
+- **The open draft.** The latest revision, when its state is `draft`. The namespace's [worklist](../features/namespaces-and-sharing.md#skill-drafts-in-the-worklist) lists it to the namespace's writers until an admin decides it.
 - **The next numbers.** One above the highest `revision` and the highest `seq` of any row, the rows of void revisions included, so a number is never given twice.
 
 The fold fails closed: an `archive`, an act the build does not know, and rows that share the deciding `seq` and disagree all serve nothing. It is pure, and it reads the rows in one order whatever order they came in, so two replicas that read the same rows answer the same state.
 
 ### A save
 
-`skill.save` takes the folder as `files`, the `expected_revision` its author built on (0 for a skill the namespace does not hold), and an optional `note`, `source` and `source_class`. Like a check it answers HTTP 200 with a report, and `written` says whether a row was stored. The steps, in order:
+`skill.save` takes the folder as `files`, the `expected_revision` its author built on (0 for a skill the namespace does not hold), and an optional `note`, `source`, `source_class` and `evidence`. Like a check it answers HTTP 200 with a report, and `written` says whether a row was stored. The steps, in order:
 
 1. **Refusals that read no skill row.** A `note` over 500 characters or a `source` value over 512, and either one that holds hidden text or reads as a secret, is a validation error that names the field and never quotes it. The handler checks the two bounds, because a wire model's error echoes the value. A collection, and a namespace of any kind but memory, holds no skill: a validation error. A token bound to one end user is refused at admission, and again by the handler.
 2. **The fleet gate.** Until every live replica has applied the table's migration, the op answers 503 `OVERLOADED` with `retry_after_s: 30` (`machines.fleet_at`): a build without the table has no erasure step for it.
 3. **The package rules.** A folder that breaks one answers `written=false` with its `refusals`, as `skill.check` answers them, and no row is read.
-4. **The claim.** The handler takes the lease named `skills:` followed by the JSON of `[org, namespace]` for 60 seconds, waiting up to 5, and holds it over the reads and the insert: a namespace has one save at a time, on every replica. A save that cannot take it answers 503 `OVERLOADED`. The claim is kept until an insert the server has not answered can no longer land, and the reads under it are sequentially consistent ([what that covers](clickhouse.md#read-your-writes)), so each holder reads every row the one before it wrote.
-5. **The same files.** When the latest revision has the folder's `content_sha256`, the answer is `written=false` and `conflict=false` with that revision. A retry of a save that landed therefore writes nothing, whatever `expected_revision` it carries.
-6. **Compare-and-set.** `expected_revision` must be the latest revision. When it is not, the answer is `conflict=true` with `current: {revision, content_sha256}`.
-7. **The bounds** of the table below, answered as `refusals` with `written=false`.
-8. **One `save` row**, inserted synchronously, with the fold's next `revision` and `seq`. The answer is `written=true` and `revision_state: "draft"`.
+4. **The evidence**, below, for a save that names any: an entry that names no row the caller can read answers `written=false` with one `evidence_unreadable` refusal an entry, and no skill row is read. The check runs before the claim, so it never holds the namespace's saves back.
+5. **The claim.** The handler takes the lease named `skills:` followed by the JSON of `[org, namespace]` for 60 seconds, waiting up to 5, and holds it over the reads and the insert: a namespace has one save at a time, on every replica. A save that cannot take it answers 503 `OVERLOADED`. The claim is kept until an insert the server has not answered can no longer land, and the reads under it are sequentially consistent ([what that covers](clickhouse.md#read-your-writes)), so each holder reads every row the one before it wrote.
+6. **The same files.** When the latest revision has the folder's `content_sha256`, the answer is `written=false` and `conflict=false` with that revision. A retry of a save that landed therefore writes nothing, whatever `expected_revision` it carries. One case goes on to the next step: the latest revision is a `draft`, `rejected` or `withdrawn`, the states a publish may leave, and the save names other evidence than that revision stores, compared as sets. The same text saved with one entry more, one less or none is then the next revision.
+7. **Compare-and-set.** `expected_revision` must be the latest revision. When it is not, the answer is `conflict=true` with `current: {revision, content_sha256}`.
+8. **The bounds** of the table below, answered as `refusals` with `written=false`.
+9. **One `save` row**, inserted synchronously, with the fold's next `revision` and `seq`. The answer is `written=true` and `revision_state: "draft"`.
 
 | Refusal              | The namespace or the skill already holds                                        |
 | -------------------- | ------------------------------------------------------------------------------- |
@@ -245,7 +283,37 @@ A service account is a token with the service-account claim, and a row it saved 
 
 **Cost.** A save and a listing read every act of the namespaces they cover, without text: at most 200 skills of 500 saves each in a namespace, their decisions, and the rows of deleted revisions a removal has not taken yet. The text of one revision is read as one row by its key.
 
-**The audit row** holds `name`, `revision`, `content_sha256`, `bytes`, `file_count`, `written` and `conflict`. The audit log outlives an erasure, so no file text and no note reaches it.
+**Evidence.** `evidence` is a list of at most 50 entries, each a `kind` (`run` or `memory`), a `namespace` and an `id`: the runs and memories the files were built from. The server stores the entries as the key `evidence` of the row's `origin`, in the order sent and each once, with a memory's id in its canonical lower-case form. It copies no text, title or author of a row an entry names, and a save without an entry stores no key. Evidence belongs to one revision: a later save states its own, and a fork carries none.
+
+Before the claim, `server.identity.app.skill_evidence.unreadable_positions` answers the positions, counted from 1 in the list as sent, of every entry that fails one of three tests: the caller holds `viewer` on the entry's namespace (`authz.row_in_scope`, asked once for each distinct namespace); a memory's id is a UUID; and the row exists, which is asked only of entries in namespaces the caller reads. The three give the same refusal, and only the position differs, so a refusal confirms nothing about a row the caller cannot read. A run exists while the run ledger holds a row of it (`server.tasks.app.run.existing_run_ids`, one statement for every run of the list). A memory exists while a head that carries its id is not deleted, rejected or redacted, a superseded or an expired head included, and a memory that a consolidation merged exists through the summary the run wrote (`server.memory.app.id_liveness.live_or_merged`: at most four head reads and three ledger reads, however many entries). Every statement reads with sequential consistency: a writer often cites a row it wrote a moment ago.
+
+**The audit row** holds `name`, `revision`, `content_sha256`, `bytes`, `file_count`, `evidence_count`, `written` and `conflict`. `evidence_count` is the number of distinct entries the call sent, never an id or a namespace of one. The audit log outlives an erasure, so no file text and no note reaches it.
+
+### A fork
+
+`skill.fork` copies the published revision of the skill `name` of `from_namespace`, the original, into `namespace` as a draft. It is a save whose files the server read: `skill_save.save_files` is the one function that stores a draft, called by `skill.save` with the files the request sent and by `skill.fork` with the files it read. [Skills](../features/skills.md#fork-a-skill-to-another-namespace) describes a fork from the caller's side. The steps, in order:
+
+1. **Refusals that read no skill row.** A token bound to one end user, a `from_namespace` equal to `namespace`, and a `note` that breaks the rules of a save's note.
+2. **The original's gate.** The transport admits the call at `writer` on `namespace`. The handler asks `viewer` on `from_namespace` (`authz.row_in_scope`); a role check that could not be verified refuses and marks the answer the server's.
+3. **The original.** Two sequentially consistent reads ([what that covers](clickhouse.md#read-your-writes)), before the target's claim: the acts of the name, folded, then the text of the served revision by the `seq`, the number and the hash of its `save` row. An open draft is never read.
+4. **One missing answer.** A caller without the role, no skill of that name, a skill that serves nothing, an archived skill, a namespace that holds no skill, a served revision whose `save` row the table does not hold, and text deleted between the two reads all answer 404 `RESOURCE_NOT_FOUND` with one message. It echoes the request and says nothing of what the server holds.
+5. **Integrity.** The files read are hashed again and must give the served [content hash](#the-content-hash). When they do not, the answer is 500 `INTERNAL_ERROR` and nothing is written: a stored row is never rewritten, so a retry reads the same bytes.
+6. **The original's name in the text.** The rule behind `literal_namespace` runs over the files for `from_namespace` and answers the finding `original_namespace`, at the same places and under the same cap.
+7. **The save**, from its namespace check on: the fleet gate, the package rules for `namespace`, the claim, the compare-and-set, the bounds and one `save` row.
+
+Three things differ from a save of files a client sent:
+
+- **The class.** `source_class` is `imported`, set by the handler and never by the body: the forker did not write the text.
+- **The origin.** `origin` is `{"forked_from": {namespace, name, revision, content_sha256}}` of the original's served revision. Nothing else of the original's row is copied.
+- **Nothing to write.** A fork writes nothing only when nothing would change: the target's latest revision has these bytes and its lineage already names this original's namespace, name and hash. Equal bytes saved by hand record no original, so a fork over them writes the next revision. `expected_revision` is compared after that test, as a save compares it.
+
+The answer is a save's with `forked_from`, the original's revision the call read, on every answer. Its `findings` are the package rules' for the target, then the `original_namespace` ones.
+
+**Lineage is read from the fold.** `skill_state.lineage_of` answers the original of a revision: the nearest revision at or below it whose `save` row is `imported` decides (`nearest_import`), by the `forked_from` of its `origin` or by holding none (`forked_from_of`, which reads a `forked_from` only with its namespace, name, revision and hash). A save of the writer's own text over a fork keeps the lineage, a save that declares its text imported from elsewhere ends it, a second fork replaces it, and a deleted fork takes its lineage with it. No row stores a lineage it inherits.
+
+**Cost.** A save's, and two reads of the original before the claim: one range of the key without text, and one row by its key.
+
+**The audit row** holds the fork's `name`, `revision` and `content_sha256`, `written`, `conflict` and `forked: true`, under the target namespace. It never holds the original's namespace or revision: the target's audit log is read by people who may not read the original. The request ledger keeps `from_namespace` among the call's argument identifiers, as for any operation that names a second namespace.
 
 ### A delete
 
@@ -276,8 +344,10 @@ The answer holds `deleted_revisions`, `archived` and `text_removed`. `text_remov
 2. **The fold.** The handler reads the skill's acts without their text, with sequential consistency. A name the namespace does not hold, and a revision that was never saved or is void, answer 404 with one body.
 3. **The transition**, by the table below. A decision the skill is already in writes no row and no audit row and answers the current state, so a retry is safe. A decision the state refuses answers 409 `PRECONDITION_FAILED`.
 4. **The publish rule**, below, for a publish.
-5. **The record.** One audit row, `skill.decide`, is written strictly and before the row. When it cannot be written the op answers 503 `BACKEND_UNAVAILABLE` and nothing is decided. The op is declared without the transport's audit row, which is written after the handler and is fail-open.
-6. **One row**, inserted synchronously with the fold's next `seq`: a `publish` or a `reject` row with the revision's number and hash, or an `archive` row with the served revision's. A `publish` row copies the revision's `description` and `listed`, so a listing reads the served revision from its deciding row.
+5. **The evidence**, for a publish that would write a row and whose revision names any. The handler reads every entry again (`skill_evidence.available`), with sequential consistency and with the server's own reach: the reviewer needs no grant on an entry's namespace. An entry whose row is gone refuses the publish with 409 `PRECONDITION_FAILED`, whose detail holds `reason: "evidence_unavailable"`, `positions` (the gone entries, counted from 1 in the stored list) and `contributors` (the revision's contributors; the one who saved it could read every entry then). The message says the same in words and names the remedy; neither it nor the detail holds a namespace or an id of an entry. A read that fails answers 503 `BACKEND_UNAVAILABLE`: an entry that could not be read is never taken to exist. No row and no audit row is written. The check comes after the publish rule, so a caller who may not publish learns nothing about the evidence, and a reject, an archive and a repeat of a publish that landed read none.
+6. **The record.** One audit row, `skill.decide`, is written strictly and before the row. When it cannot be written the op answers 503 `BACKEND_UNAVAILABLE` and nothing is decided. The op is declared without the transport's audit row, which is written after the handler and is fail-open.
+7. **One row**, inserted synchronously with the fold's next `seq`: a `publish` or a `reject` row with the revision's number and hash, or an `archive` row with the served revision's. A `publish` row copies the revision's `description` and `listed`, so a listing reads the served revision from its deciding row.
+8. **The answer**, built from the folded rows once the claim is released. A publish answers `operations`: the [operations report](#the-operations-report) of the names the revision's `save` row stored, judged against the build that answers, as `skill.get` answers it. The text is not read a second time and no name refuses the publish: a name unknown at the save may be served by this build, and a name known then may be gone. A publish of the revision already served answers the same list, and a reject and an archive answer an empty one. When the answer cannot be built the decision stays written, and a repeat of the call writes nothing and answers it.
 
 | Decision  | The state it meets                                      | Result                                                                             |
 | --------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -295,10 +365,12 @@ Only the latest revision is published. To serve an earlier text again, a writer 
 
 **The publish rule.** A publish that writes a row passes four checks, in this order:
 
-1. **A person who administers the namespace.** `server.identity.app.reviewers.reviewer_subjects` refuses with 403 a call with no sign-in, a service account's token, an actor that is not the token's own and a caller below `admin`. A deployment with sign-in off has no person, so it publishes nothing.
-2. **Independence.** No entry of the revision's `contributors` is the caller's subject or one of its aliases, compared in any case. A match answers 403 and names the matching entries. A revision with no contributor, which only a deployment with sign-in off saves, is never independent. The aliases are read with sequential consistency, and a failed read refuses.
+1. **A person who administers the namespace.** `server.identity.app.reviewers.reviewer_subjects` refuses with 403 a call with no sign-in, a service account's token, an actor that is not the token's own and a caller below `admin`. A deployment with sign-in off has no person, so it publishes nothing, except a single-user server only its own machine reaches: there a call without a token over the HTTP op transport from a loopback peer is the one user, `human:you` ([the one user](security.md#the-one-user)).
+2. **Independence.** No entry of the revision's `contributors` is the caller's subject or one of its aliases, compared in any case. A match answers 403 and names the matching entries. A revision with no contributor, which only a deployment with sign-in off saves, is never independent. The one user of a single-user server has no second person to be independent of: for them this test alone is waived, and the decision's audit row says `single_user: true`. The aliases are read with sequential consistency, and a failed read refuses.
 3. **The approved hash.** `approved_sha256` is the revision's `content_sha256`, so the caller approves the text it read. Another hash answers 409, and the answer never holds the stored hash: the caller reads the revision again.
-4. **A known origin.** The revision's stored `origin` holds only the keys this build knows, which is `source`. Another key was stored by a newer build whose check this build does not have: 409, retry.
+4. **A known origin.** The revision's stored `origin` holds only the keys this build knows, which are `source`, `forked_from` and `evidence`. A publish makes no check of `forked_from`: it records the skill a fork copied. Of `evidence` it makes the check of step 5. Another key was stored by a newer build whose check this build does not have: 409, retry.
+
+**A draft blocked by its evidence** is published after a save without the gone entry, or with its replacement, on top of the blocked revision: `expected_revision` is its number, and the text need not change. Known limits: a memory merged by a consolidation whose ledger row was removed by the ledger's retention, was lost, or holds no ids reads as gone; a publish in the moment after a merge, before the run's ledger row is stored, is refused and passes when repeated; and a run whose row the run ledger's retention removed reads as gone. A delete that lands between a publish's read of the evidence and its insert does not undo the publish.
 
 A repeat of a publish that landed writes nothing and skips the rule when `approved_sha256` is the served revision's hash. With another hash the rule applies and refuses the call.
 
@@ -316,6 +388,7 @@ A repeat of a publish that landed writes nothing and skips the rule when `approv
 - **Text that is not served is never in `content`.** The text of a draft, a rejected, a superseded or a withdrawn revision is answered in `unserved_content` and `unserved_files`, with a `notice` that says whether it was reviewed, and `frontmatter` stays empty. A client that loads `content` as instructions cannot load a draft by naming the wrong revision.
 - **One revision and one hash.** `skill.get` reads the acts and the text with sequential consistency ([what that covers](clickhouse.md#read-your-writes)), so an archive or a newer publish another replica wrote decides what this one serves. The text is read by the `seq`, the number and the hash of the `save` row the fold named, so a fetch during a publish answers one revision whole. A `publish` row whose hash is not its `save` row's serves nothing.
 - **A fetch leaves a receipt.** A `skill.get` that answered the served text notes a [read receipt](read-receipts.md) of kind `skill`: the namespace, the name as the item, the revision and the content hash. A read of unserved text leaves none. Neither does an inspector's fetch: the dashboard's, the assistant's, and the `loom skill` commands', which name the consumer `loom-cli-inspect`. A token minted with a `consumer` claim keeps that name, so its fetches count.
+- **A fork names its original to the original's readers.** `skill.get` answers `forked` for the revision it answers, from `lineage_of`, and `forked_from` only when the caller may read the original's namespace. Any other reader of the fork gets `forked: true` and no namespace, name, revision or hash of the original. Both are empty for a built-in, for an answer with no revision and for `found=false`. `origin` answers the declared `source` alone, and `skill.list` rows and `history` entries carry no lineage.
 - **The operations report is rebuilt.** `operations` is the stored `op_names` judged against the serving build, so `known` follows the build that answers and not the one that saved.
 
 ### The namespace token
@@ -362,23 +435,28 @@ So the report says "fetched", gives every count as a lower bound, and never says
 - **The statement.** It filters by `org`, `namespace`, the window and the operation, keeps the rows whose hash is one of the published hashes from that hash's time on (two bound arrays), and groups by hash, session, principal, consumer and transport with a count and the first and the last time. It returns the most recent 10,000 groups and one more (`FETCH_GROUPS_MAX`): the extra group tells a cut read from a whole one, and the report's statement says when the read was cut. The ledger is sorted by `(org, namespace, agent, ts)` and partitioned by month, so the read prunes to the namespace's rows of the window's months. The window is at most 90 days, and never longer than the days the namespace keeps its ledger.
 - **The counts.** `server/identity/domain/skill_usage.py` makes one entry a revision of the groups: the distinct sessions (a row with no session, `-` or blank, counts its principal only), the distinct principals, and the last fetch. A group whose consumer is an inspector's (`INSPECTOR_CONSUMERS`) counts in neither and is summed as `inspector_fetches`. `loom skill pull` names no consumer, so a pull is a fetch.
 - **The sentences.** The report's `statement` and each skill's are built in that one module from the counts: that counts are lower bounds, that a listing shown to a session is not recorded, how many of the namespace's skills a listing can carry and in what order, whether the window or the ledger read was cut, and for each skill the revisions fetched or that none was. A skill with a published hash in the statement's parameters and no fetch among the groups of a cut read is said to have none among them, and that an older one may exist. A skill with no such hash, as one that never published, is said to be not fetched: the read asked for no row of it, so the cut hides none. The command and the dashboard print them and write none of their own for a count.
-- **Stale codes.** A closed set of strings, each proven by rows the skill holds: `draft_waiting` (the open draft's `save` row is more than 14 days old, `DRAFT_WAITING_DAYS`) and `unknown_operation` (a stored `op_names` entry of the served revision that the answering build's registry does not hold). The 14 days are a constant, so `draft_waiting` means the same on every deployment; `unknown_operation` is the answering build's. No fetch is no code: a pulled copy is read without one.
-- **Tenant isolation.** The op needs `viewer` on the namespace it names. The caller is reported the skills `skill.list` lists to it (`listed_row`): a writer every skill, any other reader the ones that serve a revision, and `draft_waiting` is a writer's as the draft is. The published hashes of a skill the caller is not reported are not in the ledger statement's parameters. A name the caller cannot list answers no skill, as a name that does not exist does. `by_subject` names principals, so it needs `admin` on the namespace and is refused with 403 to anyone else: the refusal confirms nothing, since the namespace is the one the caller named. `tests/integration/test_cross_principal_leakage.py` holds the case.
-- **A failed read fails the op.** An error of the ledger statement is the op's error. A skill is never answered as not fetched because the ledger could not be read.
-- **Rolling upgrade.** The op adds no table, column or stored value. A replica one release behind answers 404 for it: the command exits 2 and says the server does not serve it, and the dashboard shows no stale label and one line on the **Fetches** tab.
+- **Stale codes.** A closed set of strings, each proven by rows the skill holds: `draft_waiting` (the open draft's `save` row is more than 14 days old, `DRAFT_WAITING_DAYS`) and `unknown_operation` (a stored `op_names` entry of the served revision that the answering build's registry does not hold). The 14 days are a constant, so `draft_waiting` means the same on every deployment; `unknown_operation` is the answering build's. No fetch is no code: a pulled copy is read without one. `fork_original_changed` and `fork_original_gone` say what the skill a fork was copied from serves now.
+- **A fork's lineage.** The revision compared is the one the skill serves; a skill that serves nothing is reported to a writer alone and is compared at its latest revision, so an open draft over a served revision changes nothing until it is published. The lineage is that of the nearest import, the rule `skill.get` answers `forked` by: `skill_state.nearest_import` names the highest revision at or below the one compared whose `save` row is `imported`, and `forked_from_of` parses that row's `origin`. `lineage_of` is the two composed, so the report and `skill.get` cannot disagree. The acts read holds `source_class` and no `origin`, so one more statement reads the `origin` of those rows by the table's whole key (`origins`: `(name, seq) IN` a bound array of at most one pair a skill, at most 200). A row it does not answer, because the revision was deleted between the two reads, is no lineage. A namespace with no imported save among the reported skills runs neither this statement nor the next.
+- **The originals.** The original namespaces of the forks found are taken in the order of the forks' names. `skills.reach` keeps the ones the caller holds `viewer` on, from one cached role check, and the first 20 of those are read (`FORK_NAMESPACES_MAX`, a constant). One statement answers what their originals serve: `last_acts_but` with the acts a [session listing](#the-session-listing) asks for and the originals' names, which reads `(org, namespace, name)` prefixes of the table's key, a row or a few a skill. `fold` reads each skill's rows, and `fork_code` compares three hashes: an original that serves nothing is `fork_original_gone`; one that serves a hash that is neither the hash forked nor the hash of the fork's compared revision is `fork_original_changed`; anything else is no code. A fork brought level with its original by a plain save has no code, and an original that publishes its older text again clears it. Both statements run with the consistency of the acts read. The report adds two statements on `loom.skills` at most, whatever the number of forks. For a platform admin whose claims and grants do not cover an original's namespace, `skills.reach` also reads the org's repository registry once.
+- **A read that races a publish.** `last_acts_but` can leave a skill without the rows of its highest `seq` while a row is written, never with an older row in their place. A report read in that moment may answer `fork_original_gone` once, and the next report corrects it. It never compares a fork with a revision its original no longer serves.
+- **Tenant isolation.** The op needs `viewer` on the namespace it names. The caller is reported the skills `skill.list` lists to it (`listed_row`): a writer every skill, any other reader the ones that serve a revision, and `draft_waiting` is a writer's as the draft is. The published hashes of a skill the caller is not reported are not in the ledger statement's parameters. A name the caller cannot list answers no skill, as a name that does not exist does. `by_subject` names principals, so it needs `admin` on the namespace and is refused with 403 to anyone else: the refusal confirms nothing, since the namespace is the one the caller named. An original's rows are read only in a namespace `skills.reach` kept for the caller, and a fork code names no original. A fork whose original is in a namespace the caller cannot read gets no code, and so does a fork past the 20 namespaces; the report's `statement` counts each kind in a sentence that names no namespace and no skill. A reader of the fork's namespace learns from the count what `skill.get` already tells them with `forked: true`. After an erasure of the original's namespace, a caller whose role on that name ended with it is counted as unable to read it, and a caller whose token still reaches the name is answered `fork_original_gone`: the report cannot tell an erased namespace from one the caller never read, and says the weaker thing. `tests/integration/test_cross_principal_leakage.py` holds the cases.
+- **A failed read fails the op.** An error of the ledger statement, of the read of the rows' `origin` or of the originals' read is the op's error. A skill is never answered as not fetched because the ledger could not be read, and a fork is never answered without its code because its original could not be.
+- **Rolling upgrade.** The op adds no table, column or stored value. A replica one release behind answers 404 for it: the command exits 2 and says the server does not serve it, and the dashboard shows no stale label and one line on the **Fetches** tab. A replica that serves the op and not the fork codes answers neither code and neither counting sentence, and a dashboard shows a code it has no words for by its name.
 - **Cost.** `OP_BUDGETS_P99_MS` holds the op's budget. The acts read is the one `skill.list` makes for one namespace. The ledger statement reads the namespace's ledger rows of the window; the dashboard's list asks a one-day window, because it shows the codes and no count.
 
 ### Erasure and retention
 
-`loom.skills` holds memory content. A namespace erasure deletes the namespace's rows in the step `skills.delete`, and its census counts what is left (`server/erasure/store/census.py`). A user erasure has no step for the table: every row's `user_id` is `-`, and a skill names no end user. The table has no TTL, so a revision is kept until an administrator deletes it or its namespace is erased.
+`loom.skills` holds memory content. A namespace erasure deletes the namespace's rows in the step `skills.delete`, and its census counts what is left (`server/erasure/store/census.py`). A user erasure has no step for the table: every row's `user_id` is `-`, and a skill names no end user. The table has no TTL, so a revision is kept until an administrator deletes it or its namespace is erased. A fork is a row of the namespace it was saved to: an erasure of that namespace removes it, and an erasure of the original's namespace leaves it, with a `forked_from` that names a namespace that is gone. `forked_from` holds identifiers and a hash, never content.
+
+The `evidence` of a revision holds identifiers too: a kind, a namespace and an id for each entry, at most 50, and no content of the rows they name. Erasing a namespace an entry names, or a user whose memory an entry names, leaves ids that resolve to nothing: the draft is then refused at a publish until it is saved again without them, and no skill row is deleted.
 
 ### Invariants of a decision
 
 - **Identity tuple.** `agent`, `user_id` and `session_id` are `-` on the `publish`, `reject` and `archive` rows. `actor` comes from the token and `source_class` is `asserted`.
-- **Tenant isolation.** The transport admits a decision at `admin` on the addressed namespace, and every statement scopes by `org` and `namespace`. A caller below `admin` gets one refusal, for a name the namespace holds and for one it does not. A reader learns no draft, count, number or time of an unpublished revision from any field of `skill.get` or `skill.list`.
+- **Tenant isolation.** The transport admits a decision at `admin` on the addressed namespace, and every statement scopes by `org` and `namespace`. A caller below `admin` gets one refusal, for a name the namespace holds and for one it does not. A reader learns no draft, count, number or time of an unpublished revision from any field of `skill.get` or `skill.list`. The evidence of a revision is read by `(org, namespace, id)` of each stored entry, and its refusal and the audit row name positions and contributors, never a namespace or an id of an entry.
 - **Belief revision.** A publish is Expand for the first revision a namespace serves under a name and Revise for a later one. A reject is Refuse of a candidate. An archive is Contract.
-- **Fail closed.** A decision whose audit row cannot be written decides nothing. A failed read of the caller's aliases or grants refuses a publish. Rows that share the deciding `seq` and disagree serve nothing.
-- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 93.
+- **Fail closed.** A decision whose audit row cannot be written decides nothing. A failed read of the caller's aliases or grants refuses a publish, and so does a failed read of the run ledger, the consolidation ledger or the memory store for a revision that names evidence. Rows that share the deciding `seq` and disagree serve nothing.
+- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rules 93 and 157.
 
 ### Invariants of a delete
 
@@ -392,14 +470,23 @@ So the report says "fetched", gives every count as a lower bound, and never says
 ### Invariants of a save
 
 - **Identity tuple.** `agent`, `user_id` and `session_id` are `-`. `actor` comes from the token, and `source_class` from the op and the downgrade the request declared (`server.knowledge.app.writes.authorship_of`).
-- **Tenant isolation.** Every statement scopes by `org` and `namespace`. The transport admits a save at `writer`, and the reads answer a draft only where the caller holds `writer`.
-- **Belief revision.** A save of a name the namespace does not hold is Expand. A save over a revision is Revise, guarded by the compare-and-set.
-- **Fail closed.** A namespace kind that cannot be read refuses the save, and so does a fleet view that is empty or cannot be read.
-- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 84.
+- **Tenant isolation.** Every statement scopes by `org` and `namespace`. The transport admits a save at `writer`, and the reads answer a draft only where the caller holds `writer`. The handler gates every evidence entry on `viewer` of the entry's namespace, and an unreadable namespace, a missing row and an id that cannot be a memory's answer alike (`tests/integration/test_cross_principal_leakage.py`).
+- **Belief revision.** A save of a name the namespace does not hold is Expand. A save over a revision is Revise, guarded by the compare-and-set. Evidence adds no memory act: it reads what Expand, Revise and Contract left, and a Contract of a cited memory blocks the draft built on it.
+- **Fail closed.** A namespace kind that cannot be read refuses the save, and so does a fleet view that is empty or cannot be read. A role check of an evidence entry that could not be verified refuses the entry, and a failed read of its row fails the save.
+- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rules 84 and 157.
+
+### Invariants of a fork
+
+- **Identity tuple.** The row is built by the save's row builder: `agent`, `user_id` and `session_id` are `-`, `actor` comes from the token, and `source_class` is `imported`, set by the server.
+- **Tenant isolation.** The original is gated by `authz.row_in_scope` on `from_namespace`, and every refusal answers as for a missing skill, never a 403 that confirms a name. `skill.get` names the original only to a caller who may read its namespace, and the audit row names no original. A token bounded below its namespace is refused at admission.
+- **Belief revision.** Expand in the target namespace: a draft, served to nobody until it is reviewed. A fork revises nothing in the original.
+- **Loom deletes only what its writer asked to delete.** A fork deletes nothing, in either namespace.
+- **Fail closed.** A role that cannot be verified refuses, a served revision that cannot be read whole is missing, and bytes that do not give their hash are an error with nothing written.
+- **Rolling upgrade.** [Rolling upgrades](rolling-upgrades.md), rule 146.
 
 ## Invariants
 
-These hold for `skill.check`. The ones of a save are [above](#invariants-of-a-save).
+These hold for `skill.check`. The ones of a save and of a fork are [above](#invariants-of-a-save).
 
 - **Tenant isolation.** The op is addressed by namespace and the transport admits it at `viewer`. The handler reads no stored row, so nothing of another tenant can be answered. A token bounded below its namespace (to one user or session) is refused at admission.
 - **No row is written.** The request ledger keeps the argument digest, the answered `name` and `content_sha256`; it keeps no file. A `name` the name rule refuses is answered empty, so the ledger keeps a name and never a line of text.
@@ -412,6 +499,7 @@ These hold for `skill.check`. The ones of a save are [above](#invariants-of-a-sa
 - `server/identity/domain/skill_format.py`: `check_package`, `content_sha256`, `operation_mentions`, `package_mentions`, `NAMESPACE_TOKEN`, and every limit as a constant.
 - `server/identity/app/skills.py`: `handle_skill_check`, `operations_report`; `handle_skill_list`, `handle_skill_get`.
 - `server/identity/app/skill_save.py`: `handle_skill_save`, `lease_name`, `save_audit_subject`. `server/identity/domain/skill_state.py`: `fold`. `server/identity/domain/skill_drafts.py`: `bound_refusal`, `contributors`, and every bound as a constant. `server/identity/store/skills.py`: every statement on `loom.skills`.
+- `server/identity/app/skill_fork.py`: `handle_skill_fork`, `fork_audit_subject`; `server/identity/app/skill_save.py`: `save_files`; `server/identity/domain/skill_state.py`: `lineage_of`, `nearest_import`, `forked_from_of`; `server/identity/domain/skill_format.py`: `original_namespace_findings`; `sdk/python/loom/cli_skill_fork.py`: the command and its plan; `sdk/python/loom/cli_skill.py`: `lineage_line`. Tests: `tests/unit/test_skill_fork.py`, `tests/unit/test_sdk_skill_fork_command.py`, the lineage cases of `tests/unit/test_skill_state_fold.py`, `tests/integration/test_skill_fork.py`, and the fork cases of `tests/integration/test_cross_principal_leakage.py` and `frontend/src/api/skills.test.ts`.
 - `server/identity/app/skill_delete.py`: `handle_skill_delete`. `server/identity/domain/skill_delete.py`: `planned`, `recorded_seq`, `left`.
 - `server/identity/app/skill_decide.py`: `handle_skill_decide`. `server/identity/domain/skill_decide.py`: `target_of`, `planned`, `unknown_origin_keys`, `matching`. `server/identity/app/reviewers.py`: `reviewer_subjects`, `independent`.
 - `server/identity/domain/skill_catalog.py`: `matches`, `page`. `server/core/served_skills.py`: `shipped`.
@@ -423,7 +511,7 @@ These hold for `skill.check`. The ones of a save are [above](#invariants-of-a-sa
 - Tests of a decision and the published reads: `tests/unit/test_skill_decide.py`, `tests/unit/test_skill_reads_published.py`, `tests/unit/test_inspector_consumers.py`, `tests/unit/test_sdk_skill_review_commands.py`, `tests/integration/test_skill_independent_review.py`, `tests/integration/test_skill_decide.py`, and the published case of `tests/integration/test_cross_principal_leakage.py`.
 - Tests of the namespace token: `tests/unit/test_skill_binding.py`, `tests/unit/test_skill_literal_namespace_finding.py`, `tests/integration/test_skill_binding.py`, and the token cases of `tests/unit/test_sdk_skill_commands.py` and `frontend/src/views/Skills.test.tsx`.
 - The session listing: `server/identity/domain/skill_format.py` (`listing_line`, `listing`), `server/identity/app/skills.py` (`session_listing`), `server/memory/app/context_pack.py` (`_pack_skills`), `server/transport/mcp_primer.py` (the sentence). Tests: `tests/unit/test_skill_listing.py`, `tests/unit/test_context_pack_skills.py`, `tests/unit/test_mcp_primer_order.py`, and the listing cases of `tests/unit/test_sdk_skill_commands.py`, `tests/integration/test_cross_principal_leakage.py` and `frontend/src/views/Skills.test.tsx`.
-- The usage report: `server/identity/app/skill_usage.py` (`handle_skill_usage`), `server/identity/domain/skill_usage.py` (`published`, `hash_times`, `counts`, `subjects`, `stale_codes`, `skill_statement`, `report_statement`), `server/identity/store/skill_fetches.py` (`FETCHES`, `fetch_groups`), `sdk/python/loom/cli_skill_usage.py` (the command), `frontend/src/views/skills/FetchesTab.tsx`. Tests: `tests/unit/test_skill_usage.py`, `tests/unit/test_sdk_skill_usage_command.py`, `frontend/src/views/skills/FetchesTab.test.tsx`, and the usage cases of `tests/integration/test_skill_independent_review.py`, `tests/integration/test_cross_principal_leakage.py` and `frontend/src/views/Skills.test.tsx`.
+- The usage report: `server/identity/app/skill_usage.py` (`handle_skill_usage`, `_fork_codes`), `server/identity/domain/skill_usage.py` (`published`, `hash_times`, `counts`, `subjects`, `fork_code`, `stale_codes`, `skill_statement`, `report_statement`), `server/identity/store/skill_fetches.py` (`FETCHES`, `fetch_groups`), `server/identity/store/skills.py` (`usage_acts`, `origins`, `last_acts_but`), `sdk/python/loom/cli_skill_usage.py` (the command), `frontend/src/views/skills/FetchesTab.tsx`, `frontend/src/views/skills/stale.tsx` (the labels of the codes). Tests: `tests/unit/test_skill_usage.py`, `tests/unit/test_skill_usage_fork_codes.py`, `tests/unit/test_sdk_skill_usage_command.py`, `frontend/src/views/skills/FetchesTab.test.tsx`, `frontend/src/views/skills/stale.test.tsx`, `tests/integration/test_skill_fork_usage.py`, and the usage cases of `tests/integration/test_skill_independent_review.py`, `tests/integration/test_cross_principal_leakage.py` and `frontend/src/views/Skills.test.tsx`.
 - Tests of a delete: `tests/unit/test_skill_delete.py`, `tests/unit/test_skill_delete_statement.py`, `tests/unit/test_hidden_op_says_why.py`, and the delete cases of `tests/unit/test_sdk_skill_save_command.py`, `tests/integration/test_skill_drafts.py` and `tests/integration/test_cross_principal_leakage.py`.
 
 ## Related

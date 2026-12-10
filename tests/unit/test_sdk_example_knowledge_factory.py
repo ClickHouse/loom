@@ -122,6 +122,11 @@ def coded(status: int, code: str) -> httpx.Response:
     return httpx.Response(status, json=refusal(code))
 
 
+def refused_for(reason: str) -> httpx.Response:
+    """A refused resolution, as the server answers it: the reason is in the detail."""
+    return httpx.Response(422, json=refusal("VALIDATION_FAILED", reason=reason))
+
+
 def actor(who: dict[str, Any]) -> str:
     return ("process:" if who["sa"] else "human:") + str(who["sub"])
 
@@ -508,6 +513,20 @@ class ScriptedLoom:
         key = {"namespace": report["namespace"], "memory_key": report["target_key"]}
         return self.row(key, agent=report["agent"])
 
+    def unresolved(self, report: dict[str, Any], revision: str) -> str:
+        """Why `revision` resolves no report, '' when it does. A resolution names the
+        revision readers are served now, which is newer than the reported one and whose
+        text the shared copy at its key holds."""
+        row = self.reported(report)
+        copy = self.state["shared"].get(report["namespace"] + "|" + report["target_key"])
+        if row["version"] <= report["target_version"]:
+            return "" if "a resolve needs no newer revision" in self.wrong else "not_newer"
+        if int(revision) != row["version"]:
+            return "not_served_revision"
+        if copy is not None and copy["content_sha256"] != row["content_sha256"]:
+            return "" if "a resolve needs no promotion" in self.wrong else "awaits_promotion"
+        return ""
+
     def on_knowledge_reports_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         held = self.state["reports"].get(body["report_id"])
         if held is None or held["namespace"] != body["namespace"]:
@@ -528,17 +547,11 @@ class ScriptedLoom:
         if held["state"] == "resolved":
             return 422, refusal("VALIDATION_FAILED")
         if body["action"] == "resolve":
-            # A resolution names the revision readers are served now, which is newer
-            # than the reported one.
-            reported, served = held["target_version"], self.reported(held)["version"]
-            unrevised = served <= reported and "a resolve needs no newer revision" not in self.wrong
-            if unrevised or int(body["resolution_revision"]) != served:
+            why = self.unresolved(held, body["resolution_revision"])
+            if why:
                 if "a refused resolve resolves" in self.wrong:
                     held.update(state="resolved", version=held["version"] + 1)
-                said = f"the target has no revision newer than reported revision {reported}"
-                if not unrevised:
-                    said = f"readers are served revision {served}"
-                return 422, refusal("VALIDATION_FAILED", message=said)
+                return 422, refusal("VALIDATION_FAILED", reason=why)
             held.update(state="resolved", resolution_revision=body["resolution_revision"])
         else:
             held.update(state="taken", assignee=who["sub"])
@@ -793,14 +806,29 @@ async def test_every_called_op_is_registered_and_the_experimental_list_is_the_gu
     assert set(re.findall(r"`([a-z_]+(?:\.[a-z_]+)+)`", line)) == experimental
 
 
+def siblings() -> list[Path]:
+    """The modules of the example beside the entry. A test that loops over none would
+    pass without checking anything, so there is at least one."""
+    found = sorted(EXAMPLE.parent.glob("knowledge_factory_*.py"))
+    assert found
+    return found
+
+
 def test_the_example_imports_nothing_from_server() -> None:
-    imported = set()
-    for node in ast.walk(ast.parse(EXAMPLE.read_text())):
-        if isinstance(node, ast.Import):
-            imported |= {alias.name.split(".")[0] for alias in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            imported.add((node.module or "").split(".")[0])
-    assert imported - set(sys.stdlib_module_names) == {"loom"}
+    def imported(path: Path) -> set[str]:
+        found = set()
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                found |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                found.add((node.module or "").split(".")[0])
+        return found - set(sys.stdlib_module_names)
+
+    assert imported(EXAMPLE) == {"loom"}
+    # Neither the entry nor another module of the example: the entry runs as `__main__`,
+    # so an import of it by name would run a second copy.
+    for path in siblings():
+        assert imported(path) <= {"loom"}, path.name
 
 
 async def test_no_model_written_op_and_every_search_is_fast_and_unreranked(
@@ -882,6 +910,7 @@ async def test_a_refusal_a_grade_and_the_window_search_carry_their_request_id(
         "reviewer_cannot_accept_its_own_proposal": server.ops(DECIDE, REVIEWER)[2],
         "run_1_graded_once": server.ops("run.grade")[0],
         "resolve_before_publication_refused": server.ops(UPDATE)[1],
+        "resolve_of_unpromoted_correction_refused": server.ops(UPDATE)[2],
         "promotion_audited_to_the_reviewer": server.ops("memory.promote", REVIEWER)[2],
     }
     for name, call in decided.items():
@@ -1619,8 +1648,9 @@ async def test_a_resolve_before_publication_is_refused(
 ) -> None:
     code, result = await run(kf, tmp_path / "result.json")
     assert code == 0
-    take, early, resolve = server.ops(UPDATE)
-    assert [c["body"]["action"] for c in (take, early, resolve)] == ["take", "resolve", "resolve"]
+    take, early, unpromoted, resolve = server.ops(UPDATE)
+    sent = [c["body"]["action"] for c in (take, early, unpromoted, resolve)]
+    assert sent == ["take", "resolve", "resolve", "resolve"]
     # The early resolution names the only revision there is, the reported one, before
     # the curator writes a candidate.
     filed = stage(result, "report")
@@ -1631,9 +1661,21 @@ async def test_a_resolve_before_publication_is_refused(
     assert (refused["passed"], refused["detail"]) == (True, "422 VALIDATION_FAILED")
     # The refusal changed nothing: the report the reviewer then read was still taken.
     assert checks(result)["report_unchanged_by_the_refused_resolve"] is True
+    # A resolution that names the amended revision before its promotion is refused too:
+    # the shared copy still holds the text promoted before it.
+    promoted = server.ops(PROMOTE, REVIEWER)[2]
+    assert server.calls.index(unpromoted) < server.calls.index(promoted)
+    assert unpromoted["request_id"] in stage(result, "publication")["request_ids"]
+    assert unpromoted["body"]["resolution_revision"] not in (
+        filed["revision"]["version"],
+        "",
+    )
+    late = next(
+        c for c in result["checks"] if c["name"] == "resolve_of_unpromoted_correction_refused"
+    )
+    assert (late["passed"], late["detail"]) == (True, "422 VALIDATION_FAILED")
     # The resolution follows the promotion of the amended text and names the revision
     # `memory.get` served after it.
-    promoted = server.ops(PROMOTE, REVIEWER)[2]
     assert server.calls.index(promoted) < server.calls.index(resolve)
     published = stage(result, "publication")["revision"]["version"]
     assert resolve["body"]["resolution_revision"] == published != filed["revision"]["version"]
@@ -1698,8 +1740,9 @@ async def test_writes_are_sent_once(kf: ModuleType, server: ScriptedLoom, tmp_pa
         "run.grade": 2,
         # The report and its repeat, which files nothing.
         SUBMIT: 2,
-        # The take, the resolution refused before the correction, and the resolution.
-        UPDATE: 3,
+        # The take, the resolution refused before the correction, the one refused before
+        # the correction's promotion, and the resolution.
+        UPDATE: 4,
     }
     assert {op: len(server.ops(op)) for op in once} == once
     promoted = [c["body"]["approved_sha256"] for c in server.ops("memory.promote", REVIEWER)]
@@ -2068,7 +2111,8 @@ UNGRADED = {"graded": 0, "skipped_active": 1}
 # names by number: the first `namespace.register` is the reporter's; `memory.set` 1 is
 # the first definition, 2 the personal request, 3 the candidate; `memory.promote` 4 is
 # the stale approval and 5 the approval of the amended text; `memory.proposal_decide` 2
-# is the reviewer's rejection and 3 its acceptance.
+# is the reviewer's rejection and 3 its acceptance; `knowledge.reports.update` 2 and 3
+# are the refused resolutions and 4 the resolution.
 FAULTS: list[tuple[str, Change, set[str]]] = [
     (
         "a writer's read of the definitions list is admitted",
@@ -2181,9 +2225,14 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
         {"resolve_before_publication_refused"},
     ),
     (
-        "the early resolution is refused for a reason that names no revision",
-        lambda loom: loom.script.update({(UPDATE, 2): coded(422, "VALIDATION_FAILED")}),
+        "the early resolution is refused with another reason",
+        lambda loom: loom.script.update({(UPDATE, 2): refused_for("target_gone")}),
         {"resolve_before_publication_refused"},
+    ),
+    (
+        "a resolve before the promotion is accepted",
+        wrong("a resolve needs no promotion"),
+        {"resolve_of_unpromoted_correction_refused"},
     ),
     (
         "the report holds another revision than the one its reporter read",
@@ -2348,7 +2397,7 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
     ),
     (
         "the resolution leaves the report taken",
-        answers(UPDATE, 3, report_id="0" * 32, state="taken", version=3),
+        answers(UPDATE, 4, report_id="0" * 32, state="taken", version=3),
         {"report_resolved_with_the_published_revision"},
     ),
     (
@@ -2420,7 +2469,7 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
     ),
     (
         "the resolved report names another revision than the published one",
-        after(UPDATE, 3, edit(report, resolution_revision="1")),
+        after(UPDATE, 4, edit(report, resolution_revision="1")),
         {"report_names_the_published_revision"},
     ),
 ]
@@ -3024,9 +3073,21 @@ def test_the_fixture_is_in_the_source_distribution(kf: ModuleType) -> None:
     project = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
     assert "/examples" in project["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]
     assert kf.FIXTURE == ROOT / "sdk/python/examples/knowledge_factory_fixture"
-    assert all((kf.FIXTURE / name).is_file() for name in kf.FIXTURE_FILES)
+    listed = [*kf.FIXTURE_FILES]
+    for path in siblings():
+        listed += getattr(load_example(path.name), "FIXTURE_FILES", ())
+    assert len(listed) == len(set(listed))
     shipped = {p.relative_to(kf.FIXTURE).as_posix() for p in kf.FIXTURE.rglob("*") if p.is_file()}
-    assert shipped == set(kf.FIXTURE_FILES)
+    assert shipped == set(listed)
+
+
+def test_every_example_module_is_in_the_source_distribution() -> None:
+    project = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())
+    build = project["tool"]["hatch"]["build"]
+    assert "/examples" in build["targets"]["sdist"]["include"]
+    # No exclude at all: one is matched as an ignore file's line, which this test cannot
+    # reproduce. The build's own listing is the check once an exclude is needed.
+    assert "exclude" not in build and "exclude" not in build["targets"]["sdist"]
 
 
 def test_the_fixture_definition_has_no_null_field(kf: ModuleType) -> None:

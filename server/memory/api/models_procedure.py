@@ -11,7 +11,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
+
+from server.memory.domain.use_guidance import UseGuidance
 
 
 class ProcedureAddInput(BaseModel):
@@ -99,6 +101,7 @@ ProcedureStatus = Literal["template", "exercised", "authored", "candidate", "qua
 
 
 class _ProcedureMatch(BaseModel):
+    use_guidance: UseGuidance | None = None
     name: str
     situation: str  # the stored situation that matched
     steps: list[str]
@@ -331,6 +334,13 @@ class ProcedureReviseInput(BaseModel):
     reason: str = Field(default="", max_length=1024)
     # Propose a topology the gate already rejected anyway.
     force: bool = False
+    # Not on the wire: the `source_trace` of the row version this revision writes, set
+    # by the accept of a correction plan. A private attribute is no field, so no
+    # transport sets it.
+    _trace: str = PrivateAttr(default="")
+    # Not on the wire, and set by the same accept: the digest of the graph the revision
+    # was written against. The revision is refused when the procedure serves another.
+    _if_digest: str = PrivateAttr(default="")
 
 
 class ProcedureReviseOutput(BaseModel):

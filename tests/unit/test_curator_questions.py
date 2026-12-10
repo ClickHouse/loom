@@ -11,7 +11,6 @@ logged in the order it was made.
 from __future__ import annotations
 
 import hashlib
-import itertools
 import json
 import re
 from types import SimpleNamespace
@@ -443,20 +442,29 @@ async def test_no_question_text_reaches_the_pass_row(asked: _Questions) -> None:
         assert curator_questions.draft_key(gap.gap_id).removeprefix("curator/gap/") not in text
     # Each code a question ends under adds a count, so the largest the walk stores is a
     # mix: one question under each of some codes, and the longest code for the rest.
-    alone = [c for c in codes.QUESTION_TITLES if c not in (longest, *_ENDS_THE_WALK)]
+    # A code alone adds a count of its length and shortens one entry of `by_hash` by
+    # what it lacks of the longest, so the largest mix of each size takes the longest
+    # codes. The draft step keeps a material hash beside each question it decided.
+    alone = sorted(
+        (c for c in codes.QUESTION_TITLES if c not in (longest, *_ENDS_THE_WALK)),
+        key=len,
+        reverse=True,
+    )
     mixes = [
         curator_questions.Walk(
             decided=[
                 (f"{n:012x}", code)
-                for n, code in enumerate([*some, *[longest] * (codes.QUESTIONS_A_PASS - len(some))])
-            ]
+                for n, code in enumerate(
+                    [*alone[:size], *[longest] * (codes.QUESTIONS_A_PASS - size)]
+                )
+            ],
+            shown={f"{n:012x}": "f" * 12 for n in range(codes.QUESTIONS_A_PASS)},
         ).metadata()
-        for size in range(len(alone) + 1)
-        for some in itertools.combinations(alone, size)
+        for size in range(min(len(alone), codes.QUESTIONS_A_PASS) + 1)
     ]
     mixed = max(mixes, key=lambda questions: len(run._dumps(questions)))
     assert len(mixed["questions"]["counts"]) > 2
-    assert 1000 > len(run._dumps(mixed)) > len(run._dumps({"questions": stored}))
+    assert 2200 > len(run._dumps(mixed)) > len(run._dumps({"questions": stored}))
     # With the largest model step beside it, the row stays under its bound.
     opinion = {
         "memory_id": "00000000-0000-0000-0000-000000000001",
@@ -485,7 +493,14 @@ async def test_a_namespace_with_no_gap_counts_zero_and_a_findings_pass_does_not_
     asked.gaps = [_gap(1)]
     asked.world.modes = {NS: "findings"}
     row = await asked.tick()
-    assert set(row["metadata"]) == {"mode", "outcome", "counts", "unavailable", "duration_ms"}
+    assert set(row["metadata"]) == {
+        "mode",
+        "outcome",
+        "counts",
+        "unavailable",
+        "duration_ms",
+        "findings_stored",
+    }
     assert asked.reads == []
 
 

@@ -4,51 +4,72 @@ report or a failed graded run, and the served facts whose linked code or source 
 changed; each finding names `memory.update_by_id`, guarded by the fact's current content
 hash, for a person to run under their own name. The primer measures the guide and the
 pinned facts against the startup context's budgets, and two more lists name the facts
-served day after day (`memory.pin`) and the pins nobody labels as used
-(`memory.unpin`). The sections are read side by side, then one read cites the live
+served day after day or to several readers (`memory.pin`), each with its days, readers
+and sessions as counts, and the pins nobody labels as used (`memory.unpin`). The
+sections are read side by side, then one read cites the live
 revision of every fact they list. Every answer also says whether the curator's
 scheduled pass runs in the namespace, when its next pass is due, how its newest pass
 ended and how many repeated questions it gave each code, from the namespace's registry
 row and its newest pass row, and lists what the
 curator needs there with whether each is met, read through the functions the worker
 reads them by (`curator_gates`). For a namespace in `assist` mode the `opinions` section
-lists what the model answered about each pending proposal, read back from the pass rows
-(`curator_opinions`). The `budget` section gives the namespace's daily cost cap and the
-curator's share of it. No model is called and nothing is written. The transport admits
-a namespace admin with a whole-namespace read scope before any read here
+lists what the model answered about each pending proposal, read back from the pass rows,
+and each proposal whose stored opinion is on other text or another revision of the
+guide, with which of the two changed and no verdict (`curator_opinions`); in every mode
+it reports the namespace's newest request for opinions on chosen proposals, from that
+request's row. The `budget`
+section gives the namespace's daily cost cap and the curator's share of it. The
+`stewardship` section counts the items under stewardship by state, as
+`stewardship.list` does, and names the inbox of the weekly reminder with the newest
+reminder posted there. The `drafts` section lists the drafted answers that wait
+for review, each with the question it answers and the passage it quotes
+(`curator_draft_status`). Under the Postgres memory authority the reads start once
+ClickHouse holds every revision the namespace committed
+(`pg_validation.published_reads`); past that wait, or with Postgres down, the call
+answers that 503. No model is called and nothing is written. A process
+computes `CALLS_AT_ONCE` calls at once, so the calls together hold a part of its
+ClickHouse pool and a call past them waits its turn. The transport admits a namespace
+admin with a whole-namespace read scope before any read here
 (docs/architecture/curator.md)."""
 
 from __future__ import annotations
 
 import asyncio
 import time
+from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.identity.app.namespace_guide import current_guide
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_curator import (
     CuratorBudget,
+    CuratorCode,
     CuratorFinding,
     CuratorFindings,
     CuratorLastPass,
+    CuratorLastReminder,
     CuratorOpinions,
     CuratorPrimer,
     CuratorProposals,
     CuratorQuestionCount,
+    CuratorRequest,
     CuratorSetup,
     CuratorStatusInput,
     CuratorStatusOutput,
+    CuratorStewardship,
 )
+from server.memory.app import curator_draft_status, curator_opinions, stewardship
 from server.memory.app import curator_gates as gates
-from server.memory.app import curator_opinions
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.finding_evidence import revisions_for
+from server.memory.app.receipt_reads import broad_readers
+from server.memory.app.search import pg_validation
 from server.memory.domain import curator as codes
 from server.memory.domain.context_layout import (
     _tokens_estimate,
@@ -60,12 +81,15 @@ from server.memory.domain.context_layout import (
 from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
+from server.memory.store import reminders as reminder_store
 from server.memory.store.reads import statuses_by_ids
 from server.observability import degradations
 from server.observability.budget import budget_snapshot
 from server.settings import settings
+from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
-from server.tasks.domain.session_runs import pass_started_s
+from server.tasks.app.budget_notifications import inbox_owned_by
+from server.tasks.domain.session_runs import pass_started_s, request_filed_s
 
 # A flagged fact is an accepted one: served, and not in a conflict, which the conflicts
 # list already holds.
@@ -80,14 +104,19 @@ class _Listed:
     code: str
     count: int = 0
     ref: str = ""
+    # A pin candidate's readers and their sessions; None when they were not counted.
+    readers: int | None = None
+    sessions: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class _Section:
-    """The facts a section lists, cut to its limit, or why it lists none."""
+    """The facts a section lists, cut to its limit, or why it lists none. `partial` is
+    the code of what a listed section leaves out."""
 
     listed: tuple[_Listed, ...] = ()
     unavailable: str = ""
+    partial: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,13 +127,33 @@ class _Pin:
     tokens: int
 
 
+# The calls a process computes at once; a call past them waits its turn. A call that
+# names no section holds 24 ClickHouse connections at its widest: two such calls leave
+# the other operations 16 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
+# three ask for more than that pool holds, so a statement past it waits and is refused
+# once it has waited `ch_pool_wait_ms`. The bound is on the calls that are computing: a
+# call that raises gives its turn back while the statements gathered beside the failed
+# one still run.
+CALLS_AT_ONCE = 2  # not a setting: one call's width against the default pool sets it
+_computing = asyncio.Semaphore(CALLS_AT_ONCE)
+
+
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
+    # The barrier is taken before a turn: a call waiting for ClickHouse to publish holds
+    # no part of the pool.
+    async with pg_validation.published_reads(input.org, [input.namespace]), _computing:
+        return await _status(input)
+
+
+async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
     wanted = set(input.sections) or set(codes.STATUS_SECTIONS)
     org, ns = input.org, input.namespace
     (
         (running, proposals, flagged, stale, pin, (primer, unpin)),
         opinions,
         budget,
+        attention,
+        drafts,
     ) = await asyncio.gather(
         asyncio.gather(
             _running(org, ns),
@@ -119,15 +168,29 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
         if wanted & {"proposals", codes.OPINIONS}
         else _not_asked(),
         _budget(org, ns) if codes.BUDGET in wanted else _not_asked(),
+        _stewardship(org, ns) if codes.STEWARDSHIP in wanted else _not_asked(),
+        curator_draft_status.drafts(org, ns, input.candidate_ids)
+        if codes.DRAFTS in wanted
+        else _not_asked(),
     )
     if proposals is not None and opinions is not None:
-        proposals = proposals.model_copy(update={"with_opinion": len(opinions.items)})
-    # One read for the report: the live revision of every fact its lists show.
+        proposals = proposals.model_copy(
+            update={
+                "with_opinion": len(opinions.items),
+                "opinion_withheld": len(opinions.withheld),
+            }
+        )
+    # One read for the report: the live revision of every fact its lists show. Beside
+    # it, once the sections gave their connections back, the namespace's newest request
+    # for opinions.
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
-    revisions = await revisions_for(
-        org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()
+    revisions, request = await asyncio.gather(
+        revisions_for(org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()),
+        _request(org, ns) if codes.OPINIONS in wanted else _not_asked(),
     )
+    if opinions is not None:
+        opinions = opinions.model_copy(update={"request": request})
     return CuratorStatusOutput(
         mode=running.mode,
         state=running.state,
@@ -142,6 +205,8 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
         unpin=_findings(org, ns, unpin, revisions),
         opinions=_asked_opinions(opinions, input) if codes.OPINIONS in wanted else None,
         budget=budget,
+        stewardship=attention,
+        drafts=drafts,
     )
 
 
@@ -149,20 +214,96 @@ async def _not_asked() -> None:
     return None
 
 
+async def _stewardship(org: str, ns: str) -> CuratorStewardship:
+    """The namespace's items under stewardship by state, from the derivation
+    `stewardship.list` counts with, and where its weekly reminder goes. The inbox is
+    read first; the counts, whether the namespace still owns the inbox and the newest
+    reminder posted there are then read side by side, and with no inbox named no task
+    is read. A namespace with more items than one derivation reads gets no counts and
+    still its reminder fields. A read that fails is said, in the section and in
+    `degraded`, and fills no field: a count of 0 would read as nothing waiting."""
+    try:
+        inbox = await reminder_store.reminder_inbox(org, ns)
+        derived, owned, last = await asyncio.gather(
+            stewardship.attention(org, ns, naive_utc_now()),
+            inbox_owned_by(org, ns, inbox) if inbox else _not_asked(),
+            reminder_tasks.last_reminder(org, ns, inbox) if inbox else _not_asked(),
+        )
+    except Exception as e:  # noqa: BLE001 — an unread section is said, and the others are served
+        degradations.partial("curator.status", "stewardship_unread", e)
+        return CuratorStewardship(unavailable=codes.UNREADABLE)
+    return CuratorStewardship(
+        by_state=derived.by_state,
+        nobody_to_act=derived.nobody_to_act,
+        reminder_inbox=inbox,
+        inbox_ok=bool(owned),
+        last_reminder=None
+        if last is None
+        else CuratorLastReminder(
+            task_id=last.task_id,
+            week=last.week,
+            status=last.status,
+            created_at=_at(last.created_at),
+        ),
+        unavailable=codes.TOO_LARGE if derived.too_large else "",
+    )
+
+
 def _asked_opinions(
     opinions: CuratorOpinions | None, input: CuratorStatusInput
 ) -> CuratorOpinions | None:
-    """The opinions the call asked for: those on `memory_ids` when it names any, else
-    the ones on the newest proposals, `limit` of them."""
+    """The opinions the call asked for, served and withheld alike: those on
+    `memory_ids` when it names any, else the ones on the newest proposals, `limit` of
+    each list. The namespace's newest request is served with either."""
     if opinions is None:
         return None
     named = set(input.memory_ids)
-    items = (
-        [o for o in opinions.items if o.memory_id in named]
-        if named
-        else opinions.items[: input.limit]
+    if named:
+        return CuratorOpinions(
+            items=[o for o in opinions.items if o.memory_id in named],
+            withheld=[w for w in opinions.withheld if w.memory_id in named],
+            unavailable=opinions.unavailable,
+            request=opinions.request,
+        )
+    return CuratorOpinions(
+        items=opinions.items[: input.limit],
+        withheld=opinions.withheld[: input.limit],
+        unavailable=opinions.unavailable,
+        request=opinions.request,
     )
-    return CuratorOpinions(items=items, unavailable=opinions.unavailable)
+
+
+async def _request(org: str, ns: str) -> CuratorRequest | None:
+    """The namespace's newest request for opinions, from its row of the run ledger,
+    read through the statement every read of a request uses; None for a namespace with
+    none. Its state is derived now, from the row's status and two times, so a row no
+    worker closed reads as one a worker closed. A metadata that is no JSON object
+    reads as empty: the request still answers, with zeros."""
+    rows = await run.request_rows(org, [ns], 0, 1)
+    if not rows:
+        return None
+    row = rows[0]
+    metadata = run.pass_metadata(row)
+    facts = codes.request_facts(metadata)
+    model, calls, spend_usd = codes.model_facts(metadata)
+    filed_s = request_filed_s(str(row["run_id"]))
+    return CuratorRequest(
+        request_id=str(row["run_id"]),
+        state=codes.request_state(
+            status=str(row["status"]),
+            outcome=facts.outcome,
+            filed_s=filed_s,
+            taken_s=facts.taken_s,
+            now_s=int(time.time()),
+        ),
+        filed_at=_at(datetime.fromtimestamp(filed_s, UTC)),
+        asked=facts.asked,
+        answered=curator_opinions.answered(metadata),
+        calls=calls,
+        usd=spend_usd if facts.priced else None,
+        model=model if model in codes.REQUEST_MODEL_TITLES else "",
+        model_title=codes.REQUEST_MODEL_TITLES.get(model, ""),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,11 +352,11 @@ async def _running(org: str, ns: str) -> _Running:
 
 
 async def _budget(org: str, ns: str) -> CuratorBudget:
-    """The namespace's daily cost cap and its spend of the last 24 hours, with the
-    curator's share of each: the read the cap gates make (`budget_snapshot`), for the
-    operation the model step's calls are recorded under. The spend is read for a
-    namespace with no cap too. A cap or a spend that cannot be read says so, in the
-    section and in `degraded`, and shows no figure."""
+    """The namespace's daily cost cap and its spend over the current hour and the 24
+    before it, with the curator's share of each: the read the cap gates make
+    (`budget_snapshot`), for the operation the model step's calls are recorded under.
+    The spend is read for a namespace with no cap too. A cap or a spend that cannot be
+    read says so, in the section and in `degraded`, and shows no figure."""
     try:
         snapshot = await budget_snapshot(org, ns, operation=gates.OPERATION, read_uncapped=True)
     except Exception as e:  # noqa: BLE001 — an unread budget is said, never shown as nothing spent
@@ -353,27 +494,88 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
 
 
 async def _pin(org: str, ns: str, limit: int) -> _Section:
-    """The facts served on enough of the last days, most days first, that are served
-    facts now and not pinned: a proposal, a rejected or a deleted fact is no candidate."""
+    """The facts served on enough of the last days, and those served to enough readers
+    in them, that are served facts now and not pinned: a proposal, a rejected or a
+    deleted fact is no candidate. Most days first, then most readers, then by id. The
+    days come from the served-read log and the readers from the read record, which
+    names a key: a key one live row holds counts for that row, and a key several rows
+    hold counts for none. With the read record not counted, the section lists the facts
+    of the day rule alone and says so in `partial`."""
     cap = store.SCAN_CAP
-    served = await store.served_days(
-        org,
-        ns,
-        window_days=codes.PIN_WINDOW_DAYS,
-        min_days=codes.PIN_MIN_DAYS,
-        limit=cap + 1,
+    served, broad = await asyncio.gather(
+        store.served_days(
+            org,
+            ns,
+            window_days=codes.PIN_WINDOW_DAYS,
+            min_days=codes.PIN_MIN_DAYS,
+            limit=cap + 1,
+        ),
+        _broad_keys(org, ns, cap),
     )
     if len(served) > cap:
         return _Section(unavailable=codes.TOO_LARGE)
-    candidates = await store.unpinned_ids(
-        org, ns, [str(s["id"]) for s in served], statuses=SERVED_STATUSES
+    counted = None if broad is None else await _counted_rows(org, ns, broad, cap)
+    days = {str(s["id"]): int(s["days"]) for s in served}
+    by_row = counted or {}
+    wide = [i for i, (readers, _) in by_row.items() if readers >= codes.PIN_MIN_READERS]
+    candidates = await store.unpinned_ids(org, ns, sorted({*days, *wide}), statuses=SERVED_STATUSES)
+    # A fact that qualifies by its readers alone was served on fewer days than the day
+    # rule reads, or on none the log holds.
+    days |= await store.served_days_of(
+        org, ns, sorted(candidates - set(days)), window_days=codes.PIN_WINDOW_DAYS
     )
-    listed = [
-        _Listed(str(s["id"]), codes.SERVED_OFTEN, count=int(s["days"]))
-        for s in served
-        if str(s["id"]) in candidates
-    ]
-    return _Section(tuple(listed[:limit]))
+    listed = []
+    for i in candidates:
+        readers, sessions = by_row.get(i, (None, None))
+        listed.append(
+            _Listed(i, codes.SERVED_OFTEN, count=days.get(i, 0), readers=readers, sessions=sessions)
+        )
+    listed.sort(key=lambda f: (-f.count, -(f.readers or 0), f.memory_id))
+    return _Section(
+        tuple(listed[:limit]), partial="" if counted is not None else codes.BREADTH_UNREAD
+    )
+
+
+async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]] | None:
+    """The readers and sessions of each key the read record counts for the pin window,
+    by key; None when the record was not counted: receipts are off, the read failed or
+    was refused at its bound, or it holds more keys than `cap`. A deployment that
+    switched receipts off chose it, so that case sends no statement and notes nothing."""
+    if not settings.read_receipts_enabled:
+        return None
+    try:
+        rows = await broad_readers(
+            org,
+            ns,
+            window_days=codes.PIN_WINDOW_DAYS,
+            min_readers=codes.PIN_MIN_READERS,
+            min_days=codes.PIN_MIN_DAYS,
+            limit=cap + 1,
+        )
+    except Exception as e:  # noqa: BLE001 — an unread record is said, never shown as no broad fact
+        degradations.partial("curator.status", codes.BREADTH_UNREAD, e)
+        return None
+    if len(rows) > cap:
+        return None
+    return {str(r["item_key"]): (int(r["readers"]), int(r["sessions"])) for r in rows}
+
+
+async def _counted_rows(
+    org: str, ns: str, broad: Mapping[str, tuple[int, int]], cap: int
+) -> dict[str, tuple[int, int]] | None:
+    """The readers and sessions of each served row whose key `broad` counts, by memory
+    id. A receipt names a key, and every identity that holds the key holds a fact under
+    it: only a key one live row holds is that row's. None when more than `cap` rows sit
+    under the keys."""
+    rows = await store.rows_by_key(org, ns, list(broad), statuses=SERVED_STATUSES, limit=cap + 1)
+    if len(rows) > cap:
+        return None
+    holders = Counter(str(r["memory_key"]) for r in rows)
+    return {
+        str(r["id"]): broad[str(r["memory_key"])]
+        for r in rows
+        if holders[str(r["memory_key"])] == 1
+    }
 
 
 async def _pinned(
@@ -474,11 +676,19 @@ def _findings(
                 code=f.code,
                 title=codes.FINDING_TITLES[f.code],
                 count=f.count,
+                readers=f.readers,
+                sessions=f.sessions,
                 ref=f.ref,
                 apply=_apply(org, ns, f.code, revision),
             )
         )
-    return CuratorFindings(items=items, unavailable=section.unavailable)
+    # The one code a section carries as `partial` is the pin section's.
+    partial = (
+        CuratorCode(code=section.partial, title=codes.BREADTH_UNREAD_TITLE)
+        if section.partial
+        else None
+    )
+    return CuratorFindings(items=items, unavailable=section.unavailable, partial=partial)
 
 
 def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApply | None:

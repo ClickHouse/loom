@@ -195,12 +195,18 @@ class Run:
             raise _refused("postgres loom.cell_self", "absent: run loom cell prepare first")
         self.own_fp = (cell.json_object(own["current_fp"]), cell.json_object(own["next_fp"]))
 
-    def judge_beats(self, stopped_unset: str) -> Callable[[list[beats.Beat]], beats.Verdict]:
+    def judge_beats(
+        self, stopped_unset: str, *, enforced: bool = False
+    ) -> Callable[[list[beats.Beat]], beats.Verdict]:
         def _judge(found: list[beats.Beat]) -> beats.Verdict:
             if stopped_unset == "ignore":
                 found = [b for b in found if b.live or b.cell == self.name]
             return beats.judge(
-                found, self.name, self.own_fp, "wait" if stopped_unset == "wait" else "refuse"
+                found,
+                self.name,
+                self.own_fp,
+                "wait" if stopped_unset == "wait" else "refuse",
+                enforced=enforced,
             )
 
         return _judge
@@ -355,7 +361,7 @@ class Run:
         if out:
             raise Refused(out)
         state, _ = await apg.read_mode(self.lock_conn)
-        # A stopped process with LOOM_CELL unset refuses while the cell can still be
+        # A stopped process that may still be writing refuses while the cell can still be
         # backed out; on a resume in `enforced` step 4 waits for it to age out.
         await self.check_beats("refuse" if state == "recording" else "ignore")
         writers, topology, names = await self.writer_refusals()
@@ -427,15 +433,15 @@ class Run:
 
     # -- step 3 ------------------------------------------------------------------------
 
-    async def ready_for_commit(self) -> list[str]:
+    async def ready_for_commit(self) -> list[Refusal]:
         """The cheap heartbeat refusals right before a mode-commit try: a refusal raises,
-        a booting process skips the try."""
+        a booting process skips the try, returned with its refusal at the end of --wait."""
         verdict = self.judge_beats("refuse")(await beats.read_beats(self.ch))
         if verdict.refusals:
             raise Refused(verdict.refusals)
         if not verdict.booting:
             await self.scim_precondition()
-        return verdict.booting
+        return beats.waited_refusals(verdict, "--wait")
 
     async def commit_mode(self) -> None:
         await self.mutate("/attach/enforced", {"deployment_id": self.row["deployment_id"]})
@@ -502,7 +508,10 @@ class Run:
     async def final_checks(self, watch: beats.Watch) -> None:
         from server.core import instances
 
-        floor = apg.Wait(max(self.wait.left(), instances.boot_allowance_s()))
+        # A process that read `recording` just before the commit reports `enforced` within
+        # one mode refresh and one beat.
+        reread_s = settings.tenancy_mode_cache_s + settings.instance_heartbeat_seconds
+        floor = apg.Wait(max(self.wait.left(), instances.boot_allowance_s(), reread_s))
 
         async def _read() -> list[beats.Beat]:
             found = await watch.read_once()
@@ -511,8 +520,14 @@ class Run:
             # A cell-correct process whose cell row alone was swept.
             return [b for b in found if not (b.cell is None and b.instance_id in watch.cell_ids)]
 
+        # Wait for every live server process to read `enforced`: on a cached `recording` it
+        # refuses cell administration and new orgs and skips SCIM's provisioning check.
         verdict = await beats.settle(
-            _read, self.judge_beats("refuse"), floor, extend_s=instances.boot_allowance_s()
+            _read,
+            self.judge_beats("refuse", enforced=True),
+            floor,
+            extend_s=instances.boot_allowance_s(),
+            until="the final checks",
         )
         await self.scim_precondition()
         if verdict.keys_fps != {self.begun_keys_fp}:

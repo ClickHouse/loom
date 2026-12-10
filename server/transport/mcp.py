@@ -40,9 +40,9 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request, Response
 
+from server.auth.context import caller_org
 from server.core import request_tail, request_work
 from server.core.errors import classified
-from server.identity.app.caller_home import caller_org
 from server.observability import invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import clean_run_id
@@ -56,6 +56,7 @@ from server.transport.mcp_auth import (
     _not_on_mcp,
     _reject_unauthenticated,
     _screen_tool_call,
+    _served_without_token,
     _token_refused,
     _verify_bearer,
 )
@@ -513,7 +514,8 @@ def attach(app: FastAPI) -> None:
 
         # Verify the bearer once per request (single or batch). In open mode tolerate a
         # stale/malformed bearer — clients template Authorization from env vars that may
-        # not resolve in demo setups. Every other mode answers an invalid or missing
+        # not resolve in demo setups — unless it is an answer token's
+        # (`_served_without_token`). Every other mode answers an invalid or missing
         # bearer with HTTP 401 + WWW-Authenticate: the reference SDK reports 401 as
         # "needs authentication", while a 200 carrying an id:null error frame fails its
         # schema parse and surfaces as an opaque zod error.
@@ -523,7 +525,7 @@ def attach(app: FastAPI) -> None:
         except PermissionError as e:
             return _not_on_mcp(response, payload, e)
         except TokenError as e:
-            if mode != "open" or e.reason == "provisioning":
+            if mode != "open" or not _served_without_token(request, e):
                 return _token_refused(request, response, payload, e)
             # Open mode falls back to no-auth rather than 401 (so bridges
             # with mis-templated headers still work). Warn-log it — silent

@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
 from .sync_binding import SyncBackend, SyncBinding
-from .sync_types import Listed, ReaderError, SourceReader, SyncDocument
+from .sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
 
 log = logging.getLogger(__name__)
 
@@ -31,11 +31,16 @@ COMMIT_RESERVE_S = 30
 POLL_INTERVAL_S = 300
 # Observations one commit carries at most: the commit op's bound.
 OBSERVATIONS_PER_COMMIT = 40
+# Document ids one `stored` call names at most, and the longest id it takes, in
+# characters: the stored op's bounds.
+STORED_IDS_PER_CALL = 500
+_ID_CHARS = 2048
 # A text over this many bytes is sent as one gzip member.
 GZIP_ABOVE_BYTES = 64 * 1024
 # The put op's bounds on a title and a link, in characters, and on a modified time.
 _TITLE_CHARS, _LINK_CHARS, _MODIFIED_CHARS = 4096, 2048, 40
-_UNAVAILABLE_LOG_EVERY_S = 86_400
+# How often a line about a claim that got no turn is logged again.
+_CLAIM_LOG_EVERY_S = 86_400
 
 _COUNTS = ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget")
 # What a put may answer besides `stored`; each is a count of the same name.
@@ -59,9 +64,13 @@ _TURN_ERRORS = frozenset(
 )
 # A put the server refused for the one document it carries.
 _ONE_PUT = frozenset({"SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
+# A put longer than the server, or a limiter in front of it, takes in one request.
+_PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
 
 # When the line about a server without the turn ops was last logged, on `now`'s clock.
 _unavailable_logged_at: float | None = None
+# When the line about a claim that failed was last logged, by the failure's code.
+_claim_failed_logged_at: dict[str, float] = {}
 
 
 @dataclass(frozen=True)
@@ -82,7 +91,8 @@ class TurnReport:
     op, and the turn is left to end by its age)."""
 
     outcome: str
-    # Seconds until the next claim is worth sending; 0 after a turn.
+    # Seconds until the next claim is worth sending; 0 after a turn, unless the server
+    # paced it.
     retry_after_s: int = 0
     # With `none`: the caller's sources that wait for a person, as the claim named them.
     attention: list[dict[str, str]] = field(default_factory=list)
@@ -133,14 +143,17 @@ async def run_turn(
         claimed = await loom.claim(readers, digests)
     except OpsUnavailable:
         at = now()
-        if (
-            _unavailable_logged_at is None
-            or at - _unavailable_logged_at >= _UNAVAILABLE_LOG_EVERY_S
-        ):
+        if _unavailable_logged_at is None or at - _unavailable_logged_at >= _CLAIM_LOG_EVERY_S:
             _unavailable_logged_at = at
             log.info("the server does not serve the source turn ops; nothing is synced")
         return TurnReport("unavailable", retry_after_s=POLL_INTERVAL_S)
-    except LoomError:
+    except LoomError as e:
+        # A worker whose claims all fail syncs nothing, and no status in Loom says so.
+        # The code is the client's or the server's fixed one: no server text.
+        at, logged_at = now(), _claim_failed_logged_at.get(e.code)
+        if logged_at is None or at - logged_at >= _CLAIM_LOG_EVERY_S:
+            _claim_failed_logged_at[e.code] = at
+            log.warning("source claim failed: code=%s", e.code)
         return TurnReport("none", retry_after_s=POLL_INTERVAL_S)
     if claimed.get("status") != "claimed":
         retry, attention = claimed.get("retry_after_s"), claimed.get("attention")
@@ -159,7 +172,8 @@ async def run_turn(
         return TurnReport("stopped")
     report = await turn.run()
     log.info(
-        "source turn: outcome=%s listing=%s error=%s counts=%s retired=%d",
+        "source turn: source=%r outcome=%s listing=%s error=%s counts=%s retired=%d",
+        turn.source,
         report.outcome,
         report.listing,
         report.error,
@@ -197,6 +211,8 @@ class _Turn:
             changed_since=_read(source, "changed_since", bool),
             items=tuple(_read(item, "id", str) for item in items if isinstance(item, dict)),
         )
+        # The source as a log line names it: its namespace and name, never an item.
+        self.source = f"{self._binding.namespace}/{self._binding.name}"
         self._full: bool = _read(source, "full", bool)
         # The cursor the server holds: the claim's, then that of each commit that landed.
         self._checkpoint: str = _read(source, "checkpoint", str)
@@ -208,14 +224,23 @@ class _Turn:
         # After the first `over_cap` no new address is sent; after the first
         # `over_budget`, no put.
         self._at_cap = self._over_budget = False
+        # Every copy the source holds, once the turn has read them all.
+        self._whole: dict[str, _Copy] | None = None
 
-    def _report(self, outcome: str, listing: str = "", error: str = "") -> TurnReport:
+    def _report(
+        self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
+    ) -> TurnReport:
         return TurnReport(
-            outcome, listing=listing, error=error, counts=dict(self._counts), retired=self._retired
+            outcome,
+            retry_after_s=retry_after_s,
+            listing=listing,
+            error=error,
+            counts=dict(self._counts),
+            retired=self._retired,
         )
 
     async def run(self) -> TurnReport:
-        listing, error = "partial", ""
+        listing, error, paced = "partial", "", 0
         try:
             reader = await self._backend.bind(self._binding)
             listing = await self._sync(reader)
@@ -225,8 +250,10 @@ class _Turn:
             # A build without the op answered it, as one may while builds are replaced:
             # that is no failure of the source, so the last commit is not sent.
             return self._report("stopped")
-        except RateLimited:
-            pass  # the server paces the source: the next turn goes on from the checkpoint
+        except RateLimited as e:
+            # The server paces the source: the next turn goes on from the checkpoint,
+            # after the wait the answer asked.
+            paced = e.retry_after_s or POLL_INTERVAL_S
         except ReaderError as e:
             error = e.code if e.code in _TURN_ERRORS else "protocol"
         except LoomError:
@@ -237,7 +264,7 @@ class _Turn:
             return self._report("lost")
         except LoomError:
             return self._report("stopped")
-        return self._report("done", listing, error)
+        return self._report("done", listing, error, paced)
 
     def _scope(self) -> dict[str, Any]:
         binding = self._binding
@@ -288,30 +315,61 @@ class _Turn:
             observations = observations[OBSERVATIONS_PER_COMMIT:]
         await self._commit(observations=observations, checkpoint=checkpoint)
 
-    async def _stored(self) -> dict[str, _Copy]:
-        """What the source holds, by document id."""
+    async def _stored(self, ids: list[str] | None = None) -> dict[str, _Copy]:
+        """The source's copies by document id: those of the documents `ids`, at most
+        STORED_IDS_PER_CALL, or every copy for None. The answer may hold more than was
+        asked for. A server that does not read `document_ids` answers a page of every
+        copy: at the first copy of a document the call did not name, every copy is
+        read, and kept for the rest of the turn. The read of every copy raises `_Spent`
+        at the turn's deadline: its length follows what the source holds, and a claim
+        that ended inside it would refuse the turn's last commit."""
+        if self._whole is not None:
+            return self._whole
+        named = {} if ids is None else {"document_ids": ids}
+        asked = set(ids or ())
         copies: dict[str, _Copy] = {}
         after = ""
         while True:
-            page = await self._loom.stored({**self._scope(), "after": after})
+            page = await self._loom.stored({**self._scope(), "after": after, **named})
             for item in _read(page, "items", list):
                 if not isinstance(item, dict):
                     raise LoomError("UNREADABLE")
                 copies[_read(item, "document_id", str)] = _Copy(
                     _read(item, "revision", str), _read(item, "searchable", bool)
                 )
+            if ids is not None and not copies.keys() <= asked:
+                return await self._stored()
             following = _read(page, "next", str)
             if not following:
-                return copies
+                break
             if following == after:
                 raise LoomError("UNREADABLE")
+            if ids is None and self._now() >= self._deadline:
+                raise _Spent
             after = following
+        if ids is None:
+            self._whole = copies
+        return copies
+
+    async def _held(self, page: Page) -> dict[str, _Copy]:
+        """The source's copies of the documents `page` names, by document id. An id
+        the ops refuse has no copy and is not asked for."""
+        ids = [
+            one
+            for one in dict.fromkeys([*(item.id for item in page.items), *page.gone])
+            if 0 < len(one) <= _ID_CHARS
+        ]
+        held: dict[str, _Copy] = {}
+        for start in range(0, len(ids), STORED_IDS_PER_CALL):
+            held.update(await self._stored(ids[start : start + STORED_IDS_PER_CALL]))
+        return held
 
     async def _sync(self, reader: SourceReader) -> str:
         """List the source, upload what changed and report removals, a commit a page.
-        The answer is the last commit's `listing`: `complete` when the listing reached
-        its end, `partial` when the turn or the reader stopped before it."""
-        stored = await self._stored()
+        Each page asks for the copies of the documents it names, so a turn's reads
+        follow what it lists and not what the source holds. The answer is the last
+        commit's `listing`: `complete` when the listing reached its end, `partial` when
+        the turn or the reader stopped before it."""
         seen: set[str] = set()
         observed: list[tuple[str, str]] = []
         complete = more = False
@@ -322,6 +380,7 @@ class _Turn:
             async for page in pages:
                 self._counts["listed"] += len(page.items)
                 complete, more = page.complete, page.more
+                stored = await self._held(page)
                 observed = [(gone, "gone") for gone in page.gone if gone in stored]
                 for item in page.items:
                     seen.add(item.id)
@@ -346,9 +405,15 @@ class _Turn:
             # The reader stopped at its own bound: the next turn goes on from the cursor.
             return "partial"
         # Absence is evidence only after a full listing that the reader read whole, and
-        # that named every document of the scope and at least one.
+        # that named every document of the scope and at least one. Finding it reads
+        # every copy the source holds, once; a turn whose time ends inside that read
+        # reports none.
         if self._full and complete and self._binding.selection == "listed" and seen:
-            absent = [(held, "absent") for held in sorted(stored) if held not in seen]
+            try:
+                copies = await self._stored()
+            except _Spent:
+                return "partial"
+            absent = [(held, "absent") for held in sorted(copies) if held not in seen]
             for start in range(0, len(absent), OBSERVATIONS_PER_COMMIT):
                 if self._now() >= self._deadline:
                     return "partial"
@@ -406,6 +471,9 @@ class _Turn:
         try:
             answer = await self._loom.put(arguments)
         except LoomError as e:
+            if e.code == _PUT_TOO_LARGE:
+                counts["too_large"] += 1
+                return ""
             if e.code not in _ONE_PUT:
                 raise
             counts["failed"] += 1
@@ -436,8 +504,9 @@ def _upload(document: SyncDocument) -> dict[str, Any]:
         "title": document.title[:_TITLE_CHARS],
         # A value over the op's bound is left out: the op would refuse the document.
         "source_link": document.link if len(document.link) <= _LINK_CHARS else "",
-        "mime_type": "text/plain",
+        "mime_type": document.mime_type,
         "modified_at": document.modified_at if len(document.modified_at) <= _MODIFIED_CHARS else "",
+        "tags": list(document.tags),
         "payload": payload,
         "payload_encoding": encoding,
     }
