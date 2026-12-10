@@ -189,7 +189,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
     "server/core/vectors/index/state.py": {("sql", "INSERT INTO", "{t}"): 4},
-    # The document index spec's table, emptied when the embedder's width changes.
+    # The document index spec's table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {
         ("", "TRUNCATE TABLE", "{DOCUMENT_INDEX.index_table}"): 1
     },
