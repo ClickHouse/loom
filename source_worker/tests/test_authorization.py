@@ -496,6 +496,8 @@ async def test_finish_creates_the_binding_then_redeems_then_writes_the_token(
     assert [f"{request.method} {request.url.path}" for request in worker.mount.requests] == [
         f"POST {data}{worker.path(binding)}",
         f"POST {data}{worker.path(binding, token=True)}",
+        # The binding again: a revocation may have landed between the two writes.
+        f"GET {data}{worker.path(binding)}",
     ]
     assert worker.stored(binding) == {
         "binding": {

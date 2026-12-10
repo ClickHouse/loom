@@ -386,6 +386,7 @@ def test_a_selection_file_that_is_not_utf8_is_named(
         "worker-register",
         "worker-link",
         "worker-unlink",
+        "worker-disconnect",
         "live",
     ],
 )

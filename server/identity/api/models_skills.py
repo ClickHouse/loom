@@ -373,6 +373,13 @@ class SkillGetOutput(BaseModel):
     # The operations and MCP tools the answered revision named when it was saved,
     # against this build's registry.
     operations: list[SkillOperation] = Field(default_factory=list)
+    # Why the answered draft may have nobody to publish it: `sign_in_off` (the server
+    # runs without sign-in, so no caller is a person) or `no_other_admin` (no admin
+    # grant on the namespace names someone other than `contributors`). Read from grants
+    # only: a token that carries the admin role can still publish. Empty when someone
+    # may publish it and for a revision that is no draft; a later build may answer a
+    # code not named here.
+    no_publisher: str = ""
     # Whether the answered revision's text was copied from another namespace's skill
     # by `skill.fork`, or was saved over such a copy; false for a built-in and when no
     # revision is answered.
@@ -475,6 +482,13 @@ class SkillSaveOutput(BaseModel):
     operations: list[SkillOperation] = Field(default_factory=list)
     # On a conflict, the skill's latest revision; otherwise None.
     current: SkillCurrent | None = None
+    # Why the draft this call stored may have nobody to publish it: `sign_in_off` (the
+    # server runs without sign-in, so no caller is a person) or `no_other_admin` (no
+    # admin grant on the namespace names someone other than the draft's contributors).
+    # Read from grants only: a token that carries the admin role can still publish.
+    # Empty when someone may publish it and when nothing was stored; a later build may
+    # answer a code not named here.
+    no_publisher: str = ""
 
 
 class SkillForkInput(BaseModel):

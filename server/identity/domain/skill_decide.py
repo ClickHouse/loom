@@ -44,6 +44,10 @@ ORIGIN_KEYS = frozenset({"source", FORKED_FROM, EVIDENCE})
 # One row a revision was built from: its kind, its namespace and its id.
 Entry = tuple[str, str, str]
 
+# Why a draft may have nobody to publish it (`no_publisher`).
+SIGN_IN_OFF = "sign_in_off"
+NO_OTHER_ADMIN = "no_other_admin"
+
 
 class Missing(Exception):
     """The skill, or the revision the decision names, does not exist: never saved, or
@@ -150,6 +154,17 @@ def names_other_evidence(state: SkillState, entries: Iterable[Entry]) -> bool:
         and latest.state in _PUBLISHABLE
         and set(evidence_of(str(latest.row["origin"]))) != set(entries)
     )
+
+
+def no_publisher(sign_in_required: bool, other_admin_grants: int) -> str:
+    """Why a draft may have nobody to publish it; empty when someone may. A publish
+    needs a person: without sign-in no caller is one. With it, it needs an
+    administrator who saved no part of the revision: `other_admin_grants` counts the
+    live admin grants of the namespace that name nobody who did. The code is a hint
+    read from grants: `planned` and the reviewer rule alone decide a publish."""
+    if not sign_in_required:
+        return SIGN_IN_OFF
+    return "" if other_admin_grants else NO_OTHER_ADMIN
 
 
 def matching(reviewers: set[str], contributors: Iterable[str]) -> list[str]:

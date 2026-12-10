@@ -846,6 +846,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.worker_disconnect",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.source.worker_preview",
         false,
         false,
@@ -22556,6 +22563,8 @@ pub struct CuratorFindings {
     pub unavailable: String,
     #[serde(default = "default_curator_findings_partial")]
     pub partial: Option<CuratorCode>,
+    #[serde(default = "default_curator_findings_citing_unavailable")]
+    pub citing_unavailable: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36018,6 +36027,99 @@ impl KnowledgeSourceWorkerAssignInput {
     ) -> Result<crate::CallResult<KnowledgeSourceWorkerAssignOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.worker_assign", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerDisconnectOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "overloaded")]
+    Overloaded,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerDisconnectOutputCredential {
+    #[serde(rename = "deleted")]
+    Deleted,
+    #[serde(rename = "kept")]
+    Kept,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerDisconnectOutputCopies {
+    #[serde(rename = "kept")]
+    Kept,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerDisconnectOutput {
+    pub status: WorkerDisconnectOutputStatus,
+    #[serde(default = "default_worker_disconnect_output_accounts")]
+    pub accounts: Integer,
+    #[serde(default = "default_worker_disconnect_output_credential")]
+    pub credential: WorkerDisconnectOutputCredential,
+    #[serde(default = "default_worker_disconnect_output_copies")]
+    pub copies: WorkerDisconnectOutputCopies,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerDisconnectInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub worker_id: String,
+    pub profile_digest: String,
+}
+impl WorkerDisconnectInput {
+    pub fn new(worker_id: impl Into<String>, profile_digest: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            worker_id: worker_id.into(),
+            profile_digest: profile_digest.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerDisconnectOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_disconnect", &self, options)
             .await
     }
 }
@@ -50701,6 +50803,8 @@ pub struct MemoryProposalsOutput {
     pub proposals: Vec<MemoryProposal>,
     #[serde(default = "default_memory_proposals_output_total")]
     pub total: Integer,
+    #[serde(default = "default_memory_proposals_output_next_cursor")]
+    pub next_cursor: String,
     #[serde(default = "default_memory_proposals_output_policy")]
     pub policy: ProposalPolicy,
 }
@@ -50779,6 +50883,12 @@ pub struct MemoryProposalsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub count_only: Option<bool>,
 }
 impl Default for MemoryProposalsInput {
@@ -50797,6 +50907,7 @@ impl MemoryProposalsInput {
             only: None,
             limit: None,
             order: None,
+            cursor: None,
             count_only: None,
         }
     }
@@ -50830,6 +50941,10 @@ impl MemoryProposalsInput {
     }
     pub fn order(mut self, order: MemoryProposalsInputOrder) -> Self {
         self.order = Some(order);
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
         self
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
@@ -69691,6 +69806,8 @@ pub struct SkillForkOutput {
     pub operations: Vec<SkillOperation>,
     #[serde(default = "default_skill_fork_output_current")]
     pub current: Option<SkillCurrent>,
+    #[serde(default = "default_skill_fork_output_no_publisher")]
+    pub no_publisher: String,
     #[serde(default = "default_skill_fork_output_forked_from")]
     pub forked_from: Option<SkillForkedFrom>,
 }
@@ -69931,6 +70048,8 @@ pub struct SkillGetOutput {
     pub open_draft: Option<SkillOpenDraft>,
     #[serde(default = "default_skill_get_output_operations")]
     pub operations: Vec<SkillOperation>,
+    #[serde(default = "default_skill_get_output_no_publisher")]
+    pub no_publisher: String,
     #[serde(default = "default_skill_get_output_forked")]
     pub forked: bool,
     #[serde(default = "default_skill_get_output_forked_from")]
@@ -70335,6 +70454,8 @@ pub struct SkillSaveOutput {
     pub operations: Vec<SkillOperation>,
     #[serde(default = "default_skill_save_output_current")]
     pub current: Option<SkillCurrent>,
+    #[serde(default = "default_skill_save_output_no_publisher")]
+    pub no_publisher: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79598,6 +79719,9 @@ fn default_curator_findings_unavailable() -> String {
 fn default_curator_findings_partial() -> Option<CuratorCode> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_curator_findings_citing_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_curator_status_output_flagged() -> Option<CuratorFindings> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -81577,6 +81701,15 @@ fn default_knowledge_source_worker_assign_output_created() -> bool {
 }
 fn default_knowledge_source_worker_assign_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_worker_disconnect_output_accounts() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_worker_disconnect_output_credential() -> WorkerDisconnectOutputCredential {
+    serde_json::from_str("\"none\"").expect("schema default")
+}
+fn default_worker_disconnect_output_copies() -> WorkerDisconnectOutputCopies {
+    serde_json::from_str("\"none\"").expect("schema default")
 }
 fn default_worker_enroll_output_connection_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -83649,6 +83782,9 @@ fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {
 }
 fn default_memory_proposals_output_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_proposals_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_proposal_policy_mode() -> ProposalPolicyMode {
     serde_json::from_str("\"manual\"").expect("schema default")
@@ -85887,6 +86023,9 @@ fn default_skill_fork_output_operations() -> Vec<SkillOperation> {
 fn default_skill_fork_output_current() -> Option<SkillCurrent> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_skill_fork_output_no_publisher() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_skill_fork_output_forked_from() -> Option<SkillForkedFrom> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -85996,6 +86135,9 @@ fn default_skill_get_output_open_draft() -> Option<SkillOpenDraft> {
 fn default_skill_get_output_operations() -> Vec<SkillOperation> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_skill_get_output_no_publisher() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_skill_get_output_forked() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -86094,6 +86236,9 @@ fn default_skill_save_output_operations() -> Vec<SkillOperation> {
 }
 fn default_skill_save_output_current() -> Option<SkillCurrent> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_skill_save_output_no_publisher() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_skill_usage_published_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")

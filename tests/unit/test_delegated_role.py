@@ -1,5 +1,6 @@
 """`authz.delegated_role` is the highest role `authz._check_delegated` admits a delegated
-token at, the role `code.repos` and `tracker.source.list` report for it."""
+token at, the role `code.repos`, `tracker.source.list` and `namespace.browse` report for
+it."""
 
 from __future__ import annotations
 
@@ -62,9 +63,7 @@ async def test_the_listed_role_is_the_highest_the_gate_admits(
         except PermissionError:
             continue
         admitted = role
-    listed = authz.delegated_role(
-        auth, ORG, NS, creator=creator, own=None, restricted=False, code=code
-    )
+    listed = authz.delegated_role(auth, ORG, NS, creator=creator, own=None, restricted=False)
     assert listed == admitted
 
 
@@ -84,14 +83,17 @@ class _Restricted:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("serve", [True, False], ids=["served", "restricted serve off"])
 @pytest.mark.parametrize("own", [None, Role.VIEWER, Role.WRITER, Role.ADMIN])
 @pytest.mark.parametrize("token", list(RESTRICTED_TOKENS))
 @pytest.mark.parametrize("creator", [None, Role.VIEWER, Role.WRITER, Role.ADMIN])
 async def test_on_a_restricted_namespace_the_listed_role_is_the_highest_the_gate_admits(
-    monkeypatch, token: str, creator: Role | None, own: Role | None
+    monkeypatch, token: str, creator: Role | None, own: Role | None, serve: bool
 ) -> None:
     """`_check_restricted` beside the creator's grant: a token of the namespace's org naming
-    it, whose own role and own direct grant reach the role."""
+    it, whose own role and own direct grant reach the role; none with restricted serving
+    off."""
+    monkeypatch.setattr(authz.settings, "restricted_serve", serve)
 
     async def _yes(*_a: Any, **_k: Any) -> bool:
         return True
@@ -108,7 +110,5 @@ async def test_on_a_restricted_namespace_the_listed_role_is_the_highest_the_gate
         except PermissionError:
             continue
         admitted = role
-    listed = authz.delegated_role(
-        auth, ORG, NS, creator=creator, own=own, restricted=True, code=True
-    )
+    listed = authz.delegated_role(auth, ORG, NS, creator=creator, own=own, restricted=True)
     assert listed == admitted

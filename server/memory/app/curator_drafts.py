@@ -197,18 +197,19 @@ async def _cited(
 ) -> dict[str, Any] | None:
     """Step 7: the pointer a candidate stores when every quote stands in the passage it
     names and in the cited revision of the document; None when one does not. The
-    pointer holds where each quote stands and the hash of the text it stands in, and no
-    quote's text."""
+    pointer is the reference a fact keeps of the document (`citation_pointer.build`:
+    where each quote stands, the hash of the text it stands in and the document row's
+    hash) with the pass that drafted it, and holds no quote's text."""
     for number, words in draft.quotes:
         if compared_text(words) not in compared_text(str(material.passages[number - 1].content)):
             return None
     ref = CitationRef(kind="document", key=material.key, version=material.revision)
-    answer = await check_citations(
-        org, namespace, [Citation(ref=ref, quote=words) for _, words in draft.quotes]
-    )
+    citations = [Citation(ref=ref, quote=words) for _, words in draft.quotes]
+    answer = await check_citations(org, namespace, citations)
     if any(a.verdict != "found" for a in answer.citations):
         return None
-    kept = citation_pointer.pointer("document", material.key, material.revision, answer.citations)
+    # One revision of one document is cited, so the citations make one reference.
+    (kept,) = citation_pointer.build(citations, answer.citations, [namespace] * len(citations))
     return {**kept, "run_id": run_id}
 
 

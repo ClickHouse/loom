@@ -249,6 +249,7 @@ OpName = Literal[
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
@@ -716,6 +717,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
@@ -3452,6 +3454,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         1000,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_disconnect": OpSpec(
+        "knowledge.source.worker_disconnect",
+        "KnowledgeSourceWorkerDisconnectInput",
+        "KnowledgeSourceWorkerDisconnectBody",
+        "KnowledgeSourceWorkerDisconnectOutput",
+        True,
+        "viewer",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -11318,6 +11332,7 @@ class CuratorFindings(TypedDict, total=False):
     items: NotRequired[list["CuratorFinding"]]
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
+    citing_unavailable: NotRequired[str]
 
 
 class CuratorFinding(TypedDict, total=False):
@@ -16073,6 +16088,31 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     changed: NotRequired[bool]
 
 
+class KnowledgeSourceWorkerDisconnectInput(TypedDict, total=False):
+    "Disconnect the caller's own worker accounts on one profile of a collection."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerDisconnectBody(TypedDict, total=False):
+    "Disconnect the caller's own worker accounts on one profile of a collection."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerDisconnectOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "unavailable"]]
+    accounts: NotRequired[int]
+    credential: NotRequired[Literal["deleted", "kept", "pending", "none"]]
+    copies: NotRequired[Literal["kept", "none"]]
+
+
 class KnowledgeSourceWorkerEnrollInput(TypedDict, total=False):
     "Link the caller's own operator-provisioned worker account to an approved profile."
 
@@ -20319,6 +20359,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
     order: NotRequired[Literal["newest", "oldest"]]
+    cursor: NotRequired[str]
     count_only: NotRequired[bool]
 
 
@@ -20331,12 +20372,14 @@ class MemoryProposalsBody(TypedDict, total=False):
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
     order: NotRequired[Literal["newest", "oldest"]]
+    cursor: NotRequired[str]
     count_only: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
     proposals: NotRequired[list["MemoryProposal"]]
     total: NotRequired[int]
+    next_cursor: NotRequired[str]
     policy: NotRequired["ProposalPolicy"]
 
 
@@ -25546,6 +25589,7 @@ class SkillForkOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
+    no_publisher: NotRequired[str]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
 
 
@@ -25617,6 +25661,7 @@ class SkillGetOutput(TypedDict, total=False):
     contributors: NotRequired[list[str]]
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
+    no_publisher: NotRequired[str]
     forked: NotRequired[bool]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
     history: NotRequired[list["SkillHistoryEntry"]]
@@ -25765,6 +25810,7 @@ class SkillSaveOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
+    no_publisher: NotRequired[str]
 
 
 class SkillUsageInput(TypedDict, total=False):

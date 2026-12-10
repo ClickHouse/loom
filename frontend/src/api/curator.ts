@@ -51,6 +51,9 @@ export interface CuratorFindings {
   /** What a listed section leaves out, with the server's words for it; null or absent when
    *  it leaves nothing out. */
   partial?: CuratorCode | null;
+  /** On the stale section, why no fact is listed for its cited document: `too_large`,
+   *  `unavailable`, or "" when those facts were judged. */
+  citing_unavailable?: string;
 }
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */

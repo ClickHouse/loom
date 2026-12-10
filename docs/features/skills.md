@@ -196,6 +196,8 @@ loom skill show loom-memory --builtin --files
 
 For a revision that is a [fork](#fork-a-skill-to-another-namespace), `show` prints one line after the `source:` line: `forked from <namespace>/<name>, revision R` while the revision holds the text it was forked from, `changed since it was forked from <namespace>/<name>, revision R` once it does not, and `a fork (the original is in a namespace this token cannot read)` for a caller who may not read the original's namespace.
 
+For a skill with an open draft that is not the revision shown, `show` prints `Revision N is an open draft: --revision shows it.` Without `--revision` it then reads that draft once more, without its files, and prints under the line why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), when the server says so. With `--revision N` the sentence follows the draft's notice. `--json` prints the answer of `skill.get` for the revision asked and makes no second read.
+
 `skill.get` answers:
 
 | Field                                 | Meaning                                                                                                                     |
@@ -213,6 +215,7 @@ For a revision that is a [fork](#fork-a-skill-to-another-namespace), `show` prin
 | `author`, `contributors`              | Who saved the revision, and the subjects behind its unpublished text                                                        |
 | `approved_by`, `published_at`         | For the served revision: who published it, and when                                                                         |
 | `open_draft`                          | For a writer: the skill's latest revision when no decision names it                                                         |
+| `no_publisher`                        | For a draft: why it [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it); empty otherwise           |
 | `operations`                          | The operations the text names, judged against the serving build                                                             |
 | `history`                             | For a writer, with `history=true`: the acts on the skill, oldest first, each decision with its note                         |
 
@@ -312,7 +315,7 @@ loom skill save skills/deploy-notes --namespace team
 loom skill save skills/deploy-notes --namespace team --apply
 ```
 
-Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, and says the saved draft waits for an administrator other than its author, signed in as a person.
+Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, and says the saved draft waits for an administrator other than its author, signed in as a person. When the answer says the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), the command prints why, and what fixes it, in place of that line.
 
 A save names the revision it was made from. `--expected-revision N` is the latest revision you saw; without the flag it is 0, which is right only for a skill the namespace does not hold. The command never fills the number in from a read, so a save cannot replace a revision its author never saw. When the skill has moved past `N`, the save answers a conflict with the revision the namespace holds and stores nothing: read that revision with `loom skill show <namespace>/<name> --revision <n>`, merge, and save again with its number.
 
@@ -333,6 +336,8 @@ The answer is a report, with HTTP 200:
 | `written=false` with `refusals`  | A package rule, a bound of the namespace or an evidence entry refused the save  |
 | `written=false`, `conflict=true` | The skill moved past `expected_revision`; `current` names its latest revision   |
 | `written=false`, nothing else    | The latest revision already holds these files; a retry of a save is this answer |
+
+A save that wrote also answers `no_publisher`: why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or an empty string. A save that wrote nothing leaves it empty.
 
 The bounds: a namespace holds at most 200 skills, and a skill at most 500 saved revisions. A deleted skill or revision counts under neither bound from the moment its delete answers. A service account's token does not save over a draft a person saved, and a namespace holds at most 20 open drafts saved by service accounts. [Skill packages](../architecture/skills.md#a-save) gives each refusal's code and the order of a save.
 
@@ -416,6 +421,8 @@ Who may publish:
 
 Rejecting and archiving need `admin` only, for a person or a service account. A rejected revision is kept, and it can be published later. Only the latest revision is published: to serve an earlier text again, save it as a new revision.
 
+A draft these rules leave with nobody to publish it says so on the save and on a read: [when a draft may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it).
+
 A publish answers `operations`: the operations and MCP tools the revision's text named when it was saved, each with whether the server that answers serves it. The plan of `loom skill publish` and its result with `--apply` print the ones it does not serve:
 
 ```text
@@ -435,6 +442,22 @@ The audit log gets a row for each decision, written before it, with the revision
 A fetch of a published skill leaves a [read receipt](../architecture/read-receipts.md) that names the revision and hash it served. `loom skill show`, `loom skill diff` and the plans of the other commands are inspections: they leave no receipt, and reports that count a namespace's use leave them out. [`loom skill pull`](#pull-a-skill-to-a-folder) is a fetch.
 
 The three commands exit 0 when they printed a plan or the decision was answered, 1 when there is no such skill or revision or the plan shows the server would refuse, and 2 when the name lacks its namespace or the server does not serve `skill.decide`.
+
+### When a draft may have nobody to publish it
+
+A draft waits for ever on a server where no caller is a person, and in a namespace whose only administrator wrote it. `skill.save` and `skill.fork` answer why in `no_publisher` when they stored a draft, and `skill.get` answers it for a revision in state `draft`, which only a writer of the namespace reads. `loom skill save`, `loom skill fork`, `loom skill show` and the skill's [page](dashboard.md#skills) print the sentence:
+
+| `no_publisher`   | Sentence                                                                                                                                                                                                       | What fixes it                                                                    |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `sign_in_off`    | Nobody can publish this draft: the server runs without sign-in, so no caller is a person. Turn sign-in on.                                                                                                     | Turn sign-in on                                                                  |
+| `no_other_admin` | No other administrator of `<namespace>` holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now. | Grant `admin` on the namespace to a person who saved no part of the draft        |
+| empty            | None: the surface prints what it prints without the field                                                                                                                                                      | Nothing to fix, or the server answers no such field, or the revision is no draft |
+
+- **`sign_in_off`** is answered on a server without sign-in, except a single-user server only its own machine reaches, where the one user publishes.
+- **`no_other_admin`** is answered when no admin grant in force on the namespace names a subject other than the draft's `contributors`, compared without regard to case. A namespace with no admin grant answers it too.
+- **The code reads grants and nothing else.** An administrator of the whole org, or a token that carries the admin role, publishes without a grant, so the code can be answered while someone may publish. A grant to a group or to a service account counts as another administrator, although it may name no person. The code refuses nothing and no surface disables **Publish** for it: the rules above alone decide a publish.
+- **It never fails the call.** When the grants cannot be read, the field is empty and the save or the read is answered as without it. On a deployment of several replicas the code may trail a grant by the replication lag.
+- **A later server version may answer another code.** A client prints nothing for a code it has no words for.
 
 ## Fork a skill to another namespace
 

@@ -82,6 +82,7 @@ import {
   actLabel,
   authorName,
   lastDecision,
+  noPublisherLine,
   revisionLine,
   revisionNotice,
   revisionState,
@@ -783,6 +784,7 @@ function SkillPage({ address }: { address: string }) {
   };
   const state = detail?.revision_state ? revisionState(detail.revision_state) : null;
   const decision = detail && reviewable ? lastDecision(detail, revision) : null;
+  const noPublisher = detail ? noPublisherLine(detail.no_publisher, namespace) : "";
   const staleCodes = (detail && (usage?.answer?.skills ?? []).find((s) => s.name === detail.name)?.stale) || [];
   const readAgain = () => setReads((n) => n + 1);
   // Opens another revision of the skill on this page. A refusal was of the revision left.
@@ -912,10 +914,16 @@ function SkillPage({ address }: { address: string }) {
             <MetaList>
               <MetaRow label="State">
                 {detail.state ? STATE_LABEL[detail.state] : "—"}
-                {detail.state === "unpublished" && (
-                  <span className="block text-xs text-text-muted">
-                    Waits for an administrator other than its author, signed in as a person.
-                  </span>
+                {/* Why the draft shown may have nobody to publish it, as the decision bar
+                    says it, in place of the line that says who it waits for. */}
+                {noPublisher ? (
+                  <span className="block text-xs text-text-muted">{noPublisher}</span>
+                ) : (
+                  detail.state === "unpublished" && (
+                    <span className="block text-xs text-text-muted">
+                      Waits for an administrator other than its author, signed in as a person.
+                    </span>
+                  )
                 )}
                 {detail.state === "archived" && (
                   <span className="block text-xs text-text-muted">Pulled copies stay where they are.</span>
@@ -1083,6 +1091,10 @@ function SkillPage({ address }: { address: string }) {
               onRefused={(e) => {
                 setToDecision(true);
                 setRefused(e);
+                readAgain();
+              }}
+              onMembersClosed={() => {
+                setToDecision(true);
                 readAgain();
               }}
             />
