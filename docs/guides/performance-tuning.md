@@ -76,6 +76,9 @@ To move an existing table onto a codec or layout, use `scripts/ops/vector_codec_
 (twin table, consistency and recall gates, `EXCHANGE`;
 [steps](../operations/deployment.md#recommended-clickhouse-settings)), never an `ALTER` in a
 migration.
+`scripts/ops/vector_codes_recall.py` measures how many of each read's exact top hits the
+codes keep on the deployment's own data
+([steps](../operations/deployment.md#measure-codes-first-recall)).
 
 ## ClickHouse connections and deadlines
 
