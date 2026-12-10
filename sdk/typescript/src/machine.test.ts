@@ -257,23 +257,21 @@ describe("answers other than the token's", () => {
     [404, AuthError],
     [503, BackendUnavailable],
   ] as const;
+  /** An answer whose body fails mid-read, as a dropped connection does. */
+  const cutOff = (status: number) =>
+    new Response(
+      new ReadableStream({
+        start(c) {
+          c.error(new TypeError("terminated"));
+        },
+      }),
+      { status },
+    );
   /** A 200 whose body is a proxy's page, JSON null, or cut off mid-read. */
   const bodies = [
     ["an HTML page", () => new Response("<html>sign in</html>", { status: 200 }), AuthError],
     ["JSON null", () => new Response("null", { status: 200 }), AuthError],
-    [
-      "a body cut off in transit",
-      () =>
-        new Response(
-          new ReadableStream({
-            start(c) {
-              c.error(new TypeError("terminated"));
-            },
-          }),
-          { status: 200 },
-        ),
-      BackendUnavailable,
-    ],
+    ["a body cut off in transit", () => cutOff(200), BackendUnavailable],
   ] as const;
 
   it.each(bodies)("reads server metadata answering %s as a Loom error", async (_, body, error) => {
@@ -344,18 +342,9 @@ describe("answers other than the token's", () => {
   });
 
   it("reads server metadata answering a 404 cut off in transit as retryable, since it may name an issuer", async () => {
-    const cutOff = () =>
-      new Response(
-        new ReadableStream({
-          start(c) {
-            c.error(new TypeError("terminated"));
-          },
-        }),
-        { status: 404 },
-      );
     const answer = async (url: string) =>
       url.endsWith("/.well-known/oauth-authorization-server")
-        ? cutOff()
+        ? cutOff(404)
         : new Response(JSON.stringify({ access_token: accessToken(1) }), { status: 200 });
     const key = { source: "LOOM_CLIENT_KEY" as const, value: pem("ec").privatePem };
     const bot = new MachineLogin({ baseUrl: BASE, clientId: "b", key, fetch: answer });
