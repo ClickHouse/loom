@@ -629,7 +629,7 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
-      # No compiler tier on a web pod, the list the chart keeps against the server's.
+      # The web pods switch every compiler tier off; the chart's list matches COMPILER_TIER_SWITCHES.
       - name: compiler tiers off the web pods
         run: python3 -m scripts.gates.helm_compiler_tiers
       - name: install promtool v3.5.0

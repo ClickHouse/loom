@@ -373,22 +373,23 @@ reaches it.
 
 The compiler tiers run only in the workers pods (`workers.enabled`): the per-merge
 deltas and the weekly C++ full re-index (`code_scip_full`, which also seeds a new
-entry), each with its checkout repacks. On the web pods the chart sets their switches
-(`LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_TS_DELTA_ENABLED`,
+entry), each with its checkout repacks. With `workers.enabled` off (the default), the
+web pod that holds the lease runs the other workers, and the chart sets the tiers'
+switches (`LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_TS_DELTA_ENABLED`,
 `LOOM_CODE_SCIP_PY_DELTA_ENABLED`, `LOOM_CODE_SCIP_GO_DELTA_ENABLED` and
-`LOOM_CODE_SCIP_FULL_ENABLED`) to `false`, because a build there shares the memory limit
-of the processes serving traffic. The SQL ↔ C++ crossref runs no compiler and stays
-wherever the workers run, the web pod that holds the lease included. With
-`workers.enabled` off (the default), the code plane serves the fast tier: a fresh entry
-answers from tree-sitter alone, and an upgraded one keeps its compiler rows, flagged
-stale as files change.
+`LOOM_CODE_SCIP_FULL_ENABLED`) to `false` on the web pods, because a build there shares
+the memory limit of the processes serving traffic. The code plane then serves the fast
+tier: a fresh entry answers from tree-sitter alone, and an upgraded one keeps its
+compiler rows, flagged stale as files change. The SQL ↔ C++ crossref runs no compiler
+and stays wherever the workers run, the web pod that holds the lease included.
 
 To run a tier on the web pods anyway, set its switch in `env`, `extraEnv` or
-`settingsFile`, and set `LOOM_CODE_SCIP_CLANG_JOBS` to what the pod's limit holds. An
-`envFrom` source or `secrets.existingSecret` cannot turn one back on for the web pods:
-the chart's `false` overrides them. The chart refuses the switches in `secrets.extra`,
-so a values file that sets one there is refused on upgrade. Move it to `env`, which
-reaches the web pods too, or drop it: the workers pods run every tier by default.
+`settingsFile`. scip-clang runs one job there unless `env` sets
+`LOOM_CODE_SCIP_CLANG_JOBS`. An `envFrom` source or `secrets.existingSecret` cannot
+turn one back on for the web pods: the chart's `false` overrides them. The chart refuses
+the switches in `secrets.extra`, so a values file that sets one there is refused on
+upgrade. Move it to `env`, which reaches the web pods too, or drop it: the workers pods
+run every tier by default.
 
 The image carries every indexer; scip-clang is in the amd64 image only, because
 upstream builds no arm64 Linux binary, so the chart schedules on `kubernetes.io/arch:

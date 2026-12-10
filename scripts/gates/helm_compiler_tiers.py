@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Render the chart and check that no web pod runs a compiler tier: the web pods set
-each switch of `COMPILER_TIER_SWITCHES` (server/observability/problems.py) to "false"
-unless env, extraEnv or settingsFile names it, and the chart refuses those switches
-in secrets.extra. The workers pods set none of them and get LOOM_CODE_SCIP_CLANG_JOBS
-from workers.scipClangJobs.
+"""Render the chart and check that no web pod runs a compiler tier: with workers.enabled
+off the web pods set each switch of `COMPILER_TIER_SWITCHES`
+(server/observability/problems.py) to "false" unless env, extraEnv or settingsFile names
+it, and the chart refuses those switches in secrets.extra. With workers.enabled the web
+pods run no workers and set none of them, nor do the workers pods. A web pod runs one
+scip-clang job, a workers pod workers.scipClangJobs.
 
     python -m scripts.gates.helm_compiler_tiers
 
@@ -20,9 +21,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from scripts.gates.helm_metadata_egress import CHART, REQUIRED, loom_pods, sets
+from scripts.gates.helm_metadata_egress import CHART, REQUIRED, loom_pods, render, sets
 
 PROBLEMS = Path(__file__).resolve().parents[2] / "server" / "observability" / "problems.py"
 CLANG_JOBS = "LOOM_CODE_SCIP_CLANG_JOBS"
@@ -42,12 +41,6 @@ def compiler_tier_switches() -> tuple[str, ...]:
 def template(*args: str) -> subprocess.CompletedProcess[str]:
     cmd = ["helm", "template", "loom", str(CHART), *sets(*REQUIRED), *args]
     return subprocess.run(cmd, capture_output=True, text=True)
-
-
-def render(*args: str) -> list[dict[str, Any]]:
-    done = template(*args)
-    assert done.returncode == 0, f"helm template {' '.join(args)}: {done.stderr}"
-    return [d for d in yaml.safe_load_all(done.stdout) if d]
 
 
 def scip_env(docs: list[dict[str, Any]], pod: str) -> list[tuple[str, str]]:
@@ -77,15 +70,16 @@ def refused(want: str, *args: str) -> None:
 
 def main() -> None:
     names = sorted(f"LOOM_{switch.upper()}" for switch in compiler_tier_switches())
+    one_job = (CLANG_JOBS, "1")
     off = [(name, "false") for name in names]
     web, workers = "Deployment/loom", "Deployment/loom-workers"
 
     docs = render()
-    check(docs, web, off, "defaults")
+    check(docs, web, [*off, one_job], "defaults")
     assert workers not in loom_pods(docs), "defaults render a workers Deployment"
 
     docs = render(*WORKERS_ON)
-    check(docs, web, off, "workers.enabled")
+    check(docs, web, [one_job], "workers.enabled")
     check(docs, workers, [(CLANG_JOBS, "4")], "workers.enabled")
 
     # A switch the operator sets reaches the web pods as set, once.
@@ -97,13 +91,15 @@ def main() -> None:
             ("--set", f"extraEnv[0].name={PY_DELTA}", "--set-string", "extraEnv[0].value=true"),
         ),
     ):
+        docs = render(*args)
+        check(docs, web, [*others, (PY_DELTA, "true"), one_job], how)
         docs = render(*WORKERS_ON, *args)
-        check(docs, web, [*others, (PY_DELTA, "true")], how)
-        check(docs, workers, [(PY_DELTA, "true"), (CLANG_JOBS, "4")], how)
+        check(docs, web, [(PY_DELTA, "true"), one_job], f"{how}, workers.enabled")
+        check(docs, workers, [(PY_DELTA, "true"), (CLANG_JOBS, "4")], f"{how}, workers.enabled")
     # The environment wins over the settings file, so the chart sets nothing there.
     field = PY_DELTA.removeprefix("LOOM_").lower()
-    docs = render(*WORKERS_ON, "--set", f"settingsFile.{field}=true")
-    check(docs, web, others, "settingsFile")
+    docs = render("--set", f"settingsFile.{field}=true")
+    check(docs, web, [*others, one_job], "settingsFile")
 
     # secrets.extra reaches the pod through envFrom, which the env entry would override.
     for name in names:
@@ -116,7 +112,7 @@ def main() -> None:
     )
 
     docs = render(*WORKERS_ON, "--set-string", f"env.{CLANG_JOBS}=2")
-    check(docs, web, [*off, (CLANG_JOBS, "2")], "env scip-clang jobs")
+    check(docs, web, [(CLANG_JOBS, "2")], "env scip-clang jobs")
     check(docs, workers, [(CLANG_JOBS, "2")], "env scip-clang jobs")
     print("compiler tiers: the web pods run none; the workers pods keep the defaults")
 

@@ -1,5 +1,6 @@
-"""No compiler tier runs on the chart's web pods: they set each compiler-tier switch to
-"false" unless the operator names it (`scripts/gates/helm_compiler_tiers.py`)."""
+"""No compiler tier runs on the chart's web pods: with workers.enabled off they set each
+compiler-tier switch to "false" unless the operator names it
+(`scripts/gates/helm_compiler_tiers.py`)."""
 
 from __future__ import annotations
 
