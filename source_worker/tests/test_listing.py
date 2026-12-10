@@ -22,6 +22,7 @@ from loom_source_worker.credential_store import CredentialRecord
 from loom_source_worker.direct_backend import ApprovedProfile, DirectBackend
 from loom_source_worker.http_service import create_app
 from loom_source_worker.mcp_client import (
+    MCPBearer,
     MCPLimits,
     MCPSearchMapping,
     MCPSourceConfig,
@@ -686,6 +687,37 @@ async def test_a_tool_list_change_during_a_search_is_refused(
     _refused(await worker.page("alpha"), 422, "unsupported")
     upstream.handlers["tools/call"] = lambda params: [_found([{"id": "doc-1"}])]
     assert (await worker.page("alpha")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_tool_list_change_does_not_refuse_a_call_that_uses_no_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A profile with a search mapping still lists and reads by the protocol's own calls.
+    upstream = _Upstream()
+    config = _config(search=_SEARCH)
+    worker = _Worker(monkeypatch, upstream, config)
+    changed = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+    row = {"uri": "urn:fixture:doc", "name": "Doc"}
+    upstream.handlers["resources/list"] = lambda params: [changed, {"resources": [row]}]
+    answer = await worker.page()
+    assert answer.status_code == 200
+    assert answer.json()["items"] == [{"id": "urn:fixture:doc", "title": "Doc"}]
+
+    upstream.handlers["resources/read"] = lambda params: [
+        changed,
+        {"contents": [{"uri": "urn:fixture:doc", "text": "body"}]},
+    ]
+
+    async def current() -> None:
+        return None
+
+    client = mcp_client.MCPSourceClient(
+        config, MCPBearer(_TOKEN, _ENDPOINT), validate_access=current, _transport=upstream
+    )
+    async with client:
+        assert (await client.read("urn:fixture:doc")).text == "body"
+    assert upstream.calls("tools/list") == 0
 
 
 @pytest.mark.asyncio

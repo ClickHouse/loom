@@ -1235,7 +1235,9 @@ class MCPSourceClient:
                 request.cancel()
             await asyncio.gather(request, return_exceptions=True)
 
-    async def _execute(self, action: Callable[[ClientSession], Awaitable[_T]]) -> _T:
+    async def _execute(
+        self, action: Callable[[ClientSession], Awaitable[_T]], *, calls_tool: bool
+    ) -> _T:
         try:
             self._check_state(require_session=True)
             async with asyncio.timeout_at(self._deadline):
@@ -1245,8 +1247,9 @@ class MCPSourceClient:
                 result = await self._request(action)
                 await self._authorize()
                 self._check_state(require_session=True)
-                mapped = self._config.read is not None or self._config.search is not None
-                if mapped and epoch != self._tool_epoch:
+                # A tool list that changed during a tool call may have changed the tool
+                # called; a call of the protocol's own methods read no tool list.
+                if calls_tool and epoch != self._tool_epoch:
                     raise MCPSourceError("schema")
                 return result
         except (
@@ -1423,12 +1426,16 @@ class MCPSourceClient:
                 resource_id=identity, uri=identity, title=identity, text=text, mime_type=mime_type
             )
 
-        evidence = await self._execute(action)
+        evidence = await self._execute(action, calls_tool=self._config.read is not None)
         self._read_completed = True
         return evidence
 
     async def _listing(
-        self, action: Callable[[ClientSession], Awaitable[MCPListing]], cursor: str | None
+        self,
+        action: Callable[[ClientSession], Awaitable[MCPListing]],
+        cursor: str | None,
+        *,
+        calls_tool: bool,
     ) -> MCPListing:
         # A cursor the worker could never have answered is refused before any request.
         if cursor is not None:
@@ -1438,7 +1445,7 @@ class MCPSourceClient:
                 raise MCPSourceError("unsupported") from None
             if not cursor or has_control(cursor) or size > MAX_CURSOR_BYTES:
                 raise MCPSourceError("unsupported")
-        page = await self._execute(action)
+        page = await self._execute(action, calls_tool=calls_tool)
         self._read_completed = True
         return page
 
@@ -1481,7 +1488,7 @@ class MCPSourceClient:
                 rows.append((uri, row.get("title") or row.get("name")))
             return _page(rows, _next_cursor(data.get("nextCursor"), cursor), len(resources))
 
-        return await self._listing(action, cursor)
+        return await self._listing(action, cursor, calls_tool=False)
 
     async def search(self, query: str, cursor: str | None = None) -> MCPListing:
         """One page of the mapped search tool's results for `query`. A mapping without a
@@ -1519,4 +1526,4 @@ class MCPSourceClient:
             next_cursor = _next_cursor(_optional(value, mapping.next_cursor_path), cursor)
             return _page(rows, next_cursor, len(found))
 
-        return await self._listing(action, cursor)
+        return await self._listing(action, cursor, calls_tool=True)
