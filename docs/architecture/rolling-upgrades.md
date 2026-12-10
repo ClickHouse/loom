@@ -3269,12 +3269,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      before, and the creator joins or an admin grants them. Taking back a soft-deleted
      name follows the grant: N-1 accepts the token's own admin grant and N the gate's
      ADMIN check, which reads its creator's, so until the rollout ends one replica can
-     register the name again where the other refuses it as taken. N's Repositories page offers a delegated token no join
-     or request off a restricted namespace where it cannot read, reading `delegated` from
-     whoami, which both builds answer. Nothing runs after the rollout and a rollback needs
-     no step. `tests/unit/test_admin_grantee.py`, `tests/unit/test_namespace_claimable.py`
-     and the dashboard's `repositoryCard`, `trackerSources` and `RepositoryCard` tests
-     check N's side, and the mixed-version gate does not check this rule.
+     register the name again where the other refuses it as taken. N's Repositories page
+     offers a delegated token no join or request off a restricted namespace where it
+     cannot read, reading `delegated` from whoami, which both builds answer. Nothing runs
+     after the rollout and a rollback needs no step. `tests/unit/test_admin_grantee.py`,
+     `tests/unit/test_namespace_claimable.py` and the dashboard's `repositoryCard`,
+     `trackerSources` and `RepositoryCard` tests check N's side, and the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

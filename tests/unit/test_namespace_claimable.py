@@ -61,25 +61,28 @@ def test_a_namespace_is_claimable_only_when_free_or_taken_back_by_its_admin(
     assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
 
 
+@pytest.mark.parametrize("classification", ["standard", "restricted"])
 @pytest.mark.parametrize(
     ("verdict", "claimable"),
     [(True, True), (False, False), (None, False)],
     ids=["the gate admits it", "the gate refuses it", "the gate could not verify"],
 )
 def test_a_delegated_token_takes_back_a_soft_deleted_name_as_its_gate_admits_admin(
-    monkeypatch: pytest.MonkeyPatch, verdict: bool | None, claimable: bool
+    monkeypatch: pytest.MonkeyPatch, verdict: bool | None, claimable: bool, classification: str
 ) -> None:
     """The admin grant goes to the token's creator (`admin_grantee`), so the gate decides
     the take-back as for any other admin act of the token: its creator's grant within its
     own claim (`authz._check_delegated`, whose factors `test_delegated_role.py` checks).
-    A grant of the token's own there takes nothing back."""
+    A grant of the token's own there takes nothing back. A restricted row is handed to
+    the gate's snapshot first: the row may be newer than it."""
     from tests.unit.principals import acting_as, principal
 
     asked: list[Role] = []
     marked: list[bool] = []
+    noted: list[str] = []
 
     async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any] | None:
-        return {"active": False}
+        return {"active": False, "classification": classification}
 
     async def _reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
         asked.append(role)
@@ -94,10 +97,15 @@ def test_a_delegated_token_takes_back_a_soft_deleted_name_as_its_gate_admits_adm
     monkeypatch.setattr(
         "server.auth.fail_closed.note_answered_unverified", lambda: marked.append(True)
     )
-    with acting_as(principal("writer", org="acme", subject="sa:t", creator="ann")):
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification.note_restricted",
+        lambda org, namespace: noted.append(namespace),
+    )
+    with acting_as(principal("admin", org="acme", subject="sa:t", creator="ann")):
         assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
     assert asked == [Role.ADMIN]
     assert marked == ([True] if verdict is None else [])
+    assert noted == (["code-x"] if classification == "restricted" else [])
 
 
 def test_an_unverifiable_admin_check_refuses_a_name_in_use_as_the_server_s(

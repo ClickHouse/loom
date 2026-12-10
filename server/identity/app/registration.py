@@ -79,14 +79,17 @@ async def namespace_claimable(org: str, namespace: str) -> bool:
     directory row and not refused as in use (`refused_as_in_use`), or a soft-deleted
     row the caller administers. A delegated token's new admin grant goes to its creator
     (`admin_grantee`), so the gate decides ADMIN for it there, as for any other admin act
-    of the token: its creator's grant within its own claim, and on a restricted row its
-    own grant and a claim naming the row. Any other caller's own grant decides. A
+    of the token: its creator's grant within its own claim, and on a restricted row an
+    admin grant of its own and a claim naming the row. Any other caller's own grant
+    decides. A
     soft-deleted namespace keeps its data and grant rows, so registering it again would
     make anyone else, a subject whose grant there was revoked included, its admin."""
     from server.auth.authz import Role, grant_role_for, row_reach
-    from server.auth.context import current_caller
+    from server.auth.context import current_auth, current_caller
     from server.auth.default_namespace import auth_off_subject
     from server.auth.fail_closed import note_answered_unverified
+    from server.auth.sharing import is_collection
+    from server.identity.app.namespace_classification import note_restricted
 
     row = await namespace_row(org, namespace)
     if row is None:
@@ -94,7 +97,10 @@ async def namespace_claimable(org: str, namespace: str) -> bool:
     subject = current_caller()[0] or auth_off_subject()
     if row.get("active") is not False or not subject:
         return False
-    if admin_grantee(namespace, subject) != subject:
+    auth = current_auth()
+    if auth is not None and auth.creator and not is_collection(namespace):
+        if row.get("classification") == "restricted":
+            note_restricted(org, namespace)  # the row may be newer than the gate's snapshot
         verdict = await row_reach(org, namespace, Role.ADMIN)
         if verdict is None:
             note_answered_unverified()
