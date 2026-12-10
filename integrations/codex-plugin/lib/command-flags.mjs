@@ -120,7 +120,7 @@ export const KEYWORDS = new Set(wordList("if then else elif fi for while until d
 export const OTHER_COMMAND = new Set(
   wordList(
     "time env exec command nohup nice timeout gtimeout xargs eval watch sudo doas su",
-    "uv poetry pipx npx pdm hatch pipenv bunx stdbuf strace ltrace parallel",
+    "uv poetry pipx npx pdm hatch pipenv bunx uvx pnpx stdbuf strace ltrace parallel",
     "caffeinate xvfb-run valgrind unbuffer mpiexec mpirun ionice taskset setsid",
     "bash sh zsh dash ksh csh tcsh fish ash busybox pwsh powershell",
     "node nodejs deno bun tsx ts-node coffee ruby jruby perl php lua luajit java kotlin scala groovy",

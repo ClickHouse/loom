@@ -241,7 +241,6 @@ server/memory/app/bulk_rows.py::_bulk_contextualize::1                          
 server/memory/app/bulk_rows.py::_with_attribute_tags::1                                write
 server/memory/app/bulk_rows.py::_with_sensitivity_tag::1                               write
 server/memory/app/bulk_set.py::_audit_bulk_write::1                                    write
-server/memory/app/bulk_set.py::_batched_peers::1                                       cache_fallback
 server/memory/app/bulk_set.py::_bulk_audit::1                                          write
 server/memory/app/bulk_set.py::_bulk_follow_row_supersessions::1                       write
 server/memory/app/bulk_set.py::_bulk_intra_batch_pairs::1                              write
@@ -280,7 +279,6 @@ server/memory/app/conflicts.py::_substitution_verdict::1                        
 server/memory/app/conflicts.py::apply_refines::1                                       write
 server/memory/app/conflicts.py::apply_refines::2                                       write
 server/memory/app/conflicts.py::auto_reinforce_peer::1                                 write
-server/memory/app/conflicts.py::candidate_rows_many::gather::1                         cache_fallback
 server/memory/app/conflicts.py::prefetch_write_config::1                               cache_fallback
 server/memory/app/conflicts.py::same_key_mark::1                                       write
 server/memory/app/consolidate.py::_ask_merge::1                                        write
@@ -435,7 +433,7 @@ server/memory/app/search/assemble.py::_assemble_final_hits::5                   
 server/memory/app/search/embed.py::_bounded_query_embed::timeout::1                    full_answer_fallback  # a timed-out attempt is retried; the last one raises EMBED_TIMEOUT
 server/memory/app/search/embed.py::_embed_text_and_window::1                           telemetry
 server/memory/app/search/evidence.py::_apply_min_similarity_floor::1                   full_answer_fallback
-server/memory/app/search/key_match.py::_run_key_match_pool._rows_for_ns::1             full_answer_fallback
+server/memory/app/search/key_match.py::_key_match_rows._rows_for_ns::1                 full_answer_fallback
 server/memory/app/search/output.py::_serve_parked_page::1                              telemetry
 server/memory/app/search/payload.py::_fill_hit_tags::2                                 full_answer_fallback
 server/memory/app/search/request.py::apply_explain_default::1                          full_answer_fallback
@@ -483,7 +481,6 @@ server/memory/app/triple_projections.py::_write_stated_relations::2             
 server/memory/app/triple_projections.py::reconcile_row_facts::1                        write
 server/memory/app/value_updates.py::link_value_updates._one::1                         write
 server/memory/app/value_updates.py::link_value_updates::1                              write
-server/memory/app/value_updates.py::link_value_updates::gather::1                      cache_fallback
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error

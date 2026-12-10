@@ -121,7 +121,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
     namespace's `conflict_threshold`, else the embedder calibration, else
     `LOOM_CONFLICT_THRESHOLD`. An `append_only` policy and allowlisted pairs skip the
-    check. In order:
+    check. Each fact of a bulk write takes this check and its peer read on its own,
+    `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` facts at a time. In order:
     - canonical-form match: `merge`, no insert (`_set_merge`);
     - pinned peer: `rejected` (409);
     - under `newest_wins`, a templated substitution of a peer (same subject and
@@ -1233,7 +1234,10 @@ and shared duplicate selection by phrase completion.
    the chunks past the new cap unmatched.
 
    Additive pools follow: sub-queries, set expansion, the entity and date anchor pool
-   (`anchor_pool.py`) and the key-match arm (`key_match.py`). The assembler folds in the
+   (`anchor_pool.py`) and the key-match arm (`key_match.py`). The key-match arm's read starts
+   beside the vector legs when its gate does not need the pool (an RRF pool, a reranker,
+   or the arm switched on outright) and is joined at its stage; otherwise it reads after
+   the legs. The assembler folds in the
    side legs and digest descent (`digest_descent.py`), which adds the best facts of the
    top digests' sessions.
 

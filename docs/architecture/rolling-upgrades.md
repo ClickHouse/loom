@@ -3004,7 +3004,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      merging call writes, which N-1 reads. `tests/unit/test_consolidate_apply_handler.py`
      checks N's side, and the mixed-version gate does not check this rule.
 
-162. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
+162. **A whole-namespace search past the scope ceiling** (`SCOPE_TOO_LARGE`, no
+     migration): N refuses a `memory.search` or `memory.search_trace` that reads a
+     whole namespace whose kept count passes `LOOM_SEARCH_SCOPE_CEILING_ROWS`
+     ([search cost per tenant](failure-and-recovery.md#search-cost-per-tenant)). N-1
+     serves it, so while both serve the same request is served or refused by the
+     replica it reaches. The refusal is a cost bound, not an access rule, so nothing
+     depends on every replica refusing. N-1 has no such setting and the default needs
+     nothing configured; no gate holds the rollout, and a rollback needs no step.
+     `tests/unit/test_search_scope_bounds.py` checks N's side, and the mixed-version
+     gate does not check this rule.
+
+163. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
      `loom.read_receipts`, `UInt64 DEFAULT 0`, and the index `request_id_bloom_idx`;
      `include_content`, `keys` and `request_id` on `run.reliance`; `served_key` on
      `run.list`). N-1 inserts a receipt without the column, so a read about a past time

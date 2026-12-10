@@ -293,6 +293,49 @@ oracle split is the cheap smoke run and is not comparable to S:
 Run `make bench-quick` before changing the `LOOM_LLM_MODEL` or `LOOM_EMBEDDING_MODEL`
 default, or making another LLM provider the default.
 
+### Replaying a ranking-neutral change
+
+A change that claims not to move ranking replays `memory.search` on main and on the
+change over the served-status fixture, `bench/fixtures/served_status/`: a committed corpus
+of active rows, run restatements, moved keys, orphaned duplicates, conflicted pairs, keys
+superseded from a second session and proposals, with stale mirror rows among the
+duplicates. Both builds run the `local` embedder, so no step calls a provider. Run the
+procedure once with `LOOM_STORAGE_AUTHORITY=postgres` and once on the ClickHouse
+authority. The servers keep `memory_conflict_resolver_enabled` off, its default.
+
+`bench/served_status_fixture.py` keeps each copy's state in the file `--state` names.
+`seed` needs `LOOM_CH_*` for the store the server writes to: no op writes a stale mirror,
+so it inserts one. It exits 1, and erases the copy, when a status, the restamp, the
+`memory.dedup_collapse` counts, a moved key's seated canonical or an orphan's drop is not
+what the corpus expects.
+
+```bash
+SSF="env PYTHONPATH=$PWD .venv/bin/python bench/served_status_fixture.py"
+RR="env PYTHONPATH=$PWD .venv/bin/python bench/retrieval_recall.py"
+$SSF seed --org bench --state m1.json
+$RR --dataset bench/fixtures/served_status/queries.json \
+  --org bench --namespace "$(jq -r .namespace m1.json)" \
+  --param reinforcement_weight=0 --param auto_touch=false --out m1-queries-default.csv
+$SSF verify --state m1.json
+```
+
+1. On main, seed copies `m1` and `m2`.
+2. Run `retrieval_recall.py` on each copy over `queries.json` and `replay_only.json`, with
+   three parameter sets: the defaults, `--param include_duplicates=true`, and
+   `--param include_superseded=true --param include_proposed=true`. Every run passes
+   `--param reinforcement_weight=0 --param auto_touch=false`, so no search moves a later
+   one. Then `verify` each copy: a status or dedup count that moved voids the run.
+3. For each file and parameter set,
+   `$SSF compare m1-X.csv m2-X.csv --write-stable stable-X.json` keeps the queries whose
+   returned keys agree. Ties sort arbitrarily, so only those are held.
+4. On the change's build, seed copy `p`, make the same runs and `verify` it.
+5. The replay gate: `$SSF compare m1-X.csv p-X.csv --only-stable stable-X.json` exits 0
+   for every file and parameter set.
+6. The recall gate: `$SSF recall m1-queries-default.csv p-queries-default.csv` exits 1
+   when recall, MRR or rank@1 falls, or when either run has an errored query.
+   `replay_only.json` holds the queries with no served answer, so it is never scored.
+7. `$SSF erase --state` each copy.
+
 ### Sweeps and A/B
 
 ```bash
@@ -837,6 +880,7 @@ skips paths with a `datasets` segment.
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
+| `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |
 | `bench/fixtures/op_planning_tasks.jsonl`                                         | 42 tasks (retired ones in `op_planning_tasks_retired.jsonl`)                    | `op_planning.py`                                                        | Hand-written tasks with a gold plan and store assertions                                                  |
