@@ -221,15 +221,16 @@ async def admin_workers_status() -> WorkersStatusOutput:
     # callers can distinguish "disabled" from "enabled but hasn't fired yet."
     out: dict[str, dict[str, object]] = {}
     for name, m in worker_meta().items():
-        enabled = bool(m["enabled"])
+        enabled = m["enabled"]
         reason = None if enabled else "disabled_by_setting"
         # off by its own LOOM_*_ENABLED switch or by the plane switch it also requires
         detail = None if enabled else "A setting turned this worker off, or the plane it needs."
-        if m["requires"]:  # the deployment's mode is not the one the worker runs under
-            detail = (
-                f"Runs only {RUNS_UNDER_TEXT[str(m['requires'])]}; "
-                f"this deployment runs {RUNS_UNDER_TEXT[settings.storage_authority]}."
-            )
+        mode = m["outside_mode"]
+        if mode == "cell":
+            detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this process is not on a cell."
+        elif mode:
+            here = RUNS_UNDER_TEXT[settings.storage_authority]
+            detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this deployment runs {here}."
         base: dict[str, object] = {
             "enabled": enabled,
             "effective": enabled,

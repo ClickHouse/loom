@@ -102,13 +102,13 @@ imported = set(sys.modules) - before
 print(json.dumps({
     "specs": [s.name for s in specs],
     "always_on": [
-        w.name for w in registry._WORKERS if w.enabled is None and registry._mode_gap(w) is None
+        w.name for w in registry._WORKERS if w.enabled is None and registry._outside_mode(w) is None
     ],
     "imported_switched_off": sorted(
         w.module for w in registry._WORKERS if w.enabled is not None and w.module in imported
     ),
     "imported_other_mode": sorted(
-        w.module for w in registry._WORKERS if registry._mode_gap(w) and w.module in imported
+        w.module for w in registry._WORKERS if registry._outside_mode(w) and w.module in imported
     ),
     "preloaded": sorted(w.module for w in registry._WORKERS if w.module in before),
 }))
@@ -244,7 +244,6 @@ def _deployment(monkeypatch: pytest.MonkeyPatch, authority: str, cell: str) -> s
         if name.endswith("_enabled") and field.annotation is bool:
             monkeypatch.setattr(settings, name, True)
     monkeypatch.setattr(settings, "storage_authority", authority)
-    monkeypatch.setattr(settings, "pg_dsn", "postgresql://u@localhost/db" if cell else "")
     monkeypatch.setattr(settings, "cell", cell)
     return set(registry.enabled_worker_names())
 
@@ -283,8 +282,8 @@ def test_worker_meta_reports_a_row_outside_its_mode_as_disabled(
     _deployment(monkeypatch, "clickhouse", "")
     assert settings.pg_delivery_enabled
     meta = registry.worker_meta()["pg_delivery"]
-    assert meta["enabled"] is False and meta["requires"] == "postgres"
-    assert registry.worker_meta()["org_usage_measure"]["requires"] is None
+    assert meta["enabled"] is False and meta["outside_mode"] == "postgres"
+    assert registry.worker_meta()["org_usage_measure"]["outside_mode"] is None
 
 
 def test_a_spec_is_built_by_name_outside_its_mode(monkeypatch: pytest.MonkeyPatch) -> None:

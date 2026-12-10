@@ -251,6 +251,24 @@ def test_workers_status_names_the_mode_a_worker_runs_under(
     )
 
 
+def test_workers_status_says_a_cell_worker_needs_a_cell(
+    admin_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Off a cell, the status names the missing cell rather than the authority."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "cell", "")
+
+    r = admin_client.get("/v1/admin/workers.status")
+    sync = r.json()["workers"]["org_directory_sync"]
+    assert sync["enabled"] is False
+    assert sync["disabled_detail"] == (
+        "Runs only with LOOM_CELL set; this process is not on a cell."
+    )
+
+
 def test_workers_status_includes_keepers(
     admin_client: TestClient,
 ) -> None:

@@ -194,7 +194,7 @@ sections.
 - `tests/unit/test_worker_registry_snapshot.py` builds the supervised list under
   four settings profiles (every switch at its default, every `*_enabled` flag
   on, and a production profile of switches, each under the ClickHouse authority,
-  and the production switches on a Postgres cell) and compares every `WorkerSpec`
+  and every flag on again on a Postgres cell) and compares every `WorkerSpec`
   field (order, cadence, deadline, idle interval, first-pass hook, the pass
   callable) with `tests/unit/snapshots/worker_registry.json`. Regenerate it only
   for an intended change:
@@ -266,8 +266,8 @@ adding its row.
 | `namespace_reminder` | The reminder worker: once an hour, one pass over the namespaces that named a reminder inbox (`server.memory.app.reminders`). | always on |  | fixed | 3600 |
 | `oauth_signin_state_sweep` | Sign-in state that changes once, kept in ClickHouse Keeper. | always on |  | `LOOM_OAUTH_SIGNIN_STATE_SWEEP_INTERVAL_SECONDS` | 300 |
 | `observe_extract` | Deferred-extraction worker for the ambient-capture (observe) plane. | `LOOM_OBSERVE_EXTRACT_ENABLED` | False | `LOOM_OBSERVE_EXTRACT_INTERVAL_SECONDS` | 300 |
-| `org_backfill` | org_backfill — registers in the router's org directory the orgs placed on this cell before it, and makes the cell's org registry required (docs/architecture/cells.md, "The org directory"). | always on on a cell (LOOM_CELL) |  | fixed | 60 |
-| `org_directory_sync` | org_directory_sync — a cell's copy of its orgs' rows in the router's org directory (docs/architecture/cells.md, "The org directory"). | always on on a cell (LOOM_CELL) |  | fixed | 2 |
+| `org_backfill` | org_backfill — registers in the router's org directory the orgs placed on this cell before it, and makes the cell's org registry required (docs/architecture/cells.md, "The org directory"). | always on with LOOM_CELL set |  | fixed | 60 |
+| `org_directory_sync` | org_directory_sync — a cell's copy of its orgs' rows in the router's org directory (docs/architecture/cells.md, "The org directory"). | always on with LOOM_CELL set |  | fixed | 2 |
 | `org_usage_measure` | org_usage_measure — counts every org's live memories and live knowledge sources into loom.org_usage, with the ClickHouse authority and only while some org limit is set (`server.core.org_quota`… | always on under the ClickHouse memory authority |  | `LOOM_ORG_USAGE_MEASURE_INTERVAL_S` | 300 |
 | `org_usage_recount` | org_usage_recount — counts each org's live memories and live knowledge sources under the Postgres authority and corrects its usage counters (`server.core.usage_counts`… | always on under the Postgres memory authority |  | fixed | 60 |
 | `orphan_vector_reconcile` | Orphan-vector reconcile worker. | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | True | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | 600 |

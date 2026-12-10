@@ -12,7 +12,8 @@ compares every `WorkerSpec` field against `snapshots/worker_registry.json`:
   - ``production``: the worker switches a production `.env` sets (booleans only,
     copied into `_PRODUCTION_FLAGS`) on a real LLM provider, everything else at its
     default;
-  - ``postgres_cell``: the production switches on a cell under the Postgres authority.
+  - ``postgres_cell``: every ``*_enabled`` flag on, on a cell under the Postgres
+    authority, so each Postgres-only and cell-only row is pinned in the mode it runs in.
 
 The first three run under the ClickHouse authority with no cell, set here so the
 snapshot does not follow the test environment.
@@ -112,8 +113,8 @@ def _snapshot_specs() -> list[dict[str, Any]]:
     return rows
 
 
-_CLICKHOUSE = {"storage_authority": "clickhouse", "pg_dsn": "", "cell": ""}
-_POSTGRES_CELL = {"storage_authority": "postgres", "pg_dsn": "postgresql://u@pg/db", "cell": "c1"}
+_CLICKHOUSE = {"storage_authority": "clickhouse", "cell": ""}
+_POSTGRES_CELL = {"storage_authority": "postgres", "cell": "c1"}
 
 
 def _profiles() -> dict[str, dict[str, Any]]:
@@ -124,7 +125,7 @@ def _profiles() -> dict[str, dict[str, Any]]:
         "defaults": {**base, **_CLICKHOUSE},
         "all_on": {**all_on, **_CLICKHOUSE},
         "production": {**production, **_CLICKHOUSE},
-        "postgres_cell": {**production, **_POSTGRES_CELL},
+        "postgres_cell": {**all_on, **_POSTGRES_CELL},
     }
 
 

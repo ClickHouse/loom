@@ -140,7 +140,7 @@ Run every replica in `auto`: any of them may become the leader. A `make server` 
 
 ## 6. Pin it in tests
 
-- **Registry snapshot.** `tests/unit/test_worker_registry_snapshot.py` builds the worker list under four settings profiles (`defaults`, `all_on`, `production` under the ClickHouse authority, and `postgres_cell`) and compares every `WorkerSpec` field with `tests/unit/snapshots/worker_registry.json`. Regenerate it for an intended change only:
+- **Registry snapshot.** `tests/unit/test_worker_registry_snapshot.py` builds the worker list under four settings profiles (`defaults`, `all_on` and `production` under the ClickHouse authority, and `postgres_cell`, every switch on under the Postgres authority on a cell) and compares every `WorkerSpec` field with `tests/unit/snapshots/worker_registry.json`. Regenerate it for an intended change only:
 
   ```bash
   LOOM_UPDATE_WORKER_SNAPSHOT=1 python -m pytest tests/unit/test_worker_registry_snapshot.py

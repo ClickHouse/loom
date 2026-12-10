@@ -35,7 +35,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal, TypedDict, cast
 
 from server.settings import settings
 from server.workers.first_pass import OwnedTable, Scope, due_hook
@@ -127,6 +127,10 @@ def default_max_pass_seconds(interval_seconds: float) -> float:
     return float(min(DEADLINE_CAP_SECONDS, max(DEADLINE_FLOOR_SECONDS, four)))
 
 
+# The modes a worker row can run under: an authority, or a Postgres cell.
+Mode = Literal["clickhouse", "postgres", "cell"]
+
+
 @dataclass(frozen=True)
 class _Worker:
     """One row of the registry table: how `_enabled_workers` builds a
@@ -148,7 +152,7 @@ class _Worker:
     # The mode the worker has work in; None → every mode. "cell" is a Postgres
     # deployment with LOOM_CELL set. Outside it the row is not started, whatever
     # its switch says.
-    runs_under: Literal["clickhouse", "postgres", "cell"] | None = None
+    runs_under: Mode | None = None
     # WorkerSpec.idle_interval_seconds from this settings field.
     idle_interval: str | None = None
     # WorkerSpec.behind_interval_seconds from this settings field.
@@ -812,14 +816,14 @@ _WORKERS: tuple[_Worker, ...] = (
 
 
 # How each mode reads in /v1/admin/workers.status and docs/reference/workers.md.
-RUNS_UNDER_TEXT = {
+RUNS_UNDER_TEXT: dict[Mode, str] = {
     "clickhouse": "under the ClickHouse memory authority",
     "postgres": "under the Postgres memory authority",
-    "cell": "on a cell (LOOM_CELL)",
+    "cell": "with LOOM_CELL set",
 }
 
 
-def _mode_gap(row: _Worker) -> str | None:
+def _outside_mode(row: _Worker) -> Mode | None:
     """The mode the row runs under when this process is not in it; None in its mode."""
     if row.runs_under == "cell":
         in_mode = bool(settings.cell)
@@ -829,7 +833,7 @@ def _mode_gap(row: _Worker) -> str | None:
 
 
 def _is_enabled(row: _Worker) -> bool:
-    if _mode_gap(row) is not None:
+    if _outside_mode(row) is not None:
         return False
     if row.enabled is not None and not getattr(settings, row.enabled):
         return False
@@ -858,16 +862,22 @@ def pass_deadline_seconds(name: str) -> float:
     return worker_spec(name).deadline_seconds()
 
 
-def worker_meta() -> dict[str, dict[str, float | bool | str | None]]:
+class WorkerMeta(TypedDict):
+    enabled: bool
+    # The mode the worker runs under when this process is not in it.
+    outside_mode: Mode | None
+    interval_seconds: int | float
+    # The wait after a pass that found no work; None for a worker that has none.
+    idle_interval_seconds: int | float | None
+
+
+def worker_meta() -> dict[str, WorkerMeta]:
     """Enable state and cadence of EVERY worker, disabled ones included —
-    what `/v1/admin/workers.status` renders beside the supervised set. The idle
-    interval, the wait after a pass that found no work, is None for a worker that
-    has none. `requires` names the mode a row runs under when this process is not in
-    it."""
+    what `/v1/admin/workers.status` renders beside the supervised set."""
     return {
         row.name: {
             "enabled": _is_enabled(row),
-            "requires": _mode_gap(row),
+            "outside_mode": _outside_mode(row),
             "interval_seconds": row.cadence_seconds(),
             "idle_interval_seconds": getattr(settings, row.idle_interval)
             if row.idle_interval
