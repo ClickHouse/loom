@@ -779,6 +779,26 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_review_rule_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A memory commit by a writer who is not a person reads the review rule of the
+    namespaces it brings shared content to (`review_gate.read`). A unit test's client
+    holds no namespace row, so the read answers every namespace as off unless a test is
+    marked `review_gate`."""
+    if request.node.get_closest_marker("review_gate"):
+        yield
+        return
+    from server.memory.store import review_gate
+
+    async def _all_off(_ch: object, _org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, "")
+
+    before = review_gate.read
+    review_gate.read = _all_off  # type: ignore[assignment]
+    yield
+    review_gate.read = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_code_lead(request: pytest.FixtureRequest) -> Iterator[None]:
     """code.symbol and code.grep lead with three op reads per definition, each run
     in-process through its own handler and repository (`server.code.app.lead`). A unit

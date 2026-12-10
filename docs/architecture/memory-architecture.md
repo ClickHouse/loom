@@ -96,6 +96,12 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    administrator supplies the hash of the content reviewed. Linked subjects count as
    the same reviewer. Unknown proposer identity and failed alias reads refuse approval.
    Automatic grading can reject or mark a proposal ready, but never accepts one.
+   The storage commit admits its rows through one function
+   (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content
+   permit, then the namespace's review rule
+   ([the review rule](security.md#the-review-rule)), then the
+   [required regression suite](regression-suites.md#every-write-of-a-memory-row). A row
+   that two of them refuse answers the earlier one's refusal.
 7. **Build the version row** (`_set_build_memory_row`). Over a live row,
    `build_revision_row` carries the other columns forward and resets those that describe
    the old value (`REVISION_RESETS` in `memory/store/rows.py`). `actor` comes from the

@@ -57699,6 +57699,8 @@ pub struct NamespaceGetOutput {
     pub code_change_policy: Option<NamespaceGetOutputCodeChangePolicy>,
     #[serde(default = "default_namespace_get_output_curator_mode")]
     pub curator_mode: Option<String>,
+    #[serde(default = "default_namespace_get_output_review_policy")]
+    pub review_policy: Option<String>,
     #[serde(default = "default_namespace_get_output_tag_registry")]
     pub tag_registry: Option<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(default = "default_namespace_get_output_classification")]
@@ -58617,6 +58619,8 @@ pub struct NamespaceEntry {
     pub visibility: NamespaceEntryVisibility,
     #[serde(default = "default_namespace_entry_curator_mode")]
     pub curator_mode: String,
+    #[serde(default = "default_namespace_entry_review_policy")]
+    pub review_policy: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -59074,6 +59078,8 @@ pub struct NamespaceRegisterOutput {
     pub visibility: NamespaceRegisterOutputVisibility,
     #[serde(default = "default_namespace_register_output_retention_applies_by")]
     pub retention_applies_by: Option<String>,
+    #[serde(default = "default_namespace_register_output_review_policy")]
+    pub review_policy: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59515,6 +59521,15 @@ pub enum NamespaceRegisterInputCuratorMode {
     Assist,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputReviewPolicy {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "independent")]
+    Independent,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterInput {
@@ -59705,6 +59720,12 @@ pub struct NamespaceRegisterInput {
         deserialize_with = "present_nullable"
     )]
     pub curator_mode: Option<Option<NamespaceRegisterInputCuratorMode>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub review_policy: Option<Option<NamespaceRegisterInputReviewPolicy>>,
 }
 impl NamespaceRegisterInput {
     pub fn new(owner_email: impl Into<String>) -> Self {
@@ -59741,6 +59762,7 @@ impl NamespaceRegisterInput {
             proposal_policy: None,
             code_change_policy: None,
             curator_mode: None,
+            review_policy: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -59982,6 +60004,14 @@ impl NamespaceRegisterInput {
     }
     pub fn curator_mode_null(mut self) -> Self {
         self.curator_mode = Some(None);
+        self
+    }
+    pub fn review_policy(mut self, review_policy: NamespaceRegisterInputReviewPolicy) -> Self {
+        self.review_policy = Some(Some(review_policy));
+        self
+    }
+    pub fn review_policy_null(mut self) -> Self {
+        self.review_policy = Some(None);
         self
     }
     pub async fn send(
@@ -85234,6 +85264,9 @@ fn default_namespace_get_output_code_change_policy() -> Option<NamespaceGetOutpu
 fn default_namespace_get_output_curator_mode() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_review_policy() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_tag_registry(
 ) -> Option<Vec<std::collections::HashMap<String, Value>>> {
     serde_json::from_str("null").expect("schema default")
@@ -85376,6 +85409,9 @@ fn default_namespace_entry_visibility() -> NamespaceEntryVisibility {
 fn default_namespace_entry_curator_mode() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
+fn default_namespace_entry_review_policy() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
 fn default_namespace_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -85426,6 +85462,9 @@ fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisi
 }
 fn default_namespace_register_output_retention_applies_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_register_output_review_policy() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_register_category_output_written() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")

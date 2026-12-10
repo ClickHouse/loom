@@ -432,10 +432,17 @@ sequenceDiagram
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
    names one, and every pinned one)
    and passes them to `check_on_commit`, so a later round can add to them.
-4. **Commit.** A commit whose rows would serve content first reads the namespace's
-   required regression suites from ClickHouse, before the transaction and with no lock
-   held ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
-   of tombstones, rejections or proposals reads nothing. Then one transaction
+4. **Commit.** A commit by a writer who is not a person whose rows the whole namespace
+   would be served first takes the organisation's policy generations
+   (`pg_memory.policy_generations`, unless the write's admission already holds them),
+   then reads the namespace's review rule from ClickHouse
+   ([the review rule](security.md#the-review-rule)), before the transaction and with no
+   lock held. The transaction holds those generations (`check_policy`): a rule changed
+   after the read moves one, and the commit answers 503 `ADMISSION_CONTENDED` for its
+   caller to send again. A commit whose rows would serve content then reads the
+   namespace's required regression suites from ClickHouse, also before the transaction
+   ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
+   of tombstones, rejections or proposals reads neither. Then one transaction
    (`pg_memory.commit_versions`), locks taken in one order
    (the organizations' refusal locks, then the namespaces' and the users', sorted;
    shared, except a forget's user scope, which it takes exclusively; then the policy
@@ -484,7 +491,9 @@ sequenceDiagram
      151](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
      writers are ordered by the namespace's generation row lock taken above;
    - the rows are admitted over the locked heads (`admission.admit`): the
-     pending-content permit, then the required suite's answer read before the
+     pending-content permit, then the namespace's review rule read before the
+     transaction, which refuses new shared content from a writer who is not a person
+     with 403 `AUTH_INSUFFICIENT`, then the required suite's answer read before the
      transaction, which refuses new served content under a covered key with 409
      `CHECKS_REQUIRED` and nothing committed;
    - the heads are upserted, the revisions and their deliveries inserted, and the

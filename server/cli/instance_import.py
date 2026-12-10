@@ -1126,8 +1126,11 @@ async def _batched(
 
 async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
     from server.memory.app import snapshot_rows as snap
+    from server.memory.domain import review_policy
 
-    with _for(d):
+    # The rows were served in the instance they came from: the target's review rule,
+    # which the command's own writes would meet as no person's, does not judge them.
+    with _for(d), review_policy.restoring():
         if d.action == "merge":
             await _merge_memories(run, d, kept)
             return

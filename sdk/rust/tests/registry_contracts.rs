@@ -7291,6 +7291,11 @@ fn namespace_register() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register:retention_applies_by"
     );
+    assert_eq!(
+        encoded["review_policy"],
+        serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
+        "namespace.register:review_policy"
+    );
 }
 #[test]
 fn namespace_list() {
@@ -7462,6 +7467,11 @@ fn namespace_get() {
         encoded["curator_mode"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:curator_mode"
+    );
+    assert_eq!(
+        encoded["review_policy"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:review_policy"
     );
     assert_eq!(
         encoded["tag_registry"],

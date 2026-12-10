@@ -4044,7 +4044,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `reminder_inbox` String DEFAULT '',
     `retention_changed_at` DateTime64(3) DEFAULT 0,
     `retention_lowered_at` DateTime64(3) DEFAULT 0,
-    `retention_lengthened_at` DateTime64(3) DEFAULT 0
+    `retention_lengthened_at` DateTime64(3) DEFAULT 0,
+    `review_policy` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

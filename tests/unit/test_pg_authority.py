@@ -2450,7 +2450,7 @@ async def test_a_namespace_named_like_a_policy_scope_is_refused(namespace: str) 
 
     row = {"org": "o", "namespace": namespace, "memory_key": "k", "memory_id": str(uuid.uuid4())}
     with pytest.raises(ValidationError):
-        await pg_memory.commit_versions([row], [{}])
+        await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
 
 
 def test_a_page_parked_under_clickhouse_carries_revision_without_chunk_identity() -> None:
@@ -2821,7 +2821,7 @@ async def test_a_commit_does_not_queue_for_its_refusal_locks_and_bounds_its_othe
         "version": 1,
     }
     with pytest.raises(_Stop):
-        await pg_memory.commit_versions([row], [{}])
+        await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
     try_lock = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
     lock = "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
     assert first == [
@@ -3777,7 +3777,9 @@ async def test_a_verdict_linking_an_erased_memory_is_reached_again(
     }
     admission = pg_memory.Admission(gap_check=lambda rows: True)
     with pytest.raises(pg_memory.PeerErased):
-        await pg_memory.commit_versions([row], [{}], admission=admission)
+        await pg_memory.commit_versions(
+            [row], [{}], writer="human:test", rules={}, admission=admission
+        )
     assert asked == [[uuid.UUID(own)], [uuid.UUID(erased)]]
 
 
@@ -6728,9 +6730,13 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
 
     monkeypatch.setattr(pg, "transaction", _transaction)
     high = {**row, "memory_type": "semantic", "sensitivity": "high"}
-    committed = await pg_memory.commit_versions([high], [{}], admission=admission)
+    committed = await pg_memory.commit_versions(
+        [high], [{}], writer="human:test", rules={}, admission=admission
+    )
     assert committed.targets[0] & pg_memory.OLD_VECTORS
-    committed = await pg_memory.commit_versions([{**high, "sensitivity": ""}], [{}])
+    committed = await pg_memory.commit_versions(
+        [{**high, "sensitivity": ""}], [{}], writer="human:test", rules={}
+    )
     assert not committed.targets[0] & pg_memory.OLD_VECTORS
 
 
