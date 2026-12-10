@@ -62,49 +62,42 @@ def test_a_namespace_is_claimable_only_when_free_or_taken_back_by_its_admin(
 
 
 @pytest.mark.parametrize(
-    ("admins", "classification", "gate", "claimable"),
-    [
-        ({"ann"}, "standard", False, True),
-        ({"sa:t"}, "standard", True, False),
-        (set(), "standard", True, False),
-        ({"ann"}, "restricted", True, True),
-        ({"ann"}, "restricted", False, False),
-    ],
-    ids=[
-        "its creator administers it",
-        "only the token does",
-        "neither",
-        "restricted, and the gate admits the token",
-        "restricted, and the gate refuses it",
-    ],
+    ("verdict", "claimable"),
+    [(True, True), (False, False), (None, False)],
+    ids=["the gate admits it", "the gate refuses it", "the gate could not verify"],
 )
-def test_a_delegated_token_takes_back_a_soft_deleted_name_its_creator_administers(
-    monkeypatch: pytest.MonkeyPatch,
-    admins: set[str],
-    classification: str,
-    gate: bool,
-    claimable: bool,
+def test_a_delegated_token_takes_back_a_soft_deleted_name_as_its_gate_admits_admin(
+    monkeypatch: pytest.MonkeyPatch, verdict: bool | None, claimable: bool
 ) -> None:
-    """The admin grant goes to the token's creator (`admin_grantee`), so that is whose
-    grant takes the name back; a grant of the token's own there would hand the creator a
-    name it does not administer. A restricted name also needs the restricted gate's admin
-    check, the token's own grant and claim included."""
+    """The admin grant goes to the token's creator (`admin_grantee`), so the gate decides
+    the take-back as for any other admin act of the token: its creator's grant within its
+    own claim (`authz._check_delegated`, whose factors `test_delegated_role.py` checks).
+    A grant of the token's own there takes nothing back."""
     from tests.unit.principals import acting_as, principal
 
+    asked: list[Role] = []
+    marked: list[bool] = []
+
     async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any] | None:
-        return {"active": False, "classification": classification}
+        return {"active": False}
 
-    async def _role(org: str, namespace: str, who: str) -> Role | None:
-        return Role.ADMIN if who in admins else None
+    async def _reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        asked.append(role)
+        return verdict
 
-    async def _gate(auth: Any, role: Role, org: str, namespace: str, **_k: Any) -> bool:
-        return gate and role is Role.ADMIN
+    async def _own(*_a: Any, **_k: Any) -> Role | None:
+        raise AssertionError("a delegated token's own grant takes nothing back")
 
     monkeypatch.setattr(registration, "namespace_row", _row)
-    monkeypatch.setattr("server.auth.authz.grant_role_for", _role)
-    monkeypatch.setattr("server.auth.authz.restricted_allows", _gate)
+    monkeypatch.setattr("server.auth.authz.row_reach", _reach)
+    monkeypatch.setattr("server.auth.authz.grant_role_for", _own)
+    monkeypatch.setattr(
+        "server.auth.fail_closed.note_answered_unverified", lambda: marked.append(True)
+    )
     with acting_as(principal("writer", org="acme", subject="sa:t", creator="ann")):
         assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
+    assert asked == [Role.ADMIN]
+    assert marked == ([True] if verdict is None else [])
 
 
 def test_an_unverifiable_admin_check_refuses_a_name_in_use_as_the_server_s(

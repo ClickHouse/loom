@@ -387,6 +387,7 @@ export interface CodeActions {
   onRequest: (b: CodeRepoSummary, role?: "viewer" | "admin") => void;
   onCancel: (b: CodeRepoSummary) => void;
   onLeave: (b: CodeRepoSummary) => void;
+  /** The card's joinable branches (`CodeFacet.joinable`). */
   onJoinAll: (bs: CodeRepoSummary[]) => void;
   onLeaveAll: (bs: CodeRepoSummary[]) => void;
   onManage: (facet: CodeFacet) => void;

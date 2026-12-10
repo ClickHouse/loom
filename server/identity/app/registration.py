@@ -77,16 +77,16 @@ async def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsuffic
 async def namespace_claimable(org: str, namespace: str) -> bool:
     """Whether a domain may register (org, namespace) as new for the caller: no
     directory row and not refused as in use (`refused_as_in_use`), or a soft-deleted
-    row the caller administers: through the grant the new admin grant would go to
-    (`admin_grantee`). For a delegated token that grant is its creator's, so on a
-    restricted row the token must also pass the restricted gate's admin check, its own
-    grant and a claim naming the row included; any other caller's grant is its own, read
-    as before. A soft-deleted namespace keeps its data and grant rows, so
-    registering it again would make anyone else, a subject whose grant there was revoked
-    included, its admin."""
-    from server.auth.authz import Role, grant_role_for, restricted_allows
-    from server.auth.context import current_auth, current_caller
+    row the caller administers. A delegated token's new admin grant goes to its creator
+    (`admin_grantee`), so the gate decides ADMIN for it there, as for any other admin act
+    of the token: its creator's grant within its own claim, and on a restricted row its
+    own grant and a claim naming the row. Any other caller's own grant decides. A
+    soft-deleted namespace keeps its data and grant rows, so registering it again would
+    make anyone else, a subject whose grant there was revoked included, its admin."""
+    from server.auth.authz import Role, grant_role_for, row_reach
+    from server.auth.context import current_caller
     from server.auth.default_namespace import auth_off_subject
+    from server.auth.fail_closed import note_answered_unverified
 
     row = await namespace_row(org, namespace)
     if row is None:
@@ -94,15 +94,13 @@ async def namespace_claimable(org: str, namespace: str) -> bool:
     subject = current_caller()[0] or auth_off_subject()
     if row.get("active") is not False or not subject:
         return False
-    grantee = admin_grantee(namespace, subject)
-    role = await grant_role_for(org, namespace, grantee)
-    if role is None or role.value < Role.ADMIN.value:
-        return False
-    # A delegated token's gate on a restricted name also reads its own grant and claim.
-    auth = current_auth()
-    if grantee == subject or auth is None or row.get("classification") != "restricted":
-        return True
-    return await restricted_allows(auth, Role.ADMIN, org, namespace)
+    if admin_grantee(namespace, subject) != subject:
+        verdict = await row_reach(org, namespace, Role.ADMIN)
+        if verdict is None:
+            note_answered_unverified()
+        return bool(verdict)
+    role = await grant_role_for(org, namespace, subject)
+    return role is not None and role.value >= Role.ADMIN.value
 
 
 def admin_grantee(namespace: str, subject: str) -> str:

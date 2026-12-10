@@ -241,7 +241,6 @@ type RepoGroup = CodeFacet;
 
 function useJoinActions(onChanged: () => void) {
   const [busy, setBusy] = useState<string | null>(null);
-  const delegated = useStore((s) => !!s.whoami?.delegated);
   // Join, withdraw and leave — and their toasts — are the shared helpers in
   // lib/joinActions.ts, the same ones the record facet uses.
   const join = async (r: CodeRepoSummary, role: RepoRole = "viewer") => {
@@ -320,10 +319,10 @@ function useJoinActions(onChanged: () => void) {
     setBusy(null);
     onChanged();
   };
-  const joinAll = async (branches: CodeRepoSummary[]) => {
-    const targets = branches.filter((b) => ["open", "approval"].includes(branchState(b, delegated)));
+  // `targets`: the card's joinable branches (`CodeFacet.joinable`).
+  const joinAll = async (targets: CodeRepoSummary[]) => {
     if (targets.length === 0) return;
-    const asks = targets.filter((b) => branchState(b, delegated) === "approval").length;
+    const asks = targets.filter((b) => branchState(b) === "approval").length;
     if (
       asks > 0 &&
       !(await confirmAction({

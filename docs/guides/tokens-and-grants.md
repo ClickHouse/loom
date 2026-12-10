@@ -463,9 +463,10 @@ A delegated token is admitted by the person's grant, so that is the grant that m
   claim naming the namespace, and on a collection. Elsewhere a join or request of its own
   admits nothing, so where the token cannot read, the Repositories page offers it none
   and says the account that created it joins.
-- `code.repo.add` and `tracker.source.add` register a soft-deleted name again for the
-  token when the person administers it, and on a restricted name only where the token
-  passes that namespace's admin check.
+- `code.repo.add`, `code.repo.add_branch` and `tracker.source.add` register a
+  soft-deleted name again for the token where the token's own admin check passes: the
+  person administers it and the token's claim reaches admin there, and on a restricted
+  name the token also holds a grant of its own and a claim naming it.
 
 ### Personal-agent reader identity
 
