@@ -441,7 +441,7 @@ async def test_the_pass_writes_the_runs_audit_row_with_the_worker_as_actor(
     keys = ("runbook/deploys", "runbook/invoices")
     rule = _Due(control_plane_url, ch_client, mint_test_token, *keys)
     assert _counts(await own_pass(rule.org), "runs", "ran") == (1, 1)
-    [(actor, subject)] = rule.run_rows()
+    [(actor, subject)] = await asyncio.to_thread(rule.run_rows)
     assert actor == ACTOR
     rows = subject.pop("applied_rows")
     assert sorted(row["memory_key"] for row in rows) == list(keys)
@@ -586,7 +586,7 @@ async def test_two_passes_at_once_run_each_rule_once(
         parameters={"org": rule.org, "ns": rule.team},
     ).result_rows
     assert [tuple(row) for row in ids] == [(key, 1, 1) for key in keys]
-    assert len(rule.run_rows()) == 1
+    assert len(await asyncio.to_thread(rule.run_rows)) == 1
 
 
 async def test_a_rule_another_pass_ran_since_the_read_is_not_run_again(
@@ -618,7 +618,7 @@ async def test_a_rule_another_pass_ran_since_the_read_is_not_run_again(
     assert slow == {**NOTHING, "rules": 1, "skipped": 1}
     [stored] = rule.runs()
     assert (stored["applied"], stored["pending"]) == (1, 1)
-    assert len(rule.run_rows()) == 1
+    assert len(await asyncio.to_thread(rule.run_rows)) == 1
 
 
 async def test_a_run_of_a_deleted_rule_of_the_same_id_does_not_delay_the_rule(
