@@ -6279,8 +6279,9 @@ class StorageSettings(BaseModel):
     pg_erasure_evidence_page_rows: int = Field(default=10_000, ge=1)
     # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
     # holds the scope's refusal locks, and a user erasure the organization's, so a page
-    # ends well inside the 2,000 ms a commit or a migration's lock wait allows. A memory
-    # with more revisions is a page of its own.
+    # should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a
+    # migration's ALTER waits. A memory with more revisions is a page of its own, and a
+    # user page also scans the consolidated heads of the namespaces it removes rows from.
     pg_erasure_page_rows: Annotated[int, LIVE] = Field(default=2000, ge=1)
 
     # ---- timeouts, budgets and caches ----

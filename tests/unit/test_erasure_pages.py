@@ -4,9 +4,15 @@ rows that fed them. Each id counts its head and its revisions."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from server.core import pg
 from server.erasure.store import steps_pg
-from server.settings import Settings
-from server.settings._live import is_live
+from server.settings import settings
 
 
 def test_the_cut_is_the_longest_prefix_within_the_limit() -> None:
@@ -32,8 +38,20 @@ def test_a_user_page_takes_the_dependents_first() -> None:
     assert steps_pg._page([], cut, 6) == ([], ["a", "b"])
 
 
-def test_the_page_size_is_a_live_setting_of_2000_rows() -> None:
-    field = Settings.model_fields["pg_erasure_page_rows"]
-    assert field.default == 2000
-    assert is_live(field)
-    assert any(getattr(m, "ge", None) == 1 for m in field.metadata)
+async def test_each_run_reads_the_page_size_anew(monkeypatch: pytest.MonkeyPatch) -> None:
+    limits: list[int] = []
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[None]:
+        yield None
+
+    async def page(*args: Any) -> tuple[int, list[float], bool]:
+        limits.append(args[-1])
+        return 0, [], True
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_erase_page", page)
+    for rows in (3, 7):
+        monkeypatch.setattr(settings, "pg_erasure_page_rows", rows)
+        await steps_pg._erase_once("o", ["ns"], None)
+    assert limits == [3, 7]

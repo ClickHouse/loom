@@ -3,15 +3,16 @@ the replay answers, the first step of a saga so nothing is published again from
 what it removes.
 
 The step deletes in pages: transactions of at most `pg_erasure_page_rows` heads and
-revisions, each cut from what the scope still holds, so no page holds its locks for
-longer as the scope grows. Each page first takes the scope's refusal locks
-exclusively, and a user's erasure the organization's too (`refusals.lock_postgres`),
-which orders it against commits and their erasure and refusal checks. A commit that has
-not taken its refusal locks yet answers 503 at once (`refusals.RefusalLocked`); its retry
-after the erasure refuses a write of a memory the erasure removed
-(`pg_memory.MemoryErased`) or reads its peers anew when its verdict links one
-(`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and the
-erasure removes what that commit wrote in the erased scope. Between pages the open
+revisions, each cut from what the scope still holds, so a page's hold grows with the
+page, not the scope, but for one read: a user page tests the tags of every consolidated
+head in its namespaces for its dependents (`_DEPENDENTS`). Each page first takes the
+scope's refusal locks exclusively, and a user's erasure the organization's too
+(`refusals.lock_postgres`), which orders it against commits and their erasure and
+refusal checks. A commit that has not taken its refusal locks yet answers 503 at once
+(`refusals.RefusalLocked`); its retry after the erasure refuses a write of a memory the
+erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict
+links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and
+the erasure removes what that commit wrote in the erased scope. Between pages the open
 ledger row of the erasure refuses every commit into its scope. A page then advances the
 generations of the namespaces it removes rows from, so an admission that captured the
 old one checks the gap again. A user's scope also takes the consolidated rows the user's
@@ -48,9 +49,12 @@ log = logging.getLogger(__name__)
 # counts: tagged `consolidated` and `src:<key>` with a key the user ($4) holds in the
 # page's cut ($2, $3), in the head's own namespace (`predicates.CONSOLIDATED_IN`), the
 # cut's own ids aside. A row of another namespace built from a key of the same name is
-# not the user's, so each tag is matched with its namespace. `tagged` reads the
-# namespaces' consolidated heads once: joined to the keys directly, the planner can scan
-# a namespace's heads once per key.
+# not the user's, so each tag is matched with its namespace. `tagged` expands the tags
+# of the namespaces' consolidated heads once: joined to the keys directly, the planner
+# can scan a namespace's heads once per key, and a `?|` prefilter tests every head
+# against every key of the page, which is slower still. So each user page reads every
+# consolidated head of the cut's namespaces, a cost that grows with those namespaces
+# and that only an index on the tags would bound.
 _DEPENDENTS = """
 WITH cut AS (SELECT * FROM unnest($2::text[], $3::uuid[]) AS p(namespace, memory_id)),
 mine AS (
@@ -231,9 +235,9 @@ async def _erase_page(
         if user_id is not None:
             # A user's own rows, or a dependent: never another identity's row of a pair.
             args += [user_id, [ns for ns, _ in dependents], [i for _, i in dependents]]
-            mine = "IN (SELECT * FROM unnest($5::text[], $6::uuid[])))"
-            where_c += f" AND (user_id = $4 OR (namespace, memory_id) {mine}"
-            where_r += f" AND (r.user_id = $4 OR (r.namespace, r.memory_id) {mine}"
+            listed = "(SELECT * FROM unnest($5::text[], $6::uuid[]))"
+            where_c += f" AND (user_id = $4 OR (namespace, memory_id) IN {listed})"
+            where_r += f" AND (r.user_id = $4 OR (r.namespace, r.memory_id) IN {listed})"
         # Advancing each generation makes an admission that captured the old one check its
         # gap again, and a redaction (which takes only this row) waits. A dependent is in
         # the namespace of the row that fed it.
