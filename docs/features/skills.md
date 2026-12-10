@@ -92,17 +92,18 @@ A session with a token narrowed to one user or one session is listed nothing. [S
 
 ## Operations by surface
 
-| Operation                                                      | What it does                               | HTTP                    | MCP                                | SDKs                  | CLI                                       | Dashboard              |
-| -------------------------------------------------------------- | ------------------------------------------ | ----------------------- | ---------------------------------- | --------------------- | ----------------------------------------- | ---------------------- |
-| [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds          | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`, `loom skill status`    | The Skills page's list |
-| [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files    | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`, `loom skill pull`      | A skill's own page     |
-| [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder against the package rules  | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`                  | **Check a folder**     |
-| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir>`                   | The editor, the import |
-| [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill        | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`    | **Delete…**            |
-| [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives             | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive` | A skill page's review  |
-| [`skill.usage`](../reference/operations/skill.md#skillusage)   | Reports which revisions were fetched       | `POST /v1/skill.usage`  | `loom_op` with `op: "skill.usage"` | `skill.usage` method  | `loom skill usage <namespace>`            | The **Fetches** tab    |
+| Operation                                                      | What it does                                          | HTTP                    | MCP                                | SDKs                  | CLI                                       | Dashboard              |
+| -------------------------------------------------------------- | ----------------------------------------------------- | ----------------------- | ---------------------------------- | --------------------- | ----------------------------------------- | ---------------------- |
+| [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds                     | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`, `loom skill status`    | The Skills page's list |
+| [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files               | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`, `loom skill pull`      | A skill's own page     |
+| [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder against the package rules             | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`                  | **Check a folder**     |
+| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft            | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir> [--evidence]`      | The editor, the import |
+| [`skill.fork`](../reference/operations/skill.md#skillfork)     | Copies another namespace's published skill as a draft | `POST /v1/skill.fork`   | `loom_op` with `op: "skill.fork"`  | `skill.fork` method   | `loom skill fork <namespace>/<name>`      | No control             |
+| [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill                   | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`    | **Delete…**            |
+| [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives                        | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive` | A skill page's review  |
+| [`skill.usage`](../reference/operations/skill.md#skillusage)   | Reports which revisions were fetched                  | `POST /v1/skill.usage`  | `loom_op` with `op: "skill.usage"` | `skill.usage` method  | `loom skill usage <namespace>`            | The **Fetches** tab    |
 
-The four reads need `viewer` on the namespace the call names, also for a built-in skill, `skill.save` needs `writer`, and `skill.delete` and `skill.decide` need `admin`: a caller outside the namespace is refused as on any op. `skill.usage` with `by_subject` also needs `admin`. A token bounded below its namespace, to one user or one session, is refused. No MCP toolset lists the reads and the save as tools; `loom_op` calls them by name. MCP does not serve `skill.delete` or `skill.decide`: a session must not remove a team's reviewed text, and a session that read a draft must not publish it, so `loom_op` refuses both and names no other operation. Every generated SDK carries the seven, at the same names. The [status page](../reference/status.md) gives their maturity.
+The four reads need `viewer` on the namespace the call names, also for a built-in skill, `skill.save` needs `writer`, `skill.fork` needs `writer` on the namespace it saves to and `viewer` on the one that holds the original, and `skill.delete` and `skill.decide` need `admin`: a caller outside the namespace is refused as on any op. `skill.usage` with `by_subject` also needs `admin`. A token bounded below its namespace, to one user or one session, is refused. No MCP toolset lists the reads, the save and the fork as tools; `loom_op` calls them by name. MCP does not serve `skill.delete` or `skill.decide`: a session must not remove a team's reviewed text, and a session that read a draft must not publish it, so `loom_op` refuses both and names no other operation. Every generated SDK carries the eight, at the same names. The [status page](../reference/status.md) gives their maturity.
 
 The dashboard's [Skills page](dashboard.md#skills) lists the built-in skills and the skills of your namespaces: to a writer with their drafts, to any other reader the published ones. It opens each skill on its own page, checks a folder picked in the browser, saves a draft from its editor or from a picked folder, and deletes a revision or a whole skill for an administrator. A writer's page of a skill is its review: what changed against the published revision, what a check finds, and the skill's history. On it an administrator publishes a draft, sends it back with a note, or archives the skill. A skill's **Fetches** tab shows [which revisions were fetched](#see-which-revisions-were-fetched), and the list and the page label a skill that is stale. The [Review queue](dashboard.md#the-review-queue) lists the drafts that wait in the namespace picked in the header on its **Skills** tab, for an administrator, and counts them in its badge; a row there, and a row of the Skills page whose draft waits, opens the draft on what it changes.
 
@@ -193,6 +194,8 @@ loom skill show loom-memory --builtin --files
 
 `show` prints the notice first, then a `source:` line that says [where the text lives](#where-a-skills-text-lives), then `SKILL.md`, then each other file's path, size and SHA-256. `--files` adds each file's text. A built-in skill is named alone with `--builtin`; a namespace's skill is named `<namespace>/<name>`. A skill that does not exist prints `no such skill` and exits 1.
 
+For a revision that is a [fork](#fork-a-skill-to-another-namespace), `show` prints one line after the `source:` line: `forked from <namespace>/<name>, revision R` while the revision holds the text it was forked from, `changed since it was forked from <namespace>/<name>, revision R` once it does not, and `a fork (the original is in a namespace this token cannot read)` for a caller who may not read the original's namespace.
+
 `skill.get` answers:
 
 | Field                                 | Meaning                                                                                                                     |
@@ -218,6 +221,27 @@ loom skill show loom-memory --builtin --files
 The notice says what the server serves. It does not say what a client has loaded: a client may hold an older copy of the skill, or none.
 
 Every read that finds nothing answers the same body: `found=false` with every other field empty. An unknown name and a skill the caller may not read are not told apart. `kind` defaults to `team`, so a name alone never reads a built-in.
+
+### Read a skill as it was served at a time
+
+`skill.get` with `known_as_of`, a record time, answers the revision of a namespace's skill that was published at that time: the one a session was served then.
+
+```bash
+loom history get --skill deploy-notes --namespace team --known-as-of 2030-01-01T09:00:00Z
+```
+
+| Field           | Meaning                                                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `recorded_at`   | When the answered revision was published                                                                          |
+| `since`         | `current` when it is the published revision now, `changed` when it is not, `deleted` when it was deleted since    |
+| `superseded_at` | When it stopped being served; null while `current`                                                                |
+| `coverage`      | What the answer covers and what it may leave out ([past-time reads](memory/past-time-reads.md#skills-and-guides)) |
+
+The text may arrive as not served. A revision that was served then and is not the published one now is answered under `unserved_content` and `unserved_files`, with the notice of a superseded revision: it is there to read, never to follow. Only a revision that is still the published one comes under `content` and `files`, and only that read notes a [fetch](#see-which-revisions-were-fetched). `state` and `revision_state` are today's.
+
+Nothing published at that time answers `found=false`. A time before the skill's newest delete lists `before_retained_history`, since the rows a delete removes cannot be told from rows that never were. Until they are removed, a revision deleted since answers `found=false` with `since: "deleted"`. Its text is returned at no time. A caller who may not write to the namespace reads at a time only what a read by number would answer today, so a skill archived since answers them as a skill that does not exist. `known_as_of` with a `revision` is refused, and so is `known_as_of` for a built-in, which has no recorded history.
+
+On the dashboard, a skill's page has an **As recorded at** field. With a time set, the page shows the revision published then with **unchanged since**, **changed since** or **removed since**, marks text the skill no longer serves, and offers no edit, delete or decision; **Today** returns to the skill as it is.
 
 ## Where a skill's text lives
 
@@ -299,19 +323,56 @@ A save names the revision it was made from. `--expected-revision N` is the lates
 | `note`              | What the revision changes and why; at most 500 characters                     |
 | `source`            | Where the files are from: `repo`, `path` and `commit`, each at most 512       |
 | `source_class`      | `derived`, `external` or `imported`, to say the text is not the writer's own  |
+| `evidence`          | The runs and memories the draft was built from, as ids; at most 50 entries    |
 
 The answer is a report, with HTTP 200:
 
 | Answer                           | Meaning                                                                         |
 | -------------------------------- | ------------------------------------------------------------------------------- |
 | `written=true`                   | The folder is revision `revision`, a draft                                      |
-| `written=false` with `refusals`  | A package rule or a bound of the namespace refused the save                     |
+| `written=false` with `refusals`  | A package rule, a bound of the namespace or an evidence entry refused the save  |
 | `written=false`, `conflict=true` | The skill moved past `expected_revision`; `current` names its latest revision   |
 | `written=false`, nothing else    | The latest revision already holds these files; a retry of a save is this answer |
 
 The bounds: a namespace holds at most 200 skills, and a skill at most 500 saved revisions. A deleted skill or revision counts under neither bound from the moment its delete answers. A service account's token does not save over a draft a person saved, and a namespace holds at most 20 open drafts saved by service accounts. [Skill packages](../architecture/skills.md#a-save) gives each refusal's code and the order of a save.
 
-`loom skill save` exits 0 when the save would be accepted or was stored, 1 on a refusal or a conflict, and 2 when the folder cannot be read or the server does not serve `skill.save`.
+`loom skill save` exits 0 when the save would be accepted or was stored, 1 on a refusal or a conflict or when the server did not record the evidence, and 2 when the folder cannot be read, an `--evidence` value is malformed or the server does not serve `skill.save`.
+
+### Name what a draft was built from
+
+```bash
+loom skill save skills/deploy-notes --namespace team \
+  --evidence run:team:run-2f4d8f0c \
+  --evidence memory:team-journal:0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11 --apply
+```
+
+A draft distilled from a run or from stored memories can name them, so the draft is not published after a row behind it was deleted. No read answers the entries: `skill.get` and the dashboard show none. `evidence` on `skill.save` is a list of at most 50 entries:
+
+| Field       | Meaning                                        |
+| ----------- | ---------------------------------------------- |
+| `kind`      | `run` or `memory`                              |
+| `namespace` | The namespace that holds the row               |
+| `id`        | The run's `run_id` or the memory's `memory_id` |
+
+`--evidence KIND:NAMESPACE:ID` is one entry, and the flag repeats. The value is split at its first two colons, so an id may hold one. Without `--apply` the plan lists the entries; a malformed value or a 51st flag exits 2 and sends nothing.
+
+The server stores the ids alone: no text, title or author of a cited row is copied. At the save every entry must name a row that exists in a namespace the token can read. An entry that does not is refused as `evidence_unreadable` with its position in the list, in the same words whether the row is missing, its namespace is not the token's to read or the id cannot be a memory's, and nothing is saved.
+
+Evidence belongs to one revision. A later save states its own list, a save without the field has none, and a fork carries none. The same files saved again with another list are a new revision while the latest one is a draft, was rejected or was withdrawn; over a published revision they are the unchanged answer.
+
+A publish reads every entry again. A run exists while the run ledger holds it. A memory exists while it is not deleted, rejected or redacted, also when it was superseded or has expired, and a memory that a consolidation merged into a summary exists while that summary does. When an entry is gone, `skill.decide` answers 409 `PRECONDITION_FAILED` and publishes nothing:
+
+```text
+This revision names evidence that no longer exists (entry 2). Whoever saved it could read every entry then. Ask a contributor (ann@example.com) to save the revision again without that evidence, then publish the new revision.
+```
+
+On a single-user server the revision names no contributor, and the message says to save it again.
+
+The error's detail holds `reason: "evidence_unavailable"`, `positions` and `contributors`, and neither it nor the message names a namespace or an id: the reviewer needs no grant on a cited namespace and learns nothing about it. The way out is a save on top of the blocked revision, with `--expected-revision` its number and without the gone entry or with its replacement; the text need not change. Erasing a cited namespace, or a user whose memory is cited, blocks the draft the same way and deletes no skill row.
+
+Three limits. A memory merged by a consolidation whose ledger row is no longer kept, or holds no ids, reads as gone. A publish in the moment after a merge, before the run's ledger row is stored, is refused and passes when repeated. A run the run ledger no longer keeps reads as gone. For each the remedy is a save without the entry.
+
+A server one release behind stores no evidence and names the field in `ignored_args`. `loom skill save --apply` then prints "This server did not record the evidence: it is one release behind. Save again after the upgrade." and exits 1.
 
 ## Read a draft
 
@@ -349,11 +410,21 @@ loom skill archive team/deploy-notes --apply
 
 Who may publish:
 
-- **An administrator of the namespace, signed in as a person.** A service account's token and a call with no sign-in are refused with HTTP 403. A deployment with sign-in off publishes nothing.
+- **An administrator of the namespace, signed in as a person.** A service account's token and a call with no sign-in are refused with HTTP 403. A deployment with sign-in off publishes nothing, except a single-user server only its own machine reaches ([the one user](../architecture/security.md#the-one-user)): there the one user publishes from the dashboard, the CLI or an SDK, never over MCP.
 - **Not a contributor.** `contributors` on `skill.get` names who saved the unpublished text: each saver, and for a token the person who made it. A caller it names, under any alias the org's directory ties to them, is refused with HTTP 403 and told which entries match. Another administrator publishes.
 - **Of the text they read.** An `approved_sha256` that is not the revision's hash answers HTTP 409: read the revision again.
 
 Rejecting and archiving need `admin` only, for a person or a service account. A rejected revision is kept, and it can be published later. Only the latest revision is published: to serve an earlier text again, save it as a new revision.
+
+A publish answers `operations`: the operations and MCP tools the revision's text named when it was saved, each with whether the server that answers serves it. The plan of `loom skill publish` and its result with `--apply` print the ones it does not serve:
+
+```text
+Names 2 operations this server does not serve:
+  tracker.no_such
+  loom_missing_tool
+```
+
+The sentence refuses nothing and does not change the exit code. Before you publish, read the **Checks** tab of the skill's [page](dashboard.md#skills), which lists every operation the revision names. Publish when a name is another server version's operation or a tool of the session's host, and send the draft back when the text means an operation this server should serve. An answer with no `operations`, which a server one release behind gives, prints nothing more.
 
 A decision the skill is already in changes nothing and answers the current state, so a retry is safe. A skill or a revision that does not exist answers HTTP 404, and a decision the skill's state refuses answers HTTP 409: publishing a revision that is not the latest, rejecting anything but the open draft, archiving a skill that serves nothing.
 
@@ -364,6 +435,68 @@ The audit log gets a row for each decision, written before it, with the revision
 A fetch of a published skill leaves a [read receipt](../architecture/read-receipts.md) that names the revision and hash it served. `loom skill show`, `loom skill diff` and the plans of the other commands are inspections: they leave no receipt, and reports that count a namespace's use leave them out. [`loom skill pull`](#pull-a-skill-to-a-folder) is a fetch.
 
 The three commands exit 0 when they printed a plan or the decision was answered, 1 when there is no such skill or revision or the plan shows the server would refuse, and 2 when the name lacks its namespace or the server does not serve `skill.decide`.
+
+## Fork a skill to another namespace
+
+A team that wants another team's skill to work against its own namespace forks it. `skill.fork` copies the published revision of a skill of one namespace, the **original**, into a namespace the caller writes to, as the next draft of the skill of the same name there. The copy is a **fork**. The server reads the files, so the fork holds the original's bytes under the same `content_sha256`, and it records which skill and revision they came from.
+
+```bash
+loom skill fork platform/deploy-notes --namespace apps
+loom skill fork platform/deploy-notes --namespace apps --apply --expected-revision 2
+```
+
+The original is named `<namespace>/<name>`, and `--namespace` is the namespace the fork is saved to. Without `--apply` the command saves nothing and prints a plan:
+
+```text
+original: platform/deploy-notes revision 3 (content_sha256 <hash>)
+next revision: 3
+replaces: revision 2 (published), saved by human:ana@example.com at <time>
+--- apps/deploy-notes@2/SKILL.md
++++ platform/deploy-notes@3/SKILL.md
+@@ -4,5 +4,4 @@
+ ---
+
+ Roll back with the last tag.
+-Tell the apps channel first.
+ Save the outcome to platform.
+The fork's text replaces apps/deploy-notes's: lines apps added are removed. To keep them, fork, then add them back in the draft before review.
+names platform  SKILL.md:7
+Sessions of apps would be told to use platform. Write `{{loom.skill_namespace}}` in its place.
+nothing was saved. To fork:
+  loom skill fork platform/deploy-notes --namespace apps --apply --expected-revision 2
+```
+
+- **What the plan reads.** The original's published revision, the latest revision of the target's skill of that name, and [`skill.check`](#check-a-folder) of the original's files under the original's namespace. Each skill is read as `loom skill show` reads one, so a plan is not counted as a fetch of the original.
+- **What the plan says.** The original's revision and hash; the revision the fork would write and the one it would replace; the diff from the target's latest revision to the original, since the fork's text replaces the target's; and each line that writes the original's namespace out by name. When the target holds the same text saved by hand, the plan says the draft only records where the text came from. When the target's latest revision already holds the text and records the original, the plan says there is nothing to write and prints no command.
+- **What `--apply` sends.** `from_namespace`, `name`, `--expected-revision N` (0 without the flag) and `--note` when given. The command sends no file and makes no read, so the number is never filled in from one: a fork replaces only a revision its writer has seen. It prints the answer as `loom skill save` prints one, then `Forked from <namespace>/<name>, revision R.` for a fork that was stored, then each finding.
+- **Exit codes.** 0 when the plan was printed, the fork was stored or nothing changed. 1 when no published skill of that name is read by this token, on a conflict, on a refusal or when the request fails. 2, before any request, when the skill is not named `<namespace>/<name>` or `--namespace` is the original's namespace, and when the server does not serve `skill.fork`: no other operation stands in for it.
+
+The command calls `skill.fork`:
+
+```bash
+loom call skill.fork namespace=apps from_namespace=platform name=deploy-notes
+```
+
+| Field               | Meaning                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `namespace`         | The namespace the fork is saved to                                                   |
+| `from_namespace`    | The namespace that holds the original; never the same as `namespace`                 |
+| `name`              | The skill's name in `from_namespace`; the fork keeps it                              |
+| `expected_revision` | The latest revision of the target's skill of that name you saw; 0 when it holds none |
+| `note`              | What the fork is for; at most 500 characters                                         |
+
+- **The two roles.** The caller needs `viewer` on `from_namespace` and `writer` on `namespace`.
+- **What is copied.** `SKILL.md` and the files beside it, byte for byte, of the revision that is published when the call reads it. An open draft of the original is never copied. Nothing else comes along: not the original's declared source, its authors, its notes, its history or its fetch counts.
+- **One 404.** An original that cannot be forked answers HTTP 404 `RESOURCE_NOT_FOUND` in the same words whatever the reason: no skill of that name, a skill with no published revision, an archived skill, a namespace the caller cannot read, or a built-in skill. The answer never says which. A built-in skill is not forked: it belongs to no namespace, and a team adds a skill of its own beside it.
+- **The answer** is the one of a [save](#save-a-draft), with `forked_from`: the original's `namespace`, `name`, `revision` and `content_sha256`. `refusals` mean what they mean for a save, and a save's bounds apply. `conflict` is true when the target's skill moved past `expected_revision` and the fork would write a revision, also over equal text that records no original.
+- **The `original_namespace` finding.** A text that writes the original's namespace out by name tells a session of the target to use the other team's namespace. The answer reports each such line, up to five, as the finding `original_namespace`, with the file and the line. It refuses nothing. A text that uses [`{{loom.skill_namespace}}`](#name-the-namespace-in-a-skill) needs no change: the token is copied as stored and names the target when read there.
+- **Review in the target.** The fork is a draft of `namespace`. Its writers read it, and no session is served it until an administrator of `namespace` who is not the forker publishes it, as for any [draft](#review-a-draft). A fork made over an open draft carries that draft's contributors too.
+- **Who sees the original.** `skill.get` answers `forked: true` for a fork and for a revision saved over one. It answers `forked_from` only to a caller who may read the original's namespace: any other reader of the fork is told that it is one, and nothing of where it came from. The audit row of a fork names the fork and never the original.
+- **Forking again.** The same call, with the latest revision you saw as `expected_revision`, writes the next draft from the revision the original serves then. A fork of the text the target's latest revision was already forked from writes nothing and answers that revision, so a retry is safe. A target that holds the same text saved by hand gains a revision that records the original.
+- **What follows a fork.** A save of your own text over a fork keeps `forked: true`. A save that declares its text `imported` from elsewhere ends it from that revision on. Archiving, deleting or erasing the original changes nothing in the fork.
+- **When the original moves on.** The [usage report](#see-which-revisions-were-fetched) of the fork's namespace marks the fork `fork_original_changed` once the original serves a text that is neither the one forked nor the fork's own, and `fork_original_gone` once the original serves nothing. `loom skill usage` prints the code and its sentence, and the dashboard labels the skill on the Skills list and on its page. There are two ways out. Fork again and publish the draft, which takes the original's text and clears the code. Or keep the fork as the namespace's own: it stays as it is, and the code stays until the fork serves the original's text, the original serves the forked text again, or the fork publishes a save that declares its text `imported` from elsewhere.
+
+[Skill packages](../architecture/skills.md#a-fork) gives the order of a fork and how a revision's original is found.
 
 ## Pull a skill to a folder
 
@@ -470,7 +603,7 @@ Every sentence is the server's (`statement` of the report and of each skill), so
 | Which revision is published, and when                                                   | `published_revision`, `published_at`                                                |
 | Each answered `skill.get` of a revision that is or was published, in the request ledger | `fetches`: the sessions and principals that fetched each revision, and the last one |
 | The reads the dashboard, the assistant and a command that shows a skill made            | `inspector_fetches`: looks, shown beside the counts and never counted in them       |
-| A draft that waits, and the operations a published revision names                       | `stale`                                                                             |
+| A draft that waits, the operations a published revision names, and a fork's original    | `stale`                                                                             |
 
 | What Loom does not record                 | What follows                                                                                                     |
 | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -481,9 +614,10 @@ Every sentence is the server's (`statement` of the report and of each skill), so
 
 - **A fetch.** An answered `skill.get` whose content hash is that of a revision that is or was published, made from the second after that revision was published. A read of a draft, of a rejected revision and of a revision that was never published is no fetch. A session is counted once a revision, whatever the transport; a request that named no session counts its principal only.
 - **The window.** `window_days` is `days`, or the days the namespace keeps its request ledger when that is fewer; the statement says when the window was cut. One report folds at most 10,000 ledger groups, the most recent, and the statement says when the read stopped there. A skill with a revision that is or was published and no fetch among those groups is then said to have none among the rows read, not none in the window. A skill with no such revision, as one that never published, is said to be not fetched: the read looked for no fetch of it.
-- **Stale codes.** `stale` holds codes from a closed set, each proven by rows the skill holds. `draft_waiting`: the skill's draft has waited for review for more than 14 days; answered to a caller who may write to the namespace, as the draft is. `unknown_operation`: the published revision names an operation the answering build does not serve. A skill nobody fetched has no code for that. A client shows a code it does not know by its name.
+- **Stale codes.** `stale` holds codes from a closed set, each proven by rows the skill holds. `draft_waiting`: the skill's draft has waited for review for more than 14 days; answered to a caller who may write to the namespace, as the draft is. `unknown_operation`: the published revision names an operation the answering build does not serve. `fork_original_changed`: the skill this one was [forked](#fork-a-skill-to-another-namespace) from serves a text that is neither the one forked nor this skill's. `fork_original_gone`: the skill this one was forked from serves nothing, because it was archived or deleted or its namespace was erased. A skill nobody fetched has no code for that. A client shows a code it does not know by its name.
+- **Fork codes.** The skill's revision that is compared is the one it serves; for a caller who may write to the namespace, a skill that serves nothing is compared at its latest revision. An open draft over a served revision changes nothing until it is published. The two codes are answered only to a caller who holds `viewer` on the original's namespace, and name no original. The report's `statement` counts the forks it did not compare: "Forks whose original is in a namespace this token cannot read are not compared with it: N." and, for a namespace whose forks come from more than 20 namespaces, "A report compares the forks of at most 20 original namespaces, in the order of the forks' names; forks not compared for that: M." Neither sentence names a namespace or a skill. After an erasure of the original's namespace, a caller whose role on it ended with it is counted under the first sentence.
 - **Who sees what.** The caller is reported the skills `skill.list` lists to it: a writer every skill of the namespace, any other reader the ones that serve a revision. A name the caller cannot list answers no skill, as a name that does not exist does. `by_subject` adds `subjects`, one entry a principal, revision, transport and consumer with the first and the last read; it needs `admin` on the namespace and is refused with 403 to anyone else.
-- **A failed read.** When the ledger cannot be read the op fails. It never answers a skill as not fetched in place of an error.
+- **A failed read.** When the ledger cannot be read the op fails. It never answers a skill as not fetched in place of an error. A read of a fork's lineage or of its original that fails also fails the op: a fork is never answered without its code as if nothing had changed.
 
 ## Delete a revision or a skill
 

@@ -111,8 +111,25 @@ counts toward the 200 suites, since its revisions stay stored.
 
 ### The origin rule
 
-A case may name the runs it was written from (`origin`: a namespace and a run id). The
-server sets a case's origin, and the body only proposes it:
+A case may name the runs and the reports it was written from (`origin`). An entry names
+a namespace and exactly one of a run (`run_id`) and a report (`report_id`, the id
+`knowledge.reports.submit` answered). An entry with neither or with both is refused with
+422, and so is a `run_id` that starts with `report:`. Neither a publish nor a draft
+checks that the run or the report exists: an origin is stored as sent, and the read
+decides what is served.
+
+A case stores the id of a report and none of its text. A report may quote what it is
+about and is read only by its reporter and the administrators of its namespace
+([knowledge reports](knowledge-reports.md)), while a case is read by the administrators
+of the suite's namespace.
+
+An entry is stored as `{"namespace": ..., "run_id": ...}`. A report is stored in the run
+id's place, as `{"namespace": ..., "run_id": "report:<id>"}`, and no `report_id` key is
+stored. A build that knows only runs rebuilds each stored entry from its namespace and
+run id when it publishes: it keeps an entry stored this way, and would drop a second
+key ([rolling upgrades](#rolling-upgrades)).
+
+The server sets a case's origin, and the body only proposes it:
 
 - A case id the current revision does not hold takes the body's entries. An id that
   starts with `draft-` is accepted there only when it is the id of a pending draft of
@@ -170,12 +187,27 @@ cases' in one pass, and `knowledge.suites.list` adds each suite's count.
 ## Reading
 
 `knowledge.suites.get` reads one revision, the current one by default. It filters each
-case's origin before it answers: an entry is served only when the caller holds `viewer`
-on the entry's namespace and the run still exists (one statement over `loom.agent_runs`
-for all the entries). An entry that fails either test is left out with no marker, so the
-answer does not confirm a run the caller cannot read, or one that was erased. With the
-origin rule, a caller who is served fewer entries than are stored can publish what it
-read without losing them.
+case's origin before it answers, in this order:
+
+1. An entry of a namespace the caller holds no `viewer` grant on is dropped.
+2. A run entry is served when the run still exists: one statement over
+   `loom.agent_runs` for all the run entries. A report entry is never asked of the run
+   ledger.
+3. A report entry is served when `knowledge.reports.get` would answer the caller for
+   that report: the caller filed it, or administers the report's namespace. The
+   caller's person is resolved once, and the reports are read in one statement over
+   `loom.knowledge_reports` for all the report entries that passed step 1. A caller
+   whose person the directory cannot name matches no reporter and is served as an
+   administrator only.
+
+So a reporter whose grant on the report's namespace was removed is served nothing, and
+neither is an administrator of the suite's namespace who did not file the report and
+does not administer its namespace. An entry that fails a test is left out with no
+marker, and the case loads: the answer does not confirm a run or a report the caller
+cannot read, or one that was erased. A report read that fails fails the call. A served
+entry carries both `run_id` and `report_id`, one of them empty. With the origin rule, a
+caller who is served fewer entries than are stored can publish what it read without
+losing them.
 
 `knowledge.suites.list` reads the current revision of every suite: names, coverage,
 counts by kind, who published and when.
@@ -344,9 +376,10 @@ permit's 403.
 - **What never is.** A pin, a tag, a lock, an expiry, a change between `active` and
   `conflicted`, a deletion, a rejection and a proposal write no new served content.
 - **The read.** The commit function reads the suites before it takes its fences or
-  opens its transaction, once for each namespace of the batch, and hands the answer to
-  the admission: the selections of the namespace's suites, then the counts of the
-  deciding sets only when a required suite covers an asked key. Both statements are
+  opens its transaction, once for each namespace of the batch, through the client it
+  writes with (the process's own under Postgres, whose commit takes none), and hands the
+  answer to the admission: the selections of the namespace's suites, then the counts of
+  the deciding sets only when a required suite covers an asked key. Both statements are
   sequentially consistent. Nothing is cached: a process that remembered that a
   namespace has no required suite would write unchecked after another replica served the
   publish. A batch with no row that would be served makes no read. A requirement
@@ -382,8 +415,154 @@ writer that asked to revise a fact would otherwise be answered as if it had. Exp
 Revise of a covered key gain one precondition; Contract, Reinforce and Refuse are not
 held.
 
-A promotion to shared memory is not checked: `memory.promote` copies a served row into
-the shared layer and writes no memory row.
+### A shared row
+
+A promotion copies a served row's text into the shared layer under a target key, which
+may be another key than the source's, and writes no memory row, so it does not pass the
+commit boundary. Every live row of `loom.shared` and every shared vector is written
+under the permit of one admission, `server/memory/store/refusals.py::source_publication`:
+`memory.promote`, the promotion a review of a definition draft ends in, the promotion of
+a review candidate with supporters, and the repair of a shared row's vector. The check
+is made there, once for all four:
+
+- **What is asked.** The pair of the target key and the hash of the source's value, the
+  hash the publication permit binds and a runner records results under, read from the
+  suites of the namespace that will serve the row through the reader the commit asks
+  (`suite_gate.read_pairs`). The rule for one pair is the pure
+  `server/memory/domain/suite_gate.py::verdict`, which `held` also decides a memory row
+  by, so the two routes cannot differ.
+- **Before the fence.** The check runs before the admission takes the fence of the
+  source key. A refusal therefore leaves no fence, no uncertain mark and no insert:
+  another write of the source key is not delayed, and the same promotion can be sent
+  again at once. A check inside the two functions that write the shared row would run
+  with the fence already marked uncertain, at two call sites.
+- **The same content passes.** Only when the check would refuse, the live shared row of
+  the target key is read with sequential consistency. A row that is not tombstoned and
+  holds the same content publishes no new content and passes, under any state of the
+  suite and under a failed read: a vector repair republishes what the shared row holds
+  and never stops for a suite.
+- **The refusal.** 409 `CHECKS_REQUIRED` with one entry, the target key and the hash,
+  so `held_total` is 1; 503 when the suites did not answer and the content is not
+  already shared. A source graded `high` is refused before the check, so the hash is
+  always served. A review of a definition draft clears its writer fence's uncertain
+  mark on the refusal, writes no decision and leaves the draft pending.
+  `memory.promote` refuses a token narrowed below the namespace before the suites are
+  read.
+- **What is not held.** A demotion writes a tombstone through another admission. A
+  demotion of an ordinary shared key takes no fence the promotion waits on, so the two
+  are unordered, with or without a required suite: a demotion that lands while a
+  promotion of the text the shared row holds is being admitted leaves that text
+  shared, where the same two calls one after the other are refused. The key then
+  serves the text it served before, never text that was not shared under it. A
+  definition is not affected: its promotion and its demotion run under one claim.
+- **The cost.** One selections statement a promotion, one counts statement only when a
+  required suite covers the target key, and one point read of `loom.shared` only when
+  the check would refuse.
+  `pytest tests/integration/test_required_suite_shared_rows.py -k budgets -s` promotes
+  five rows in each of four cases. On a machine that ran other work the median
+  promotion took 234 ms with a reader that reads nothing, 230 ms with no suite, 278 ms
+  under a required suite that does not cover the target key and 285 ms under one that
+  covers it with passing results, under the ClickHouse authority.
+
+### A batch write
+
+The commit refuses a batch whole, so one held entry would stop every other entry of a
+bulk write. A batch route therefore asks before it builds anything, leaves the held
+entries out, writes the rest and reports each entry it left out:
+
+| Operation or command                    | Where a refused entry is reported                                                                                                                              |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.bulk_set`                       | The entry's result has `version: 0` and `conflict_verdict: checks_required`; `skipped_checks_required` lists it with its suite, revision, state and hash.      |
+| `memory.import`                         | `outcome: refused`, `reason: checks_required`, the hash in `content_sha256`, counted in `totals.refused`. A dry run answers the same.                          |
+| `memory.set_from_messages`              | A `refused[]` entry with `verdict: checks_required` and no hash: the text is the model's and is not kept. Deferred extraction reports it the same way.         |
+| `memory.import_curated`                 | The section's row has `verdict: rejected_checks_required` and the refusal's message as `rejection_reason`, counted in `rejected`. The other sections are kept. |
+| `memory.consolidate`                    | `clusters_checks_required` counts the clusters left alone.                                                                                                     |
+| `loom import-okf`                       | A refused concept prints its path, the suite and the hash, and is counted in `failed` and in the summary's "refused by a required suite". Exit code 1.         |
+| `loom import-recall`                    | Prints the refusal's message for each refused write. Exit code 1.                                                                                              |
+| `loom import-clickgap`                  | Asks once for every lesson before its first write. With a held lesson it prints the count, writes nothing and exits 1.                                         |
+| `loom instance import` into a namespace | The receipt counts the entries as `memories_checks_required`, apart from `memories_not_admitted`.                                                              |
+
+- **The read.** `server/memory/app/suite_holds.py::held_now` asks the reader the commit
+  asks, for every entry that would be served, and applies the commit's check
+  (`suite_gate.held`). It judges each entry against the head its key serves, not only
+  the newest entry of a key: a batch that names a key twice gets an answer for each
+  entry: were only the last one judged and left out, the earlier one would be the key's
+  newest row and the commit would refuse the batch for it. A bulk write passes the live
+  rows it already read, so the read is one selections statement a call and one counts
+  statement only when an entry's key is covered, with no read of memory rows. A caller
+  that holds no heads has the heads read for the entries the suites would hold, so an
+  entry that restates what its key serves is not held. A read that fails ends the call
+  with 503 before anything is written.
+- **The order.** In `memory.bulk_set` the suite's check is the last of the skip gate,
+  after an unchanged restatement, an identity duplicate, a lock and a pin, so an entry
+  is reported under the first refusal a point write would give it. The blacklist runs
+  after the skip gate and is not consulted for an entry the suite left out.
+- **The commit stays the backstop.** A requirement published between that read and the
+  commit refuses the batch whole with 409 `CHECKS_REQUIRED` naming every held key.
+  `memory.append_batch` is all or nothing and makes no such read: the commit refuses
+  the whole call when one of its keys is held.
+- **What it serves.** An entry follows the refusal's rules: a token narrowed below the
+  namespace reads `state` as `''` and no counts. A bulk entry and an import item carry
+  their value, so their hash is served.
+- **The cost.** `pytest tests/integration/test_required_suite_batches.py -s` writes 500
+  entries in one call, three times with no suite and three times with a required suite
+  that holds 10 of them. On a machine that ran other work the median call took 2,268 ms
+  with no suite and 2,228 ms with the required suite, under the ClickHouse authority.
+
+An automatic writer does not revise a key a required suite covers. `memory.consolidate`
+reads which keys the required suites cover (`suite_holds.required_cover`, one
+sequentially consistent selections statement, only when it found a cluster to merge) and
+leaves a cluster with a covered key as it is before it asks the model, in a dry run too.
+A summary key the model made up under a covered prefix is refused at the commit; the
+cluster's sources stay as they were and the pass goes on. A person's or a pipeline's
+batch Expand or Revise of a covered key waits for results, entry by entry. A restatement
+inside a batch, which reinforces, is not held.
+
+### A rollback and a snapshot restore
+
+`namespace.rollback` and `namespace.restore` write thousands of rows in batches, each
+batch through the commit. With the commit's check alone, a held key in the last batch
+would leave every earlier batch written and the namespace in neither its state before
+nor the state asked for. Both read everything they would write before their first write
+to check it against the blacklist, and the suite's check is made in that pass, so each
+writes everything or nothing as far as the suites stand at that read.
+
+- **A rollback** (`server/memory/app/namespace_rollback.py::held_by_suite`) reads which
+  keys the required suites cover once. With no required suite, or a plan that reinstates
+  nothing, it reads nothing more. Otherwise it reads the historical rows and the heads
+  of the covered keys only, 500 at a time, builds for each the row the apply writes
+  (`_reinstate_row`, which both passes call, so the check hashes what the apply would
+  write) and asks `held_now` with those heads. The answer is in the plan's order. The
+  dry run serves it as `held` (at most 50) and `held_total`; an apply with any held key
+  raises the 409 before the first write and writes no audit row, since that row records
+  what was written. The request carried no value, so the hash of a row graded `high` is
+  not served. Suites that cannot be read answer 503 on the dry run too: a plan that
+  cannot say what is held is not answered.
+- **A restore** (`server/memory/app/snapshot_rows.py::refuse_held`) asks `held_now` for
+  the payload's rows as the last step of the payload's validation, after the erased
+  memories were left out and the blacklist was checked, and before the target's
+  namespace row, its reactivation and its grants. A refused restore changes nothing and
+  records no `snapshot_id`, so the same payload restores once results exist. The payload
+  carried every value, so the hash of a `high` row is served. There is no branch for a
+  namespace the restore creates: one read finds no suite there, and a soft-deleted
+  target, which keeps its suites, is checked like a live one.
+- **The commit stays the backstop.** A requirement published after that read refuses the
+  batch that holds the covered key with the same 409. The batches before it stay and
+  the operation is safe to send again. A rollback's audit row then records what was
+  written with `completed: false`; its next plan lists the held key and, since a plan
+  compares versions, names the keys already rolled back again, which serve the text
+  asked for and are not held. A restore sent again reads the requirement in its own
+  check and is refused whole, with nothing more written, until results exist; it then
+  writes every row, those of the earlier batches as new versions of the same text.
+- **The cost.** A namespace with no required suite pays one statement more on each
+  operation. With one, a rollback adds the version and head reads of the covered keys
+  and one selections and one counts statement a slice of 500; a restore adds one
+  selections statement, the counts of its covered keys and the heads of the rows it
+  would hold.
+
+A rollback is a Revise of each reinstated key and a Contract of each removed one; a
+restore is an Expand or a Revise of each row. Only the Expand and the Revise of new
+served text are held.
 
 A requirement is lowered by turning it off, or by removing a key, a prefix or a case
 from a required suite. Each of those, and turning it on, writes
@@ -438,6 +617,11 @@ belong to the namespace and name no user, so a draft, or a case written from a u
 run, outlives that user's erasure. Nothing short of erasing the namespace removes a
 revision, a result set or a draft, a dismissed draft's text included.
 
+A user's erasure deletes the reports the user filed. A case written from one keeps that
+report's id, a digest of 32 hexadecimal characters with no text, in a table with no
+user column. No read serves the id once the report is gone, and it leaves with the
+namespace, as the id of a deleted run does.
+
 ## Rolling upgrades
 
 A build without the table serves none of the ops, and its namespace erasure has no step
@@ -469,6 +653,13 @@ until every live replica runs the migration that adds the column; a publish with
 field, or with `false`, is held only by the suites gate. After a rollback the older
 build accepts unchecked, and the stored requirement applies again once the newer build
 serves ([rule 102](rolling-upgrades.md#the-rules)).
+
+A report in a case's origin needs no migration and no gate. A build that knows only runs
+keeps a stored report entry through its own publish, finds no run of that id and serves
+nothing of it; it answers 422 to a publish or a draft whose entry names only a report.
+A stored run id that starts with `report:` is read as a report entry: no report has
+that id, so it is served to nobody
+([rule 147](rolling-upgrades.md#the-rules)).
 
 ## Limits
 

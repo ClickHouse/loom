@@ -14,12 +14,14 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from server.core import tenant_slots
 from server.core.llm_free import refuse_synthesis
 from server.core.naming import named
 from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
 from server.memory.api.models_common import run_next_hint
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import after_write
+from server.memory.app.search import past_time as past_time_search
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -95,10 +97,6 @@ def _ask_search_input(
         personalization=input.personalization,
         sensitivity_penalty=input.sensitivity_penalty,
         reinforcement_weight=input.reinforcement_weight,
-        # As-of replay: scope retrieval to memories known by the anchor so the
-        # synthesizer never sees a later fact. search_sql applies the filter.
-        as_of=input.as_of,
-        as_of_basis=input.as_of_basis,
         observation_date=input.observation_date,
         # Recall telemetry belongs to explicit memory.search calls; don't
         # double-count auto-touch for the retrieval leg of an ask.
@@ -203,20 +201,23 @@ async def _ask_clients(
     return llm, llm_cheap, llm_mid, llm_cached, budget_capped, budget_ratio
 
 
-def _ask_precedent(input: MemoryAskInput, llm: Any, settings: Any) -> tuple[str, str]:
-    """(precedent key, request-shape digest); both '' when precedent reuse is off."""
-    # Precedent reuse: per-request switch, else the server flag; only an ask that would
-    # synthesize can be answered by a precedent.
-    precedent_key = ""
-    precedent_shape = ""
-    _prec_on = input.precedents
-    if _prec_on is None:
-        _prec_on = bool(settings.memory_ask_precedents)
-    if _prec_on and input.precedents is None:
-        _prec_on = _precedents_namespace_allowed(
+def _precedents_on(input: MemoryAskInput, settings: Any) -> bool:
+    """Whether a stored answer may serve this ask: the per-request switch, else the server
+    flag for the namespace; only an ask that would synthesize. A namespace whose cost cap
+    leaves no model still counts, as only a budget read would show it."""
+    on = input.precedents
+    if on is None:
+        on = bool(settings.memory_ask_precedents) and _precedents_namespace_allowed(
             input.namespace, str(settings.memory_ask_precedents_namespaces)
         )
-    if _prec_on and input.allow_synthesis and llm is not None:
+    return bool(on) and input.allow_synthesis
+
+
+def _ask_precedent(input: MemoryAskInput, llm: Any, settings: Any) -> tuple[str, str]:
+    """(precedent key, request-shape digest); both '' when precedent reuse is off."""
+    precedent_key = ""
+    precedent_shape = ""
+    if _precedents_on(input, settings) and llm is not None:
         from server.memory.domain.precedents import precedent_key as _pkey
 
         precedent_shape = ask_shape_sha256(input, settings)
@@ -231,6 +232,21 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
     input = input.model_copy(deep=True)
     if input.allow_synthesis:
         refuse_synthesis("memory.ask", "allow_synthesis=false")
+    # A time field answers from the version history by its own short path: nothing
+    # below serves a request that carries one.
+    instants = past_time_search.asked("memory.ask", input)
+    if instants is not None:
+        from server.memory.app.ask.past_time import ask_at
+
+        with degradations.unit():
+            return await ask_at(input, instants)
+    from server.settings import settings
+
+    corpus = input.allow_synthesis and is_corpus_task(input.query)
+    if not corpus and not _precedents_on(input, settings):
+        # Refused before the knowledge read embeds; a corpus-shaped ask or one a precedent
+        # may answer is judged at its memory search.
+        tenant_slots.check_vector_scan(input.org)
     # One unit of notes: whether the answer becomes a precedent is judged by the notes
     # of the reads that built it, not by those the request made before the handler.
     with degradations.unit():
@@ -238,7 +254,7 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
             input,
             input.query,
             enabled=input.knowledge,
-            corpus=(input.allow_synthesis and input.as_of is None and is_corpus_task(input.query)),
+            corpus=corpus,
         )
         with prepared.scope():
             return await _handle_prepared_ask(input, prepared)
@@ -424,15 +440,15 @@ async def _maybe_route_to_synthesize(
 async def _route_to_synthesize(
     input: MemoryAskInput, prepared: PreparedKnowledge
 ) -> MemoryAskOutput | None:
-    """None = not routed (the caller asked for memories only or for an as-of
-    replay, not a corpus task, no document concentrates, or the whole-document pass
-    abstained); otherwise the whole-document answer as an ask result whose `route_reason`
-    names the route and the document count."""
+    """None = not routed (the caller asked for memories only, not a corpus task, no
+    document concentrates, or the whole-document pass abstained); otherwise the
+    whole-document answer as an ask result whose `route_reason` names the route and the
+    document count."""
     from server.settings import settings
 
     # The route is a synthesis over today's documents: `allow_synthesis=False` asked
-    # for no model answer, and an `as_of` replay must not see a later document.
-    if not input.allow_synthesis or input.as_of is not None:
+    # for no model answer.
+    if not input.allow_synthesis:
         return None
     from server.memory.domain import ask_routing
 
@@ -652,7 +668,7 @@ def _precedents_namespace_allowed(namespace: str, globs: str) -> bool:
 
 
 # Fields that identify WHO asks or WHAT text, not the shape of the ask. The
-# shape is every other non-default field: search mode, top_k, scope, as_of,
+# shape is every other non-default field: search mode, top_k, scope,
 # depth, budgets, gates... Two asks with the same text and the same shape
 # read the same window, which is what a precedent needs.
 _ASK_SHAPE_EXCLUDE = frozenset({"query", "org", "namespace", "run_id", "precedents"})

@@ -8,8 +8,11 @@ relied on it (from `run.grade`), the self-reported usage counters, what the
 namespace owner's policy thresholds say (`ready`), `advice` with the reasons
 for it: advice, not a decision, the state of the checks of the regression suite
 that covers its key (`checks`), for text a copy rule's run wrote the namespace and
-the rule it came from (`copied_from`, `copy_rule`), and for a proposal written with
-`citations` their verdicts as the caller's own check reads them (`citation_check`).
+the rule it came from (`copied_from`, `copy_rule`), for a proposal written with
+`citations` their verdicts as the caller's own check reads them (`citation_check`),
+where its writer said the text came from and whether the caller can still read that
+source (`source`), and the other keys under which a pending proposal holds the same
+text (`same_text_keys`).
 `memory.proposal_decide`
 requires an administrator; acceptance requires an authenticated human independent
 of the proposer, and satisfied checks where the suite that covers the key is required.
@@ -23,6 +26,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.memory.domain.proposal_policy import ProposalPolicy
+from server.memory.domain.provenance import SourceState
 
 
 class MemoryProposalsInput(BaseModel):
@@ -56,7 +60,8 @@ class MemoryProposalsInput(BaseModel):
 class ProposalAdviceReason(BaseModel):
     # What holds for the proposal: `policy_ready`, `policy_reject`, `contradicts_fact`,
     # `harm_reported`, `usage_unread`, `sensitive`, `checks_required`, `policy_unmet`,
-    # `untested` or `stale`. A client shows a code it does not know by its title.
+    # `untested`, `stale`, `source_unavailable` or `same_text_pending`. A client shows a
+    # code it does not know by its title.
     code: str
     # The words for it, at most 30 characters.
     title: str
@@ -98,7 +103,8 @@ class ProposalCitationCheck(BaseModel):
     # False when no check ran for this row; `reason` then says why.
     checked: bool
     # "" when checked; `over_budget` (the rows before it used the check's 50 citations:
-    # list the proposal alone by `memory_keys`) or `unavailable` (the check failed).
+    # list the proposal alone by `memory_keys`) or `unavailable` (the check failed, or
+    # the listing did not read the proposal's text: list it again).
     reason: str = ""
     # The proposal's citations by verdict, checked now under the caller's token: always
     # `found`, `not_in_cited_revision` and `unchecked` when checked. A citation that did
@@ -116,6 +122,28 @@ class ProposalCitationCheck(BaseModel):
     documents: list[CitedDocument] = Field(default_factory=list)
 
 
+class ProposalSource(BaseModel):
+    """Where the proposal's writer said its text came from. Loom stores the trace a
+    write carried and does not verify that the text came from it."""
+
+    # The class the server stamped on the row: `asserted`, `extracted`, `observed`,
+    # `derived`, `imported` or `external`; "" for a row with none.
+    source_class: str = ""
+    # What the trace names: `conversation`, `learning`, `run`, `contrast` (two sessions
+    # compared), `document`, `extracted`, `observed`, `consolidated`, `app` (an
+    # application's own `<scheme>://` trace), `other`, or `manual` for a row with no trace.
+    kind: str = ""
+    # The ids the trace names, in its order: a thread, a candidate, a run, two sessions
+    # or a document address. Empty unless `state` is `readable`.
+    refs: list[str] = Field(default_factory=list, max_length=2)
+    # `readable`: the caller can read every id of `refs`. `unavailable`: at least one
+    # does not exist or the caller may not read it; the two are not told apart.
+    # `none`: the kind has nothing Loom can look up, or the trace names no id.
+    # `not_recorded`: the row has no trace. "" when the state could not be read
+    # (`degraded` then names `sources_unread`).
+    state: SourceState = ""
+
+
 class MemoryProposal(BaseModel):
     memory_key: str
     memory_id: str
@@ -129,7 +157,9 @@ class MemoryProposal(BaseModel):
     # the writing client sent.
     actor: str = ""
     memory_type: str = ""
-    # The first 400 characters of the value; "" for a high row, read by key (memory.get).
+    # The first 400 characters of the value; "" for a high row, read by key (memory.get),
+    # and for a row whose text the listing did not read, whose `citation_check` then
+    # says `unavailable`.
     value_preview: str = ""
     # Sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
@@ -168,9 +198,21 @@ class MemoryProposal(BaseModel):
     # and "" with `copied_from`.
     copy_rule: str = ""
     # The proposal's citations, checked now under the caller's token. None for a
-    # proposal that cites nothing and for a `high` row. Advice for the reviewer: it
-    # changes no `advice` and nothing `memory.proposal_decide` allows.
+    # proposal that cites nothing and for a `high` row; a proposal whose text the
+    # listing did not read answers `unavailable`, never None. Advice for the reviewer:
+    # it changes no `advice` and nothing `memory.proposal_decide` allows.
     citation_check: ProposalCitationCheck | None = None
+    # The source the proposal's writer stated and whether the caller can read it now. A
+    # `high` row lists it too: a reference is an id, never content. It changes no
+    # `advice`.
+    source: ProposalSource | None = None
+    # Up to five other keys, in key order, under which a pending proposal the caller can
+    # read holds the same stored text. Empty for a `high` row, when no other key holds
+    # it, and when the comparison could not be read, which `degraded` names as
+    # `same_text_unread`.
+    same_text_keys: list[str] = Field(default_factory=list)
+    # How many other keys hold the same text, also past the five listed.
+    same_text_total: int = 0
 
 
 class MemoryProposalsOutput(BaseModel):

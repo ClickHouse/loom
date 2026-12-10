@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import as_aware_utc
+from server.knowledge.domain.mcp_worker_source import copied_at
 
 OK = "ok"
 IMPORTING = "importing"
@@ -24,6 +25,8 @@ REVOKED = "revoked"
 # A status only a person ends: by changing the assignment, or for the first two by
 # asking for a sync.
 NEEDS_PERSON = frozenset({NEEDS_RECONNECT, BLOCKED, REVOKED})
+# What a turn that ended without an error leaves.
+HEALTHY = frozenset({OK, IMPORTING})
 
 # What a turn's error code leaves: the status, and whether the code is its reason.
 _ERRORS: dict[str, tuple[str, bool]] = {
@@ -41,6 +44,8 @@ _ERRORS: dict[str, tuple[str, bool]] = {
 ERROR_CODES = tuple(sorted(_ERRORS))
 MAX_BACKOFF_SECONDS = 6 * 3600  # not a setting: the longest a failing source waits
 MAX_CHECKPOINT_BYTES = 4096  # not a setting: the commit op's wire contract
+SILENT_SECONDS = 86_400  # not a setting: a day, past which a healthy source counts as silent
+EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list counts expiries in
 
 
 def _text(value: Any) -> str:
@@ -169,13 +174,63 @@ def full(state: TurnState, *, version: int, full_interval: int, now: datetime) -
     )
 
 
+def verified_stamp(state: TurnState, *, created_at: datetime) -> datetime:
+    """When the source's connection was last verified: when its worker last ended a turn
+    without an error, or the source's creation when that never happened or its time does
+    not parse. A paused source has the stamp any other has."""
+    return _time(state.verified_at) or created_at
+
+
 def unverified_seconds(state: TurnState, *, created_at: datetime, now: datetime) -> float:
-    """Seconds since the source's connection was last verified: since its worker last
-    ended a turn without an error, or since the source's creation when that never
-    happened or its time does not parse. The worker's own statement, which bounds how
-    long a silent worker's copies are served; it is no evidence of a reader's
-    permission."""
-    return (now - (_time(state.verified_at) or created_at)).total_seconds()
+    """Seconds since the source's connection was last verified (`verified_stamp`). The
+    worker's own statement, which bounds how long a silent worker's copies are served;
+    it is no evidence of a reader's permission."""
+    return (now - verified_stamp(state, created_at=created_at)).total_seconds()
+
+
+def silent(
+    state: TurnState, *, created_at: datetime, paused: bool, now: datetime, max_age: int
+) -> bool:
+    """Whether the source is silent: it is not paused, its last turn ended ok or
+    importing, and nobody has verified it for more than SILENT_SECONDS and at most
+    `max_age`, the copy age bound, so its copies are still stored."""
+    if paused or state.status not in HEALTHY:
+        return False
+    return SILENT_SECONDS < unverified_seconds(state, created_at=created_at, now=now) <= max_age
+
+
+def source_freshness(
+    detail: dict[str, Any] | None, *, worker_copy_digest: str | None, now: datetime
+) -> str:
+    """Whether the source of a worker's copy is syncing, from the source's sync state
+    `detail` (None when it has no row or was not read): `unchanged`, `not_syncing` or
+    `unknown`. An MCP worker source's copy (`worker_copy_digest`, the resource digest
+    its address names) is judged by its own copied stamp alone: the state keeps one
+    per resource. An assigned source's copy is `not_syncing` when the source needs a
+    person, its last turn failed or nobody verified it for more than SILENT_SECONDS,
+    and `unchanged` only when a verified turn was read and the status is in HEALTHY.
+    A state with no stamp, or a status this build does not know, is `unknown`."""
+    if detail is None:
+        return "unknown"
+    if worker_copy_digest is not None:
+        status, stamp = OK, _time(copied_at(detail, worker_copy_digest))
+    else:
+        state = turn_state(detail)
+        if state.status in NEEDS_PERSON or state.status == FAILED:
+            return "not_syncing"
+        status, stamp = state.status, _time(state.verified_at)
+    if stamp is None:
+        return "unknown"
+    if (now - stamp).total_seconds() > SILENT_SECONDS:
+        return "not_syncing"
+    return "unchanged" if status in HEALTHY else "unknown"
+
+
+def expired_within(copies_expired_at: str, *, now: datetime) -> bool:
+    """Whether a source's copies were retired for their age (`copies_expired_at`, as the
+    state holds it) within the last EXPIRED_WEEK_SECONDS; False for an empty or unreadable time."""
+    at = _time(copies_expired_at)
+    return at is not None and (now - at).total_seconds() <= EXPIRED_WEEK_SECONDS
 
 
 def outcome(error: str, listing: str) -> tuple[str, str]:
@@ -300,7 +355,9 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
 __all__ = [
     "BLOCKED",
     "ERROR_CODES",
+    "EXPIRED_WEEK_SECONDS",
     "FAILED",
+    "HEALTHY",
     "IMPORTING",
     "MAX_BACKOFF_SECONDS",
     "MAX_CHECKPOINT_BYTES",
@@ -308,18 +365,23 @@ __all__ = [
     "NEEDS_RECONNECT",
     "OK",
     "REVOKED",
+    "SILENT_SECONDS",
     "TurnState",
     "backoff_seconds",
     "claimed_full",
     "due",
     "due_at",
     "ended",
+    "expired_within",
     "full",
     "interval_seconds",
     "needs_person",
     "outcome",
     "own_request",
     "shown",
+    "silent",
+    "source_freshness",
     "turn_state",
     "unverified_seconds",
+    "verified_stamp",
 ]

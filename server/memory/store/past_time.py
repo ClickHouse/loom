@@ -36,6 +36,9 @@ from server.erasure.domain.ledger_sql import (
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -108,6 +111,8 @@ _BOUNDS_SQL = """
                max(sensitivity = 'high') AS high,
                maxIf(version, startsWith(redaction_reason, {anonymized:String}))
                    AS anonymized_through,
+               argMaxIf(redacted_at, version,
+                        startsWith(redaction_reason, {anonymized:String})) AS anonymized_at,
                min(created_at) AS first_write,
                argMax((toStringCutToZero(content_sha256), status), version) AS newest_state,
                NULL AS head_tombstoned_at, NULL AS head_expires_at
@@ -124,7 +129,7 @@ _HEADS_LEG_SQL = """
         UNION ALL
         SELECT 1 AS head, agent, user_id, session_id, memory_key,
                version AS newest, 0 AS last_delete, 0 AS next_above, 0 AS high,
-               0 AS anonymized_through, created_at AS first_write,
+               0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', '') AS newest_state, tombstoned_at, expires_at
         FROM loom.memory FINAL
         PREWHERE org = {org:String} AND namespace = {ns:String}
@@ -133,12 +138,15 @@ _HEADS_LEG_SQL = """
         """
 
 # The namespace's directory row, which sets the retention window, in the columns of the
-# bounds leg: `newest` is its `retention_days` and `first_write` its `created_at`. The
-# row is read by its whole sort key. The LIMIT is this leg's alone.
+# bounds leg: `newest` is its `retention_days`, else its org's default, and `first_write`
+# its `created_at`. The row is read by its whole sort key. The LIMIT is this leg's alone.
 _DIRECTORY_LEG_SQL = """
         SELECT 2 AS head, '' AS agent, '' AS user_id, '' AS session_id, '' AS memory_key,
-               retention_days AS newest, 0 AS last_delete, 0 AS next_above, 0 AS high,
-               0 AS anonymized_through, created_at AS first_write,
+               if(retention_days > 0, retention_days,
+                  (SELECT any(retention_days) FROM loom.org_retention FINAL
+                   WHERE org = {org:String})) AS newest,
+               0 AS last_delete, 0 AS next_above, 0 AS high,
+               0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', '') AS newest_state, NULL AS head_tombstoned_at, NULL AS head_expires_at
         FROM loom.namespaces FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
@@ -178,6 +186,8 @@ class KeyBounds:
     # The content hash and status of the key's newest version.
     newest_sha256: str
     newest_status: str
+    # When the expiry anonymized `anonymized_through`; None when there is none.
+    anonymized_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,6 +277,7 @@ def _key_bounds(r: Any) -> KeyBounds:
         first_write=r["first_write"],
         newest_sha256=str(sha),
         newest_status=str(status),
+        anonymized_at=r["anonymized_at"],
     )
 
 
@@ -415,6 +426,32 @@ _UNFENCED = f"""
               WHERE org = {{org:String}} AND scope_type = 'user_id' AND {UNFINISHED_SINCE})"""
 
 
+# The keys up to a position, the position's own key among them: `_AFTER` turned round.
+_UP_TO = """
+          AND (agent < {e_agent:String} OR (agent = {e_agent:String}
+           AND (user_id < {e_user:String} OR (user_id = {e_user:String}
+            AND (session_id < {e_session:String} OR (session_id = {e_session:String}
+             AND memory_key <= {e_key:String}))))))"""
+
+
+def fenced_and(users: Sequence[str], params: dict[str, Any]) -> str:
+    """The predicate that leaves out what the fence of a user erasure drops
+    (`app.past_time.Fence.drops`): the versions of `users`, lowercased, and every key
+    of the namespace that holds a version a consolidation wrote, which may hold any
+    user's text. Its parameter is set in `params`, which name the org and the
+    namespace; empty for no user."""
+    if not users:
+        return ""
+    params["fenced"] = list(users)
+    return f"""
+          AND lower(user_id) NOT IN {{fenced:Array(String)}}
+          AND ({_KEY_COLS}) NOT IN (
+              SELECT {_KEY_COLS}
+              FROM loom.memory_versions
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                AND has(tags, 'consolidated'))"""
+
+
 def _state(tested: Iterable[str]) -> str:
     """A row's state, as one number: rows that share a key and a version and differ in
     status, delete stamp, content hash or any of `tested`, the columns a list's head
@@ -433,6 +470,38 @@ def _head_of(column: str, order: str) -> str:
     """`column` of the key's newest counted version. Where rows share that version, the
     one with the highest `order`, so every column is read from one row."""
     return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
+
+
+def _reduction_params(
+    query: ScopeQuery, record_ns: int, since_s: int, margin_s: int
+) -> dict[str, Any]:
+    """The parameters every reduction of a scope binds."""
+    return {
+        "org": query.org,
+        "ns": query.namespace,
+        "k": int(record_ns),
+        "k_settle": int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
+        "since": int(since_s),
+        "margin": int(margin_s),
+    }
+
+
+def _key_filters(query: ScopeQuery, scope: ReadFilters, params: dict[str, Any]) -> str:
+    """The identity and prefix of `query` and the caller's read scope, as `AND` clauses
+    on the key columns; their values are set in `params`."""
+    where = ""
+    for column, name, value in (
+        ("agent", "agent", query.agent),
+        ("user_id", "uid", query.user_id),
+        ("session_id", "sid", query.session_id),
+    ):
+        if value != "*":
+            where += f" AND {column} = {{{name}:String}}"
+            params[name] = value
+    if query.prefix:
+        where += " AND startsWith(memory_key, {prefix:String})"
+        params["prefix"] = query.prefix
+    return where + scope_and(scope, params)
 
 
 def scope_reduction(
@@ -461,28 +530,9 @@ def scope_reduction(
     judges a head by (`head_differs`, over `_state` of the columns `query.head` tests)
     is returned whatever its head passes: the caller judges it over the versions it
     reads with `FINAL`."""
-    params: dict[str, Any] = {
-        "org": query.org,
-        "ns": query.namespace,
-        "k": int(record_ns),
-        "k_settle": int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
-        "page": int(limit),
-        "since": int(since_s),
-        "margin": int(margin_s),
-    }
-    where = ""
-    for column, name, value in (
-        ("agent", "agent", query.agent),
-        ("user_id", "uid", query.user_id),
-        ("session_id", "sid", query.session_id),
-    ):
-        if value != "*":
-            where += f" AND {column} = {{{name}:String}}"
-            params[name] = value
-    if query.prefix:
-        where += " AND startsWith(memory_key, {prefix:String})"
-        params["prefix"] = query.prefix
-    where += scope_and(scope, params)
+    params = _reduction_params(query, record_ns, since_s, margin_s)
+    params["page"] = int(limit)
+    where = _key_filters(query, scope, params)
     if after is not None:
         where += _AFTER
         params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
@@ -664,21 +714,26 @@ async def before_retained_history(
     record_ns: int,
     *,
     scope: ReadFilters,
+    fenced_users: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> bool:
     """Whether `record_ns` is before every version the namespace's history holds inside
-    `scope`; False for a history that holds none. The first statement reads in key order
+    `scope`, what the fence of `fenced_users` drops aside (`fenced_and`); False for a
+    history that holds none. The first statement reads in key order
     up to the first key that held a version by the bound: one granule for a recent time,
     and up to the namespace's whole version range for a time near the start of its
     history or before it. One thread and one granule per block, so the statement stops
-    after the block that holds the first match. A caller that has read a version at or
-    below the bound inside `scope` knows the answer is False and does not call this."""
+    after the block that holds the first match. Under a fence each statement first reads
+    `tags` over the namespace's whole version range, for the keys `fenced_and` leaves
+    out. A caller that has read a version at or below the bound inside `scope` knows
+    the answer is False and does not call this."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "k": int(record_ns)}
     held = f"""
         SELECT 1 AS held
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND namespace = {{ns:String}}{scope_and(scope, params)}"""
+    held += fenced_and(fenced_users, params)
     first = " LIMIT 1 SETTINGS max_threads = 1, max_block_size = 8192"
     if await ch.query_one(held + " AND version <= {k:UInt64}" + first, params=params):
         return False
@@ -732,3 +787,509 @@ async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = N
     if len(rows) >= NAMESPACES_PER_ID:
         return []
     return [str(r["namespace"]) for r in rows]
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeQuery:
+    """The keys of a namespace whose newest counted version differs between two record
+    bounds."""
+
+    org: str
+    namespace: str
+    # None on an axis reads every value of it the read scope allows.
+    agent: str | None
+    user_id: str | None
+    session_id: str | None
+    # A version is in the window when it counts at `until_ns` and not at `since_ns`.
+    since_ns: int
+    until_ns: int
+    # The retention window in force, in days, and the epoch second it is judged at;
+    # None for no window.
+    retention_days: int | None = None
+    now_s: int = 0
+    # The users an erasure's fence holds, lowercased: none of their keys is read, nor
+    # any key that holds a version a consolidation wrote (`fenced_and`).
+    fenced_users: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ChangedKey:
+    """One key the change statement returned."""
+
+    key: KeyId
+    # `domain.past_time.change_kind` of the key, as the statement computed it.
+    kind: str
+    # The key's newest counted version at each bound; None for none at the earlier one.
+    version_before: int | None
+    version_after: int
+    # The `invalid_at` of the after version: when a judged retirement took effect, or
+    # the time of an earlier one that a later write of the key carried forward.
+    retired_at: datetime | None
+    actor: str
+    source_class: str
+    source_trace: str
+    # The content hashes of the two versions differ.
+    text_changed: bool
+    versions_in_window: int
+
+
+@dataclass(frozen=True, slots=True)
+class ChangedPage:
+    """One page of changed keys, as the statement that names them cut it."""
+
+    # In key order, at most as many as the page asked.
+    keys: list[ChangedKey]
+    # The statement named a key after the last of `keys`.
+    more: bool
+
+
+# A version in the window of a change read: it counts at the later bound and not at the
+# earlier one.
+_AT_SINCE = _COUNTED.replace("{k:UInt64}", "{since:UInt64}")
+_AT_UNTIL = _COUNTED.replace("{k:UInt64}", "{until:UInt64}")
+_IN_WINDOW = f"{_AT_UNTIL} AND NOT ({_AT_SINCE})"
+# The lives of a key begun by the later bound of a change read, which hold every version
+# that counts at it: the partitions written by then (`created_at`, as in
+# `scope_reduction`).
+_BEGUN_BY_UNTIL = "\n          AND created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
+# The keys a page statement reads, as a number of keys the window touches: the keys of
+# the page, and at least this many, so a short page is not read in many small steps.
+_SPAN_FLOOR = 512
+# How much further the next statement of a page reads when the keys read so far did
+# not fill it: a page of one rare kind then ends in a few statements.
+_SPAN_GROWTH = 4
+
+
+def _change_range(
+    query: ChangeQuery, *, scope: ReadFilters, after: KeyId | None, up_to: KeyId | None
+) -> tuple[str, dict[str, Any]]:
+    """The predicate of the versions a change read may read, and its parameters: the
+    namespace, the axes sent, the read scope, the keys after `after` and up to `up_to`
+    and what an erasure's fence leaves. `_BEGUN_BY_UNTIL` narrows a read that is not
+    `FINAL` to the partitions written by the later bound."""
+    params: dict[str, Any] = {
+        "org": query.org,
+        "ns": query.namespace,
+        "since": int(query.since_ns),
+        "until": int(query.until_ns),
+        "k_settle": int(query.until_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
+    }
+    where = ""
+    for column, name, value in (
+        ("agent", "agent", query.agent),
+        ("user_id", "uid", query.user_id),
+        ("session_id", "sid", query.session_id),
+    ):
+        if value is not None:
+            where += f" AND {column} = {{{name}:String}}"
+            params[name] = value
+    where += scope_and(scope, params)
+    if after is not None:
+        where += _AFTER
+        params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
+    if up_to is not None:
+        where += _UP_TO
+        params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
+    where += fenced_and(query.fenced_users, params)
+    return f"org = {{org:String}} AND namespace = {{ns:String}}{where}", params
+
+
+def _changes(
+    query: ChangeQuery, *, scope: ReadFilters, after: KeyId | None, up_to: KeyId | None = None
+) -> tuple[str, dict[str, Any]]:
+    """The statement that reduces the versions of the keys a window touches, after
+    `after` and up to `up_to`, to one row a changed key, with its kind, and its
+    parameters.
+
+    A key is returned when a version of it counts at `until_ns` and not at `since_ns`
+    and its newest counted version differs between the two. The counted test is the
+    rule's (`_COUNTED`), so a judged retirement is dated by its `invalid_at`. The kind
+    is `domain.past_time.change_kind` written as a `multiIf` over the two versions.
+
+    The aggregate reads the mirror with `FINAL`, so rows that share a key and a version
+    are reduced to the one the mirror keeps, and it reads only the keys a narrow pass
+    over the same range found a version of in the window. The narrow pass reads the
+    partitions written by `until_ns` (`_BEGUN_BY_UNTIL`). The aggregate reads every life
+    of those keys: a bound on `created_at` narrows no partition of a `FINAL` read, and a
+    later life holds the key's head. With a retention window in force, a key is not
+    returned when a read by key at `until_ns` would not serve it: its head, the newest
+    version of any life, is due (`app.past_time.window_due`: the head's own expiry or
+    the window, and the day the versions of its life leave together), or the window has
+    removed the life of the version that counts at `until_ns`
+    (`app.past_time.aged_out`), an earlier life of a key deleted and written again.
+
+    The two versions carry only what the kind is decided from. The content hash and
+    who wrote the after version are read apart, for the keys of one page alone
+    (`_change_details`). The aggregate's time is that of the keys in its range, so a
+    page bounds the range (`changed_keys`) and only the counts read the whole window."""
+    in_range, params = _change_range(query, scope=scope, after=after, up_to=up_to)
+    params["live"] = list(CHANGE_LIVE_STATUSES)
+    deadlines = having = ""
+    if query.retention_days is not None:
+        deadlines = f""",
+               argMax((expires_at, created_at), version) AS head,
+               argMaxIf(created_at, version, {_AT_UNTIL}) AS after_born"""
+        window = "toIntervalDay({n:UInt32})"
+        judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
+        having = f"""
+           AND coalesce(head.1, head.2 + {window}) > {judged_at}
+           AND head.2 + {window} > {judged_at} AND after_born + {window} > {judged_at}"""
+        params |= {"n": int(query.retention_days), "now_s": int(query.now_s)}
+    before_live = "(NOT before.3 AND has({live:Array(String)}, before.2))"
+    after_live = "has({live:Array(String)}, after.2)"
+    sql = f"""
+        SELECT {_KEY_COLS}, before, rows_before, after, versions_in_window,
+               multiIf(after.3, 'deleted',
+                       rows_before = 0, 'added',
+                       {after_live} AND (before.3 OR last_delete > before.1), 'restored',
+                       {after_live} AND NOT {before_live}, 'added',
+                       {before_live} AND NOT {after_live}, 'retired',
+                       'revised') AS kind
+        FROM (
+        SELECT {_KEY_COLS},
+               argMaxIf((version, toString(status), isNotNull(tombstoned_at)),
+                        version, {_AT_SINCE}) AS before,
+               countIf({_AT_SINCE}) AS rows_before,
+               argMaxIf((version, toString(status), isNotNull(tombstoned_at)),
+                        version, {_AT_UNTIL}) AS after,
+               maxIf(version, {_AT_UNTIL} AND tombstoned_at IS NOT NULL) AS last_delete,
+               countIf({_IN_WINDOW}) AS versions_in_window{deadlines}
+        FROM loom.memory_versions FINAL
+        WHERE {in_range}
+          AND ({_KEY_COLS}) IN (
+              SELECT {_KEY_COLS}
+              FROM loom.memory_versions
+              WHERE {in_range}{_BEGUN_BY_UNTIL}
+                AND {_IN_WINDOW})
+        GROUP BY {_KEY_COLS}
+        HAVING versions_in_window > 0 AND (rows_before = 0 OR before.1 != after.1){having}
+        )"""
+    return sql, params
+
+
+async def _span_end(
+    ch: _CHClient, query: ChangeQuery, *, scope: ReadFilters, after: KeyId | None, span: int
+) -> KeyId | None:
+    """The key that ends the next `span` keys after `after` the window touches, in key
+    order; None when fewer follow. The statement groups in the mirror's sort order, so
+    it reads in key order and stops at that key: its time is that of the keys up to it,
+    and of the range that is left when the window touches few of them. Measured on
+    2,500,000 version rows for the 512th of 100,000 touched keys: 49,920 rows read in
+    key order, 1,344,913 as a `DISTINCT`, which reads the whole range and sorts it."""
+    in_range, params = _change_range(query, scope=scope, after=after, up_to=None)
+    row = await ch.query_one(
+        f"""
+        SELECT {_KEY_COLS}
+        FROM loom.memory_versions
+        WHERE {in_range}{_BEGUN_BY_UNTIL}
+          AND {_IN_WINDOW}
+        GROUP BY {_KEY_COLS}
+        ORDER BY {_KEY_COLS}
+        LIMIT 1 OFFSET {{skip:UInt64}}
+        SETTINGS optimize_aggregation_in_order = 1
+        """,
+        params=params | {"skip": int(span) - 1},
+    )
+    return None if row is None else _key_id(row)
+
+
+# What an entry says of its two versions beyond the kind, read by key and version.
+_CHANGE_DETAILS_SQL = f"""
+        SELECT {_KEY_COLS}, version, toStringCutToZero(content_sha256) AS sha256, invalid_at,
+               actor, toString(source_class) AS source_class, source_trace
+        FROM loom.memory_versions FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND ({_KEY_COLS}, version)
+              IN {{ids:Array(Tuple(String, String, String, String, UInt64))}}
+        """
+
+
+async def _change_details(
+    ch: _CHClient, query: ChangeQuery, versions: Sequence[tuple[KeyId, int]]
+) -> dict[tuple[KeyId, int], Any]:
+    """The detail row of each of `versions`, a key and a version of it the change
+    statement returned, so inside the read scope that statement applied."""
+    params = {
+        "org": query.org,
+        "ns": query.namespace,
+        "ids": [(*key, int(version)) for key, version in versions],
+    }
+    rows = await query_all_sliced(ch, _CHANGE_DETAILS_SQL, params, "ids")
+    return {(_key_id(r), int(r["version"])): r for r in rows}
+
+
+async def changed_keys(
+    query: ChangeQuery,
+    *,
+    scope: ReadFilters,
+    kinds: Sequence[str],
+    after: KeyId | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> ChangedPage | None:
+    """The first `limit` keys that changed in the window of `query`, of `kinds` (every
+    kind when empty), in key order after `after`, and whether another follows. One
+    statement names the keys, with their kinds and versions, and one key more than the
+    page holds: the page and its cut are what that statement returned. A second reads
+    what else an entry says, for the page's keys alone. None when a version the first
+    named was gone when the second read it: the history changed between the two, and
+    no key of that reading is returned.
+
+    The statement that names the keys reads up to the key that ends the next keys the
+    window touches (`_span_end`), as many as the page asks, so a page's time follows
+    the page and not the keys that follow it. Where those keys did not fill the page
+    (some did not change, or are not of `kinds`), the next statement reads on from
+    there, `_SPAN_GROWTH` times as far, and the last one to the end of the scope."""
+    ch = ch or _default_client()
+    reach = int(limit) + 1
+    named: list[Any] = []
+    span = max(reach, _SPAN_FLOOR)
+    while len(named) < reach:
+        end = await _span_end(ch, query, scope=scope, after=after, span=span)
+        sql, params = _changes(query, scope=scope, after=after, up_to=end)
+        if kinds:
+            sql += "\n        WHERE kind IN {kinds:Array(String)}"
+            params["kinds"] = list(kinds)
+        sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}"
+        params["page"] = reach - len(named)
+        named += await ch.query_all(sql, params)
+        if end is None:
+            break
+        after, span = end, span * _SPAN_GROWTH
+    more, page = len(named) > limit, named[:limit]
+    asked: list[tuple[KeyId, int]] = []
+    for r in page:
+        asked.append((_key_id(r), int(r["after"][0])))
+        if int(r["rows_before"]):
+            asked.append((_key_id(r), int(r["before"][0])))
+    details = await _change_details(ch, query, asked)
+    out: list[ChangedKey] = []
+    for r in page:
+        key = _key_id(r)
+        version_before = int(r["before"][0]) if int(r["rows_before"]) else None
+        version_after = int(r["after"][0])
+        written = details.get((key, version_after))
+        before = None if version_before is None else details.get((key, version_before))
+        if written is None or (version_before is not None and before is None):
+            return None
+        out.append(
+            ChangedKey(
+                key=key,
+                kind=str(r["kind"]),
+                version_before=version_before,
+                version_after=version_after,
+                retired_at=written["invalid_at"],
+                actor=str(written["actor"]),
+                source_class=str(written["source_class"]),
+                source_trace=str(written["source_trace"]),
+                # A key with no version at the earlier bound compares with no text.
+                text_changed=("" if before is None else before["sha256"]) != written["sha256"],
+                versions_in_window=int(r["versions_in_window"]),
+            )
+        )
+    return ChangedPage(out, more)
+
+
+async def change_counts(
+    query: ChangeQuery, *, scope: ReadFilters, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """How many keys changed in the window of `query`, by kind; a kind with none is
+    absent."""
+    ch = ch or _default_client()
+    sql, params = _changes(query, scope=scope, after=None)
+    rows = await ch.query_all(
+        f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind", params
+    )
+    return {str(r["kind"]): int(r["n"]) for r in rows}
+
+
+# -- shared copies ------------------------------------------------------------------
+# `loom.shared` holds one current row a key; `loom.shared_versions` keeps every row
+# committed to it (`loom.shared_versions_mv`). A read at a record bound takes the text of
+# a shared copy from the history alone, and the head only to decide whether the copy may
+# still be served.
+
+_SHARED_KEYS_SQL = """
+        SELECT memory_key,
+               maxIf(version, version <= {k:UInt64}) AS at_k,
+               argMaxIf(tombstoned_at IS NOT NULL, version, version <= {k:UInt64})
+                   AS retired_at_k,
+               max(version) AS newest,
+               argMax(tombstoned_at IS NOT NULL, version) AS retired_now,
+               minIf(version, version > {k:UInt64}) AS next_after,
+               min(version) AS first
+        FROM loom.shared_versions
+        WHERE org = {org:String} AND namespace = {ns:String}/*prefix*/
+        GROUP BY memory_key
+        """
+
+_SHARED_HEADS_SQL = """
+        SELECT memory_key, version, tombstoned_at IS NOT NULL AS retired
+        FROM loom.shared FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}/*prefix*/
+        """
+
+# Where the two statements above take a key prefix, which is a prefix of the sort key of
+# both tables.
+_SHARED_PREFIX = "/*prefix*/"
+
+
+def _under_prefix(sql: str, prefix: str, params: dict[str, Any]) -> str:
+    """`sql` narrowed to the shared keys that start with `prefix`, bound into `params`;
+    every key of the namespace for an empty one."""
+    if not prefix:
+        return sql.replace(_SHARED_PREFIX, "")
+    params["prefix"] = prefix
+    return sql.replace(_SHARED_PREFIX, " AND startsWith(memory_key, {prefix:String})")
+
+
+# Every column of a shared row, as `loom.shared` and its history hold them.
+_SHARED_COLUMNS = (
+    "org, namespace, memory_key, value, memory_type, confidence, promoted_from, "
+    "promotion_event, promoted_from_candidate_id, promoted_by, rationale, promoted_at, "
+    "reversible_until, superseded_by, tombstoned_at, version"
+)
+
+# The first `limit` of `pairs`, in their order, that a read may serve: a pair the history
+# no longer holds, and one whose value a redaction scrubbed, takes no place.
+_SHARED_ROWS_SQL = f"""
+        SELECT {_SHARED_COLUMNS}
+        FROM loom.shared_versions FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
+          AND value != {{redacted:String}}
+        ORDER BY indexOf({{pairs:Array(Tuple(String, UInt64))}}, (memory_key, version))
+        LIMIT {{limit:UInt32}}
+        """
+
+
+@dataclass(frozen=True, slots=True)
+class SharedKey:
+    """One key of the history of shared copies, against a record bound. A version of 0
+    is none."""
+
+    memory_key: str
+    # The newest version at or below the bound, and whether it is a demote's row.
+    at_k: int
+    retired_at_k: bool
+    # The newest version held, and whether it is a demote's row.
+    newest: int
+    retired_now: bool
+    # The lowest version above the bound.
+    next_after: int
+    # The oldest version held.
+    first: int
+
+
+async def shared_keys(
+    org: str, namespace: str, record_ns: int, prefix: str = "", *, ch: _CHClient | None = None
+) -> list[SharedKey]:
+    """Every key under `prefix` that the namespace's history of shared copies holds,
+    against `record_ns`. One aggregate statement over that range of the history; no text
+    is read."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "k": int(record_ns)}
+    rows = await ch.query_all(_under_prefix(_SHARED_KEYS_SQL, prefix, params), params)
+    return [
+        SharedKey(
+            str(r["memory_key"]),
+            int(r["at_k"]),
+            bool(r["retired_at_k"]),
+            int(r["newest"]),
+            bool(r["retired_now"]),
+            int(r["next_after"]),
+            int(r["first"]),
+        )
+        for r in rows
+    ]
+
+
+async def shared_heads(
+    org: str, namespace: str, prefix: str = "", *, ch: _CHClient | None = None
+) -> dict[str, tuple[int, bool]]:
+    """The current row of each shared key of the namespace under `prefix`: its version,
+    and whether it is retired (a demote's row, or one an erasure stamped in place). No
+    text is read."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    rows = await ch.query_all(_under_prefix(_SHARED_HEADS_SQL, prefix, params), params)
+    return {str(r["memory_key"]): (int(r["version"]), bool(r["retired"])) for r in rows}
+
+
+async def shared_rows(
+    org: str,
+    namespace: str,
+    pairs: Sequence[tuple[str, int]],
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, int], dict[str, Any]]:
+    """The first `limit` of `pairs`, each a shared key and a version of it, that the
+    history of shared copies holds with a value no redaction scrubbed: whole and with
+    its text, in the order of `pairs`. The statement skips a pair the history no longer
+    holds and a scrubbed one, so the pair after it takes its place. The pairs are bound
+    a slice at a time, in order, until `limit` rows are read."""
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "redacted": REDACTED_VALUE}
+    rows: list[dict[str, Any]] = []
+    for part in chunks([(key, int(version)) for key, version in pairs]):
+        if len(rows) >= limit:
+            break
+        rows += await ch.query_all(
+            _SHARED_ROWS_SQL, params | {"pairs": part, "limit": limit - len(rows)}
+        )
+    return {(str(r["memory_key"]), int(r["version"])): dict(r) for r in rows}
+
+
+# The shared definitions among `pairs`, as `store.shared.definition_rows` lists the
+# current ones: the most recently promoted first, the count of them all, at most twice
+# `ceiling`, the value '' past the first `ceiling`. A pair the history no longer holds,
+# and one whose value a redaction scrubbed, is not listed and not counted.
+_DEFINITIONS_AT_SQL = f"""
+        SELECT memory_key, version, if(rn <= {{ceiling:UInt32}}, value, '') AS value,
+               promoted_from, promoted_at, promotion_event, total
+        FROM (
+            SELECT {_SHARED_COLUMNS},
+                   row_number() OVER (
+                       ORDER BY promoted_at DESC, toString(promotion_event) DESC
+                   ) AS rn,
+                   count() OVER () AS total
+            FROM loom.shared_versions FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
+              AND memory_type = {{type:String}} AND value != {{redacted:String}}
+        )
+        ORDER BY rn
+        LIMIT {{lim:UInt32}}
+        """
+
+
+async def definition_rows_at(
+    org: str,
+    namespace: str,
+    pairs: Sequence[tuple[str, int]],
+    ceiling: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The shared definitions among `pairs`, each a shared key and the version of it a
+    read at a record bound serves, read from the history of shared copies in the order
+    and with the count `store.shared.definition_rows` gives the current ones. The pairs
+    are bound whole: the order and the count are of them all, so a list too long for
+    one parameter is refused by ClickHouse and nothing is listed."""
+    if not pairs:
+        return []
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        _DEFINITIONS_AT_SQL,
+        {
+            "org": org,
+            "ns": namespace,
+            "pairs": [(key, int(version)) for key, version in pairs],
+            "type": DEFINITION,
+            "redacted": REDACTED_VALUE,
+            "ceiling": ceiling,
+            "lim": 2 * ceiling,
+        },
+    )
+    return [dict(r) for r in rows]

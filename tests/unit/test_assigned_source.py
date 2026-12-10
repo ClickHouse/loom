@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import dataclasses
 import hashlib
+import itertools
 import re
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
@@ -18,6 +19,7 @@ import pydantic
 import pytest
 
 from server.auth import agents, claim_codes, machines
+from server.auth.context import current_auth
 from server.core.errors import LoomServerError
 from server.core.naming import is_mirror_name
 from server.identity.api.models_grants import GrantsCreateOutput, GrantsShareAgentInput
@@ -569,6 +571,58 @@ def test_only_the_registrant_changes_an_assignment(
     assert len(registry.written) == 1
 
 
+def _set_paused(paused: bool, caller: Any) -> Any:
+    async def call() -> Any:
+        with acting_as(caller):
+            return await source_ops.handle_knowledge_source_update(
+                KnowledgeSourceUpdateInput(org=ORG, namespace=HOME, name="notes", paused=paused)
+            )
+
+    return asyncio.run(call())
+
+
+def test_a_resume_needs_the_role_a_re_sent_assignment_needs(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the subject that assigned a source resumes it with the writer role
+    alone: a re-sent assignment with `paused: false` needs admin, and the resume restarts
+    a worker subject that writes documents every reader of the namespace reads. Its
+    pause, which only stops that worker, stays within the writer role."""
+
+    async def held(org: str, namespace: str, role: Any = None, **_: Any) -> bool:
+        # The role the token carries: no grant store is read here.
+        auth = current_auth()
+        return auth is not None and role in auth.roles
+
+    monkeypatch.setattr(source_ops.authz, "row_in_scope", held)
+    _assign()
+    lowered = principal("writer", subject=HOST, namespaces=(HOME,))
+    assert _set_paused(True, lowered).copies == "none"
+    assert decode_assigned_source(registry.rows["notes"])[0].paused is True
+    written = len(registry.written)
+    with pytest.raises(LoomServerError) as refused:
+        _set_paused(False, lowered)
+    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (
+        403,
+        "AUTH_INSUFFICIENT",
+    )
+    assert len(registry.written) == written
+    # Another subject is still answered that the source is managed elsewhere, whatever
+    # its role, and the registrant with admin resumes it.
+    other = principal("admin", subject="sa:other-admin", namespaces=(HOME,))
+    with pytest.raises(LoomServerError) as refused:
+        _set_paused(False, other)
+    assert refused.value.to_detail()["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
+    assert _set_paused(False, principal("admin", subject=HOST, namespaces=(HOME,))).copies == "kept"
+    assert decode_assigned_source(registry.rows["notes"])[0].paused is False
+    # Resumed, the lowered registrant's own resume is refused all the same: the role is
+    # asked of the call, not of what it would change.
+    with pytest.raises(LoomServerError) as refused:
+        _set_paused(False, lowered)
+    assert refused.value.status_code == 403
+    assert len(registry.written) == written + 1
+
+
 def test_the_sealed_decoder_and_the_copy_gate_refuse_an_assigned_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -716,7 +770,9 @@ def test_a_row_rewritten_without_the_column_is_not_assigned() -> None:
         decode_assigned_source(rewritten)
     # It stays a worker row, so no native path takes it up either.
     assert domain.is_worker_source(rewritten) and not domain.served(rewritten)
-    rule = domain.access_rule(rewritten, auth_on=True, mirrors_on=True)
+    rule = domain.access_rule(
+        rewritten, auth_on=True, mirrors_on=True, team_reads_on=True, copies_on=True
+    )
     assert rule.reader_policy == domain.POLICY_NOT_STATED
 
 
@@ -791,14 +847,21 @@ def test_an_assigned_source_states_its_access_rule(
         config=_config(selection=selection),
         items=items,
     )
-    for auth_on in (True, False):
-        for mirrors_on in (True, False):
-            rule = domain.access_rule(row, auth_on=auth_on, mirrors_on=mirrors_on)
-            assert rule == domain.AccessRule(domain.POLICY_COLLECTION_WIDE, stores_copy=True)
+    # No switch changes it: sign-in, mirrored sources, worker team reads, worker copies.
+    for auth_on, mirrors_on, team_reads_on, copies_on in itertools.product((True, False), repeat=4):
+        rule = domain.access_rule(
+            row,
+            auth_on=auth_on,
+            mirrors_on=mirrors_on,
+            team_reads_on=team_reads_on,
+            copies_on=copies_on,
+        )
+        assert rule == domain.AccessRule(domain.POLICY_COLLECTION_WIDE, stores_copy=True)
     # As list and inspect answer it: the rule follows the registration they decoded.
     shown, decoded = source_ops._assignment(row)
-    assert shown["items"] == [{"id": "space-1"}] and decoded == selection
-    answered = source_ops._access_rule(row, items_shown=bool(shown), selection=decoded)
+    assert shown["items"] == [{"id": "space-1"}] and decoded is not None
+    assert decoded.selection == selection
+    answered = source_ops._access_rule(row, items_shown=bool(shown), selection=decoded.selection)
     assert answered.reader_policy == "collection_wide" and answered.stores_copy is True
     assert answered.later_matches is later and answered.limits == []
     # A worker row that is not assigned states no rule.
@@ -806,7 +869,7 @@ def test_an_assigned_source_states_its_access_rule(
         row, access=domain.MIRRORED_ACCESS, owner_subject="pat@example.com", worker_subject=""
     )
     for unassigned in (sealed, dataclasses.replace(row, worker_subject="")):
-        assert source_ops._assignment(unassigned) == ({}, "")
+        assert source_ops._assignment(unassigned) == ({}, None)
         answered = source_ops._access_rule(unassigned, items_shown=True)
         assert answered.reader_policy == "not_stated"
         assert answered.stores_copy is None and answered.later_matches is None
@@ -1050,6 +1113,12 @@ def test_a_members_own_document_at_a_look_alike_address_is_not_retired(
         copies[1]
     ]
     assert asyncio.run(source_store.count_assigned_copies(ORG, HOME, mine, ch=ch)) == 3
+    # The grouped count answers each source the same number, and no row for a source
+    # that holds no live copy of the worker's.
+    empty = "55555555-2222-4333-8444-555555555555"
+    counted = source_store.count_copies_by_source(ORG, HOME, [other, empty, mine], ch=ch)
+    assert asyncio.run(counted) == {mine: 3, other: 1}
+    assert asyncio.run(source_store.count_copies_by_source(ORG, HOME, [mine], ch=ch)) == {mine: 3}
 
     # The retirement tombstones exactly what that read answers.
     pages: list[list[str]] = []

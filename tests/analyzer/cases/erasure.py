@@ -18,10 +18,10 @@ STEP_MODULES = (
     "server.erasure.store.steps_memory",
     "server.erasure.store.steps_graph",
     "server.erasure.store.steps_ledgers",
-    "server.erasure.store.steps_chunk_vectors",
+    "server.erasure.store.steps_index_vectors",
 )
 # A partition drop is one statement, under a purge or not, inside a saga or not.
-ONE_FORM_MODULES = ("server.erasure.store.steps_chunk_vectors",)
+ONE_FORM_MODULES = ("server.erasure.store.steps_index_vectors",)
 CENSUS_MODULE = "server.erasure.store.census"
 EXPORTS_MODULE = "server.erasure.store.exports"
 
@@ -31,6 +31,9 @@ _ID = "00000000-0000-0000-0000-0000000000a1"
 # poll finds its mutation done; a saga's pending-mutation lookup finds none.
 _ROWS = rows_by_substring(
     {
+        # No pre-copy exists: the marker read answers its one aggregate row, empty, so
+        # the drive carries on to the reads after the census.
+        "FROM loom.authority_copy": [{"m": []}],
         # The index table's step finds one partition, so its drop renders. Before
         # "count()", which its read also holds.
         "SELECT _partition_id AS partition_id": [{"partition_id": "0a1b", "n": 1}],
@@ -158,6 +161,10 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_ledger.list_unabandoned_exhausted(
         stale_threshold_seconds=300, max_attempts=5, batch_size=10, ch=ch
     )
+    # A page after the first: the handler case reads the first page, which has no bound.
+    await erasure_ledger.list_requests(
+        ORG, status=None, limit=20, scope_where="", scope_params={}, after=(cut, _ID), ch=ch
+    )
     await erasure_health.orphan_graph_namespaces(org=ORG, ch=ch)
     await erasure_health.orphan_graph_namespaces(ch=ch)
     await erasure_health.integrity_counts(ch=ch)
@@ -195,12 +202,45 @@ async def _exports(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_exports.export_audit_by_subject_substring(ORG, "alice", limit=100, ch=ch)
 
 
+# A sort-key value of each cursor parameter type the refusal capture binds.
+_PAGE_KEY_VALUES = {
+    "String": "x",
+    "UInt32": 1,
+    "UInt64": 1,
+    "FixedString(64)": "a" * 64,
+    "DateTime": datetime(2026, 1, 1),
+    "UUID": _ID,
+}
+
+
+def _first_page(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """A full first page of each source, so its next page's cursor renders too, and one
+    summary of the user's memories, so a user capture's summary pass renders."""
+    from server.erasure.store import refusals
+
+    if "page_key" not in sql:
+        summary = {"ns": "n", "agent": "a", "user_id": "bob", "session_id": "-"}
+        return [{**summary, "memory_key": "k", "id": _ID, "version": 1}]
+    if "after0" in params:
+        return []
+    table = sql.split(" FROM ", 1)[1].split(" ", 1)[0]
+    page_key = tuple(
+        "private" if column == "scope" else _PAGE_KEY_VALUES[kind]
+        for column, kind in refusals._SORT_KEYS[table]
+    )
+    identity = {"org": ORG, "namespace": "n", "agent": "a", "user_id": "alice", "session_id": "-"}
+    row = {"memory_key": "k", "version": 1, "value_json": "{}", "value": '"x"'}
+    return [{**identity, **row, "page_key": page_key} for _ in range(refusals._PAGE)]
+
+
 async def _consent_capture(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import refusals
 
     for kind, value in (("namespace", "n"), ("user_id", "alice")):
         for table, projection in refusals._sources():
-            await refusals._capture_source(ch, table, projection, ORG, kind, value)
+            await refusals._capture_source(
+                ch, table, projection, ORG, kind, value, tag="erasure.memory_refusals"
+            )
 
 
 def cases() -> list[Case]:
@@ -233,7 +273,13 @@ def cases() -> list[Case]:
         ]
     return [
         *steps,
-        Case("erasure.consent_capture", "server.erasure.store.refusals", _consent_capture, {}),
+        Case(
+            "erasure.consent_capture",
+            "server.erasure.store.refusals",
+            _consent_capture,
+            {},
+            rows=_first_page,
+        ),
         Case(
             "erasure.census_and_ledger",
             CENSUS_MODULE,

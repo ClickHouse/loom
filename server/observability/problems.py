@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
@@ -119,8 +120,8 @@ class HealthState:
     # reads a restricted namespace) or `all` (the doctor, run on the host with the
     # deployment's own credentials).
     code_tier_names: Literal["none", "unrestricted", "all"] = "none"
-    # Repository entries this process knows are configured (`repos.known_repo_count`);
-    # None = not counted here.
+    # Repository entries this process knows the deployment indexes itself
+    # (`repos.known_repo_count`); None = not counted here.
     code_repos: int | None = None
     # Configured repositories nothing indexes (`ingest_trigger.untriggered`). None =
     # not read here.
@@ -751,14 +752,18 @@ def _drift_problems(state: HealthState) -> list[Problem]:
     ]
 
 
+# macOS's repository-job sandbox is Seatbelt, part of the system (code/app/index/sandbox.py).
+_SEATBELT_HOST = sys.platform == "darwin"
+
+
 def _layout_problems(state: HealthState) -> list[Problem]:
     """A host layout the sandbox refuses: jobs fail only where they would run
-    sandboxed. Before the first job probes, bwrap on PATH stands in for the probe
-    (no process is spawned from a health check)."""
+    sandboxed. Before the first job probes, macOS or bwrap on PATH stands in for the
+    probe (no process is spawned from a health check)."""
     if not state.repo_sandbox_refusal:
         return []
     sandboxed = state.repo_sandbox is True or (
-        state.repo_sandbox is None and shutil.which("bwrap") is not None
+        state.repo_sandbox is None and (_SEATBELT_HOST or shutil.which("bwrap") is not None)
     )
     fix = (
         "Move the data paths (LOOM_CODE_REPOS_ROOT, "
@@ -783,6 +788,16 @@ _SANDBOX_FIX = (
     "the docs list."
 )
 _SANDBOX_DOCS = "'Repository-job sandbox' in docs/operations/code-index-operations.md"
+# The switch of each compiler-tier worker (`workers.registry`). Theirs are the background
+# repository jobs that are not git: the checkout move, dependency installs, module
+# downloads, builds. `loom code scip-full`, run by hand, is a command, not one of them.
+COMPILER_TIER_SWITCHES = (
+    "code_scip_delta_enabled",
+    "code_scip_ts_delta_enabled",
+    "code_scip_py_delta_enabled",
+    "code_scip_go_delta_enabled",
+    "code_scip_full_enabled",
+)
 
 
 def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
@@ -791,9 +806,14 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
     host; self-registered ones get none, are not fetched over the network, and
     adding one is refused. LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED lifts the last
     two, and the warning stays: their git jobs then reach the remote with
-    nothing vetting its address. With no repository configured no job is owed,
-    and nothing is reported until this process probes (it refused a
-    `code.repo.add`), unless the deployment requires the sandbox."""
+    nothing vetting its address. Where those git jobs connect only to the
+    operator's proxy (LOOM_CODE_GIT_PROXY_URL) and no compiler-tier worker is
+    switched on, git is the only repository job a background worker runs and
+    nothing reaches a remote directly: the report is `info`, and it names the
+    build `loom code scip-full` still runs by hand. With no repository this
+    deployment indexes no job is owed, and nothing is reported until this process
+    probes (it refused a `code.repo.add`), unless the deployment requires the
+    sandbox."""
     if not settings.code_ingest_enabled:
         return []
     unprobed = state.code_repos == 0 and state.repo_sandbox is None
@@ -813,6 +833,28 @@ def _sandbox_problems(settings: Any, state: HealthState) -> list[Problem]:
                 f"{_SANDBOX_FIX} Or, for repositories you trust to run unsandboxed, unset "
                 "LOOM_CODE_SANDBOX_REQUIRED and list them in LOOM_CODE_REPOS_JSON — "
                 f"{_SANDBOX_DOCS}.",
+                source="runtime",
+            ),
+        ]
+    if (
+        settings.code_self_service_git_unsandboxed
+        and settings.code_git_proxy_url
+        and not any(getattr(settings, switch) for switch in COMPILER_TIER_SWITCHES)
+    ):
+        return [
+            *problems,
+            Problem(
+                "repo_jobs_unsandboxed",
+                "info",
+                "Repository jobs run without the sandbox, as this deployment is set up: no "
+                "compiler-tier worker is switched on, so no background job installs "
+                "dependencies, downloads modules or builds on this host, and clone and fetch "
+                "run as plain processes that connect only to the proxy in "
+                "LOOM_CODE_GIT_PROXY_URL. `loom code scip-full`, run by hand, still runs an "
+                "operator repository's build on this host without the sandbox.",
+                "Keep the compiler-tier workers off on this host: switching one on "
+                "(LOOM_CODE_SCIP_FULL_ENABLED or a LOOM_CODE_SCIP_*DELTA_ENABLED) runs its jobs "
+                f"here without the sandbox and makes this a warning — {_SANDBOX_DOCS}.",
                 source="runtime",
             ),
         ]
@@ -892,8 +934,8 @@ def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
     """The caller-shaped reads (code.grep, code.search with a pattern or globs,
-    memory.aggregate, memory.record.query, run.reliance) run as the reader user,
-    so they all fail while ClickHouse refuses it."""
+    memory.aggregate, memory.record.query, run.reliance, run.revision_runs) run as the
+    reader user, so they all fail while ClickHouse refuses it."""
     if state.ch_reader_ok is not False:
         return []
     user = settings.ch_reader_user
@@ -915,7 +957,7 @@ def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
             "error",
             f"A read as LOOM_CH_READER_USER={user} failed (the boot probe, or `loom doctor`): "
             "code.grep, code.search with a pattern or globs, memory.aggregate, "
-            "memory.record.query and run.reliance fail while it does.",
+            "memory.record.query, run.reliance and run.revision_runs fail while it does.",
             fix,
             source="runtime",
         )
@@ -932,8 +974,25 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "assistant_service_failing",
             "warn",
             f"The assistant is unavailable: {state.assistant_error}",
-            "Check the native assistant provider, model price and credentials. "
-            "No database deletion or service restart is needed to inspect configuration.",
+            "Check what the reason names: LOOM_ASSISTANT_PROVIDER and LOOM_ASSISTANT_MODEL "
+            "(provider_required, model_required); the model's price, or "
+            "LOOM_ASSISTANT_PRICE_MODEL for a route alias (model_price_unknown); a "
+            "LOOM_ASSISTANT_ANSWER_CEILING_USD above zero (budget_required); the provider's "
+            "credentials, and for Bedrock LOOM_BEDROCK_REGION and botocore "
+            "(provider_key_missing, bedrock_configuration_missing). Bedrock and Vertex are "
+            "refused while LOOM_INFERENCE_GATEWAY_REQUIRED, LOOM_INFERENCE_TOKEN_URL or "
+            "LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer routes model calls through the gateway "
+            "(bedrock_requires_direct_route, vertex_requires_direct_route): to use Bedrock or "
+            "Vertex directly, unset those three settings (and LOOM_INFERENCE_TOKEN_AUDIENCE "
+            "with the token URL), which cover every model call, not only the assistant's; or "
+            "set LOOM_ASSISTANT_PROVIDER to anthropic or openai, or to local with "
+            "LOOM_LOCAL_LLM_BASE_URL at a host LOOM_INFERENCE_GATEWAY_HOSTS lists "
+            "(local_requires_gateway_host while it is not) and a price for that billed route "
+            "(LOOM_ASSISTANT_PRICE_MODEL), to answer through the gateway. "
+            "With auth off, revocation_list_unready clears once this process next reads "
+            "loom.revoked_tokens from ClickHouse, and signing_keyring_unready once it reads "
+            "loom.signing_keys. No database deletion or service restart is needed to inspect "
+            "configuration.",
             source="runtime",
         )
     ]
@@ -1109,7 +1168,8 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
             "than a link pass may take: a memory linked there reads `fresh`, `changed` or "
             "`missing` as of an older commit.",
             "Read the memory_code_links worker's last passes in /v1/admin/workers.status: "
-            "a failed leg names the repository, and a pass cut at its deadline needs a "
+            "a failed leg names the repository, `skipped` names one whose git mirror is "
+            "not on the worker's host and why, and a pass cut at its deadline needs a "
             "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS "
             "(loom.memory.code_link_lag_commits says how far each repository trails).",
             source="workers",

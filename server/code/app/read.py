@@ -23,7 +23,7 @@ from server.code.app.common import (
 )
 from server.code.app.index import gitrepo
 from server.code.app.index.denylist import under_prefixes
-from server.code.app.index.mirrors import present_dir
+from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.index.repos import repo_for_namespace
@@ -31,6 +31,7 @@ from server.code.domain.units import estimate_tokens
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value
+from server.observability import degradations
 from server.settings import settings
 
 # Bound byte buffering independently of whether an index limits ingest size.
@@ -212,6 +213,12 @@ async def handle_code_read(input: CodeReadInput) -> CodeReadOutput:
     as_of, _ = await asyncio.gather(
         index_as_of(repo, org, ns), fill_verified_ranges(repo, org, ns, results)
     )
+    if any(result.status == "unavailable" for result in results):
+        # The mirror is the only source of the text: an indexed range a host without
+        # it leaves `unavailable` says why. The read starts no clone.
+        gap = (await history_dir(repo_for_namespace(org, ns), clone=False))[1]
+        if gap:
+            degradations.partial("git_mirror", "source_unread", gap)
 
     route = "verified_blob_ranges"
     served = [result for result in results if result.windows]

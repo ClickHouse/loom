@@ -79,7 +79,7 @@ async def provision_account(
 
     ch = ch or get_client()
     now = naive_utc_now_seconds()
-    with identity_write():
+    with identity_write(org):
         await ch.insert(
             "loom.namespaces",
             [
@@ -686,7 +686,7 @@ async def _provision_agent(
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
     await grant_cache.changed(org, [sa_subject])
-    with identity_write():
+    with identity_write(org):
         await ch.insert(
             "loom.service_accounts",
             [

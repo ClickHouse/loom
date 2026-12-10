@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -511,6 +512,34 @@ class _IngestRepo:
 _SRC = b"int f() { return 1; }\nint g() { return f() + h(); }\n"
 
 
+class _GuardsRepo(_IngestRepo):
+    """`_IngestRepo` with the caller-guard read, so the guard stage runs to its end."""
+
+    async def live_call_guards_for_path(self, *_):
+        return []
+
+
+def _wide_cpp(funcs: int) -> bytes:
+    """`funcs` guarded calls to one in-file target: a parse big enough that its walks
+    are worth keeping off the loop."""
+    out = [b"int target() { return 1; }\n"]
+    for i in range(funcs):
+        out.append(b"int f%d(int a) {\n  if (a) { return target(); }\n  return 0;\n}\n" % i)
+    return b"".join(out)
+
+
+def _nested_c_source(depth: int) -> bytes:
+    """`depth` nested `if` blocks around one call: a parse whose tree nests deeper
+    than the default recursion limit, as a generated table's initializer does."""
+    return (
+        b"int target() { return 1; }\nint caller() {\n"
+        + b"if (a) {\n" * depth
+        + b"return target();\n"
+        + b"}\n" * depth
+        + b"}\n"
+    )
+
+
 @pytest.mark.asyncio
 async def test_edges_only_touches_edges_and_misses_but_never_chunks_symbols_or_the_file_row() -> (
     None
@@ -691,6 +720,79 @@ async def test_edges_only_writes_nothing_when_the_parse_degrades(monkeypatch) ->
         edges_only=True,
     )
     assert stats.skipped and repo.inserts == [] and repo.reads == []
+
+
+@pytest.mark.asyncio
+async def test_the_guard_walk_of_a_re_extraction_leaves_the_loop_running() -> None:
+    """The guard derivation walks the whole parse, so it is a large file's CPU share of
+    the re-extraction. The walk runs in a worker thread: it holds for a task on the
+    loop, which a loop-bound walk keeps waiting out."""
+    from server.code.domain.extract import call_guards
+
+    real = call_guards.extract_call_guards
+    ticked = threading.Event()
+    seen: dict[str, Any] = {}
+    loop = asyncio.get_running_loop()
+
+    def _walk(pf, edges):
+        seen["thread"] = threading.current_thread()
+        # A callback the loop has to run before the walk may return: a walk on the
+        # loop thread never lets it run, so it waits out the timeout instead.
+        loop.call_soon_threadsafe(ticked.set)
+        seen["loop_ran"] = ticked.wait(5)
+        return real(pf, edges)
+
+    repo = _GuardsRepo()
+    with patch.object(call_guards, "extract_call_guards", _walk):
+        stats = await ingest.ingest_file(
+            repo,
+            "o",
+            "n",
+            path="src/w.cpp",
+            source=_wide_cpp(300),
+            commit_sha=SHA,
+            embedding_model="m",
+            embedder=None,
+            edges_only=True,
+        )
+    assert seen["loop_ran"], "the guard walk held the event loop"
+    assert seen["thread"] is not threading.main_thread()
+    assert stats.edges_new == 300
+
+
+@pytest.mark.asyncio
+async def test_the_guard_walk_retries_past_the_default_limit_in_its_own_thread() -> None:
+    """A generated table's tree nests past the default recursion limit. The retry
+    under the deeper limit reaches the worker too — the limit is the interpreter's —
+    so the walk returns guard rows instead of the stage swallowing a RecursionError."""
+    import sys
+
+    from server.code.app.index import ingest_reconcile
+    from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.domain.extract.edges_treesitter import Edge
+    from server.code.domain.extract.treesitter import parse_cpp
+
+    depth = sys.getrecursionlimit() + 200
+    pf = parse_cpp("src/n.c", _nested_c_source(depth))
+    caller = next(s.id for s in pf.symbols if s.name == "caller")
+    edges = [
+        Edge(
+            edge_kind="calls",
+            from_symbol_id=caller,
+            to_symbol_id="idT",
+            path="src/n.c",
+            line=depth + 3,
+            from_qualified_name="caller",
+            to_qualified_name="target",
+            confidence=1.0,
+        )
+    ]
+    repo = _GuardsRepo()
+    await ingest_reconcile._maybe_write_call_guards(
+        repo, "o", "n", pf, "src/n.c", SHA, edges, FileIngestStats(path="src/n.c")
+    )
+    rows = [r for t, rows in repo.inserts if t == "code_caller_guards" for r in rows]
+    assert [(r["sites"], r["guards"]) for r in rows] == [([depth + 3], ["a"])]
 
 
 @pytest.mark.asyncio

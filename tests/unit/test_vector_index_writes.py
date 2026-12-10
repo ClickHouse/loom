@@ -6,7 +6,9 @@ is `hnsw`, a chunk written after its index insert failed, an index insert that b
 its graph inside the write, an index row for a vector the index cannot hold, an index
 row that drops a chunk's identity columns, an index turned on by a state nobody could
 read, the index rows of a write that an erasure overtook left in a namespace with no
-index, a drop that emptied an index turned on meanwhile with no reset after it, and a
+index, a drop that emptied an index turned on meanwhile with no reset after it, a drop
+of an index turned off that a search may still read, an erased write that asks for no
+rebuild of an index turned off that may be turned on again before its drop, and a
 reset or an erased write's state read that misses a row another replica wrote. CH-free;
 the statements run on a real ClickHouse in tests/integration/test_vector_index_writes.py.
 """
@@ -21,11 +23,14 @@ import pytest
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.core.schema import vector_index_ddl
-from server.knowledge.app import chunk_writes, vector_index_state
-from server.knowledge.domain import vector_index
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
+from server.knowledge.app import chunk_writes
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as vector_index_repo
 
 MODEL, WIDTH = "fake-ngram-4", 4
+S = index_state.sql(DOCUMENT_INDEX)
 
 
 class _Embedder:
@@ -94,7 +99,7 @@ class _CH:
         return out
 
 
-def _method(namespace: str, value: str = vector_index.HNSW) -> dict[str, Any]:
+def _method(namespace: str, value: str = vi.HNSW) -> dict[str, Any]:
     return {"namespace": namespace, "slot": "method", "value": value, "detail": "{}"}
 
 
@@ -121,13 +126,13 @@ def _chunk(namespace: str = "docs", idx: int = 0, **over: Any) -> dict[str, Any]
 @pytest.fixture
 def install(monkeypatch: pytest.MonkeyPatch):
     def _install(ch: _CH) -> _CH:
-        vector_index_state.reset_cache()
+        index_state.reset_cache()
         monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
         monkeypatch.setattr(chunk_writes, "get_embedder", lambda: _Embedder())
         return ch
 
     yield _install
-    vector_index_state.reset_cache()
+    index_state.reset_cache()
 
 
 async def test_the_index_row_is_inserted_before_the_chunk(install: Any) -> None:
@@ -178,19 +183,19 @@ async def test_a_namespace_without_the_method_inserts_chunks_only(install: Any) 
     """No method row, a `brute_force` row and another namespace's `hnsw` row all leave
     the write as one chunk insert; the state is read once for the three batches, and
     the declared index once, with it."""
-    ch = install(_CH([_method("docs", vector_index.BRUTE_FORCE), _method("other")]))
+    ch = install(_CH([_method("docs", vi.BRUTE_FORCE), _method("other")]))
     for namespace in ("docs", "plain", "docs"):
         await chunk_writes.insert_chunks([_chunk(namespace)])  # type: ignore[list-item]
     assert ch.writes() == ["loom.chunks"] * 3
     assert [c[1] for c in ch.calls if c[0] == "read"] == [
-        vector_index_repo.STATE,
+        S.state,
         vector_index_ddl.DECLARED,
     ]
 
     # an org with no `hnsw` namespace reads its state alone
-    ch = install(_CH([_method("docs", vector_index.BRUTE_FORCE)]))
+    ch = install(_CH([_method("docs", vi.BRUTE_FORCE)]))
     await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
-    assert [c[1] for c in ch.calls if c[0] == "read"] == [vector_index_repo.STATE]
+    assert [c[1] for c in ch.calls if c[0] == "read"] == [S.state]
 
 
 async def test_rows_of_another_model_or_width_get_no_index_row(install: Any) -> None:
@@ -362,11 +367,11 @@ async def test_a_reset_after_an_erasure_is_written_only_where_an_index_is(instal
     assert ch.writes() == []
     await chunk_writes.reset_after_erasure("o", "docs")
     kind, sql, params, settings = next(c for c in ch.calls if c[0] == "execute")
-    assert sql == vector_index_repo.WRITE_RESET
+    assert sql == S.write_reset
     assert params["org"] == "o" and params["ns"] == ["docs"]
     assert params["detail"] == '{"reason": "erasure"}'
     # its read of the slot's newest row sees a row another replica wrote
-    assert settings == vector_index_repo.STATE_WRITE_SETTINGS
+    assert settings == index_state.STATE_WRITE_SETTINGS
     assert settings == {"select_sequential_consistency": 1}
 
     # an unreadable state fails closed: the reset is requested
@@ -388,7 +393,9 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     remove them. The state is read again, not taken from the cache, and where the
     namespace has no index its partitions of the index table are dropped."""
     ch = install(_CH([_method("docs")]))
-    assert await vector_index_state.indexed_namespaces("o") == frozenset({"docs"})  # cached
+    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, "o") == frozenset(
+        {"docs"}
+    )  # cached
     ch.state, ch.partitions = [], ["0af3"]  # the erasure deleted the namespace's state
 
     await chunk_writes.reset_after_erasure("o", "docs")
@@ -400,17 +407,32 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     partitions_read = next(c for c in ch.calls if "_partition_id" in c[1])
     assert partitions_read[2] == {"org": "o", "ns": "docs"}  # the namespace's own, no other
     # what it read is what the next write is served
-    assert await vector_index_state.indexed_namespaces("o") == frozenset()
+    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, "o") == frozenset()
 
-    # a method that was turned off, the same; a namespace that holds no row, no statement
-    ch = install(_CH([_method("docs", vector_index.BRUTE_FORCE)]))
+    # a method that was turned off, once the build has dropped the index and written
+    # `off`, the same; a namespace that holds no row, no statement
+    turned_off = _method("docs", vi.BRUTE_FORCE)
+    ch = install(_CH([turned_off, {**turned_off, "slot": "build", "value": vi.OFF}]))
     await chunk_writes.reset_after_erasure("o", "docs")
     assert ch.writes() == []
     assert any("_partition_id" in c[1] for c in ch.calls)
 
+    # a method turned off whose index the build has still to drop: a search that read
+    # the method as `hnsw` may still read the index, so its rows stay for that drop.
+    # The reset is written: turned on again before that drop, the index is built again
+    for build_row in ([], [{**turned_off, "slot": "build", "value": vi.READY}]):
+        ch = install(_CH([turned_off, *build_row]))
+        ch.partitions = ["0af3"]
+        await chunk_writes.reset_after_erasure("o", "docs")
+        assert ch.writes() == ["loom.chunk_vector_state"]
+        assert not any("_partition_id" in c[1] for c in ch.calls)
+        kind, sql, params, _ = ch.calls[-1]
+        assert sql == S.write_reset
+        assert params["ns"] == ["docs"] and params["detail"] == '{"reason": "erasure"}'
+
     # the other way: a method the cache has not seen yet takes the reset, and no drop
     ch = install(_CH([]))
-    assert await vector_index_state.indexed_namespaces("o") == frozenset()
+    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, "o") == frozenset()
     ch.state, ch.partitions = [_method("docs")], ["0af3"]
     await chunk_writes.reset_after_erasure("o", "docs")
     assert ch.writes() == ["loom.chunk_vector_state"]
@@ -429,7 +451,7 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
         await chunk_writes.reset_after_erasure("o", "docs")
         assert ch.writes() == ["ALTER", "loom.chunk_vector_state"]
         kind, sql, params, _ = ch.calls[-1]
-        assert sql == vector_index_repo.WRITE_RESET
+        assert sql == S.write_reset
         assert params["ns"] == ["docs"] and params["detail"] == '{"reason": "erasure"}'
 
     # another namespace's method turned on meanwhile: no reset of this one
@@ -459,8 +481,8 @@ async def test_state_writes_and_an_erased_writes_state_read_are_sequentially_con
     assert ch.state_reads == [True, True]
 
     ch = install(_CH([_method("docs")]))
-    await vector_index_state.request_reset_every_index(vector_index.RESET_REEMBED, actor="p")
+    await index_state.request_reset_every_index(DOCUMENT_INDEX, vi.RESET_REEMBED, actor="p")
     kind, sql, params, settings = next(c for c in ch.calls if c[0] == "execute")
-    assert sql == vector_index_repo.WRITE_RESET_EVERY_INDEX
+    assert sql == S.write_reset_every_index
     assert params == {"detail": '{"reason": "reembed"}', "actor": "p"}
-    assert settings == vector_index_repo.STATE_WRITE_SETTINGS
+    assert settings == index_state.STATE_WRITE_SETTINGS

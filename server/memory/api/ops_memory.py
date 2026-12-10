@@ -13,6 +13,7 @@ from server.memory.api.ops_admin import (
     consolidations_list,
     memory_agents_list,
     memory_consolidate,
+    memory_consolidate_apply,
     memory_health,
     memory_reindex,
     memory_resolve_orphan_duplicates,
@@ -29,6 +30,7 @@ from server.memory.api.ops_bulk import (
     memory_set_from_messages,
 )
 from server.memory.api.ops_crud import (
+    memory_amend,
     memory_apply,
     memory_auto_retirements,
     memory_clear,
@@ -87,6 +89,7 @@ from server.memory.api.ops_search import (
 )
 from server.memory.api.ops_temporal import (
     memory_backlinks,
+    memory_changes,
     memory_digests,
     memory_history,
     memory_outcome,
@@ -107,6 +110,7 @@ OPERATIONS: list[Operation] = [
     memory_delete,
     memory_delete_version,
     memory_restore,
+    memory_amend,
     memory_statuses,
     memory_auto_retirements,
     memory_move,
@@ -147,6 +151,7 @@ OPERATIONS: list[Operation] = [
     memory_outline,
     memory_backlinks,
     memory_history,
+    memory_changes,
     memory_recall,
     memory_export_evidence,
     memory_import_evidence,
@@ -165,6 +170,7 @@ OPERATIONS: list[Operation] = [
     memory_proposals,
     memory_proposal_decide,
     memory_consolidate,
+    memory_consolidate_apply,
     consolidations_list,
     memory_agents_list,
     memory_health,

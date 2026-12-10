@@ -296,6 +296,7 @@ def _drop_read_caches() -> None:
     from server.auth import aliases
     from server.identity.app import namespace_classification, namespace_kinds, namespace_visibility
     from server.insights.app import agents
+    from server.knowledge.app import copy_freshness
     from server.memory.app import (
         embedder_calibration,
         facts,
@@ -314,6 +315,7 @@ def _drop_read_caches() -> None:
     facts.reset_traverse_cache()
     aliases._CACHE.clear()
     key_axis._KEY_AXIS_AUTO.clear()
+    copy_freshness.reset()
 
 
 async def run_case(case: Case) -> CaseRun:

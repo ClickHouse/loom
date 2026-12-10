@@ -22,7 +22,12 @@ from server.insights.app import sql_access
 from server.insights.domain.sql_surface import VIEWS, Scope
 from tests.integration._resources import ch_client_from_env, unique_org
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.lite_differs(
+        "SQL access runs as separate ClickHouse users, which chDB does not have"
+    ),
+]
 
 _MEMORY = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
 _MEMORY += ["value", "version", "sensitivity", "status", "tombstoned_at", "redacted_at"]
@@ -256,7 +261,6 @@ async def test_a_sql_user_reads_its_own_scope_and_nothing_else(
             namespace="ns",
             agent="platform-admin",
             base_url=control_plane_url,
-            timeout_s=60.0,
             api_key=token,
         ) as admin:
             erased = await admin.erasure.request_user_id("alice", requester="ops@example.com")

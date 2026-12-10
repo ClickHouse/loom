@@ -156,11 +156,11 @@ async def test_printed_names_each_row_of_the_block_with_its_line(
     history = _row("history", json.dumps("x" * 900), namespace="ns")
     elsewhere = _row("fix", json.dumps("Reads the flag first."), namespace="records", own=True)
 
-    async def merged(*_: Any, **__: Any) -> tuple[list[dict[str, Any]], bool]:
-        return [mine, team, lesson, history], False
+    async def merged(*_: Any, **__: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [mine, team, lesson, history], False, 0
 
-    async def others(*_: Any) -> list[dict[str, Any]]:
-        return [elsewhere]
+    async def others(*_: Any) -> tuple[list[dict[str, Any]], int]:
+        return [elsewhere], 0
 
     monkeypatch.setattr(mff, "_merged_rows", merged)
     monkeypatch.setattr(mff, "_own_rows", others)
@@ -1411,8 +1411,8 @@ async def test_the_listing_and_the_block_keep_the_commit_a_changed_link_names(
         "rules/x", json.dumps("Keep 32."), code_state="changed", code_changed_since="ab" * 20
     )
 
-    async def _merged(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], bool]:
-        return [dict(row)], False
+    async def _merged(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [dict(row)], False, 0
 
     monkeypatch.setattr(mff, "_merged_rows", _merged)
     request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
@@ -1820,7 +1820,7 @@ async def test_a_failed_extra_namespace_read_is_dropped_and_named(
     monkeypatch.setattr(mff, "_rows_for", rows_for)
     request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
     with degradations.unit():
-        rows, skipped = await mff._merged_rows(request, "src/a.cpp")
+        rows, skipped, _dropped = await mff._merged_rows(request, "src/a.cpp")
         assert degradations.current() == [
             "memory.for_file: other_namespaces_dropped (TimeoutError)"
         ]

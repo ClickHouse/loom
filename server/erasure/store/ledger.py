@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from server.core.ch import sequential_reads
+from server.core.datetimes import as_aware_utc
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
@@ -234,11 +235,13 @@ async def list_requests(
     limit: int,
     scope_where: str,
     scope_params: dict[str, Any],
+    after: tuple[datetime, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The org's sagas newest first, each with its reversal count, narrowed by
     `status` and by `scope_where` (bare-column AND fragments over
-    erasure_requests, bound by `scope_params`)."""
+    erasure_requests, bound by `scope_params`), from just past `after` (the
+    `requested_at` and id of the last one read)."""
     ch = ch or _default_client()
     where = (
         "org = {org:String} AND "
@@ -249,6 +252,10 @@ async def list_requests(
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
     if status:
         params["st"] = status
+    if after is not None:
+        where += " AND (toUnixTimestamp(requested_at), id) < ({at:Int64}, {id:UUID})"
+        params["at"] = int(as_aware_utc(after[0]).timestamp())
+        params["id"] = after[1]
     # CH 26.5's analyzer mishandles a WHERE on a FINAL table that is also a JOIN
     # side (it evaluates the whole AND predicate as a column against an empty
     # FINAL block → NOT_FOUND_COLUMN_IN_BLOCK). Filter + FINAL in an isolated
@@ -276,11 +283,11 @@ async def list_requests(
                    residue_count, verified_at, mirror_marked
             FROM loom.erasure_requests FINAL
             WHERE {where}
-            ORDER BY requested_at DESC
+            ORDER BY requested_at DESC, id DESC
             LIMIT {{lim:UInt32}}
         ) AS e
         LEFT JOIN reversals AS r ON e.id = r.erasure_id
-        ORDER BY e.requested_at DESC
+        ORDER BY e.requested_at DESC, e.id DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,

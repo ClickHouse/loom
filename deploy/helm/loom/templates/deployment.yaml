@@ -8,6 +8,9 @@ unless this upgrade publishes (mustMatchChange.publish). The root
 secret is checked against the chart's own Secret; one the chart does not
 manage is the operator's to publish. */}}
 {{- $publishing := include "loom.publishing" . }}
+{{- include "loom.pgBudget" . }}
+{{- $pgFigures := include "loom.pgFigures" . | fromYaml }}
+{{- $pgHost := (include "loom.postgres" . | fromYaml).host }}
 {{- if not $publishing }}
 {{- $was := dig "metadata" "annotations" "loom.clickhouse.com/must-match" "" ($live | default dict) }}
 {{- $secret := lookup "v1" "Secret" .Release.Namespace $fullname }}
@@ -25,6 +28,11 @@ metadata:
     app.kubernetes.io/component: web
   annotations:
     loom.clickhouse.com/must-match: {{ $mustMatch | quote }}
+    {{- if $pgHost }}
+    # The Postgres connections these pods can open, which the next upgrade's budget
+    # check counts while they drain (loom.pgLive).
+    loom.clickhouse.com/pg-connections: {{ $pgFigures.web | int | quote }}
+    {{- end }}
 spec:
   {{- if .Values.autoscaling.enabled }}
   {{- /* The HPA owns the count. Every revision records one (the live count, at
@@ -70,6 +78,9 @@ spec:
         {{- end }}
       annotations:
         kubectl.kubernetes.io/default-container: loom
+        {{- if $pgHost }}
+        loom.clickhouse.com/pg-connections: {{ $pgFigures.webPod | int | quote }}
+        {{- end }}
         {{- with include "loom.publishedToken" . }}
         # A new token rolls the pods, an existingSecret change included.
         loom.clickhouse.com/published: {{ . | quote }}

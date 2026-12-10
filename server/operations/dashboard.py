@@ -101,6 +101,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "context.pack",
             "conversation.append",
             "conversation.compact",
+            "conversation.import",
             "decision.chain",
             "decision.outcome",
             "decision.precedents",
@@ -190,6 +191,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
+    # ---- a platform's own administration
+    dict.fromkeys(
+        ("org.create", "org.get", "org.list", "org.update"),
+        "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
+        "router; a self-hosted dashboard has no org directory to show",
+    ),
     # ---- a chat client's own feature
     dict.fromkeys(
         (
@@ -215,9 +222,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "memory.import": (
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"
-        ),
-        "memory.apply": (
-            "the Memories page's bulk actions call the per-row ops (memory.pin, memory.delete)"
         ),
         "memory.cross_promote": (
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
@@ -258,18 +262,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "knowledge.corrections.apply": "a person accepts a plan with `loom corrections accept`",
-        "knowledge.corrections.cancel": (
-            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
-            "the CLI; no dashboard page calls it until the Review queue shows corrections"
-        ),
-        "knowledge.corrections.get": (
-            "hosts and reviewers read a correction through the API, the SDKs and the CLI; no "
-            "dashboard page calls it until the Review queue shows corrections"
-        ),
-        "knowledge.corrections.list": (
-            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
-            "the CLI; no dashboard page calls it until the Review queue shows corrections"
+        "run.revision_runs": (
+            "read through the API, the command line and the SDKs; no dashboard page calls "
+            "it until the Served revisions section"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

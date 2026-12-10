@@ -1,9 +1,9 @@
 """The `lead` block of code.symbol and code.grep (`server.code.app.lead`): for one
-definition, callers through overrides, test coverage and the PRs that changed it,
-compacted from code.callers, code.coverage_claim and code.symbol_history. The legs run at
-once under the op's `lead` budget as best-effort ClickHouse work; a leg that did not
-answer says why, and `degraded` lists one that a failure, the lead's share of the pool
-or a full pool left unread."""
+definition, callers through overrides, test coverage and the PRs that changed it, compacted
+from code.callers, code.coverage_claim and code.symbol_history. The legs run at once under
+the op's `lead` budget as best-effort ClickHouse work; a leg that did not answer says why,
+and `degraded` lists one that a failure, the lead's pool slots or a full pool left
+unread."""
 
 from __future__ import annotations
 
@@ -774,7 +774,7 @@ def test_a_load_a_leg_starts_for_others_runs_outside_the_lane(monkeypatch):
 
     async def callers(query: Any) -> Any:
         seen["leg"] = (ch._best_effort_var.get() is not None, ch.class_timeout_s("read"))
-        await grant_cache._shared_load({}, ("o", "k"), 0, load)
+        await grant_cache.shared_load({}, ("o", "k"), 0, load)
         return CodeCallersOutput(edges=[], seed_symbols=[])
 
     monkeypatch.setattr(ch.time, "monotonic", ManualClock().monotonic)
@@ -1391,8 +1391,8 @@ def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_cl
 
 def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_client):
     """With the lane full, a leg's reads still run the schema guard's ledger refresh, the
-    namespace probes, the tracker-link snapshot refresh and the tracker registry refresh,
-    outside the lane: a refusal is never kept as every request's answer (an idle guard, a
+    namespace probes (the constructor probe's state read and its stale-marks read), the
+    tracker-link snapshot refresh and the tracker registry refresh, outside the lane: a refusal is never kept as every request's answer (an idle guard, a
     namespace held on the dispatch heuristics, an empty snapshot)."""
     from server.code.app.symbol import coverage as symbol_coverage
     from server.code.app.symbol import dispatch
@@ -1411,6 +1411,8 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
             return ledger
         if "SELECT 1 AS one" in sql:
             return [{"one": 1}]
+        if "state_value != ''" in sql:
+            return []  # the marks read: no file is marked stale
         if "FROM loom.code_index_state" in sql and "state_key IN" not in sql:
             return [ctor]
         if "FROM loom.qa_sources" in sql:
@@ -1441,7 +1443,7 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
     assert status._cache["value"]["pending"] == [] and "error" not in status._cache["value"]
     assert ch_schema_guard._schema_guard["at"] is not None
     assert binding._OVERRIDES_AT > -math.inf and registry_sources._LOADED_AT > 0
-    assert len(driver.seen) == 5 and not any(in_lane for _sql, in_lane in driver.seen)
+    assert len(driver.seen) == 6 and not any(in_lane for _sql, in_lane in driver.seen)
 
 
 def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkeypatch, real_client):
@@ -1450,8 +1452,7 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
     nothing, so the next request reads again rather than taking the refusal as its
     answer."""
     from server.code.app import coverage as code_coverage
-    from server.code.app import ttl_cache
-    from server.core import ch_schema_guard
+    from server.core import ch_schema_guard, ttl_cache
     from server.core.schema import status
     from server.tracker.app import binding
 
@@ -1503,9 +1504,9 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
         refuse.update(at=at, count=0)
         (unread,) = _unread_of_calls(1)
         kept = {
-            f"ttl{i}:{key}": value
+            f"ttl{i}:{key}": entry.value
             for i, cache in enumerate(ttl_cache._CACHES)
-            for key, (_exp, value) in cache._items.items()
+            for key, entry in cache._items.items()
         }
         kept |= {f"control:{k}": v[:2] for k, v in code_coverage._control_cache.items()}
         if status._cache["value"] is not None:
@@ -1552,7 +1553,7 @@ def test_the_tracker_gate_reads_its_grant_outside_a_full_lane(monkeypatch, real_
         if "loom._migrations" in sql:
             return ledger
         if "FROM loom.namespaces FINAL" in sql and "'restricted'" in sql:
-            return [{"namespace": "tracker-priv"}]
+            return [{"namespace": "tracker-priv", "restricted": True, "closed": False}]
         if "FROM loom.namespace_grants" in sql:
             return [{"role": "viewer"}]
         return []

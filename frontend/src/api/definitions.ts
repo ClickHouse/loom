@@ -100,17 +100,20 @@ export interface DefinitionDisputes {
   capped: boolean;
   /** Names two or more definitions hold whose text was not read. */
   unread_names: string[];
+  /** The request fields the server did not apply: `term` from one that filters by no name. */
+  ignored_args?: string[];
 }
 
 /** POST /v1/memory.definitions.disputes (viewer): the names whose current definitions in the
- *  namespace differ, each with the definitions that disagree. */
+ *  namespace differ, each with the definitions that disagree. `term` keeps the one dispute
+ *  that holds that name; the field is sent only when set. */
 export async function listDefinitionDisputes(
   id: Pick<Identity, "org" | "namespace">,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { term?: string | null } = {},
 ): Promise<DefinitionDisputes> {
   return post<DefinitionDisputes>(
     "/v1/memory.definitions.disputes",
-    { org: id.org, namespace: id.namespace },
+    { org: id.org, namespace: id.namespace, ...(opts.term ? { term: opts.term } : {}) },
     opts.signal,
   );
 }

@@ -279,9 +279,7 @@ async def _authority_settled(
                     participant, recorded, legacy=legacy, end=end
                 )
             if settled and own and not proof:
-                raise retirement.Uncertifiable(
-                    "this host gives no process identity (no readable /proc)"
-                )
+                raise retirement.Uncertifiable("this host gives no process identity")
             return settled
     except retirement.Uncertifiable:
         raise

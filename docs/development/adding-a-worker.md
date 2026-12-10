@@ -43,6 +43,7 @@ The pass contract:
 - **Partial failures.** A leg that fails without failing the pass calls `pass_context.note_failure(exc, what)`. It counts toward the streak and shows in `loom.worker.partial_failures{worker}`.
 - **Idle.** A pass that found nothing calls `pass_context.mark_idle()`. The supervisor then sleeps `idle_interval_seconds`.
 - **Cursor.** A paging worker reads `pass_context.resume_cursor()` and calls `pass_context.set_cursor(value)` where it stopped. The cursor is stored on the pass's `loom.worker_status` row, so a restarted process resumes.
+- **Counts on the status row.** A pass that touches a private source leaves a code on its `loom.worker_status` row and nothing else. To publish a count from it, add the key to the worker's entry of `PUBLIC_COUNTS` in `server/workers/status.py` and call `pass_context.public_counts(key=n)` in the pass. The row's `detail` keeps a declared key whose value is an integer of 0 or more and drops anything else. A platform administrator reads the newest pass's counts from `GET /v1/admin/workers.status`, so a count names no org, namespace or source.
 - **A broad `except` says why:** `# noqa: BLE001 — <what must not fail>`.
 
 ## 2. Attribute its queries

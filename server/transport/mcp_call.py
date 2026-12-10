@@ -16,13 +16,15 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
+from server.auth.context import caller_org
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import llm_free
+from server.core import llm_free, request_work
 from server.core.errors import (
+    ORG_REFUSED,
     BackendUnavailableError,
     LoomServerError,
     SessionProtectionRequiredError,
@@ -33,7 +35,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.logging_config import log_value
 from server.core.naming import named, present
-from server.identity.app.caller_home import caller_org, home_namespace
+from server.identity.app.caller_home import home_namespace, search_home
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
@@ -46,6 +48,7 @@ from server.operations.toolsets import (
     MCP_ASSISTANT_OPS,
     cap_assistant_lists,
 )
+from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
@@ -57,12 +60,17 @@ from server.transport._common import (
 )
 from server.transport._common import validation_errors as _validation_errors
 from server.transport.arg_check import (
-    IDENTITY_KEYS,
     PRIVATE_ARGUMENT_NAME_ERROR,
+    asks_namespace,
     named_argument_error,
     private_argument_names_fit,
 )
-from server.transport.arg_feedback import feedback, refused_result, tool_error
+from server.transport.arg_feedback import (
+    feedback,
+    filled_identity_keys,
+    refused_result,
+    tool_error,
+)
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.transport.lean_results import (
     keep_coverage,
@@ -78,7 +86,12 @@ from server.transport.mcp_config import (
     _ok,
 )
 from server.transport.mcp_defaults import coerce_search_arguments, mcp_default_arguments
-from server.transport.mcp_identity import _caller_defaults, note_default_namespace
+from server.transport.mcp_identity import (
+    _caller_defaults,
+    acting_org,
+    filled_org,
+    note_default_namespace,
+)
 from server.transport.mcp_ledger import batch_allows_row, emit_token_refusal
 from server.transport.mcp_op import TOOLS_BY_NAME, UNKNOWN_OP, hidden_refusal, is_hidden
 from server.transport.mcp_outcome import (
@@ -204,18 +217,16 @@ async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
         return
     from server.auth.fanout import resolve_fanout
 
+    org = present(arguments.get("org")) or ""
     try:
-        fanout = await resolve_fanout(present(arguments.get("org")) or "")
-    except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
+        fanout = await resolve_fanout(org)
+        # The home is chosen from every namespace of the caller, before the cap.
+        accessible = list(fanout.namespaces)
+        if accessible:
+            default = str(arguments.get("namespace") or "")
+            arguments["namespace"] = await search_home(auth, org, accessible, default)
+    except Exception as e:  # noqa: BLE001 — the search keeps the namespace filled in
         log.warning("loom_search namespace resolution failed (non-fatal): %s", e)
-        return
-    # The home is chosen from every namespace of the caller, before the cap.
-    accessible = list(fanout.namespaces)
-    if accessible:
-        subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
-        arguments["namespace"] = home_namespace(
-            accessible, subject, str(arguments.get("namespace") or "")
-        )
 
 
 async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -> None:
@@ -228,8 +239,8 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     would say there is nothing to search instead of where the org is. A check or a
     fan-out that fails is ledgered and raised, as there is no default to fall back to:
     a refused subject answers the gate's refusal, a server fault answers as raised, any
-    error that is not Loom's a 503, and the caller's own (an org another cell holds, a
-    name past the limit) a tool error, as the gate's."""
+    error that is not Loom's a 503, and the caller's own (an org another cell holds, one
+    its registry refuses, a name past the limit) a tool error, as the gate's."""
     from server.auth import tenancy
     from server.auth.fanout import resolve_fanout
 
@@ -274,13 +285,18 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     note_default_namespace(True, arguments["namespace"], auth)
 
 
-def _in_home_org(arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any) -> bool:
-    """Whether the call acts in the caller's own org: it names none, or the defaults'.
-    The default namespace is one of that org's, so a call naming another org gets none.
-    A call with no token (a single-user server) is always home: no platform authority
-    reaches another org's namesake, and HTTP fills the install's namespace whatever org
-    the call names (`gates.with_single_user_identity`)."""
-    return auth is None or present(arguments.get("org")) in (None, (defaults or {}).get("org"))
+def _takes_default_namespace(
+    op: Operation, arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any
+) -> bool:
+    """Whether the caller's default memory namespace may fill the call's: the call acts in
+    the caller's own org, whose namespace that is (the org it names is none or the
+    defaults'; any, with no token on a single-user server). That namespace never names a
+    code or tracker index, as over HTTP: a code call's comes from the connection's code
+    scope or the code plane, and a tracker call names its own (`asks_namespace`)."""
+    if asks_namespace(op.name) or op.name.startswith("code."):
+        return False
+    org = present(arguments.get("org"))
+    return auth is None or org in (None, (defaults or {}).get("org"))
 
 
 def _address_first_claim(arguments: dict[str, Any], readable: list[str]) -> bool:
@@ -299,17 +315,30 @@ _MCP_CROSS_AGENT_READS: frozenset[str] = frozenset(
 )
 
 
-def _forbidden_result(
-    op: Any, err: Exception, auth: Any, org: str | None, ns: str | None
+async def forbidden_result(
+    op: Operation | None, err: Exception, auth: Any, org: str | None, ns: str | None
 ) -> dict[str, Any]:
     """A role-check refusal. On a code/tracker index it says how to get in
-    and that retrying elsewhere will not help."""
-    from server.transport import access_refusal as ar
+    and that retrying elsewhere will not help. A tool that is no op (`loom_activate`, an
+    unknown name) has no op to name: the gate's words alone."""
+    from server.auth import authz
 
-    if ar.is_plane_op(op.name) and ns:
-        # One answer whether or not the check ran, as the namespace screen gives.
-        subject = str(getattr(auth, "subject", "") or "")
-        return ar.mcp_result(ar.refusal(subject, org or "", ns))
+    if op is None:
+        said = {"error": str(err), "code": gates.ROLE_REFUSAL_CODE}
+        return {
+            "content": [{"type": "text", "text": said["error"]}],
+            "isError": True,
+            "structuredContent": said,
+        }
+    # A refused subject is no index's refusal, as on HTTP.
+    if ar.is_plane_op(op.name) and ns and not isinstance(err, authz.ActedForRefused):
+        # One answer whether or not the check ran, as the namespace screen gives. Above
+        # viewer the gate's note is told where the caller reads the index, as on HTTP.
+        refused = err if isinstance(err, PermissionError) else None
+        noted = await authz.wielding_admits_read(
+            auth, op.required_role, org or "", ns, refusal=refused
+        )
+        return ar.mcp_result(ar.refusal(auth, org or "", ns, noted=noted))
     msg = f"role check failed for {op.name}: {err}"
     body = {
         "error": msg,
@@ -367,15 +396,21 @@ async def _call_tool(
     refused = await _another_cells_org(req_id, op, arguments, auth)
     if refused is not None:
         return refused
-    explicit_identity = not IDENTITY_KEYS.isdisjoint(arguments)
+    # A scope the call names, which a retry example (made of the rest) would drop.
+    explicit_identity = not filled_identity_keys(op).isdisjoint(arguments)
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
-    except (WrongCellError, LoomValidationError, PermissionError) as e:
+    except (
+        WrongCellError,
+        *ORG_REFUSED,
+        LoomValidationError,
+        PermissionError,
+    ) as e:
         # Ledgered where raised (`_address_away`, or the defaults read): a refused subject
         # answers as the gate's refusal, the rest as the caller's tool error.
         return _ok(
             req_id,
-            _forbidden_result(op, e, auth, arguments.get("org"), None)
+            await forbidden_result(op, e, auth, arguments.get("org"), None)
             if isinstance(e, PermissionError)
             else refusal_result(e),
         )
@@ -485,7 +520,7 @@ async def _call_tool(
             op, arguments, elapsed_ms, request_id, result, mcp_session_id, namer
         )
 
-        _record_success_telemetry(call, result, elapsed_ms)
+        _record_success_telemetry(call, result)
 
         return await _success_response(
             call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint, toolset=toolset
@@ -705,21 +740,6 @@ async def _resolve_tool(
     return op
 
 
-def _fills_caller_org(op: Operation) -> bool:
-    """Whether a call of `op` naming no org gets the caller's (`_fill_identity_defaults`):
-    every op that takes an org but code.*, which acts in the code plane's."""
-    return not op.name.startswith("code.") and "org" in op.input_model.model_fields
-
-
-def _acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
-    """The org a call acts in: the one it names, else the caller's where the defaults fill
-    it in (`_fills_caller_org`), else the op gate's (a plane's own org, the token's own)."""
-    named_org = present(arguments.get("org"))
-    if not named_org and _fills_caller_org(op) and (filled := caller_org(auth)):
-        return filled
-    return gates.resolve_org(op, named_org, auth)
-
-
 async def _another_cells_org(
     req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any
 ) -> dict[str, Any] | None:
@@ -737,15 +757,18 @@ async def _another_cells_org(
         return None
     from server.auth import tenancy
 
-    org = _acting_org(op, arguments, auth)
+    org = acting_org(op, arguments, auth)
     if not org or org != caller_org(auth):
         return None
     try:
-        await tenancy.acted_for_and_held(org, auth)
+        # The sign-up org, served to an org-wide or org-less token, is checked with no
+        # principal, as the middleware checks it: recorded or refused, never placed.
+        await tenancy.acted_for_and_held(org, auth, principal=org == auth.org)
     except PermissionError as e:
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
-        return _ok(req_id, _forbidden_result(op, e, auth, org, present(arguments.get("namespace"))))
-    except (WrongCellError, LoomValidationError) as e:
+        ns = present(arguments.get("namespace"))
+        return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
+    except (WrongCellError, *ORG_REFUSED, LoomValidationError) as e:
         # The caller's to fix. The identity is not bound yet: the row names the org, which
         # the ledger blanks with the rest of the tuple (`events.for_this_cell`).
         emit_token_refusal(op.name, auth, error_code=e.code, org=org)
@@ -768,9 +791,13 @@ async def _bind_caller_identity(
     # current_auth()-reading handlers (list_mine, browse/join/leave, …) see
     # the caller. HTTP does this in _make_endpoint; without it those reject.
     from server.auth.context import set_current_auth
+    from server.auth.single_user import bind_http_peer
     from server.identity.domain.read_scope import clear_request_read_filters
 
     set_current_auth(auth)
+    # An agent's tool connection never makes the single user's decisions
+    # (`server.auth.single_user`), whatever HTTP request it runs inside.
+    bind_http_peer("")
     clear_request_read_filters()
     # The consumer column — the call's own `consumer`, else
     # the token's subject class — published for the event, audit and budget
@@ -783,13 +810,8 @@ async def _bind_caller_identity(
     request_id = str(uuid.uuid4())
     bind_request(op.name, request_id)
 
-    # Fill in identity-tuple defaults the caller omitted (LLMs call with just
-    # the action args). Existing args win — explicit namespace is honored.
-    # code.* ops are EXEMPT: the gate authorizes them against the code plane's
-    # org and namespace (`with_resolved_org` and `with_target` fill an absent
-    # one, the handler a missing org), whereas the caller's MEMORY namespace
-    # here would point every chat-surface code.search at personal-<user>: an
-    # empty index, so the tool would always abstain.
+    # The caller's identity defaults fill what the call left out: the org `filled_org`
+    # names, and the namespace where `_takes_default_namespace`.
     try:
         defaults = await _caller_defaults(auth, client_name)
     except LoomServerError as e:
@@ -800,14 +822,14 @@ async def _bind_caller_identity(
         raise
     explicit_agent = bool(arguments.get("agent"))
     # A call takes the default namespace when it names none (a blank or "-" names none,
-    # as the gates read it) and acts in the caller's own org.
-    in_home_org = _in_home_org(arguments, defaults, auth)
-    unaddressed_away = not in_home_org and not present(arguments.get("namespace"))
+    # as the gates read it) and the default may fill it.
+    default_fits = _takes_default_namespace(op, arguments, defaults, auth)
+    unaddressed_away = not default_fits and not present(arguments.get("namespace"))
     if unaddressed_away:
         # No default fills it there: a required namespace fails validation naming it, an
         # optional one runs org-wide.
         arguments.pop("namespace", None)
-    takes_default_ns = not present(arguments.get("namespace")) and in_home_org
+    takes_default_ns = not present(arguments.get("namespace")) and default_fits
     # An empty default namespace (a delegated token whose claim holds no home)
     # is not filled in: the call then fails validation naming `namespace`.
     filled_ns = (
@@ -816,8 +838,8 @@ async def _bind_caller_identity(
         and takes_default_ns
         and not op.name.startswith("code.")
     )
-    if defaults and not op.name.startswith("code."):
-        _fill_identity_defaults(op, arguments, defaults, takes_default_ns)
+    if defaults:
+        _fill_identity_defaults(op, arguments, defaults, takes_default_ns, auth)
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
@@ -858,21 +880,24 @@ async def _bind_caller_identity(
 
 
 def _fill_identity_defaults(
-    op: Operation, arguments: dict[str, Any], defaults: dict[str, Any], takes_default_ns: bool
+    op: Operation,
+    arguments: dict[str, Any],
+    defaults: dict[str, Any],
+    takes_default_ns: bool,
+    auth: Any,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
-    place): the namespace only where the call takes the default one."""
+    place): the org `filled_org` names; on every op but code.* the default namespace
+    where the call takes it, and the agent, user and session."""
+    # A blank or "-" org names none, as the gates read it.
+    if not present(arguments.get("org")) and (org := filled_org(op, auth)):
+        arguments["org"] = org
+    if op.name.startswith("code."):
+        return
     field_names = set(op.input_model.model_fields.keys())
     for k, v in defaults.items():
-        # A blank or "-" org names none, as the gates read it.
-        if k == "namespace":
-            missing = takes_default_ns
-        elif k == "org":
-            # The org the cell pre-check checks (`_acting_org`, `_fills_caller_org`).
-            missing = not present(arguments.get(k))
-        else:
-            missing = not arguments.get(k)
-        if v and k in field_names and missing:
+        missing = takes_default_ns if k == "namespace" else not arguments.get(k)
+        if v and k != "org" and k in field_names and missing:
             arguments[k] = v
 
 
@@ -946,6 +971,7 @@ async def _idempotency_gate(
         )
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
+        request_work.mark_replayed()  # no handler ran: the usage meter bills it once
         _emit_mcp_event(
             op.name, arguments, elapsed_ms, success=True, error_code="", request_id=request_id
         )
@@ -987,7 +1013,7 @@ async def _named_input(
         )
         org = gates.resolve_org(op, arguments.get("org"), auth)
         ns = str(arguments.get("namespace") or "")
-        return _ok(req_id, _forbidden_result(op, e, auth, org, ns))
+        return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
     if named is not arguments:
         arguments["namespace"] = named["namespace"]
     return _validated_input(
@@ -1069,8 +1095,8 @@ async def _authorize_call(
     (server/transport/gates.py) — role / namespace check, restricted-access
     audit, first-write registration. Returns the target, or the refusal
     response: AUTH_INSUFFICIENT (a code/tracker index says how to get in),
-    IDENTITY_INCOMPLETE or WRONG_CELL. Any other error propagates, a LoomServerError
-    ledgered first."""
+    IDENTITY_INCOMPLETE, WRONG_CELL, ORG_SUSPENDED or ORG_NOT_FOUND. Any other error
+    propagates, a LoomServerError ledgered first."""
     from server.core.errors import IdentityIncompleteError
 
     try:
@@ -1085,10 +1111,11 @@ async def _authorize_call(
         _emit_refused(
             op.name, arguments, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id, error=e
         )
-        return _ok(req_id, _forbidden_result(op, e, auth, target.org, target.namespace))
-    except (IdentityIncompleteError, WrongCellError) as e:
-        # HTTP's 400 IDENTITY_INCOMPLETE or 409 WRONG_CELL, as a tool result: escaping,
-        # it would become a bare HTTP error with no JSON-RPC frame and lose the batch.
+        return _ok(req_id, await forbidden_result(op, e, auth, target.org, target.namespace))
+    except (IdentityIncompleteError, WrongCellError, *ORG_REFUSED) as e:
+        # HTTP's 400 IDENTITY_INCOMPLETE, 409 WRONG_CELL, 403 ORG_SUSPENDED or 404
+        # ORG_NOT_FOUND, as a tool result: escaping, it would become a bare HTTP error with
+        # no JSON-RPC frame and lose the batch.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:

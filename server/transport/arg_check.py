@@ -41,6 +41,15 @@ IDENTITY_KEYS: frozenset[str] = frozenset(
     {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
 )
 
+
+def asks_namespace(op_name: str) -> bool:
+    """Whether MCP asks a call of `op_name` for its `namespace` instead of filling it: a
+    tracker op's names a tracker index, which no default fills (a code op's comes from the
+    connection's code scope or the code plane). The listed schema, `loom_op` help, the
+    validation feedback and the defaults fill read it."""
+    return op_name.startswith("tracker.")
+
+
 # difflib ratio at or above which an unknown key is read as a misspelling of
 # a field ("namepsace" → "namespace", "tag" → "tags", "memory_keys" →
 # "memory_key"). Below it the key is reported without a suggestion.
@@ -117,8 +126,14 @@ def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> 
     size. A name's `did_you_mean` copy and its percent-encoded header form can each add
     about as much again, so the budget limits the echo's order of size, not its exact
     bytes."""
+    return names_fit(unknown_args(model, args))
+
+
+def names_fit(names: list[str]) -> bool:
+    """Whether `names` can be echoed: each encodes as UTF-8, and together they stay within
+    `_PRIVATE_IGNORED_ARGUMENT_BYTES` of escaped JSON."""
     budget = _PRIVATE_IGNORED_ARGUMENT_BYTES
-    for name in unknown_args(model, args):
+    for name in names:
         size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES)
         if size is None:
             return False

@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getMemory, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { getMemory, isSingleUser, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../../api";
 import {
   assignStewardship,
   getStewardship,
@@ -33,12 +33,15 @@ vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listGrants: vi.fn(async () => ({ rows: [] })),
   listMine: vi.fn(async () => []),
+  // The reminder line's read (Stewardship.reminder.test.tsx): no row, so it draws nothing.
+  getNamespace: vi.fn(async () => null),
   getMemory: vi.fn(),
   memoryHistory: vi.fn(async () => ({ rows: [] })),
   memoryRelated: vi.fn(async () => ({ results: [] })),
   memoryLineage: vi.fn(async () => ({ steps: [] })),
   getProvenance: vi.fn(async () => ({ found: false })),
   conflictKeys: vi.fn(async (): Promise<string[]> => []),
+  isSingleUser: vi.fn(() => false),
 }));
 vi.mock("../../api/memoryLifecycle", () => ({
   memoryEvidence: vi.fn(async () => ({ found: true, truncated: false, items: [] })),
@@ -92,13 +95,15 @@ const item = (key: string, over: Partial<StewardshipItem> = {}): StewardshipItem
 });
 
 /** A namespace as the server lists it: items with a problem first. */
+const ITEMS = [
+  item("sla-hours", { steward: "", responsible: "lead@example.com", problem: "unassigned" }),
+  item("on-call-rota", { steward: "group:ops", responsible: "lead@example.com", agent: "support" }),
+  item("old-runbook", { state: "missing" }),
+  item("refund-window"),
+];
+
 const LIST: StewardshipList = {
-  items: [
-    item("sla-hours", { steward: "", responsible: "lead@example.com", problem: "unassigned" }),
-    item("on-call-rota", { steward: "group:ops", responsible: "lead@example.com", agent: "support" }),
-    item("old-runbook", { state: "missing" }),
-    item("refund-window"),
-  ],
+  items: ITEMS,
   truncated: false,
   counts: { total: 4, by_state: { never_reviewed: 3, missing: 1 }, by_problem: { unassigned: 1 } },
   fallback_steward: "lead@example.com",
@@ -131,7 +136,17 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useStore.setState({ whoami: null, myNamespaces: null, inspectedMemoryKey: null });
+  window.history.replaceState(null, "", "/");
 });
+
+const TAB = "/admin/review_queue?tab=stewardship";
+const GONE = "That item is not under stewardship any more.";
+/** The items of the table, by the link of each row, in the order drawn. */
+const drawn = (table: HTMLElement) =>
+  within(table)
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => row.querySelector("[data-row-open]")?.textContent);
 
 describe("the Stewardship tab", () => {
   // Fails when the tab draws from anything but its own read, or drops a column of it.
@@ -352,6 +367,115 @@ describe("the Stewardship tab", () => {
     render(<StewardshipPanel />);
     expect(await screen.findByText("Your role on this namespace is still loading.")).toBeVisible();
     expect(listStewardship).not.toHaveBeenCalled();
+  });
+
+  // Fails when a link to one item opens the tab on the list's own order with nothing to
+  // tell the item apart, or when another item of the same key is taken for it.
+  it("shows the item the address names first", async () => {
+    // Two memories of one key under two agents, and a document spelled like a memory.
+    vi.mocked(listStewardship).mockResolvedValue({
+      ...LIST,
+      items: [
+        ...ITEMS,
+        item("refund-window", { agent: "support" }),
+        item("refund-window", { target_kind: "document" }),
+      ],
+    });
+    window.history.replaceState(null, "", `${TAB}&target_kind=memory&target_key=refund-window&target_agent=support`);
+    seed("admin");
+    const { container } = render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Stewardship" });
+    // The fifth item of the list leads; the others keep the list's order.
+    expect(drawn(table)).toEqual([
+      "refund-window",
+      "sla-hours",
+      "on-call-rota",
+      "old-runbook",
+      "refund-window",
+      "refund-window",
+    ]);
+    const [first, ...others] = within(table).getAllByRole("row").slice(1);
+    expect(first).toHaveAttribute("aria-current", "true");
+    expect(within(first).getByText("Selected")).toBeVisible();
+    expect(within(first).getByText("support")).toBeVisible();
+    expect(within(first).queryByText("Document")).toBeNull();
+    for (const other of others) {
+      expect(other).not.toHaveAttribute("aria-current");
+      expect(within(other).queryByText("Selected")).toBeNull();
+    }
+    // The focus is on the item's link, and the line for a missing item is not said.
+    await waitFor(() => expect(first.querySelector("[data-row-open]")).toHaveFocus());
+    expect(screen.queryByText(GONE)).toBeNull();
+    // Its menu holds what every row's does.
+    await userEvent.click(within(first).getByRole("button", { name: "Actions for refund-window" }));
+    expect(await screen.findByRole("menuitem", { name: "Review…" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    // A read of the same list leaves the focus where the person put it.
+    const mine = screen.getByRole("button", { name: "Mine" });
+    await userEvent.click(mine);
+    await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("table", { name: "Stewardship" })).not.toHaveAttribute("aria-busy"));
+    expect(mine).toHaveFocus();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a document's link marks the memory of the same key, or a link with no agent
+  // misses a document, whose agent is `-`.
+  it("tells a document from a memory of the same key", async () => {
+    vi.mocked(listStewardship).mockResolvedValue({
+      ...LIST,
+      items: [...ITEMS, item("refund-window", { target_kind: "document" })],
+    });
+    window.history.replaceState(null, "", `${TAB}&target_kind=document&target_key=refund-window`);
+    seed("viewer");
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const [first] = within(table).getAllByRole("row").slice(1);
+    expect(first).toHaveAttribute("aria-current", "true");
+    expect(within(first).getByText("Document")).toBeVisible();
+    expect(within(table).getAllByText("Selected")).toHaveLength(1);
+  });
+
+  // Fails when a link to an item that left stewardship opens the tab as if nothing was
+  // asked, or when a filter that hides the item is read as the item being gone.
+  it("says the item is not under stewardship any more", async () => {
+    window.history.replaceState(null, "", `${TAB}&target_kind=memory&target_key=retired-key&target_agent=-`);
+    seed("writer");
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Stewardship" });
+    expect(await screen.findByText(GONE)).toBeVisible();
+    // The list is shown as usual under the line.
+    expect(drawn(table)).toEqual(ITEMS.map((i) => i.target_key));
+    expect(within(table).queryByText("Selected")).toBeNull();
+    for (const row of within(table).getAllByRole("row")) expect(row).not.toHaveAttribute("aria-current");
+    // Under a filter the list is not the whole namespace: nothing is said about the item.
+    await userEvent.click(screen.getByRole("button", { name: "Mine" }));
+    await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
+  });
+
+  // Fails when a list that was cut before it reached the item is read as the item being gone.
+  it("says nothing about an item that a cut list does not hold", async () => {
+    vi.mocked(listStewardship).mockResolvedValue({ ...LIST, truncated: true });
+    window.history.replaceState(null, "", `${TAB}&target_kind=memory&target_key=past-the-cut&target_agent=-`);
+    seed("writer");
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Stewardship" });
+    await waitFor(() => expect(table).not.toHaveAttribute("aria-busy"));
+    expect(screen.getByText("The first 500 are listed.")).toBeVisible();
+    expect(screen.queryByText(GONE)).toBeNull();
+    expect(drawn(table)).toEqual(ITEMS.map((i) => i.target_key));
+  });
+
+  // Fails when the tab says an item is gone to an address that names none.
+  it("marks nothing when the address names no item", async () => {
+    window.history.replaceState(null, "", TAB);
+    seed("writer");
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Stewardship" });
+    expect(drawn(table)).toEqual(ITEMS.map((i) => i.target_key));
+    expect(within(table).queryByText("Selected")).toBeNull();
+    expect(screen.queryByText(GONE)).toBeNull();
   });
 });
 
@@ -985,6 +1109,29 @@ describe("the review", () => {
     expect(getMemory).not.toHaveBeenCalled();
     // The operator's other controls stay theirs.
     expect(screen.getByRole("menuitem", { name: "Change steward…" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails when the single user of a server only this machine reaches, whose review the
+  // server takes with sign-in off, is not offered one.
+  it("with sign-in off the single user of a local server reviews", async () => {
+    vi.mocked(isSingleUser).mockReturnValue(true);
+    try {
+      act(() => {
+        useStore.setState({
+          identity,
+          whoami: { authenticated: false, subject: "you" },
+          myNamespaces: [],
+          inspectedMemoryKey: null,
+        });
+      });
+      render(<StewardshipPanel />);
+      await screen.findByRole("table", { name: "Stewardship" });
+      await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
+      const entry = await screen.findByRole("menuitem", { name: "Review…" });
+      expect(entry).not.toHaveAttribute("aria-disabled");
+    } finally {
+      vi.mocked(isSingleUser).mockReturnValue(false);
+    }
   });
 
   // Fails when a viewer is offered the review, or an unavailable item is offered one.

@@ -107,12 +107,11 @@ async def _link_org(
         existing[a["memory_id"]].append(a)
     todo: dict[str, list[dict[str, Any]]] = defaultdict(list)
     stale: list[LinkRow] = []
-    unlinkable: set[str] = set()
     for r in rows:
         links = existing.get(r["mid"], [])
         if r.get("tombstoned_at") is not None or is_observation(r):
-            if links:
-                unlinkable.add(r["mid"])  # its links go outright, not as tombstones
+            # tombstoned with the pass's other links; the sweep deletes them a page at a time
+            stale.extend(links)
             continue
         tags = [str(t) for t in r.get("tags") or []]
         cns = code_namespace_for(org, str(r["namespace"]), tags)
@@ -127,8 +126,6 @@ async def _link_org(
             todo[cns].append(r)
         else:
             stale.extend(links)
-    if unlinkable:
-        result.unlinked += await store.drop_unlinkable(org, unlinkable)
     out = store.tombstones(stale)
     result.unlinked += len(stale)
     linked: list[str] = []
@@ -150,7 +147,12 @@ async def _link_repository(
     result: link_pass.PassResult,
 ) -> tuple[list[LinkRow], list[str]]:
     """Link one repository's `memories`: the `*` markers of those that must wait, and the
-    ids of those linked."""
+    ids of those linked. On a host without the repository's mirror they all wait behind
+    the marker, for a pass on a host that has it, and `result` names the repository and
+    why: no failure of the pass."""
+    if gap := await code.mirror_gap(org, cns):
+        result.skip(f"link {org}/{cns}", gap)
+        return [_awaiting(r, cns) for r in memories], []
     files = link_pass.RepoReads(org, cns)
     try:
         rows_out, gone, unparsed = await link_each(org, cns, memories, existing, files)

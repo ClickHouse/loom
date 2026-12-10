@@ -37,6 +37,7 @@ from server.memory.app import (
     learnings,
     write,
 )
+from server.memory.app.provenance import writer_actor
 from server.memory.domain import lock
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
@@ -51,6 +52,7 @@ from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.definition_queue_fake import install
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
+from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
 CID = str(uuid.UUID(int=7))
 KEY = "curator/gap/returns"
@@ -113,6 +115,7 @@ def review(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "answer": MemorySetOutput(version=1, memory_key=KEY, conflict_verdict="clear"),
         "refusal": None,
         "decisions": [],
+        "actors": [],
     }
 
     async def find(*a: Any, **kw: Any) -> Any:
@@ -124,6 +127,8 @@ def review(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def put(input: MemorySetInput) -> MemorySetOutput:
         state["writes"].append(input)
+        # The actor `memory.set` stamps the fact row with.
+        state["actors"].append(writer_actor())
         if state["refusal"] is not None:
             raise state["refusal"]
         answer: MemorySetOutput = state["answer"]
@@ -635,3 +640,54 @@ async def test_a_redacted_version_whose_text_is_still_live_keeps_the_draft(
     """Fails when redacting an old version blanks the draft of the text still served."""
     await definition_review.redact_candidates(ORG, _target(), SimpleNamespace(content_sha256=SHA))
     assert not scrubs["reads"] and not scrubs["scrubbed"]
+
+
+async def test_the_local_single_user_promotes_a_draft(
+    review: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the one user of a single-user server only this machine reaches cannot
+    promote a draft from the HTTP transport, when the hash check is waived for it, or
+    when the decision does not name the user."""
+    serve(monkeypatch)
+    with from_peer():
+        with pytest.raises(PreconditionFailedError):
+            await decide(None, approved_sha256="b" * 64)
+        assert not review["writes"] and not review["decisions"]
+        out = await decide(None, approved_sha256=SHA)
+    assert (out.new_status, out.promoted_to_shared) == ("promoted", True)
+    assert len(review["writes"]) == 1
+    assert review["decisions"][0]["decided_by"] == "human:you"
+    # The fact row names its reviewer, as a signed-in reviewer's token would.
+    assert review["actors"] == ["human:you"]
+
+
+@pytest.mark.parametrize(
+    ("posture", "peer"),
+    [*((p, "127.0.0.1") for p in NOT_LOCAL), *(("local", h) for h in NOT_THE_USER.values())],
+)
+async def test_no_single_user_promotion_elsewhere(
+    review: dict[str, Any], monkeypatch: pytest.MonkeyPatch, posture: str, peer: str
+) -> None:
+    """Fails when a call without a token promotes a draft on a server others can reach or
+    with sign-in on, or from another host or the MCP transport of a local one."""
+    serve(monkeypatch, **NOT_LOCAL.get(posture, {}))
+    with from_peer(peer), pytest.raises((AuthInsufficientError, HTTPException)):
+        await decide(None, approved_sha256=SHA)
+    assert not review["writes"] and not review["decisions"]
+
+
+@pytest.mark.parametrize(
+    ("peer", "decider"),
+    [("", "learnings-reviewer"), ("10.0.0.7", "learnings-reviewer"), ("127.0.0.1", "human:you")],
+)
+async def test_a_local_reject_names_the_user_only_for_its_own_call(
+    review: dict[str, Any], monkeypatch: pytest.MonkeyPatch, peer: str, decider: str
+) -> None:
+    """Fails when a draft rejected without a token over MCP, or from another host, of a
+    local single-user server is recorded as the user's decision: only the user's own call
+    over HTTP from this machine names `human:you`."""
+    serve(monkeypatch)
+    with from_peer(peer):
+        out = await decide(None, "reject")
+    assert out.new_status == "rejected" and not review["writes"]
+    assert review["decisions"][0]["decided_by"] == decider

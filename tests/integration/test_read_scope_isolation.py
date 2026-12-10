@@ -37,6 +37,7 @@ import time
 import typing
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -65,7 +66,8 @@ _UNBUILDABLE = {
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
 # its host ids, a copy rule's conditions, a review's content hash, a worker upload's
-# text hash and type, a report's evidence references).
+# text hash and type, a report's evidence references, a change list's earlier bound,
+# a schema check's declared columns, an amended period's two ends).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -101,6 +103,16 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # of two types, so its model accepts the body and the answer is the gate's.
     "text_sha256": {str: "a" * 64},
     "mime_type": {str: "text/plain"},
+    # memory.changes: a record time before every row the seed wrote, so the window
+    # holds V's keys and the answer is the scope's.
+    "since": {datetime: "2020-01-01T00:00:00+00:00"},
+    # knowledge.schema_checks.set: one declared column, so its model accepts the body and
+    # the answer is the gate's.
+    "objects": {list: [{"database": "canary", "table": "canary", "column": "canary"}]},
+    # memory.amend: its period's two ends as times, so its model accepts the body and the
+    # answer is the gate's (the period is over, which only the handler checks).
+    "valid_from": {datetime: "2020-01-01T00:00:00+00:00"},
+    "valid_to": {datetime: "2020-01-02T00:00:00+00:00"},
 }
 
 

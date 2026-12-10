@@ -1,20 +1,24 @@
 [project]
 name = "clickhouse-loom-server"
 version = "1.4.1"
-description = "Loom server (control plane). Shared-production agent memory + knowledge plane on ClickHouse. Distributed as a Docker image (ghcr.io/clickhouse/loom) — `pip install` is for local dev / Docker-image build only; do NOT run the server from pip in production."
+description = "The Loom server: shared long-term memory, document search and a code index for AI agents, on ClickHouse. A team runs the image (ghcr.io/clickhouse/loom); one user runs this wheel as Loom Lite (clickhouse-loom-lite)."
 requires-python = ">=3.12"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
 readme = "README.md"
 authors = [{ name = "ClickHouse, Inc." }]
 urls = { Homepage = "https://loom.clickhouse.com/docs/", Repository = "https://github.com/ClickHouse/loom" }
-# PEP 541: PyPI rejects uploads whose primary classifier is "Private ::
-# Do Not Upload". Loom's server is a shared-production data plane,
-# deployed multi-user / multi-agent against ClickHouse Cloud or self-
-# hosted OSS ClickHouse — not something developers pip-install on a
-# laptop. The Docker image at ghcr.io/clickhouse/loom is the canonical
-# server artefact. The SDK (`clickhouse-loom` at sdk/python/) is what's
-# published to PyPI for application developers.
-classifiers = ["Private :: Do Not Upload"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Database :: Database Engines/Servers",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 
 dependencies = [
   "fastapi>=0.118",
@@ -152,9 +156,10 @@ code = [
   "tree-sitter-typescript>=0.23",
   "tree-sitter-javascript>=0.23",
   "tree-sitter-rust>=0.23",
-  # Go and Java (lane parsers + SQL islands)
+  # Go, Java and Ruby (lane parsers + SQL islands)
   "tree-sitter-go>=0.23",
   "tree-sitter-java>=0.23",
+  "tree-sitter-ruby>=0.23",
 ]
 # scripts/scip_harness only (protobuf parse of scip-clang output). Never a
 # server dep — the server ingests the normalized JSON delta.
@@ -171,14 +176,14 @@ local-embedder = [
 ]
 
 [project.scripts]
-# `loom` CLI — bundled INSIDE the Docker image for operator use.
-# Not exposed via PyPI (root pyproject is Private :: Do Not Upload).
+# `loom` CLI: in the image for operators, and on the host with Loom Lite (`loom lite`).
 # Operators run it via `docker exec loom-server loom mint-token ...` or
 # the equivalent on whatever orchestrator hosts the container. From a clone,
 # `pip install -e .` puts it on the host too — no compiler needed:
 # lemmagen3 is in the `[lemma]` extra.
 #   loom up            # boot the local stack + print how to connect
 #   loom serve         # boot the control plane (the image runs uvicorn directly)
+#   loom lite          # Loom Lite: the server on embedded chDB, for one user
 #   loom migrate       # apply schema migrations
 #   loom mint-token    # issue a JWT (operator's path; needs LOOM_JWT_SECRET)
 loom = "server.cli:main"
@@ -188,10 +193,12 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-# Server-only wheel. The SDK has its own pyproject at sdk/python/
-# (published to PyPI as `clickhouse-loom`); this root pyproject builds
-# the server wheel that the Dockerfile installs into the image.
+# The server wheel: the image installs it, and Loom Lite (lite/pyproject.toml) is it.
+# hatch_build.py adds the files the server reads at runtime and the reference
+# extractor. The SDK has its own pyproject at sdk/python/ (`clickhouse-loom`).
 packages = ["server"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -207,7 +214,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
-# The reference extractor is its own package, outside the server wheel.
+# The reference extractor: its own package in the checkout, and in the server wheel.
 pythonpath = ["extractor"]
 # A mark that is not registered here or by a plugin is an error, not a
 # silent no-op: a typo in a tier marker would otherwise leave the test in the
@@ -215,6 +222,7 @@ pythonpath = ["extractor"]
 strict_markers = true
 markers = [
   "slow: takes more than a few seconds; runs in the integration job, never in unit",
+  "lite_differs(reason): needs what Loom Lite does not have by design; skips under the Lite harness (tests/integration/_lite_server.py)",
   "destructive: stops merges, drops or rewrites shared objects; needs a disposable ClickHouse",
   "provider: calls a real LLM or embedding provider; skips without its key",
   "recovery: kills, restarts or resumes a worker, saga or migration mid-flight",
@@ -226,7 +234,9 @@ markers = [
   "suite_gate: a unit test that runs a write's read of the required regression suites (off by default in unit)",
   "code_lead: a unit test that runs the lead block of code.symbol and code.grep (off by default in unit)",
   "page_documents: a unit test that runs a search page's read of its hits' documents (off by default in unit)",
+  "authority_copy: a unit test of an erasure or a redaction reaching a `loom authority migrate` pre-copy (off by default in unit)",
   "overtaken_check: a unit test that runs a document write's check for a delete that overtook it, and a delete's second look for that write's chunks (both off by default in unit)",
+  "copy_stamps: a unit test that runs the withhold check's stamp read (off by default in unit)",
 ]
 
 [tool.mypy]
@@ -244,6 +254,12 @@ exclude = ["tests/"]
 # Protocols.
 [[tool.mypy.overrides]]
 module = ["fastembed", "fastembed.*", "lemmagen3", "tiktoken", "tiktoken.*"]
+ignore_missing_imports = true
+
+# chDB (the engine Loom Lite runs in-process, `server/core/chdb.py`) is installed only with
+# Loom Lite; the server imports it only to refuse a missing one with the fix.
+[[tool.mypy.overrides]]
+module = ["chdb", "chdb.*"]
 ignore_missing_imports = true
 
 # pyarrow ships no type information; the extractor's Parquet reader types what it reads as Any.

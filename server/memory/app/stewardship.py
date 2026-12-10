@@ -15,6 +15,8 @@ through it, so a review that asks for a correction leaves behind no attestation 
 found. The review row is written after that write, and a failed one records no review.
 A document has no attestation: its review binds the hash its row stores, the one
 `knowledge.get` serves, and writes the review row alone.
+On a single-user server only this machine reaches, the one user reviews from the HTTP op
+transport (`server.auth.single_user.single_user_person`), as `human:you`.
 Two reviews that overlap are not ordered against each other: a confirm can attest after
 a correction request found nothing to remove, or write its row after a correction
 request removed its attestation, until the next review of the item.
@@ -31,7 +33,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.auth import aliases, context, revocation, sharing
+from server.auth import aliases, revocation, sharing
+from server.auth.single_user import acting_subject, single_user_person
 from server.core import pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
@@ -375,26 +378,35 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     )
 
 
+async def listed_attention(org: str, namespace: str, now: datetime) -> Attention:
+    """`attention` for a read that lists items: a namespace that holds more rows than
+    one read derives fails the read instead of serving a cut list as whole."""
+    derived = await attention(org, namespace, now)
+    if derived.too_large:
+        raise LoomServerError(f"{namespace} holds more items under stewardship than one list reads")
+    return derived
+
+
+def listing_key(item: StewardshipItem) -> tuple[int, int, datetime, str, str, str]:
+    """An item's place in a list (`rules.listing_order`)."""
+    return rules.listing_order(
+        item.state or "current",
+        item.problem,
+        to_naive_utc(item.next_review_at),
+        item.target_key,
+        item.agent,
+        item.target_kind,
+    )
+
+
 async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipListOutput:
     """Every item of the namespace is derived, whatever the filters: the counts are
     over all of them, and the filters, the order and the cut apply afterwards."""
     org, ns = input.org, input.namespace
-    derived = await attention(org, ns, naive_utc_now())
-    if derived.too_large:
-        raise LoomServerError(f"{ns} holds more items under stewardship than one list reads")
+    derived = await listed_attention(org, ns, naive_utc_now())
     items = derived.items
     mine = await _caller_spellings(org) if input.mine else frozenset()
-    matched = sorted(
-        (i for i in items if _matches(i, input, mine)),
-        key=lambda i: rules.listing_order(
-            i.state or "current",
-            i.problem,
-            to_naive_utc(i.next_review_at),
-            i.target_key,
-            i.agent,
-            i.target_kind,
-        ),
-    )
+    matched = sorted((i for i in items if _matches(i, input, mine)), key=listing_key)
     return StewardshipListOutput(
         items=project_rows(matched[: input.limit], StewardshipItem, input.fields, always=_ALWAYS),
         truncated=len(matched) > input.limit,
@@ -418,11 +430,12 @@ def _matches(item: StewardshipItem, input: StewardshipListInput, mine: frozenset
 
 
 async def _caller_spellings(org: str) -> frozenset[str]:
-    """The caller's subject and its other spellings, lower-cased; empty with no token."""
-    auth = context.current_auth()
-    if auth is None or not auth.subject:
+    """The caller's subject (`acting_subject`) and its other spellings, lower-cased;
+    empty for a caller with none."""
+    subject = acting_subject()
+    if not subject:
         return frozenset()
-    return frozenset(aliases.lowered(await aliases.subject_aliases(org, auth.subject)))
+    return frozenset(aliases.lowered(await aliases.subject_aliases(org, subject)))
 
 
 async def handle_stewardship_get(input: StewardshipGetInput) -> StewardshipGetOutput:
@@ -639,8 +652,7 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
         raise ValidationError(
             "target_kind: a review is of a memory or a document; the namespace takes none"
         )
-    if person() is None:
-        raise AuthInsufficientError("A review needs an authenticated person.")
+    actor = _reviewer_actor()
     await require_fleet()
     org, ns, key = input.org, input.namespace, target[1]
     with own_write_reads():
@@ -666,7 +678,7 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
         result=input.result,
         sha256=input.if_match_sha256,
         target_version=version,
-        actor=label_actor(),
+        actor=actor,
         at=rules.next_at(_now_ms(), newest),
     )
     # The head the review binds: the content read strongly (`_attest_or_revoke`, or the
@@ -686,6 +698,17 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
         )
     )
     return StewardshipReviewOutput(item=item)
+
+
+def _reviewer_actor() -> str:
+    """The name a review is recorded under, case-folded as a usage label is: a person's
+    token, else the single user deciding from the HTTP op transport. Anyone else is
+    refused: a review says a person read the text."""
+    if person() is not None:
+        return label_actor()
+    if you := single_user_person():
+        return trust.fold_principal(trust.actor_for(you, is_service_account=False))
+    raise AuthInsufficientError("A review needs an authenticated person.")
 
 
 def _document_version(input: StewardshipReviewInput, live: rules.Head) -> int:

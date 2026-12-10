@@ -88,6 +88,9 @@ class _Table:
     fleet: int = definition_allow.ALLOW_MIGRATION
     # How each definition's head was read.
     head_reads: list[dict[str, Any]] = field(default_factory=list)
+    # The live allowed pairs with the hashes each holds, and the pairs an allow read.
+    live_pairs: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
+    pair_reads: list[list[tuple[str, str]]] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -135,6 +138,13 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     async def _allow(rows: list[dict[str, Any]], **_: Any) -> None:
         t.allowlisted.extend(rows)
 
+    async def _pairs(
+        org: str, namespace: str, pairs: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], tuple[str, str]]:
+        if pairs:  # as the store: no pair, no statement
+            t.pair_reads.append(list(pairs))
+        return {p: t.live_pairs[p] for p in pairs if p in t.live_pairs}
+
     async def _get_by_id(memory_id: str, *, namespace: str | None = None, **how: Any) -> Any:
         row = t.rows.get(memory_id)
         if row is None or namespace not in (None, row["namespace"]) or memory_id in t.deleted:
@@ -149,6 +159,8 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
             namespace=row["namespace"],
             status="conflicted",
             conflict_with=row["conflict_with"],
+            value=f"the text under {row['key']}",
+            sensitivity="",
         )
 
     async def _fleet_at(_ch: Any, migration: int) -> bool:
@@ -159,6 +171,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     monkeypatch.setattr(definition_allow, "get_client", lambda: None)
     monkeypatch.setattr(repo, "settle", _settle)
     monkeypatch.setattr(repo, "allowlist_insert", _allow)
+    monkeypatch.setattr(repo, "allowlist_pairs", _pairs)
     monkeypatch.setattr(repo, "count_review", _count)
     h.reset_conflicts_count_cache()
     return t
@@ -436,16 +449,6 @@ async def test_the_hashes_follow_the_key_order(table: _Table, admin_of_a: None) 
         )
 
 
-async def test_the_marked_branch_writes_no_hash(table: _Table, admin_of_a: None) -> None:
-    """Fails when an allow of conflicted rows stores a hash: such a pair is bound to no
-    text and must allow no definition dispute. Hashes sent with it are named as unused."""
-    out = await _resolve(T_OWN, "allow", approved_sha256="a" * 64, peer_approved_sha256="b" * 64)
-    assert out.resolved is True and len(table.allowlisted) == 2
-    for row in table.allowlisted:
-        assert "content_sha256_a" not in row and "content_sha256_b" not in row
-    assert out.ignored_args == ["resolved_by", "approved_sha256", "peer_approved_sha256"]
-
-
 async def test_an_empty_reason_is_refused_for_definitions(table: _Table, admin_of_a: None) -> None:
     """Fails when two definitions are allowed with no stated reason."""
     for reason in ("", "   "):
@@ -480,7 +483,7 @@ async def test_allow_refuses_two_definitions_whose_texts_agree(
 
 
 @pytest.mark.parametrize("decision", ["revise", "contract"])
-async def test_only_an_allow_decides_on_two_unmarked_definitions(
+async def test_a_revise_or_a_contract_decides_nothing_on_two_unmarked_definitions(
     table: _Table, admin_of_a: None, decision: str
 ) -> None:
     """Fails when a revise or a contract of two unmarked definitions writes anything."""
@@ -562,7 +565,8 @@ async def test_the_owning_agent_records_no_decision_about_two_definitions(
     """Fails when the agent of a workload trust, which the transports admit to
     conflicts.resolve on its own namespace with a writer's token, records that two
     unmarked definitions both apply, or when the pair it allows while settling a
-    conflict between the same two holds a hash a dispute would read."""
+    conflict between the same two holds a hash a dispute would read. The pair's keys
+    both start with `definition/`, so it is an exception by key whoever settles it."""
     from server.code.app.member_writes import authorize_op
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -579,7 +583,8 @@ async def test_the_owning_agent_records_no_decision_about_two_definitions(
     settled = await _allow_both(H_EARLY, H_LATE, namespace=HOME)
     assert settled.resolved is True and table.activated == [H_EARLY, H_LATE]
     [pair] = table.allowlisted
-    assert "content_sha256_a" not in pair and "content_sha256_b" not in pair
+    assert (pair["content_sha256_a"], pair["content_sha256_b"]) == ("", "")
+    assert table.pair_reads == [], "a pair that records no hash reads no live pair"
     assert (pair["namespace"], pair["allowed_by"]) == (HOME, "process:sa:fleet:a")
     assert settled.ignored_args == ["resolved_by", "approved_sha256", "peer_approved_sha256"]
 
@@ -607,8 +612,10 @@ async def test_an_allow_waits_for_every_replica_to_read_the_hashes(
     assert refused.value.extra == {"retry_after_s": 30} and table.allowlisted == []
     with pytest.raises(ValidationError):
         await _allow_both(reason="")
-    # An allow of marked rows stores no hash, so it is not held.
+    # An allow of marked rows is not held: a replica that does not read its hashes
+    # exempts the pair by key, as every pair was before.
     assert (await _resolve(T_OWN, "allow")).resolved is True
+    assert all(r["content_sha256_a"] and r["content_sha256_b"] for r in table.allowlisted)
 
 
 def test_the_allow_gate_names_its_migration_file() -> None:

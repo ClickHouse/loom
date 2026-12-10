@@ -372,6 +372,7 @@ _SEQUENTIAL_TABLES = (
     "documents",
     "skills",
     "chunk_vector_state",
+    "audit_log",
 )
 
 
@@ -383,9 +384,9 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     retry, a ready-event check, the document bucket's walk or user erasure, a
     knowledge delete's read after a restore, a knowledge head's check, an erasure's
     evidence read, the originals sweep's read, a skill save's compare-and-set and
-    per-namespace bounds, a skill fetch's archive gate, a vector index reset or the
-    state read of a write an erasure overtook on one replica can miss another's
-    write. SharedMergeTree and one server are exact."""
+    per-namespace bounds, a skill fetch's archive gate, a vector index reset, the
+    state read of a write an erasure overtook or an audit verifier pass on one replica
+    can miss another's write. SharedMergeTree and one server are exact."""
     sql = (
         "SELECT table, total_replicas FROM system.replicas WHERE database = {db:String} "
         "AND table IN {tables:Array(String)} AND total_replicas > 1 AND table IN ("
@@ -408,9 +409,9 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
         "coverage ready event, the document bucket's walk or user erasure, a knowledge "
         "delete's read after a restore, a knowledge head's check, an erasure's evidence "
         "read, the originals sweep's read, a skill save's compare-and-set and "
-        "per-namespace bounds, a skill fetch's archive gate, a vector index reset or the "
-        "state read of a write an erasure overtook on one replica can miss another's "
-        "write. Send every Loom process to one replica.",
+        "per-namespace bounds, a skill fetch's archive gate, a vector index reset, the "
+        "state read of a write an erasure overtook or an audit verifier pass on one "
+        "replica can miss another's write. Send every Loom process to one replica.",
     )
 
 

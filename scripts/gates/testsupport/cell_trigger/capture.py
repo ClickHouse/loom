@@ -941,22 +941,13 @@ class Workload:
                 for index in range(5):
                     value = take(
                         "worker",
-                        (
-                            "kind arm index claimed published failed expired_keys "
-                            "expired_evidence swept_settled published_audits"
-                        ),
+                        "kind arm index claimed published failed published_audits",
                     )
                     equal(
                         [value[k] for k in ("arm", "index", "claimed", "published", "failed")],
                         [arm, index, 500, 500, 0],
                     )
-                    for key in (
-                        "expired_keys",
-                        "expired_evidence",
-                        "swept_settled",
-                        "published_audits",
-                    ):
-                        integer(value[key])
+                    integer(value["published_audits"])
                 value = take("delivery_block", "kind arm elapsed_seconds rows rps")
                 equal([value["arm"], value["rows"]], [arm, 2500])
                 need(

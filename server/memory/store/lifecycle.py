@@ -21,7 +21,6 @@ from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
 from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.webhook_events import memory_change
@@ -37,7 +36,7 @@ from server.memory.store.inserts import (
     insert_embedding_rows,
     insert_memory_versions,
 )
-from server.memory.store.reads import get_by_id, memory_rows_by_identity_keys
+from server.memory.store.reads import heads_by_ids, memory_rows_by_identity_keys
 from server.memory.store.records import tombstone_decision_records
 from server.memory.store.redaction import delete_by_key
 from server.memory.store.rows import (
@@ -58,9 +57,6 @@ from server.observability.budget_shape import current_budget_shape, note_budget_
 from server.settings import settings
 
 _log = logging.getLogger(__name__)
-
-# Rows `write_versions_by_ids` reads concurrently.
-_READ_AT_ONCE = 16  # not a setting: the fan-out of one call
 
 
 async def write_versions_by_ids(
@@ -83,7 +79,7 @@ async def write_versions_by_ids(
     overrides on every persisted column carried forward, a fresh `version` unless it
     sets one; an `update` that raises writes nothing, since every row is built before
     any is written; `skip` and `update` run once every row is read. `namespace`: the
-    rows of that namespace (`reads.get_by_id`). `skip` leaves a row as it is; `strong`
+    rows of that namespace (`reads.heads_by_ids`). `skip` leaves a row as it is; `strong`
     reads read-your-writes, the status mirror's vector rows included.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
     Lifecycle in memory-architecture.md). `judged`: the rows land a verdict reached
@@ -98,7 +94,14 @@ async def write_versions_by_ids(
     if not memory_ids:
         return 0
     ch = ch or _default_client()
-    found = await _heads_by_ids(org, namespace, memory_ids, ch=ch, strong=strong)
+    ids = [mid for mid in map(str, memory_ids) if mid]
+    read = await heads_by_ids(org, namespace, ids, ch=ch, strong=strong)
+    # Each row once, however its id is spelled; an id not found is kept, for `whole`.
+    by_id: dict[str, MemoryRow | None] = {}
+    for mid in ids:
+        head = read.get(mid)
+        by_id.setdefault(str(head.memory_id) if head else mid, head)
+    found = list(by_id.values())
     rows: list[dict[str, Any]] = []
     sources: list[MemoryRow] = []
     for existing in found:
@@ -115,8 +118,8 @@ async def write_versions_by_ids(
     await insert_versions_over_heads(rows, sources, ch=ch, exact=exact)
     confirmed = rows
     if on_written is not None:
-        # Under Postgres the commit is over each head read (`heads_unchanged(exact=True)`)
-        # and keeps the newer version: a row is the head unless it is older than its read.
+        # Under Postgres the commit is over each head read (`heads_unchanged`) and keeps
+        # the newer version: a row is the head unless it is older than its read.
         heads = (
             {
                 _key_in_org(r): max(int(r["version"]), s.version)
@@ -140,32 +143,6 @@ async def write_versions_by_ids(
         )
     await _mirror_statuses(rows, ch=ch, judged=judged, strict=strict, sequential=strong)
     return len(confirmed)
-
-
-async def _heads_by_ids(
-    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient, strong: bool
-) -> list[MemoryRow | None]:
-    """Each id's head in `namespace`, once each in the order given, at most
-    `_READ_AT_ONCE` reads in flight."""
-    ids = list(dict.fromkeys(mid for mid in map(str, memory_ids) if mid))
-    gate = asyncio.Semaphore(_READ_AT_ONCE)
-
-    async def read(mid: str) -> MemoryRow | None:
-        async with gate:
-            return await get_by_id(
-                mid, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE, strong=strong
-            )
-
-    reads = [asyncio.ensure_future(read(mid)) for mid in ids]
-    try:
-        return list(await asyncio.gather(*reads))
-    except BaseException:
-        # Stop the other reads, letting any already cancelled finish their cleanup.
-        for r in reads:
-            if not r.cancelling():
-                r.cancel()
-        await asyncio.gather(*reads, return_exceptions=True)
-        raise
 
 
 async def _mirror_statuses(
@@ -360,6 +337,7 @@ async def insert_versions_over_heads(
     then: Callable[[], Awaitable[int | None]] | None = None,
     landed: Callable[[], Awaitable[None]] | None = None,
     documented: Sequence[bool] | None = None,
+    documents: Sequence[Mapping[str, Any]] = (),
     sources: Sequence[tuple[str, int]] = (),
     live_sources: bool = False,
     policy: Mapping[tuple[str, str], int] | None = None,
@@ -370,23 +348,25 @@ async def insert_versions_over_heads(
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
     the head is overtaken by it. Under Postgres only over that very version, else 503
-    (`heads_unchanged(exact=True)`): a copy never overwrites a write, a relabel or a
-    redaction it did not see; a key with no head read (None) is held to having no live
-    head. On ClickHouse, `exact` checks the rows under the same Keeper fences every
-    memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
-    it, only the insert is fenced and the source may have moved before the fence.
+    (`heads_unchanged`): a copy never overwrites a write, a relabel or a redaction it did
+    not see; a key with no head read (None) is held to having no live head. On ClickHouse,
+    `exact` checks the rows under the same Keeper fences every memory insert takes,
+    refusing a moved head with 503 `ADMISSION_CONTENDED`; without it, only the insert is
+    fenced and the source may have moved before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
     commit's lease, so a redaction waits out the ClickHouse writes it makes, and a failure
     of it is raised once the commit is published. `landed` runs once the rows are in,
     outside the lease: on ClickHouse right after the insert, before `then`; under Postgres
     after the publish, whatever `then` did. `documented`: the rows that owe a live search
-    document, which `then` writes; under Postgres only documents ClickHouse holds at
-    their row's version are settled, and the delivery worker builds one it did not.
-    `sources`: the revisions the rows copy (`Admission.sources`), with `live_sources`
-    each still its key's live head. `on_commit` is called once the rows are in, before
-    holder cleanup or publication can fail. A commit whose
-    publication is pending is done."""
+    document, which `then` writes unless `documents` holds them; under Postgres only
+    documents ClickHouse holds at their row's version are settled, and the delivery
+    worker builds one it did not. `documents`, under Postgres: every documented row's
+    search document, sent after the rows in the publish's flush, which settles it; no
+    settle read runs. `sources`: the revisions the rows copy (`Admission.sources`), with
+    `live_sources` each still its key's live head. `on_commit` is called once the rows
+    are in, before holder cleanup or publication can fail. A commit whose publication is
+    pending is done."""
     if not pg.enabled() or not rows:
         return await _insert_clickhouse_copies(
             rows,
@@ -402,7 +382,7 @@ async def insert_versions_over_heads(
     heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
     admission = pg_memory.Admission(
         generations=dict(policy or {}),
-        recheck=pg_memory.heads_unchanged(heads, exact=True),
+        recheck=pg_memory.heads_unchanged(heads),
         sources=sources,
         live_sources=live_sources,
     )
@@ -425,14 +405,14 @@ async def insert_versions_over_heads(
         try:
             with pg_lease.leased(committed.deadline), sequential_reads():
                 answer = await then() or 0
-            if documented:
+            if documented and not documents:
                 await _settle_documents(committed, documented, ch=ch)
         except pg_lease.PublicationPending:
             _log.warning("a copy's follow-up was left: its commit's lease ended first")
         except Exception as e:  # noqa: BLE001 — raised once the commit is published
             failed = e
     try:
-        await pg_publish.publish(committed, ch=ch)
+        await pg_publish.publish(committed, documents=documents, ch=ch)
     except pg_lease.PublicationPending:
         _log.info("committed %d version row(s) left for the delivery worker", len(rows))
     if landed is not None:
@@ -1190,9 +1170,7 @@ async def _tombstone_heads(
                 committed = await pg_publish.commit(
                     rows,
                     refuse_values=True,
-                    admission=pg_memory.Admission(
-                        recheck=pg_memory.heads_unchanged(heads, exact=True)
-                    ),
+                    admission=pg_memory.Admission(recheck=pg_memory.heads_unchanged(heads)),
                 )
             except pg_memory.HeadMoved:
                 rereads += 1

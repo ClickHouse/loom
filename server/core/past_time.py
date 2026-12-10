@@ -12,6 +12,7 @@ No I/O: every plane's domain and api code may import this module.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -46,6 +47,12 @@ def settle_seconds() -> float:
     """How long after an instant a write may still land with a stamp that old: a read
     and a write may each run to their deadline, on a clock up to the margin behind."""
     return settings.ch_timeout_read_s + settings.ch_timeout_write_s + CLOCK_MARGIN_S
+
+
+def settled_at(record_ns: int, now: datetime) -> bool:
+    """Whether the stamp `record_ns` is older than the settle window, so no write can
+    still land at or below it."""
+    return record_ns <= record_bound_ns(now - timedelta(seconds=settle_seconds()))
 
 
 @dataclass(frozen=True)
@@ -109,7 +116,7 @@ def resolve_instants(
             f"{field} is a record time in the future; send an instant at or before now, "
             "or leave it out to read what is held now"
         )
-    settled = record_ns <= record_bound_ns(now - timedelta(seconds=settle_seconds()))
+    settled = settled_at(record_ns, now)
     clock: Clock = "record" if world is None else "both"
     return Instants(clock, record_ns, world, settled=settled, version=version)
 
@@ -164,6 +171,32 @@ class KindCoverage(BaseModel):
     retained_from: datetime | None = None
     # Why the level is not exact.
     reason: str | None = None
+
+
+# Why a kind no read of the past reconstructs is at `none`.
+_NOT_READ = "this kind is not read at a past time"
+# The level a read of the past reconstructs each kind at, and the reason of a level that
+# is not exact. A content read names the kind it read; the statement of what a namespace
+# can answer for names every kind. A kind becomes reconstructible by changing its entry.
+KIND_LEVELS: dict[Kind, tuple[Level, str | None]] = {
+    "memory": ("exact", None),
+    "shared": ("exact", None),
+    "documents": ("identified", "the passages recorded then, with today's title and tags"),
+    "skills": ("exact", None),
+    "guides": ("exact", None),
+    "receipts": ("none", _NOT_READ),
+    "graph": ("today_only", "the graph is read as projected today"),
+    "conversations": ("none", _NOT_READ),
+    "code": ("none", _NOT_READ),
+    "tracker": ("none", _NOT_READ),
+}
+
+
+def kind_coverage(kind: Kind, *, retained_from: datetime | None = None) -> KindCoverage:
+    """How well `kind` is answered for, at the level and with the reason `KIND_LEVELS`
+    gives it."""
+    level, reason = KIND_LEVELS[kind]
+    return KindCoverage(kind=kind, level=level, retained_from=retained_from, reason=reason)
 
 
 class Gap(BaseModel):
@@ -228,7 +261,23 @@ def _stamp(instant: datetime) -> str:
     return as_aware_utc(instant).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def _gap_phrase(gap: Gap) -> str:
+def _day(instant: datetime) -> str:
+    return f"{as_aware_utc(instant).astimezone(UTC):%Y-%m-%d}"
+
+
+def _gap_phrase(gap: Gap, retained_from: datetime | None, said: Mapping[GapReason, str]) -> str:
+    if gap.kind == "shared" and gap.count is not None:
+        # Counted shared copies: those written before the history of shared copies
+        # began, and those whose newest row the history does not hold yet.
+        one = gap.count == 1
+        if gap.reason == "before_retained_history":
+            return f"{gap.count} predate{'s' if one else ''} retained history"
+        if gap.reason == "pending":
+            return f"{gap.count} {'is' if one else 'are'} still arriving"
+    if gap.reason in said:
+        return said[gap.reason]
+    if gap.reason == "before_retained_history" and retained_from is not None:
+        return f"{_GAP_PHRASES[gap.reason]}, which starts {_day(retained_from)}"
     if gap.reason != "date_not_stated":
         return _GAP_PHRASES[gap.reason]
     if gap.count is None:
@@ -240,6 +289,27 @@ def _listed(items: list[str]) -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
+def _subject(kind: Kind) -> str:
+    return "Shared copies" if kind == "shared" else kind.capitalize()
+
+
+def _further_kind(kind: KindCoverage, gaps: list[Gap]) -> str:
+    """The sentence of a kind named after the first: its level, and for shared copies
+    what the answer holds of them: complete, from where their history starts, or each
+    gap of the kind."""
+    if kind.kind != "shared":
+        return f"{_subject(kind.kind)}: {kind.level.replace('_', ' ')}."
+    own = [g for g in gaps if g.kind == kind.kind]
+    if own:
+        # The words a read gives for a reason are of its first kind, not of this one.
+        state = "; ".join(_gap_phrase(g, kind.retained_from, {}) for g in own)
+    elif kind.retained_from is not None:
+        state = f"complete from {_day(kind.retained_from)}"
+    else:
+        state = "complete"
+    return f"{_subject(kind.kind)}: {state}."
+
+
 def summary_sentence(
     *,
     clock: Clock,
@@ -249,27 +319,40 @@ def summary_sentence(
     kinds: list[KindCoverage],
     gaps: list[Gap],
     todays: list[str],
+    searched: bool = False,
+    gap_phrases: Mapping[GapReason, str] | None = None,
 ) -> str:
     """The coverage block as one line: the question, whether the answer is complete,
-    each further kind's level, what is today's, and the two sentences every answer
-    about the past ends with."""
+    the level of each further kind a read of the past reads (for shared copies, whether
+    they are complete and from when, or their gaps), what is today's, and the
+    two sentences every answer about the past ends with. `searched` (a search, which
+    reads one namespace where today's may read several) says so after naming it.
+    `gap_phrases` gives the words of a gap reason for an answer the reason's usual
+    words do not describe."""
     first = kinds[0] if kinds else None
-    subject = (first.kind if first else "memory").capitalize()
+    subject = _subject(first.kind if first else "memory")
     recorded = f"as recorded at {_stamp(known_as_of)}"
     if clock == "record" or as_of is None:
         lead = f"{subject} {recorded}"
     else:
         lead = f"{subject} about {_stamp(as_of)} {'as held now' if clock == 'world' else recorded}"
-    if gaps:
-        state = "incomplete: " + "; ".join(_gap_phrase(g) for g in gaps) + "."
-    elif first is not None and first.retained_from is not None:
-        state = f"complete from {as_aware_utc(first.retained_from).astimezone(UTC):%Y-%m-%d}."
+    retained_from = first.retained_from if first is not None else None
+    said = gap_phrases or {}
+    # Shared copies named after the first kind say their own gaps in their sentence.
+    shared_apart = any(k.kind == "shared" for k in kinds[1:])
+    own = [g for g in gaps if not (shared_apart and g.kind == "shared")]
+    if own:
+        state = "incomplete: " + "; ".join(_gap_phrase(g, retained_from, said) for g in own) + "."
+    elif retained_from is not None:
+        state = f"complete from {_day(retained_from)}."
     else:
         state = "complete."
     # An answer that names no namespace (an id that resolves to none) names none here.
     where = f" in namespace {namespace}" if namespace else ""
     parts = [f"{lead}{where}: {state}"]
-    parts += [f"{k.kind.capitalize()}: {k.level.replace('_', ' ')}." for k in kinds[1:]]
+    if searched:
+        parts.append("Only this namespace was searched.")
+    parts += [_further_kind(k, gaps) for k in kinds[1:] if k.level != "none"]
     shown = [t for t in todays if t != "access"]
     if shown:
         verb = "is" if len(shown) == 1 else "are"
@@ -288,8 +371,11 @@ def build_coverage(
     todays: list[str],
     retention_days: int | None,
     valid_basis: ValidBasis | None = None,
+    searched: bool = False,
+    gap_phrases: Mapping[GapReason, str] | None = None,
 ) -> Coverage:
-    """The coverage block of an answer read at `instants`."""
+    """The coverage block of an answer read at `instants`; `searched` for a search's,
+    and `gap_phrases` as `summary_sentence` takes them."""
     known_as_of = bound_time(instants.record_ns)
     return Coverage(
         clock=instants.clock,
@@ -312,5 +398,35 @@ def build_coverage(
             kinds=kinds,
             gaps=gaps,
             todays=todays,
+            searched=searched,
+            gap_phrases=gap_phrases,
         ),
+    )
+
+
+# Why a read that answers one kind names every other kind at `none`.
+ONE_KIND = "this read answers one kind"
+
+
+def todays_coverage(
+    as_of: datetime, *, namespace: str, kind: KindCoverage, todays: list[str], now: datetime
+) -> Coverage:
+    """The block of a read that filters today's state by the world time `as_of` and
+    reads no history: `kind` is the one kind it answers, at a level below `exact`, and
+    `todays` names what in the answer is today's. The answer is never complete: its one
+    gap says today's state stands in."""
+    instants = resolve_instants(as_of=as_of, now=now)
+    assert instants is not None  # a world time alone always resolves
+    others = [
+        KindCoverage(kind=other, level="none", reason=ONE_KIND)
+        for other in KIND_LEVELS
+        if other != kind.kind
+    ]
+    return build_coverage(
+        instants,
+        namespace=namespace,
+        kinds=[kind, *others],
+        gaps=[Gap(kind=kind.kind, reason="todays")],
+        todays=todays,
+        retention_days=None,
     )

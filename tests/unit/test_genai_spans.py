@@ -106,6 +106,21 @@ def test_usage_and_cost_land_on_the_span(monkeypatch: pytest.MonkeyPatch) -> Non
     assert span.attrs["gen_ai.usage.cost"] == pytest.approx(llm_cost_usd("gpt-4o-mini", 1000, 500))
 
 
+def test_the_span_prices_a_call_as_its_ledger_row_does() -> None:
+    """A free local server's call is booked under the `local` price; its span names the
+    served model (here one the table prices) but costs what the ledger row does."""
+    from types import SimpleNamespace
+
+    from server.llm.openai import _report
+    from server.observability.cost_accumulator import LOCAL_MODEL_PRICE
+
+    span = _FakeSpan()
+    gen = genai._Generation(span, "gpt-4o-mini")
+    reply = SimpleNamespace(tokens_in=1000, tokens_out=500, cached_in=0, text="")
+    _report(gen, LOCAL_MODEL_PRICE, SimpleNamespace(system="", user=""), reply)
+    assert span.attrs["gen_ai.usage.cost"] == 0.0
+
+
 @pytest.mark.parametrize(
     ("module", "ok_body"),
     [

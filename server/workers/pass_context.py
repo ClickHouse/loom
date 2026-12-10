@@ -57,6 +57,9 @@ class PassContext:
     # an `idle_interval_seconds` is next run after that instead of its
     # interval: it asks less often while the last answer was "nothing".
     idle: bool = False
+    # The pass left work it could not finish: a worker whose spec names a
+    # `behind_interval_seconds` is next run after that instead of its interval.
+    behind: bool = False
     # `code_git_fetch_timeout_s` as the supervisor read it at admission, the value
     # the pass deadline was computed from. A checkout move runs its git steps under
     # it, so an operator raising the setting mid-pass cannot outlast that deadline.
@@ -68,6 +71,9 @@ class PassContext:
     # reads it here, never from the registry, whose outcome may be an
     # earlier pass's.
     outcome: dict[str, Any] | None = None
+    # Counts the pass declared with `public_counts`. The status row keeps the keys
+    # `status.PUBLIC_COUNTS` names for the worker, a private pass's row included.
+    public_counts: dict[str, int] = field(default_factory=dict)
     # Set when the supervisor stopped this pass (cancelled, or cut at its
     # deadline): code of the pass still running, in a thread or past a
     # swallowed cancel, sees it at its next `check_stop()`.
@@ -201,6 +207,20 @@ def mark_idle() -> None:
         pass
 
 
+def mark_behind() -> None:
+    """Say this pass left work for the next one: the supervisor sleeps the spec's
+    `behind_interval_seconds` (when set) instead of its interval. Never raises; a call
+    outside a supervised pass is a debug line."""
+    try:
+        ctx = _current.get()
+        if ctx is None:
+            log.debug("pass_context.mark_behind outside a supervised pass")
+            return
+        ctx.behind = True
+    except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
+        pass
+
+
 def set_namespace(value: str) -> None:
     """Record `value` as the namespace this pass has reached; the supervisor writes the last
     one on this pass's `loom.worker_status` row. Never raises; a call outside a supervised
@@ -211,6 +231,20 @@ def set_namespace(value: str) -> None:
             log.debug("pass_context.set_namespace outside a supervised pass: %r", value)
             return
         ctx.namespace = str(value or "")[:MAX_NAMESPACE]
+    except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
+        pass
+
+
+def public_counts(**counts: int) -> None:
+    """Declare counts for this pass's `loom.worker_status` row; a later call of the same
+    key replaces it. The row keeps only the keys `status.PUBLIC_COUNTS` names for the
+    worker. Never raises; a call outside a supervised pass is a debug line."""
+    try:
+        ctx = _current.get()
+        if ctx is None:
+            log.debug("pass_context.public_counts outside a supervised pass: %r", counts)
+            return
+        ctx.public_counts.update(counts)
     except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
         pass
 

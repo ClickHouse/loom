@@ -275,6 +275,8 @@ def _application(settings: _Settings) -> Starlette:
         if secrets is not None and enrollment is not None
         else None
     )
+    if authorization is not None:
+        backend.refresh_with(authorization.refresh)
     app = create_app(service, enrollment, authorization)
 
     @asynccontextmanager

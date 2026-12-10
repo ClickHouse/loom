@@ -17,6 +17,7 @@ import pytest
 
 from server.core.hashing import sha256_value
 from server.memory import store as M
+from tests.unit.memory_store import heads_from
 
 
 @pytest.fixture(autouse=True)
@@ -412,8 +413,8 @@ def _native_admission(monkeypatch, ch):
     async def fetch(*args, **kwargs):
         return []
 
-    async def fetchval(*args, **kwargs):
-        return None
+    async def fetchval(sql, *args, **kwargs):
+        return True if "pg_try_advisory" in sql else None
 
     @asynccontextmanager
     async def transaction():
@@ -863,7 +864,7 @@ def _patch_memory_io(mp: pytest.MonkeyPatch, ch: Any, row: Any) -> None:
             on_inserted()
         return None
 
-    mp.setattr("server.memory.store.lifecycle.get_by_id", get_by_id)
+    mp.setattr("server.memory.store.lifecycle.heads_by_ids", heads_from(get_by_id))
     mp.setattr("server.memory.store.lifecycle.insert_memory_versions", no_insert)
     mp.setattr("server.memory.store.insert_memory_versions", no_insert)
     mp.setattr("server.memory.store.insert_versions_over_heads", no_insert)

@@ -7,8 +7,13 @@
   cell's own credential only, which its processes read until they have read `serving`,
   answered from each replica's read of the row at most once per
   `LOOM_ROUTER_DIRECTORY_CACHE_S` (a failed read answering 503 for that window);
+- `GET /cells/v1/cells/<cell>/placement?org=`: the cell an org is placed in, or null, for
+  the named cell's own credential, read from the directory with the cell's row, at most
+  `LOOM_ROUTER_PLACEMENTS_PER_MINUTE` per cell (429 past it); it places nothing;
 - `GET /cells/v1/cells/<cell>/capacity`: fresh placement limits, identity and database
   observation time for the named cell's own credential, with Cache-Control: no-store;
+- `/cells/v1/cells/<cell>/orgs/...`: the org directory, for the named cell's own credential
+  (`server/router/org_routes.py`);
 - `GET /cells/lookup?org=`: which cell, and at which host, an org lives in (unauthenticated,
   rate-limited per client address); a placed org's answer is cached and given while the
   directory cannot be read, and before any cell is registered the lookup answers 503 with
@@ -45,9 +50,11 @@
 Every refusal of a placement writes nothing. A malformed placement body answers 400; the
 directory's refusals answer 503, so the cell's request answers 503 and its retry is safe,
 except a new org longer than `cell.ORG_MAX_BYTES`, which answers 400 `ORG_TOO_LONG` and no
-retry places; a credential that names no cell, or not this one, answers 401. Operator
-placement refusals answer 409; the other operator routes answer a cell the directory does
-not hold 404 with `NO_SUCH_CELL`, so a 404 without it is a router of an earlier build.
+retry places. A new org that is another spelling of a placed one answers 503 like the other
+refusals, though no retry places it. A credential that names no cell, or not this one,
+answers 401. Operator placement refusals answer 409; the other operator routes answer a
+cell the directory does not hold 404 with `NO_SUCH_CELL`, so a 404 without it is a router
+of an earlier build.
 """
 
 from __future__ import annotations
@@ -88,6 +95,7 @@ from server.router.limits import (
     MAX_KEYS,
     Limiter,
 )
+from server.router.org_routes import OrgRoutes
 from server.settings import settings
 
 log = logging.getLogger("loom.router")
@@ -130,7 +138,7 @@ def _parsed(raw: bytes | None) -> Any:
         return None
 
 
-async def _body(request: Request) -> Any:
+async def json_body(request: Request) -> Any:
     return _parsed(await _bounded(request))
 
 
@@ -222,6 +230,9 @@ class Router:
         # consume ordinary lookups. The operator's administration reads, like its other
         # routes, are unlimited.
         self._administration = Limiter(settings.router_lookups_per_minute, clock=clock)
+        # A cell's placement reads, per authenticated cell: the same per-minute limit as its
+        # placements, counted apart so reads never use up placements.
+        self._placement_reads = Limiter(settings.router_placements_per_minute, clock=clock)
         # The cells with a capacity read in flight: one each, never queued.
         self._capacity_reading: set[str] = set()
         # The cells' credential hashes, read from the directory at most once per
@@ -254,7 +265,7 @@ class Router:
         self._states: dict[str, _StateRead] = {}
         self._states_lock = asyncio.Lock()
 
-    def _forget_credentials(self) -> None:
+    def forget_credentials(self) -> None:
         self._credentials_gen += 1
         self._credentials_at = None
         self._states.clear()  # the rows they were read with are older than the change
@@ -278,7 +289,7 @@ class Router:
                 raise directory.DirectoryUnavailable(self._credentials_error)
             return self._credentials.get(name, ())
 
-    async def _authenticated(self, request: Request, name: str) -> str | JSONResponse:
+    async def authenticated(self, request: Request, name: str) -> str | JSONResponse:
         """The SHA-256 of the bearer when it is cell `name`'s credential as the router
         caches it, else the refusal: 401, or 503 while the directory cannot be read. A
         wrong credential reads nothing; each route checks the hash against its row too."""
@@ -297,13 +308,13 @@ class Router:
     async def place(self, request: Request) -> JSONResponse:
         if not _bearer(request):
             return _refused(401, "the credential names no cell of this directory")
-        body = await _body(request)
+        body = await json_body(request)
         if not isinstance(body, dict):
             return _refused(400, "a placement is a JSON object: org, cell, fingerprint")
         org, name = cell_state.named_org(body.get("org")), body.get("cell")
         if org is None or not is_cell_name(name):
             return _refused(400, "a placement names an org and a cell")
-        presented = await self._authenticated(request, name)
+        presented = await self.authenticated(request, name)
         if isinstance(presented, JSONResponse):
             return presented
         if not self.placements.admit(name):
@@ -335,7 +346,7 @@ class Router:
             if replaced:
                 # The cached hash is older than the row: read the directory again on
                 # the next call, and answer as for any credential the row does not hold.
-                self._forget_credentials()
+                self.forget_credentials()
                 return _refused(401, "the credential names no cell of this directory")
             return _refused(503, e.reason)
         log.info("placement of %s: %s (asked by %s)", org, winner, name)
@@ -382,13 +393,13 @@ class Router:
         `recording` records a new org only while this answers `attaching`; any other
         answer counts as unreadable there."""
         name = request.path_params["cell"]
-        presented = await self._authenticated(request, name)
+        presented = await self.authenticated(request, name)
         if isinstance(presented, JSONResponse):
             return presented
         read = await self._state_row(name)
         if read.row is not None and not read.row.holds(presented):
             # The cached row predates a rotation the credential cache has seen: read again.
-            self._forget_credentials()
+            self.forget_credentials()
             read = await self._state_row(name)
         if read.error:
             return _refused(503, read.error)
@@ -399,11 +410,34 @@ class Router:
             return _refused(401, "the credential names no cell of this directory")
         return JSONResponse({"cell": row.cell, "state": row.state})
 
+    async def placement(self, request: Request) -> JSONResponse:
+        """`GET /cells/v1/cells/<cell>/placement?org=`: where the directory places an org,
+        or null, for the cell's own credential. A cell asks it for an org its registry has
+        no row for, which the placement call would place."""
+        name = request.path_params["cell"]
+        presented = await self.authenticated(request, name)
+        if isinstance(presented, JSONResponse):
+            return presented
+        org = cell_state.named_org(request.query_params.get("org"))
+        if org is None:
+            return _refused(400, "a placement read names an org: ?org=")
+        if not self._placement_reads.admit(name):
+            wait = str(self._placement_reads.wait_s(name))
+            return _refused(429, "placement read limit reached", {"Retry-After": wait})
+        try:
+            found = await directory.placement_read(name, org)
+        except directory.DirectoryUnavailable as e:
+            return _refused(503, e.reason)
+        if found is None or not found.holds(presented):
+            self.forget_credentials()
+            return _refused(401, "the credential names no cell of this directory")
+        return JSONResponse({"org": org, "cell": found.placed})
+
     async def capacity(self, request: Request) -> JSONResponse:
         """Read only this cell's fresh placement limits with its own credential."""
         headers = {"Cache-Control": "no-store"}
         name = request.path_params["cell"]
-        presented = await self._authenticated(request, name)
+        presented = await self.authenticated(request, name)
         if isinstance(presented, JSONResponse):
             presented.headers.update(headers)
             return presented
@@ -427,7 +461,7 @@ class Router:
         finally:
             self._capacity_reading.discard(name)
         if found is None or not found.holds(presented):
-            self._forget_credentials()
+            self.forget_credentials()
             return _refused(401, "the credential names no cell of this directory", headers)
         return JSONResponse(
             {
@@ -703,7 +737,7 @@ class Router:
         # This replica reads the hashes again on its next call. A 503 is included: its
         # change may have committed (BACKEND_UNAVAILABLE).
         if response.status_code in (200, 503):
-            self._forget_credentials()
+            self.forget_credentials()
         return response
 
     def _forget_routing(self) -> None:
@@ -719,7 +753,7 @@ class Router:
             return refusal
         if refusal := _malformed_cell_refusal(request):
             return refusal
-        parsed = _registration(request.path_params["cell"], await _body(request))
+        parsed = _registration(request.path_params["cell"], await json_body(request))
         if isinstance(parsed, JSONResponse):
             return parsed
         reg, nonces = parsed
@@ -748,7 +782,7 @@ class Router:
         except directory.DirectoryUnavailable as e:
             return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
         finally:
-            self._forget_credentials()
+            self.forget_credentials()
             self._forget_routing()
         return JSONResponse(
             {
@@ -790,7 +824,7 @@ class Router:
             return _refused(401, "the cell credential is not this cell's")
         # The cached credential check comes first, so a stranger neither reads the
         # directory nor spends the limit of a cell it does not hold.
-        presented = await self._authenticated(request, name)
+        presented = await self.authenticated(request, name)
         if isinstance(presented, JSONResponse):
             return presented
         if not self._administration.admit(name):
@@ -1211,7 +1245,7 @@ class Router:
         )
         # A 503 is included: the removal may have committed (BACKEND_UNAVAILABLE).
         if response.status_code in (200, 503):
-            self._forget_credentials()
+            self.forget_credentials()
             self._forget_routing()
         return response
 
@@ -1854,6 +1888,8 @@ async def _not_found(_request: Request) -> JSONResponse:
 
 def build_app(router: Router | None = None) -> Starlette:
     router = router or Router()
+    org_routes = OrgRoutes(router, placement_refusal)
+    orgs_at = "/cells/v1/cells/{cell}/orgs"
 
     @asynccontextmanager
     async def _lifespan(_app: Starlette) -> AsyncIterator[None]:
@@ -1873,7 +1909,16 @@ def build_app(router: Router | None = None) -> Starlette:
                 methods=["POST"],
             ),
             Route("/cells/v1/cells/{cell}", router.cell_state, methods=["GET"]),
+            Route("/cells/v1/cells/{cell}/placement", router.placement, methods=["GET"]),
             Route("/cells/v1/cells/{cell}/capacity", router.capacity, methods=["GET"]),
+            Route(orgs_at, org_routes.list, methods=["GET"]),
+            Route(f"{orgs_at}/create", org_routes.create, methods=["POST"]),
+            Route(f"{orgs_at}/update", org_routes.update, methods=["POST"]),
+            Route(f"{orgs_at}/get", org_routes.get, methods=["GET"]),
+            Route(f"{orgs_at}/changes", org_routes.changes, methods=["GET"]),
+            Route(f"{orgs_at}/backfill", org_routes.backfill, methods=["POST"]),
+            Route(f"{orgs_at}/reconciled", org_routes.reconciled, methods=["POST"]),
+            Route(f"{orgs_at}/carry", org_routes.carry, methods=["POST"]),
             Route(
                 "/cells/v1/cells/{cell}/administration",
                 router.administration_identity,

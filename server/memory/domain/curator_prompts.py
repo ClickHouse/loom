@@ -49,6 +49,14 @@ REASON_TITLES: dict[str, str] = {
     "sensitive": "A secret or personal data",
     "unclear": "The guide or the fact does not say enough",
 }
+# Why a stored opinion is not served, with the title every client shows for it: the
+# proposal holds other text than the model read, or the guide has another revision.
+PROPOSAL_CHANGED = "proposal_changed"
+EVIDENCE_CHANGED = "evidence_changed"
+WITHHELD_TITLES: dict[str, str] = {
+    PROPOSAL_CHANGED: "Text changed since opinion",
+    EVIDENCE_CHANGED: "Guide changed since opinion",
+}
 
 _OPINION_TASK = (
     "You review one fact proposed for a team's shared memory. The team's guide says what "

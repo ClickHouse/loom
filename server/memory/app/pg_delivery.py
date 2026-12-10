@@ -14,13 +14,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any
 
 from server.core import ch_errors, pg, pg_lease
 from server.core.error_summary import error_summary
-from server.memory.store import pg_memory, pg_publish
+from server.memory.store import pg_memory, pg_publish, refusals
 from server.memory.store.pg_memory import Claimed
 from server.memory.store.rows import (
     IdentityKey,
@@ -85,10 +86,12 @@ async def publish_audit_outbox(limit: int) -> int:
     rows wait for their claim to end. Returns how many were published."""
     published = claimed = 0
     while claimed < limit:
-        rows, start_by = await pg_memory.claim_outbox(limit - claimed)
-        if not rows:
+        rows, parked, start_by = await pg_memory.claim_outbox(limit - claimed)
+        if not rows and not parked:
             break
-        claimed += len(rows)
+        claimed += len(rows) + parked
+        if not rows:
+            continue  # the claim only parked rows: others may be due
         error = await _publish_audits(rows, start_by)
         if error is None:
             published += len(rows)
@@ -107,6 +110,12 @@ async def publish_audit_outbox(limit: int) -> int:
             else:
                 await _refused([row], error)
     return published
+
+
+async def oldest_owed_audit_ts() -> datetime | None:
+    """The oldest `ts` of an audit row Postgres owes ClickHouse and will publish (None:
+    none): the audit verifier closes no window at or after it."""
+    return await pg_memory.oldest_owed_audit_ts()
 
 
 async def _stops_pass(error: Exception) -> bool:
@@ -342,7 +351,9 @@ async def publish_claims(claims: list[Claimed], *, worker: bool = True) -> tuple
     row, publishes a stub of it. A pass that ends without an outcome for a claim
     (ClickHouse unavailable, a Postgres outage, a cancellation) releases it: taken over
     again, it counts no attempt (`pg_memory.release`); the worker's cancelled pass keeps
-    the mark of the publish that was running (`_Pass`)."""
+    the mark of the publish that was running (`_Pass`). The claims of a namespace an
+    erasure holds (`refusals.RefusalLocked`) are released the same way, and the pass
+    goes on to the next namespace."""
     run = _Pass(worker=worker)
     # A namespace at a time, the one holding the oldest claim first (`claim_due`'s order).
     groups: dict[tuple[str, str], list[Claimed]] = {}
@@ -351,7 +362,11 @@ async def publish_claims(claims: list[Claimed], *, worker: bool = True) -> tuple
     try:
         for group in groups.values():
             run.check_time()
-            await _publish_namespace(group, run)
+            try:
+                await _publish_namespace(group, run)
+            except refusals.RefusalLocked:
+                log.info("pg_delivery: an erasure holds %s; its claims wait", _ns(group[0]))
+                await pg_memory.release(group)
     except _Stopped:
         await pg_memory.release(claims)
     except asyncio.CancelledError:
@@ -389,7 +404,9 @@ async def _publish_namespace(group: list[Claimed], run: _Pass) -> None:
         except Exception as e:  # each claim is tried on its own below
             why = error_summary(e)
             if await ch_errors.refused_nothing(e, probe=run.worker):
-                log.warning("pg_delivery: ClickHouse unavailable (%s); pass stopped", why)
+                busy = isinstance(e, (pg.PgPoolBusyError, pg.PgSessionBusyError))
+                cause = "Postgres connections all in use" if busy else "ClickHouse unavailable"
+                log.warning("pg_delivery: %s (%s); pass stopped", cause, why)
                 raise _Stopped from e
             log.warning("pg_delivery: a batch of %s failed (%s); one at a time", _ns(batch[0]), why)
     async for c in _one_by_one([*alone, *batch], run):
@@ -474,13 +491,15 @@ def _ns(c: Claimed) -> tuple[str, str]:
     return (c.org, c.namespace)
 
 
-async def deliver_namespace(org: str, namespace: str) -> int:
-    """Publish a few of the namespace's deliveries whose lease ran out, now
-    (LOOM_PG_ADMISSION_HELP_ROWS, oldest first): what an admission waiting on them does
-    instead of waiting for the next pass. Never raises: another writer's revision that
-    fails is the delivery worker's to retry, and the admission keeps waiting."""
+async def deliver_namespace(org: str, namespace: str, seqs: Sequence[int] | None = None) -> int:
+    """Publish a few of the namespace's deliveries whose lease ran out (of `seqs` alone when
+    given), now (LOOM_PG_ADMISSION_HELP_ROWS, oldest first): what an admission waiting on
+    them does instead of waiting for the next pass. Never raises: another writer's revision
+    that fails is the delivery worker's to retry, and the admission keeps waiting."""
     try:
-        claims = await pg_memory.claim_due(settings.pg_admission_help_rows, scope=(org, namespace))
+        claims = await pg_memory.claim_due(
+            settings.pg_admission_help_rows, scope=(org, namespace), seqs=seqs
+        )
         landed, _ = await publish_claims(claims, worker=False) if claims else (0, 0)
         return landed
     except Exception as e:  # noqa: BLE001 — someone else's delivery must not fail this write

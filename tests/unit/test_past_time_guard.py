@@ -114,3 +114,65 @@ def test_memory_get_takes_the_version_as_a_decimal_string() -> None:
     for bad in ("-1", "1e3", "12 ", "", str(2**64), -1):
         with pytest.raises(ValidationError):
             MemoryGetInput(**identity, version=bad)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"known_as_of": "at"}, {"as_of": "at"}, {"as_of": "at", "stated_dates_only": True}],
+)
+async def test_search_trace_refuses_a_time_field(fields: dict[str, Any]) -> None:
+    """memory.search_trace scores today's vectors. Its input is the search's, so the
+    transport guard lets a time field through and the handler refuses it by name."""
+    from server.memory.api.models_search import MemorySearchTraceInput
+    from server.memory.app.search.trace import handle_memory_search_trace
+
+    sent = {k: (_at() if v == "at" else v) for k, v in fields.items()}
+    input = MemorySearchTraceInput(org="o", namespace="n", query="q", **sent)
+    with pytest.raises(PastTimeUnsupportedError, match="memory.search_trace") as refused:
+        await handle_memory_search_trace(input)
+    for name in fields:
+        assert name in str(refused.value)
+
+
+def test_the_search_ops_take_both_time_fields() -> None:
+    for name in ("memory.search", "memory.ask"):
+        assert {"known_as_of", "as_of", "as_of_basis", "stated_dates_only"} <= _fields(_op(name))
+    assert {"known_as_of", "as_of"} <= _fields(_op("search.query"))
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("namespace_scope", "all_mine"),
+        ("namespace_scope", "taken_up"),
+        ("page", "p-1"),
+        ("legs", ["sessions"]),
+        ("bodies", "unit"),
+        ("bodies", "source"),
+        ("entity_filter", ["Osaka"]),
+        ("category", "ops"),
+        ("quality_filter", True),
+        ("min_similarity", 0.4),
+        ("min_body_chars", 10),
+        ("source_span_chars", 200),
+    ],
+)
+def test_a_search_option_only_todays_state_answers_is_refused(option: str, value: Any) -> None:
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import past_time as search_past_time
+
+    base: dict[str, Any] = {"org": "o", "namespace": "n", "query": "q", "known_as_of": _at()}
+    with pytest.raises(PastTimeUnsupportedError, match=option):
+        search_past_time.asked("memory.search", MemorySearchInput(**{**base, option: value}))
+    # The same option with no time field is a search of today's state.
+    today = {k: v for k, v in base.items() if k != "known_as_of"}
+    assert (
+        search_past_time.asked("memory.search", MemorySearchInput(**{**today, option: value}))
+        is None
+    )
+    # A soft category is a rank boost and is ignored, not refused.
+    soft = MemorySearchInput(**base, category="ops", category_soft=True)
+    assert search_past_time.asked("memory.search", soft) is not None
+    # The shared copies are searched at another time as the private rows are.
+    shared = MemorySearchInput(**base, scope="shared")
+    assert search_past_time.asked("memory.search", shared) is not None

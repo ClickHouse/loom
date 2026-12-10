@@ -1,11 +1,16 @@
 // The memory rows' client behind the `api.ts` barrel: the list, the reads by key and by id,
-// and the writes a card or the drawer makes. Only lazily loaded views call these, so they
-// load with those views; their wire shapes stay in `api.ts`.
-import { post } from "../api";
+// and the writes a card, the drawer or a bulk expire makes. Only lazily loaded views call
+// these, so they load with those views; their wire shapes stay in `api.ts`.
+import { LONG_CALL_MS, post } from "../api";
 import type {
   CopyToResult,
   Identity,
+  MemoryApplyBody,
+  MemoryApplyResult,
+  MemoryApplyWrite,
   MemoryById,
+  MemoryChangeKind,
+  MemoryChangesResponse,
   MemoryDetail,
   MemoryListEntry,
   MemoryListResponse,
@@ -86,6 +91,31 @@ export async function listMemories(
   return out;
 }
 
+/** The keys of the namespace that changed after `since` (a record time), every agent's,
+ *  user's and session's the caller may read: no agent is sent, so none narrows the list.
+ *  A later page sends the first page's `since` and `until` as they were sent, with the
+ *  cursor: the cursor holds the time of a read that sent no `until`. */
+export async function memoryChanges(
+  id: Identity,
+  since: string,
+  opts: { until?: string; cursor?: string; limit?: number; kinds?: MemoryChangeKind[] } & RequestOpts = {},
+): Promise<MemoryChangesResponse> {
+  return post<MemoryChangesResponse>(
+    "/v1/memory.changes",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      since,
+      limit: opts.limit ?? 200,
+      ...(opts.until ? { until: opts.until } : {}),
+      // The kinds narrow the page, never the counts; a cursor reads back under the same kinds.
+      ...(opts.kinds?.length ? { kinds: opts.kinds } : {}),
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
+    },
+    opts.signal,
+  );
+}
+
 /** Bring a row back live: undo a tombstone within the 14-day grace window, or undo a
  *  supersession (a row Loom retired on its own, or a later write replaced). Returns
  *  restored=true on success, expired=true if the delete window has closed, restored=false
@@ -123,7 +153,12 @@ export async function restoreMemory(
 export async function getMemory(
   id: Identity,
   key: string,
-  opts: { include_recall_breakdown?: boolean; known_as_of?: string; as_of?: string } & RequestOpts = {},
+  opts: {
+    include_recall_breakdown?: boolean;
+    known_as_of?: string;
+    as_of?: string;
+    version?: string;
+  } & RequestOpts = {},
 ): Promise<MemoryDetail> {
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
@@ -131,6 +166,8 @@ export async function getMemory(
   // row from a server that does not read the fields, which answers without `coverage`.
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
   if (opts.as_of) body["as_of"] = opts.as_of;
+  // That exact revision, by its version as a decimal string: the number is past 2^53.
+  if (opts.version) body["version"] = opts.version;
   return post<MemoryDetail>("/v1/memory.get", body, opts.signal);
 }
 
@@ -356,4 +393,19 @@ export async function copyMemoryTo(
     target_key: opts.targetKey ?? null,
     rationale: opts.rationale ?? "",
   });
+}
+
+// Expire memories in bulk (memory.apply): a preview lists what a filter selects and writes
+// nothing, and the write names the previewed rows to change. The write changes its rows one
+// at a time, so it gets the long-call bound.
+export async function applyMemories(
+  id: Pick<Identity, "org" | "namespace">,
+  body: MemoryApplyBody | MemoryApplyWrite,
+  opts: RequestOpts = {},
+): Promise<MemoryApplyResult> {
+  return post<MemoryApplyResult>(
+    "/v1/memory.apply",
+    { org: id.org, namespace: id.namespace, ...body },
+    opts.signal ?? (body.dry_run ? undefined : AbortSignal.timeout(LONG_CALL_MS)),
+  );
 }

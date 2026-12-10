@@ -6,6 +6,7 @@ import {
   accessRuleWords,
   detailsHidden,
   evidenceWords,
+  isAssignedSource,
   isWorkerSource,
   kindLabel,
   sourceConfigText,
@@ -16,6 +17,7 @@ import {
 } from "../lib/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
+import { NameBadge } from "../components/AgentBadge";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../components/ui";
 
@@ -58,7 +60,8 @@ export function SourceDetailsDialog({
   const worker = !!detail && isWorkerSource(detail);
   const hidden = !!detail && (detailsHidden(detail) || worker);
   const unavailable = worker ? WORKER : detail?.owned_by_caller ? UNVERIFIED : UNAVAILABLE;
-  const rule = accessRuleWords(detail?.access_rule, noun);
+  // A source worker's registration reads selected resources, live or from a copy.
+  const rule = accessRuleWords(detail?.access_rule, noun, worker && !!detail && !isAssignedSource(detail));
   const evidence = detail ? evidenceWords(detail) : null;
   // The provider answers a connected source's owner live only when the server verified
   // them and the source is served, which is when the provider's permissions decide who
@@ -80,7 +83,8 @@ export function SourceDetailsDialog({
               ))}
             </MetaRow>
             {/* Whether a current listing of the provider's permissions stands behind the
-                copies; only a connected source those permissions decide has the state. */}
+                copies: a connected source's to its owner, and that of a source no person
+                owns to the place's administrators. */}
             {evidence && (
               <MetaRow label="Permissions">
                 {evidence.badge && (
@@ -118,6 +122,13 @@ export function SourceDetailsDialog({
               ))
             )}
             {!!detail.include?.length && <MetaRow label="File kinds">{detail.include.join(", ")}</MetaRow>}
+            {/* The person whose account reads the source, and who alone reconnects it:
+                answered to them and to the place's administrators. */}
+            {!!detail.owner_subject && (
+              <MetaRow label="Connected by">
+                <NameBadge name={detail.owner_subject} quiet />
+              </MetaRow>
+            )}
             <MetaRow label="Added by">{hidden ? unavailable : detail.created_by || "—"}</MetaRow>
             <MetaRow label="Last sync">
               {hidden && unavailable}

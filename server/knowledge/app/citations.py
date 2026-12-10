@@ -38,6 +38,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
+from server.knowledge.app import copy_freshness
 from server.knowledge.app.document_reads import document_heads
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import (
@@ -261,7 +262,9 @@ async def _identified(
             continue
         listed = _keys_that_fit(pending)
         with own_write_reads():
-            heads = await documents_repo.revision_heads(org, ns, list(listed))
+            heads = await documents_repo.revision_heads(
+                org, ns, await copy_freshness.served(org, ns, listed)
+            )
         for p in pending:
             head = heads.get(p.ref.key)
             if p.ref.key not in listed:
@@ -307,8 +310,10 @@ async def _compared(
     the bytes that were read."""
     left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
+        # Asked again: a source may pass the bound between the two reads.
+        served = await copy_freshness.served(org, ns, [d.key for d in documents])
         with own_write_reads():
-            read = await documents_repo.get_many_by_uris(org, ns, [d.key for d in documents])
+            read = await documents_repo.get_many_by_uris(org, ns, served)
         rows = {row.source_uri: row for row in read}
         for document in documents:
             row = rows.pop(document.key, None)
@@ -330,6 +335,14 @@ async def _compared(
                 for answer in compared.values():
                     if answer.verdict == "found":
                         answer._doc_sha256 = row.content_sha256
+                    if answer.verdict != "unchecked":
+                        # The row holds the cited text. Its writer wrote the cited
+                        # revision only when the row is that revision: a hash names
+                        # the text, whichever revision holds it.
+                        answer._doc_revision = row.revision
+                        answer._doc_actor = row.actor
+                        answer._doc_source_class = row.source_class
+                        answer._doc_ingested_at = row.ingested_at
                 answers.update(compared)
 
 

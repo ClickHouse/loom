@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.memory import store as mr
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,7 +67,12 @@ def test_insert_memory_versions_refuses_an_unknown_column_and_writes_a_full_row_
     assert n == 2
     ((table, rows, settings),) = ch.inserted
     assert table == "loom.memory" and len(rows) == 2
-    assert settings == {"async_insert": 0, "wait_for_async_insert": 1}
+    assert settings == {
+        "async_insert": 0,
+        "wait_for_async_insert": 1,
+        # a retried block lands once in the tables the views of loom.memory fill
+        "deduplicate_blocks_in_dependent_materialized_views": 1,
+    }
     assert asyncio.run(mr.insert_memory_versions([], ch=_CH())) == 0
 
 
@@ -83,11 +89,11 @@ def _schema_columns(table: str) -> list[str]:
     assert m, table
     # A MATERIALIZED column is the table's own (`value_preview`,
     # `value_len`) — no writer carries it, so it is not a
-    # persisted column here.
+    # persisted column here; nor are the retention stamps, which ch.insert sets.
     return [
         name
         for name, rest in re.findall(r"(?m)^\s{4}`(\w+)`(.*)$", m.group(1))
-        if " MATERIALIZED " not in rest
+        if " MATERIALIZED " not in rest and name not in STAMP_COLUMNS
     ]
 
 
@@ -233,6 +239,11 @@ _EMBEDDING_ALLOW: dict[tuple[str, str], str] = {
     ("server/memory/app/namespace_rollback.py", "_follow_ups"): (
         "apply_rollback builds each stub with build_embedding_row (_stub); _write's nested "
         "follow-up inserts them under the commit's lease"
+    ),
+    ("server/memory/workers/embedding.py", "_insert"): (
+        "run_pass hands it the pass's rows, each built with build_embedding_row (its retry "
+        "stubs, _replacement_rows, _stubs_still_served); _insert only sends them, a "
+        "namespace at a time when an erasure holds a scope"
     ),
 }
 

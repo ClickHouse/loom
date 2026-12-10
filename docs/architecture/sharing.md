@@ -121,11 +121,11 @@ saved ones included.
 ## Collection spend policy
 
 [`collection.budget_set`](../reference/operations/collection.md#collectionbudget_set)
-lets a collection's admin change its rolling 24-hour USD cap, its separate named-user
-cap and its budget warning inbox. An omitted field keeps its stored value; a zero cap
-inherits the server default, and an empty inbox disables warnings. A warning inbox must
-belong to the same collection. Personal, missing and retired collections cannot be
-configured through this operation.
+lets a collection's admin change its USD cap over the current hour and the 24 before
+it, its separate named-user cap and its budget warning inbox. An omitted field keeps its
+stored value; a zero cap inherits the server default, and an empty inbox disables
+warnings. A warning inbox must belong to the same collection. Personal, missing and
+retired collections cannot be configured through this operation.
 
 The audited operation holds the directory-row claim from read through write and carries
 every unrelated directory column forward. It changes no collection membership, tree,
@@ -262,6 +262,31 @@ one per mail thread, so no send queues behind another of the request and one req
 spends a bounded share of the org's hourly mail; any other admin sees the request in the
 dashboard. A request that reads the mail limits answers once its emails are sent or past
 `smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms.
+
+A namespace with no live admin grant (registered by a first write, which writes no grant,
+or left by an erased account's revoked grants) has no admin to decide a request. Its
+requests wait on the org's admins, the principals who can already adopt it
+(`/v1/admin/namespace.adopt`). `grants.pending_for_me` reads them in the same statement as
+the requests in the namespaces the caller administers, one pass over the org's grants that
+counts each namespace's live admins, when the caller holds `org_admin` (a platform admin
+too) on a token with no per-namespace roles. The statement leaves out the namespaces the
+directory restricts, those whose directory row is inactive or missing and, for a claim
+that names namespaces, those it does not name, except where a platform admin's own
+authority reaches past the claim (a `write_namespaces` claim still holds it); the
+handler then keeps a request only where the gate admits the caller at admin, the same
+check `grants.approve` makes, once per namespace. So every row listed is one its reader
+can decide, and these rows say `has_admin: false`. Rows the gate refuses are skipped by
+reading further windows of at least 500 rows, at most four a poll; behind a longer run of
+refused rows, older requests on namespaces with no admin are not listed until that run
+shrinks, while one more read past the cap lists the older requests in the caller's own
+namespaces. The gate keeps out another org's admins and every restricted namespace, which
+no org authority reaches, so the list never names one to an org admin who may not know of
+it. With no one able to decide it, `namespace.join` refuses a request on a restricted
+namespace with no admin (409, `reason: "no_admin"`) instead of filing it. The caller
+already knows the name there: they hold a grant or request on it, or it is a listed
+repository, whose listing already says it has no maintainer. No one is emailed about a
+request on a namespace with no admin: `org_admin` is a token role with no account behind
+it, and a platform admin runs the deployment for every org.
 
 A password account's address is whatever its sign-up typed, unchecked: where sign-up is
 open, anyone can make an outside address count by signing up under it, and the limits
@@ -531,6 +556,14 @@ One text serves agents and people, so there is no second copy to drift.
 - **Inheritance resolved at write time.** Moving a collection would rewrite the grants of
   every descendant; resolving at check time from a cached tree costs a walk of at most
   eight parents.
+- **Letting the directory row's owner decide a request on a namespace with no admin.** The
+  owner of a row registered by a first write is whoever wrote first, often a harness or a
+  bot, and holds no admin grant, so it could not approve the request it was shown.
+- **Platform admins alone deciding it.** An org run by `org_admin` tokens would have
+  nobody, and the deployment's operators would become the inbox of every org's requests.
+- **Filing a request on a restricted namespace with no admin.** Nobody could see or decide
+  it while the namespace has no admin, and the requester would read it as waiting; the
+  refusal says so at once, and they ask again once it has one.
 
 ## Related
 

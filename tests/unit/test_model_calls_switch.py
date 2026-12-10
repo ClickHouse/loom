@@ -1011,13 +1011,14 @@ def test_a_reembed_leaves_a_switched_off_orgs_rows_and_counts_them(monkeypatch) 
     assert any("switched-off org" in line for line in lines)  # the CLI prints it
 
 
-def test_without_a_header_a_batch_splits_by_org_only_when_one_is_switched_off() -> None:
+def test_without_a_header_a_batch_splits_by_org() -> None:
     assert settings.inference_customer_header == ""
-    rows = [customer.Attribution(org) for org in ("acme", "beta", "acme")]
+    rows = [customer.Attribution(org, "n") for org in ("acme", "beta", "acme")]
+    by_org = {customer.Attribution("acme"): [0, 2], customer.Attribution("beta"): [1]}
     switch_off()
-    assert asyncio.run(customer.groups(rows)) == {customer.Attribution(): [0, 1, 2]}
+    assert asyncio.run(customer.groups(rows)) == by_org
     switch_off("acme")
-    assert asyncio.run(customer.groups(rows)) == {rows[0]: [0, 2], rows[1]: [1]}
+    assert asyncio.run(customer.groups(rows)) == by_org
 
 
 def test_a_reembed_page_without_a_header_leaves_the_rows_of_an_org_switched_off_mid_run(

@@ -64,6 +64,7 @@ from server.memory.app.handlers import handle_memory_get  # noqa: E402
 from server.memory.app.provenance import writer_actor  # noqa: E402
 from server.memory.app.write import handle_memory_set  # noqa: E402
 from server.operations.base import Role  # noqa: E402
+from server.settings import settings  # noqa: E402
 from server.tasks.api.models_run import RunBeginInput  # noqa: E402
 from server.tasks.app.run import handle_run_begin  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
@@ -189,6 +190,7 @@ async def test_open_stores_every_column_and_get_reads_it_back(team: _Team) -> No
         "plan_items": 0,
         "applied_items": 0,
         "outcomes": [],
+        "reports": [],
         "opened_at": correction["opened_at"],
         "updated_at": correction["updated_at"],
     }
@@ -386,6 +388,9 @@ async def _report(org: str) -> str:
 async def test_a_blank_opener_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     org = unique_org("corrb")
     _as(monkeypatch, org, None, Role.WRITER)
+    # On a single-user server only this machine reaches, a call without a token opens as
+    # the one user (`server.auth.single_user`); a server bound beyond loopback has none.
+    monkeypatch.setattr(settings, "bind_host", "0.0.0.0")
     ref = await _run(org)
     with pytest.raises(ValidationError) as refused:
         await _open(org, [ref])
@@ -1827,12 +1832,18 @@ async def test_a_plan_with_one_true_and_one_altered_citation_counts_one_not_in_t
         "quote_spans": [],
     }
     assert (item["item"], item["action"], item["proposed"]) == ("price", "revise", kept["value"])
-    assert item["target"] == {**target, "version_text": fact["version_text"]}
+    # A memory item serves the procedure fields empty.
+    served_target = {**target, "version_text": fact["version_text"], "graph_digest": ""}
+    assert item["target"] == served_target and item["proposed_steps"] == []
     assert item["existing"] == {
         "value": "The plan is $10 a month.",
         "version": int(fact["version_text"]),
         "version_text": fact["version_text"],
         "content_sha256": fact["content_sha256"],
+        "graph": None,
+        "revision": 0,
+        "digest": "",
+        "steps": [],
     }
     assert (item["target_changed"], item["readers"], item["resolves"]) == (False, "namespace", [])
     assert item["affects"] == [
@@ -1841,6 +1852,7 @@ async def test_a_plan_with_one_true_and_one_altered_citation_counts_one_not_in_t
             "memory_id": fact["memory_id"],
             "memory_key": "pricing/plan",
             "version_text": fact["version_text"],
+            "revision": 0,
         }
     ]
     assert not any(part in json.dumps(served) for part in ("recheck", "doc_sha256", token))
@@ -2230,18 +2242,23 @@ async def test_a_value_over_the_rows_char_limit_refuses_the_plan(team: _Team) ->
     assert within.status_code == 200, within.text
 
 
-async def test_an_add_of_a_definition_is_refused_with_the_items_name(team: _Team) -> None:
+async def test_an_add_of_an_agents_definition_or_a_procedure_is_refused_with_the_items_name(
+    team: _Team,
+) -> None:
+    """Fails when an `add` of a definition outside the namespace-wide `definition/` row,
+    or of a row of type `procedural`, is stored in a plan or refused without its name."""
     ann = team.token("ann", "writer")
     cid, _, document = await _on_a_fact(team, ann)
-    for target in (
-        {"memory_key": "terms/seat", "memory_type": "definition"},
-        {"memory_key": "definition/seat"},
+    for target, reason in (
+        ({"memory_key": "terms/seat", "memory_type": "definition"}, "definition_scope"),
+        ({"memory_key": "definition/seat"}, "definition_scope"),
+        ({"memory_key": "procedure_seat", "memory_type": "procedural"}, "type_not_supported"),
     ):
         add = {"item": "term", "action": "add", "target": {"agent": "cli", **target}}
         refused = await _submit(
             team, ann, cid, [{**add, "value": "A seat is a user.", "citations": [_cite(document)]}]
         )
-        assert _refused(refused) == (422, "VALIDATION_FAILED", "type_not_supported"), refused.text
+        assert _refused(refused) == (422, "VALIDATION_FAILED", reason), refused.text
         assert refused.json()["detail"]["item"] == "term"
     await _still_open(team, cid)
 

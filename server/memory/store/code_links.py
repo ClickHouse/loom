@@ -234,11 +234,6 @@ async def _purge_tombstones(ch: _CHClient, keys: list[tuple[Any, ...]]) -> None:
         )
 
 
-async def drop_unlinkable(org: str, memory_ids: set[str], *, ch: _CHClient | None = None) -> int:
-    """Delete the links of those of `memory_ids` that are unlinkable."""
-    return await _drop_unlinkable(ch or _default_client(), {org: memory_ids})
-
-
 async def _drop_unlinkable(ch: _CHClient, by_org: dict[str, set[str]]) -> int:
     """Delete the links older than this read of the memories in `by_org` that are
     unlinkable: gone, tombstoned, or a raw tool observation (a key that starts `obs:`);
@@ -284,6 +279,17 @@ def tombstones(rows: Sequence[LinkRow]) -> list[LinkRow]:
     ]
 
 
+def _by_index(filters: str) -> str:
+    """The filter clause of a read of the live links by columns the sort key's prefix
+    does not reach: `filters`, and the keys that match them.
+
+    Under FINAL, ClickHouse widens a skip index's granules to every granule of
+    every part whose sort-key range overlaps them, most of the table here. The
+    keys of every version that matches come from the index alone, then FINAL
+    reads only those keys and judges each by its newest version."""
+    return f" AND {filters} AND ({_KEY}) IN (SELECT {_KEY} FROM {TABLE} WHERE {filters})"
+
+
 async def for_memories(
     org: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[LinkRow]:
@@ -292,7 +298,7 @@ async def for_memories(
         return []
     rows = await query_all_sliced(
         ch or _default_client(),
-        f"SELECT * {_LIVE} AND org = {{org:String}} AND memory_id IN {{ids:Array(UUID)}}",
+        f"SELECT * {_LIVE}" + _by_index("org = {org:String} AND memory_id IN {ids:Array(UUID)}"),
         {"org": org, "ids": sorted({str(i) for i in memory_ids})},
         "ids",
     )
@@ -442,13 +448,8 @@ async def _for_code(
             if column in ("path", "former_paths", "anchored_path", "checked_commit"):
                 long = column
     filters = " AND ".join(where)
-    sql = f"SELECT * {_LIVE} AND {filters}"
-    if _OFF_KEY.intersection(narrow):
-        # Under FINAL, ClickHouse widens a skip index's granules to every granule of
-        # every part whose sort-key range overlaps them, most of the table here. The
-        # keys of every version that matches come from the index alone, then FINAL
-        # reads only those keys and judges each by its newest version.
-        sql += f" AND ({_KEY}) IN (SELECT {_KEY} FROM {TABLE} WHERE {filters})"
+    off_key = _OFF_KEY.intersection(narrow)
+    sql = f"SELECT * {_LIVE}" + (_by_index(filters) if off_key else f" AND {filters}")
     return _links(
         await query_all_sliced(ch, sql, params, long) if long else await ch.query_all(sql, params)
     )
@@ -959,8 +960,10 @@ async def link_states(
         ch or _default_client(),
         # `mid`, not `memory_id`: an alias of that name would shadow the column below
         "SELECT toString(memory_id) AS mid, code_namespace, qualified_name, "
-        f"CAST(state AS String) AS state, inputs_hash {_LIVE} AND org = {{org:String}} "
-        "AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}",
+        f"CAST(state AS String) AS state, inputs_hash {_LIVE}"
+        + _by_index(
+            "org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}"
+        ),
         {"org": org, "ns": namespace, "ids": sorted(set(memory_ids))},
         "ids",
     )
@@ -974,8 +977,9 @@ async def live_links(
     if not idents:
         return []
     rows = await (ch or _default_client()).query_all(
-        f"SELECT * {_LIVE} AND org = {{org:String}} AND memory_key IN {{mks:Array(String)}} "
-        "AND (namespace, agent, user_id, session_id, memory_key) "
+        f"SELECT * {_LIVE}"
+        + _by_index("org = {org:String} AND memory_key IN {mks:Array(String)}")
+        + " AND (namespace, agent, user_id, session_id, memory_key) "
         "IN {ids:Array(Tuple(String, String, String, String, String))}",
         params={"org": org, "ids": sorted(set(idents)), "mks": sorted({i[4] for i in idents})},
     )

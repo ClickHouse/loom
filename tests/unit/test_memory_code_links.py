@@ -60,6 +60,16 @@ def _free_leases(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _mirror_is_on_this_host(monkeypatch):
+    # the fakes' repositories have no mirror directory: a pass asks whether this host
+    # has one before it links or rechecks, and a test of a host without it says so
+    async def mirror_gap(org, namespace):
+        return ""
+
+    monkeypatch.setattr(code_links.code, "mirror_gap", mirror_gap)
+
+
+@pytest.fixture(autouse=True)
 def _mirror_holds_every_commit(monkeypatch):
     async def has(self, commit):
         return True
@@ -1014,6 +1024,34 @@ async def test_a_repository_that_fails_parks_its_memories_and_the_cursor_moves_o
 
 
 @pytest.mark.asyncio
+async def test_memories_of_a_repository_whose_mirror_is_not_here_wait_and_the_pass_says_why(
+    monkeypatch,
+) -> None:
+    """Linking reads each named file in the mirror. On a host without it nothing of the
+    repository is read: its memories wait behind the `*` marker for a pass on a host
+    that has the mirror, and the pass names the repository and why once, as no error."""
+    gap = "no_git_mirror: cloning o/code-a"
+
+    async def mirror_gap(org, cns):
+        return gap
+
+    async def link(*_a, **_kw):
+        raise AssertionError("a repository whose mirror is not here is not read")
+
+    monkeypatch.setattr(code_links.code, "mirror_gap", mirror_gap)
+    monkeypatch.setattr(code_links, "_link", link)
+    result = code_link_pass.PassResult()
+    memory = _row("m1", tags=["repo:a"]) | {"inputs": "i"}
+    for _ in range(2):  # two pages of the queue name the repository
+        waiting, linked = await code_links._link_repository("o", "code-a", [memory], {}, result)
+        assert linked == []
+        assert [(r["memory_id"], r["qualified_name"], r["state"]) for r in waiting] == [
+            ("m1", "*", "pending")
+        ]
+    assert result.skipped == [f"link o/code-a: {gap}"] and not result.errors
+
+
+@pytest.mark.asyncio
 async def test_an_empty_queue_moves_the_cursor_to_the_reads_cutoff(monkeypatch) -> None:
     cutoff = (9, 0, "", "", "", "", "", "")
 
@@ -1658,6 +1696,59 @@ async def test_a_repository_whose_recheck_fails_makes_the_pass_partial(monkeypat
     assert result.errors == ["recheck o/code-a: mirror unreadable"]
     assert ctx.count == 1
     assert ctx.first() == ("code-a:recheck", "RuntimeError", "mirror unreadable")
+
+
+@pytest.mark.asyncio
+async def test_a_repository_whose_mirror_is_not_on_this_host_is_skipped_not_failed(
+    monkeypatch,
+) -> None:
+    """Every step of a recheck reads the mirror. A host without one takes no lease and
+    rechecks nothing of that repository: the pass names it and why, rechecks the next,
+    and is a clean pass to the supervisor. So does the recheck `code.refresh` asks for.
+    The links stay at the head last checked, which `memory_links_behind` reads."""
+    import itertools
+    from contextlib import asynccontextmanager
+
+    from server.workers import pass_context
+
+    gap = "no_git_history: this host keeps no git mirrors (LOOM_GIT_HISTORY=none)"
+
+    async def namespaces():
+        return [("o", "code-a"), ("o", "code-b")]
+
+    async def mirror_gap(org, cns):
+        return gap if cns == "code-a" else ""
+
+    ran: list[str] = []
+    leased: list[str] = []
+
+    async def recheck(org, cns, budget, result):
+        ran.append(cns)
+
+    @asynccontextmanager
+    async def lease(name):
+        leased.append(name)
+        yield
+
+    monkeypatch.setattr(code_links.store, "code_namespaces", namespaces)
+    monkeypatch.setattr(code_links.code, "mirror_gap", mirror_gap)
+    monkeypatch.setattr(code_link_recheck, "_recheck_repository", recheck)
+    monkeypatch.setattr(code_link_pass.repository_locks, "lease", lease)
+    monkeypatch.setattr(code_link_recheck, "repo_for_namespace", lambda org, cns: object())
+    monkeypatch.setattr(code_link_recheck, "_passes", itertools.count())
+    monkeypatch.setattr(settings, "memory_code_links_enabled", True)
+    result = code_link_pass.PassResult()
+    ctx = pass_context.begin("memory_code_links")
+    try:
+        await code_link_recheck.recheck_all(result)
+    finally:
+        pass_context.clear()
+    assert ran == ["code-b"] and leased == [code_link_pass.lock_name("o", "code-b")]
+    assert result.skipped == [f"recheck o/code-a: {gap}"] and not result.errors
+    assert result.as_dict()["skipped"] == result.skipped and ctx.count == 0
+    refreshed = await code_link_recheck.recheck_repository("o", "code-a")
+    assert refreshed is not None and refreshed.skipped == result.skipped
+    assert ran == ["code-b"] and len(leased) == 1
 
 
 @pytest.mark.asyncio
@@ -4952,49 +5043,61 @@ async def test_a_memory_that_links_nothing_is_linked_once(monkeypatch) -> None:
     assert calls == ["links", "head", "insert", "heads"]  # one read back, nothing relinked
 
 
-@pytest.mark.asyncio
-async def test_a_raw_tool_observation_is_never_linked_and_loses_the_links_it_holds(
-    monkeypatch,
-) -> None:
-    def observed(mid: str) -> dict[str, Any]:
-        # a tool call's row: its session's `repo:` tag, and output that names code
-        return _row(
-            mid, memory_key=f"obs:s1:{mid}", tags=["repo:r"], value="`Reader.read_rows` leaks"
-        )
+def _observed(mid: str) -> dict[str, Any]:
+    # a tool call's row: its session's `repo:` tag, and output that names code
+    return _row(mid, memory_key=f"obs:s1:{mid}", tags=["repo:r"], value="`Reader.read_rows` leaks")
 
-    # a stored link made from the observation as it is: a lesson's would still hold
+
+def _deleted(mid: str) -> dict[str, Any]:
+    return _row(mid, tags=["repo:r"], value="`Reader.read_rows` leaks", tombstoned_at="2026-01-01")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory", [_observed, _deleted], ids=["observation", "deleted"])
+async def test_an_unlinkable_memory_is_never_linked_and_its_links_are_tombstoned(
+    monkeypatch, memory: Callable[[str], dict[str, Any]]
+) -> None:
+    """A raw tool observation or a deleted memory loses its links through tombstones in
+    the pass's one insert, never a DELETE: the sweep deletes them later, in pages."""
+    # a stored link made from the memory as it is: a lesson's would still hold
     held = _full(
         {
             "memory_id": "held",
             "code_namespace": "code-r",
-            "inputs_hash": code_link_reads.memory_inputs(observed("held"), "code-r"),
+            "inputs_hash": code_link_reads.memory_inputs(memory("held"), "code-r"),
+            "suggestion": "rewrite",
+            "version": 7,
         }
     )
     written: list[dict[str, Any]] = []
-    dropped: list[tuple[str, set[str]]] = []
+    executed: list[str] = []
+
+    class Client:
+        async def insert(self, table, rows):
+            written.extend(rows)
+
+        async def execute(self, sql, params=None):
+            executed.append(sql)
+
+        async def query_all(self, sql, params=None):
+            return []  # no org is erasing
 
     async def for_memories(org, ids):
         return [held]
 
-    async def insert(rows):
-        written.extend(rows)
-
-    async def drop_unlinkable(org, ids):
-        dropped.append((org, set(ids)))
-        return len(ids)
-
     async def link(org, cns, memories, existing, files, head=None):
         raise AssertionError(f"linked {[m['memory_key'] for m in memories]}")
 
+    monkeypatch.setattr(code_links.store, "_default_client", Client)
     monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.store, "insert", insert)
-    monkeypatch.setattr(code_links.store, "drop_unlinkable", drop_unlinkable)
     monkeypatch.setattr(code_links, "_link", link)
     for module in (code_links, code_link_reads):
         monkeypatch.setattr(module, "code_namespace_for", lambda org, ns, tags: "code-r")
     result = code_link_pass.PassResult()
-    await code_links._link_org("o", [observed("new"), observed("held")], result)
-    assert (written, dropped) == ([], [("o", {"held"})])
+    await code_links._link_org("o", [memory("new"), memory("held")], result)
+    assert executed == []
+    assert [(r["memory_id"], r["version"], r["suggestion"]) for r in written] == [("held", 8, "")]
+    assert written[0]["tombstoned_at"] is not None
     assert (result.linked, result.unlinked) == (0, 1)
 
 
@@ -5662,6 +5765,7 @@ async def test_the_mirror_search_reads_what_the_ingest_indexes(monkeypatch, tmp_
 
     from server.code.app import memory_links
     from server.code.app.index.repo_registry import row_to_config
+    from server.code.domain.index import repos
 
     git, commit = _repo(tmp_path)
     head = commit(
@@ -5674,10 +5778,12 @@ async def test_the_mirror_search_reads_what_the_ingest_indexes(monkeypatch, tmp_
             "pkg/blob.bin": "fetch_rows\0\0",  # binary: refused
         }
     )
-    # an entry added from the page: no prefixes (the whole tree), generated files refused
-    base = row_to_config({"org": "o", "namespace": "code-a", "repo": "o/a"})
+    # an entry added from the page: its `path_prefixes` column is empty, and the row reads
+    # back as the whole tree, the operator entry's ("",), never `()`, which an ingest plan
+    # tests paths against `startswith(prefixes)` and keeps none of
+    base = row_to_config({"org": "o", "namespace": "code-a", "repo": "o/a", "path_prefixes": []})
+    assert base.path_prefixes == repos.WHOLE_TREE == ("",)
     cfg = replace(base, git_dir=str(tmp_path / ".git"), exclude_generated=True)
-    assert cfg.path_prefixes == ()
     monkeypatch.setattr(memory_links, "repo_for_namespace", lambda org, ns: cfg)
     monkeypatch.setattr(code_link_pass.RepoReads, "containing", _REAL_CONTAINING)
     touched = {"gen/rows.py", "pkg/b.py", "pkg/mock.py", "pkg/blob.bin"}
@@ -5692,6 +5798,8 @@ async def test_the_mirror_search_reads_what_the_ingest_indexes(monkeypatch, tmp_
         return files
 
     found = await reads().containing("c0", head, "fetch_rows", limit=4)
+    # the whole tree reaches the search: `pkg/b.py` is under no prefix the row names and is
+    # kept, as the ingest plans it
     assert found == ["pkg/b.py", "pkg/mock.py"]
     # a path refused by name is left out before the page is counted, by content after
     assert await reads().containing("c0", head, "fetch_rows", limit=3) == []

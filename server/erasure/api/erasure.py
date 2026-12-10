@@ -104,7 +104,8 @@ class ErasureRequestOutput(BaseModel):
     # Live residue count; zero for a withheld mirror receipt, so zero alone does not prove absence.
     residue_count: int = 0
     # Nonzero live counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
-    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`.
+    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`, and a
+    # `loom authority migrate` pre-copy's tables `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
     # Census completion time (UTC), or `None` when incomplete, never run or withheld;
     # only status/list to a flat platform admin expose marked evidence.
@@ -129,6 +130,15 @@ class ErasureRequestOutput(BaseModel):
 class ErasureStatusInput(BaseModel):
     # Id returned by `erasure.request`.
     erasure_id: str
+
+
+class SourceWithoutReader(BaseModel):
+    # The collection that holds the source.
+    namespace: str
+    # The source's name in that collection, as `knowledge.source.remove` takes it.
+    name: str
+    # The source's kind, as `knowledge.source.list` answers it (`mcp` for a worker source).
+    kind: str
 
 
 class ErasureStatusOutput(BaseModel):
@@ -158,7 +168,8 @@ class ErasureStatusOutput(BaseModel):
     # Live residue count; zero for a withheld mirror receipt, so zero alone does not prove absence.
     residue_count: int = 0
     # Nonzero live counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
-    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`.
+    # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`, and a
+    # `loom authority migrate` pre-copy's tables `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
     # Census completion time (UTC), or `None` when incomplete, never run or withheld;
     # a flat platform admin retains marked evidence.
@@ -168,6 +179,14 @@ class ErasureStatusOutput(BaseModel):
     # The scope's delete-or-tombstone mode (a single namespace's is tombstone whatever
     # was asked); a scope that holds a mirror is deleted whatever this says.
     purge: bool = False
+    # For a `user_id` erasure, the org's active sources (at most 100) in collections no person,
+    # group, agent or everyone grant reads now; `[]` for none or another scope, `None` when it
+    # could not be read. The org's state at the call and no part of the receipt: a service
+    # account's grant is no reader, and the sources keep syncing.
+    sources_without_reader: list[SourceWithoutReader] | None = Field(default_factory=list)
+    # True when the list is not whole: the org's collections hold more than the 1000 sources
+    # examined, or more than 100 of those have no reader.
+    sources_without_reader_truncated: bool = False
 
 
 # ============================================================
@@ -240,9 +259,11 @@ class ErasureExportOutput(BaseModel):
 
 class ErasureListInput(BaseModel):
     org: str
-    # At most this many sagas, newest first; the server caps it at 500.
+    # Sagas per page, newest first; 1 to 500.
     limit: int = Field(default=50, ge=1, le=500)
     status: ErasureStatus | None = None  # filter to one status if needed
+    # Resume after the previous page with the same status; unset for the first page.
+    cursor: str | None = None
 
 
 class ErasureListRow(BaseModel):
@@ -272,3 +293,7 @@ class ErasureListOutput(BaseModel):
     # Recent sagas, newest first: org-wide for an org admin, otherwise only
     # `namespace` sagas on namespaces the caller belongs to.
     rows: list[ErasureListRow]
+    # Pass as `cursor` for the next page; None when this page is the last.
+    next_cursor: str | None = None
+    # True when more sagas follow this page (`next_cursor` is set).
+    truncated: bool = False

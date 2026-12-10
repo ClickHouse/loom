@@ -32,7 +32,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
-from server.knowledge.app import pg_serving, source_publication
+from server.knowledge.app import copy_freshness, pg_serving, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
@@ -77,12 +77,13 @@ async def document_heads(
 ) -> dict[str, DocumentHead]:
     """Each live document's row version, stored `content_sha256` and user, read where
     its last write is and without its title or text; a source with no live document is
-    absent."""
+    absent, and so is a copy of an assigned source nobody verified within the bound."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
+    served = await copy_freshness.served(org, namespace, source_uris)
     with own_write_reads():
-        return await documents_repo.document_heads(org, namespace, source_uris)
+        return await documents_repo.document_heads(org, namespace, served)
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
@@ -104,8 +105,9 @@ async def ordinary_source_uris(org: str, namespace: str, uris: set[str]) -> set[
     from server.core.ch import sequential_reads
     from server.knowledge.store.documents import ordinary_live_source_uris
 
+    served = await copy_freshness.served(org, namespace, sorted(uris))
     with sequential_reads():
-        return await ordinary_live_source_uris(org, namespace, sorted(uris))
+        return await ordinary_live_source_uris(org, namespace, served)
 
 
 @dataclass(frozen=True)
@@ -222,6 +224,9 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
     input = request.input
     if input.org != plan.org:
         raise ValueError("document read scope changed")
+    # Whatever the mirror plan does: the copies of an assigned source nobody verified
+    # within the bound are left out of the namespaces' own documents.
+    withheld = await copy_freshness.withheld(input.org, request.namespaces)
     with private_work() if plan.marked else nullcontext():
         with own_write_reads():  # a document added a call ago
             ordinary = await documents_repo.list_with_chunk_counts(
@@ -234,6 +239,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 order=input.order,
                 cursor=request.cursor,
                 limit=input.limit + 1,
+                exclude=withheld.sql,
             )
         proofs = None
         mirrored = []
@@ -367,8 +373,12 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     from server.knowledge.store import documents as documents_repo
 
     plan = await source_access.prepare(input.org, [input.namespace])
-    with own_write_reads():
-        doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
+    doc = None
+    # A withheld copy is not read: the outline goes on as for an address that holds
+    # nothing.
+    if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
+        with own_write_reads():
+            doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
     if doc is not None:
         listed = await knowledge_repo.list_for_doc(
             input.org, input.namespace, input.source_uri, embedding_model=get_embedder().model_name
@@ -459,9 +469,13 @@ def _outline_output(
 
 
 async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
-    """Fetch an ordinary document or one current, admitted source copy."""
-    from server.knowledge.app import source_access, source_documents
+    """Fetch an ordinary document or one current, admitted source copy; with
+    `known_as_of` or `revision`, the namespace's own document as recorded then
+    (`past_time.get_past`)."""
+    from server.knowledge.app import past_time, source_access, source_documents
 
+    if input.known_as_of is not None or input.revision is not None:
+        return await past_time.get_past(input)
     plan = await source_access.prepare(input.org, [input.namespace])
     row = await _ordinary_get_row(input)
     if row is not None or not plan.marked:
@@ -530,7 +544,7 @@ async def known_documents(
 
     wanted = list(dict.fromkeys(targets))
     plan = await source_access.prepare(org, [namespace])
-    own = [uri for uri, copy in wanted if not copy]
+    own = await copy_freshness.served(org, namespace, [uri for uri, copy in wanted if not copy])
     known = {(uri, "") for uri in await documents_repo.known_uris(org, namespace, own)}
     pairs = {_copy_pair(uri, copy): (uri, copy) for uri, copy in wanted if copy}
     if plan.marked and pairs:
@@ -547,9 +561,14 @@ async def ordinary_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 
 
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
+    """The namespace's own document at the address; None for an address that holds
+    nothing, and for a copy of an assigned source nobody verified within the bound,
+    which is not read."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
+    if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
+        return None
     with own_write_reads():  # a get right after an add must see it
         return await documents_repo.get_one(
             input.org,
@@ -591,9 +610,13 @@ def _get_output(
 async def document_chunks(org: str, namespace: str, source_uri: str) -> list[CorpusChunk]:
     """The document's served chunks for the current embedding model, in document order, each
     with its section path, the revision it was written as and its locator. Empty for a
-    document chunked under another model, until `loom rechunk`."""
+    document chunked under another model, until `loom rechunk`, and for a copy of an
+    assigned source nobody verified within the bound."""
     from server.knowledge.store import chunks as knowledge_repo
     from server.memory.domain.corpus_synthesis import CorpusChunk
+
+    if await copy_freshness.hidden(org, namespace, source_uri):
+        return []
 
     listed = await knowledge_repo.list_for_doc(
         org, namespace, source_uri, embedding_model=get_embedder().model_name

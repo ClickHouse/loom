@@ -71,8 +71,9 @@ Code
   it.
 ```
 
-`code.repos` lists the repositories the token can read or ask to join, one row per
-indexed branch:
+`code.repos` lists the repositories the token can read or ask to join or adopt, and
+those with an active directory row where the caller holds a grant or request, one row
+per indexed branch:
 
 ```bash
 curl -s -X POST https://loom.example.com/v1/code.repos \
@@ -95,16 +96,17 @@ above); only the file and its header differ. Most of these clients also read
 `AGENTS.md`, so keep one copy where one file serves several of them; a client that reads
 two files with the block sees it twice, which costs context but changes nothing.
 
-| Client                                                         | File                                                                   | Header before the block                                                      |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Codex without the plugin, and any agent that reads `AGENTS.md` | `AGENTS.md` at the repository root                                     | none                                                                         |
-| Zed                                                            | the first instruction file it finds (below)                            | none                                                                         |
-| Claude Code without the plugin                                 | `CLAUDE.md` at the repository root, or `AGENTS.md` (below)             | none                                                                         |
-| Cursor                                                         | `.cursor/rules/loom.mdc`                                               | `---`, `description: Loom memory and code index`, `alwaysApply: true`, `---` |
-| Devin Desktop (Windsurf)                                       | `.devin/rules/loom.md` (`.windsurf/rules/loom.md` on a Windsurf build) | `---`, `trigger: always_on`, `---`                                           |
-| Cline                                                          | `.clinerules/loom.md`                                                  | none                                                                         |
-| VS Code (GitHub Copilot)                                       | `.github/copilot-instructions.md`                                      | none                                                                         |
-| Kiro (IDE and CLI)                                             | `.kiro/steering/loom.md`, or `AGENTS.md` at the repository root        | none                                                                         |
+| Client                                                         | File                                                                             | Header before the block                                                      |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Codex without the plugin, and any agent that reads `AGENTS.md` | `AGENTS.md` at the repository root                                               | none                                                                         |
+| Zed                                                            | the first instruction file it finds (below)                                      | none                                                                         |
+| Claude Code without the plugin                                 | `CLAUDE.md` at the repository root, or `AGENTS.md` (below)                       | none                                                                         |
+| Cursor                                                         | `.cursor/rules/loom.mdc`                                                         | `---`, `description: Loom memory and code index`, `alwaysApply: true`, `---` |
+| Gemini CLI                                                     | `GEMINI.md` at the repository root; `AGENTS.md` when `context.fileName` lists it | none                                                                         |
+| Devin Desktop (Windsurf)                                       | `.devin/rules/loom.md` (`.windsurf/rules/loom.md` on a Windsurf build)           | `---`, `trigger: always_on`, `---`                                           |
+| Cline                                                          | `.clinerules/loom.md`                                                            | none                                                                         |
+| VS Code (GitHub Copilot)                                       | `.github/copilot-instructions.md`                                                | none                                                                         |
+| Kiro (IDE and CLI)                                             | `.kiro/steering/loom.md`, or `AGENTS.md` at the repository root                  | none                                                                         |
 
 Zed reads only the first instruction file it finds (`.rules`, `.cursorrules` and others
 before `AGENTS.md`), so the block goes in that one, or in `AGENTS.md` when the repository
@@ -130,6 +132,11 @@ instructions** setting in `/config`: on an older client, or where that setting r
 Kiro includes a steering file with no front matter in every interaction, and a custom
 agent reads steering only when its `resources` list `file://.kiro/steering/**/*.md`
 ([Kiro CLI](../../guides/headless-bots.md#kiro-cli)).
+
+Gemini CLI loads `GEMINI.md` from the repository and from parent directories. Set
+`context.fileName` in `settings.json` to a list such as `["AGENTS.md", "GEMINI.md"]` when
+the block should also live in `AGENTS.md`
+([Gemini CLI context files](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/gemini-md.md)).
 
 A session that reads no instruction file takes the block in its system prompt instead:
 a bare `claude -p` run, or an Agent SDK session with its setting sources off

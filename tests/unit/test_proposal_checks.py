@@ -81,6 +81,12 @@ def _group(
     }
 
 
+def _previews(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The fetch's answer for every pair it names, with no text: a pair it does not
+    answer is a row the listing reports as not read."""
+    return [{"mid": mid, "version": version, "preview": ""} for mid, version in params["pairs"]]
+
+
 def _ch(
     rows: list[dict[str, Any]],
     *,
@@ -99,9 +105,11 @@ def _ch(
         # First: the results statement counts its sets, and the count route follows.
         .on(_RESULTS, groups if callable(groups) else _of_keys)
         .on(_SUITES, suites if callable(suites) else list(suites))
+        # No two keys hold one text.
+        .on("groupArraySorted", [])
         .on("count()", [{"n": len(rows)}])
         .on("FROM loom.memory FINAL", rows)
-        .on(_PAIRS, [])
+        .on(_PAIRS, _previews)
     )
 
 

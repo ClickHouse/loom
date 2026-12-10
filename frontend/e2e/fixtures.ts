@@ -1238,7 +1238,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/run.get":
         return json(runGetFixture(runRowsFixture(options.runRows ?? 0, ns), String(body.run_id ?? "")));
       case "/v1/run.reliance":
-        return json(RUN_RELIANCE_FIXTURE);
+        return json(runRelianceFixture(String(body.namespace ?? ns)));
       case "/v1/tracker.source.list":
         calls.trackerSources++;
         if (trackerSources === null) {
@@ -1395,6 +1395,36 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           warnings: 0,
           infos: 0,
         });
+      // The audit card's stored counts: none stored, and none being stored.
+      case "/v1/namespace.findings_history":
+        return json({
+          org: "dev",
+          namespace: String(body.namespace ?? ""),
+          window_days: 30,
+          scheduled: false,
+          cadence_seconds: 86_400,
+          codes: [],
+          days: [],
+          not_shown: [],
+        });
+      // A namespace that holds no documents: the settings dialog reads the estimate of
+      // this answer, which the default answer does not carry.
+      case "/v1/knowledge.vector_search_status":
+        return json({
+          method: "brute_force",
+          state: "off",
+          serving: false,
+          detail: "",
+          chunks_live: 0,
+          chunks_indexed: 0,
+          checked_recall: null,
+          index_bytes: 0,
+          memory_bytes: 0,
+          estimate: { storage_bytes: 0, memory_bytes: 0, build_seconds: 0 },
+          reference: null,
+          eligible: false,
+          refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
+        });
       default:
         break;
     }
@@ -1493,6 +1523,15 @@ function runRowsFixture(n: number, namespace: string): Record<string, unknown>[]
     namespace,
     org: "acme",
   }));
+}
+
+/** `run.reliance` for a run of `namespace` (RunRelianceOutput in
+ *  server/tasks/api/models_run.py): every item is held by the run's own namespace. */
+function runRelianceFixture(namespace: string): Record<string, unknown> {
+  return {
+    ...RUN_RELIANCE_FIXTURE,
+    items: RUN_RELIANCE_FIXTURE.items.map((item) => ({ namespace, ...item })),
+  };
 }
 
 /** What a run read, one row of each state: a memory recalled and reported, a document only

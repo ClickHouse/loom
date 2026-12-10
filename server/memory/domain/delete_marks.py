@@ -17,7 +17,13 @@ plan item (`correction:<correction_id>:<item>`). The row keeps it and drops it a
 does a copy rule's (`copied_trace`): only an accept says a plan published a row's text.
 A reader of the trace also compares the content hash.
 
-No caller may write any of the three prefixes.
+memory.amend stamps the correction it writes for a bounded past span
+(`amend:<the caller's trace>`): a read of the past takes a row with this prefix as
+deciding only inside the row's own span. Every other version drops the prefix and keeps
+the trace behind it (`carried_trace`), so a rollback to a correction or a restore of
+one writes an ordinary row.
+
+No caller may write any of the four prefixes.
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ from __future__ import annotations
 DELETE_VERSION_TRACE = "memory.delete_version:"
 COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
+AMEND_TRACE = "amend:"
 
 
 def delete_version_trace(version: int) -> str:
@@ -60,9 +67,20 @@ def correction_of(trace: str | None) -> tuple[str, str] | None:
     return (correction_id, item) if correction_id and item else None
 
 
+def amend_trace(trace: str) -> str:
+    """The trace of the correction memory.amend writes for a caller whose trace is
+    `trace`."""
+    return f"{AMEND_TRACE}{trace}"
+
+
+def is_amend(trace: str | None) -> bool:
+    """Whether `trace` is that of a bounded correction memory.amend wrote."""
+    return (trace or "").startswith(AMEND_TRACE)
+
+
 def caller_trace(trace: str) -> str:
     """`trace` when a caller may store it as a `source_trace`; raises otherwise."""
-    for reserved in (DELETE_VERSION_TRACE, COPY_RULE_TRACE, CORRECTION_TRACE):
+    for reserved in (DELETE_VERSION_TRACE, COPY_RULE_TRACE, CORRECTION_TRACE, AMEND_TRACE):
         if trace.startswith(reserved):
             raise ValueError(f"`source_trace` may not start with {reserved!r}")
     return trace
@@ -70,9 +88,12 @@ def caller_trace(trace: str) -> str:
 
 def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
-    memory.delete_version's own tombstone."""
+    memory.delete_version's own tombstone, and memory.amend's prefix on its own
+    correction, whose trace behind the prefix is carried."""
     trace = trace or ""
-    return "" if trace.startswith(DELETE_VERSION_TRACE) else trace
+    if trace.startswith(DELETE_VERSION_TRACE):
+        return ""
+    return trace.removeprefix(AMEND_TRACE)
 
 
 def copied_trace(trace: str | None) -> str:

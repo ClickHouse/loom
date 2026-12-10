@@ -10,7 +10,6 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.auth.context import current_auth
 from server.core.datetimes import naive_utc_now
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lifecycle import (
@@ -19,14 +18,15 @@ from server.memory.api.models_lifecycle import (
     MemoryCrossPromoteInput,
     MemoryCrossPromoteOutput,
 )
-from server.memory.app.provenance import writer_actor
-from server.memory.domain import lock
+from server.memory.app.provenance import acting_actor
+from server.memory.domain import lock, trust
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of
 from server.memory.domain.grounding import CITED
 from server.memory.store.rows import next_version, version_over
 
 if TYPE_CHECKING:
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import MemoryRow
 
 # What a copy into another namespace resets: the row is a new memory there,
@@ -128,6 +128,10 @@ async def copy_one(
     namespace: str,
     origin: str,
     selects: Callable[[MemoryRow], bool],
+    scope: ReadFilters,
+    actor: str,
+    audit_actor: str,
+    trigger: str,
     now: datetime,
     ch: Any,
 ) -> Outcome:
@@ -135,7 +139,12 @@ async def copy_one(
     it under the trace `origin`: `applied` with the copy's id, or the outcome that wrote
     nothing.
 
-    The source is read again in the caller's scope: one that is gone, holds another
+    The run's caller names who it runs for and reads no request state here: the source
+    is read in `scope`, the proposal is stored under `actor`, the rule's owner, and the
+    audit row is written under `audit_actor`, the subject that asked for the run, with
+    `trigger`, what started it.
+
+    The source is read again in that scope: one that is gone, holds another
     text, is excluded or that `selects` no longer selects is `refused: changed`. The
     head at the copy's identity is read with sequential consistency and judged again
     (`destination_outcome`), and the insert holds the key to that head, so two runs at
@@ -153,7 +162,7 @@ async def copy_one(
         user_id=read.user_id,
         session_id=read.session_id,
     )
-    src = await memory_repo.get_by_key(at, read.memory_key, fresh=True, scope=request_scope())
+    src = await memory_repo.get_by_key(at, read.memory_key, fresh=True, scope=scope)
     if (
         src is None
         or (src.memory_id, src.content_sha256) != (read.memory_id, read.content_sha256)
@@ -188,7 +197,7 @@ async def copy_one(
         value=value,
         from_memory_id=src.memory_id,
         from_namespace=src.namespace,
-        actor=writer_actor(),
+        actor=actor,
         now=now,
         proposed=True,
         origin=origin,
@@ -202,7 +211,7 @@ async def copy_one(
         event_type="memory.copy_to",
         org=src.org,
         namespace=namespace,
-        actor=_resolve_subject_local(),
+        actor=audit_actor,
         subject={
             "from_namespace": src.namespace,
             "from_memory_key": src.memory_key,
@@ -213,6 +222,9 @@ async def copy_one(
             "rationale": "",
             "proposed": True,
             "copy_rule": copy_rule_of(origin),
+            "trigger": trigger,
+            "executed_as": origin,
+            "authorized_by": trust.subject_of(actor),
         },
         request_id=memory_id,
     )
@@ -231,9 +243,9 @@ async def handle_memory_cross_promote(
 
     import server.memory.store as memory_repo
     from server.auth.authz import Role as _Role
-    from server.auth.authz import row_in_scope
+    from server.auth.authz import row_in_scope, scope_refusal
     from server.core.ch import get_client as _get_client
-    from server.core.errors import AuthInsufficientError, NotFoundError
+    from server.core.errors import NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
 
@@ -244,8 +256,11 @@ async def handle_memory_cross_promote(
     # entry is its ceiling there, whatever its flat roles say.
     for ns in (input.from_namespace, input.to_namespace):
         if not await row_in_scope(input.from_org, ns, _Role.ADMIN):
-            raise AuthInsufficientError(
-                f"{caller!r} is not an admin of {input.from_org}/{ns}; cannot cross-promote"
+            raise await scope_refusal(
+                f"{caller!r} is not an admin of {input.from_org}/{ns}; cannot cross-promote",
+                _Role.ADMIN,
+                input.from_org,
+                ns,
             )
 
     # In from_namespace, the one the ADMIN check above covered: a row of the id in any
@@ -289,7 +304,7 @@ async def handle_memory_cross_promote(
         value=serialized_value,
         from_memory_id=input.from_memory_id,
         from_namespace=input.from_namespace,
-        actor=writer_actor(),
+        actor=acting_actor(),
     )
     await memory_repo.insert_memory_versions([row], ch=ch)
     # No vector is written here: the copy's stub queues it for the embedding worker.
@@ -340,9 +355,9 @@ async def handle_memory_copy_to(
 
     import server.memory.store as memory_repo
     from server.auth.authz import Role as _Role
-    from server.auth.authz import row_in_scope
+    from server.auth.authz import row_in_scope, scope_refusal
     from server.core.ch import get_client as _get_client
-    from server.core.errors import AuthInsufficientError, NotFoundError
+    from server.core.errors import NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
     from server.observability import audit as _audit
@@ -354,13 +369,19 @@ async def handle_memory_copy_to(
     # from injecting into a namespace they can't write), by the canonical
     # check: a scoped token's ns_roles entry is its ceiling there.
     if not await row_in_scope(input.from_org, input.from_namespace, _Role.VIEWER):
-        raise AuthInsufficientError(
-            f"{caller!r} cannot read {input.from_org}/{input.from_namespace}; cannot copy from it"
+        raise await scope_refusal(
+            f"{caller!r} cannot read {input.from_org}/{input.from_namespace}; cannot copy from it",
+            _Role.VIEWER,
+            input.from_org,
+            input.from_namespace,
         )
     if not await row_in_scope(input.from_org, input.to_namespace, _Role.WRITER):
-        raise AuthInsufficientError(
+        raise await scope_refusal(
             f"{caller!r} is not a writer of "
-            f"{input.from_org}/{input.to_namespace}; cannot copy into it"
+            f"{input.from_org}/{input.to_namespace}; cannot copy into it",
+            _Role.WRITER,
+            input.from_org,
+            input.to_namespace,
         )
 
     identity = memory_repo.Identity(
@@ -402,7 +423,7 @@ async def handle_memory_copy_to(
         value=serialized_value,
         from_memory_id=getattr(src, "memory_id", None),
         from_namespace=input.from_namespace,
-        actor=writer_actor(),
+        actor=acting_actor(),
     )
     await memory_repo.insert_memory_versions([row], ch=ch)
     # No vector is written here: the copy's stub queues it for the embedding worker.
@@ -434,12 +455,14 @@ async def handle_memory_copy_to(
 
 
 def _resolve_subject_local() -> str:
-    """Return the caller's subject from the auth ContextVar, or raise if absent."""
+    """The caller's subject (`acting_subject`: the token's, or the single user of a
+    single-user server only this machine reaches); refuses a caller with none."""
+    from server.auth.single_user import acting_subject
     from server.core.errors import ValidationError
 
-    auth = current_auth()
-    if auth is not None and auth.subject:
-        return auth.subject
+    subject = acting_subject()
+    if subject:
+        return subject
     raise ValidationError(
-        "cross_promote requires an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
+        "copying between namespaces needs an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
     )

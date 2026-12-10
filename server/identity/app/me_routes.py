@@ -17,7 +17,6 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.app import me_callers, me_service_accounts
 from server.observability.store.event_reads import MASKED_EVENTS
-from server.settings import settings
 
 me_router = APIRouter()
 
@@ -31,7 +30,10 @@ async def me_set_default_namespace(
 
     The MCP transport reads `loom.user_state` to resolve the caller's
     default workspace, so the dashboard's selection becomes the default for MCP
-    clients too — single source of truth across surfaces.
+    clients too — single source of truth across surfaces. The name is stored as
+    given: the read (`caller_home._gate_view`) counts it only where the token making
+    the call reaches it by its claims and the caller's grants, never by platform
+    reach, which also covers a grant revoked later.
     """
     import time as _time
 
@@ -49,6 +51,9 @@ async def me_set_default_namespace(
     now = naive_utc_now_seconds()
     # The row carries every column anything reads. `extraction_paused` is left to its
     # default: the column stays in the table (migrations only add), and nothing reads it.
+    # Committed, not batched: the table is partitioned by org, so a shared flush still
+    # makes a part per org, and a flush that spans more than 100 orgs fails for every
+    # insert in it.
     await get_client().insert(
         "loom.user_state",
         [
@@ -106,6 +111,9 @@ _SHARING_RECALL_OPS = [
     "code.examples",
     "code.conventions",
 ]
+# The recorded `namespace_scope` values of a search that read more than the namespace it
+# was addressed to. An event records the scope as the caller sent it.
+_CROSS_NAMESPACE_SCOPES = ("all_mine", "taken_up")
 
 
 def _fold_sharing_agent_rows(
@@ -113,9 +121,10 @@ def _fold_sharing_agent_rows(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """One row per agent × namespace, and the same summed per agent.
 
-    A cross-namespace recall is a read whose recorded `namespace_scope` was `all_mine` — it
-    spanned the caller's own namespaces (the all_mine fan-out), not only the one it was
-    addressed to. Rows logged without the argument are not claimed as cross-namespace; code
+    A cross-namespace recall is a read whose recorded `namespace_scope` is one of
+    `_CROSS_NAMESPACE_SCOPES`: it read the caller's own namespaces (the all_mine fan-out)
+    or the ones the caller took up, not only the one it was addressed to. Rows logged
+    without the argument are not claimed as cross-namespace; code
     reads never are, a repository is one namespace.
     """
     per_ns: list[dict[str, Any]] = []
@@ -153,7 +162,7 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     """Aggregate multi-namespace memory sharing into one dashboard payload.
 
     Three datasets, all scoped to namespaces the caller has an active
-    grant on (loom.namespace_grants):
+    grant on (loom.namespace_grants), the single user "you" with auth off:
       1. Per-agent activity (writes / recalls) in the last 7 days, per
          namespace and summed.
       2. Per-namespace membership + member counts.
@@ -167,25 +176,12 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     subs = await me_callers.lowered_aliases(org, subject)
 
     ch = get_client()
-    # auth_off only when we have no identifiable caller. With a verified
-    # subject (even in single-user mode) the subject-filtered path is used;
-    # otherwise fall back to the any(role) aggregation so the dashboard
-    # surfaces something rather than an empty state.
-    auth_off = not settings.auth_actually_required() and subject == "you"
-    if auth_off:
-        grant_subq = """
-            SELECT namespace FROM loom.namespace_grants FINAL
-            WHERE org = {org:String}
-              AND subject != 'test-suite'
-              AND {live}
-        """.replace("{live}", LIVE_GRANT)
-    else:
-        grant_subq = """
-            SELECT namespace FROM loom.namespace_grants FINAL
-            WHERE org = {org:String}
-              AND lower(subject) IN {subs:Array(String)}
-              AND {live}
-        """.replace("{live}", LIVE_GRANT)
+    grant_subq = """
+        SELECT namespace FROM loom.namespace_grants FINAL
+        WHERE org = {org:String}
+          AND lower(subject) IN {subs:Array(String)}
+          AND {live}
+    """.replace("{live}", LIVE_GRANT)
 
     # 1. Per-agent activity (writes + recalls) within my namespaces, per
     #    namespace (the Flow page filters to the namespace it shows) and summed per agent.
@@ -197,7 +193,7 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
                countIf(operation IN {{wops:Array(String)}}) AS writes,
                countIf(operation IN {{rops:Array(String)}}) AS recalls,
                countIf(operation IN {{rops:Array(String)}}
-                       AND args['namespace_scope'] = 'all_mine') AS cross_ns
+                       AND args['namespace_scope'] IN {{cross:Array(String)}}) AS cross_ns
         FROM {MASKED_EVENTS}
         WHERE org = {{org:String}}
           AND namespace IN ({grant_subq})
@@ -208,24 +204,19 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
         GROUP BY agent, namespace
         ORDER BY writes + recalls DESC
         """,
-        params={"org": org, "subs": subs, "wops": write_ops, "rops": recall_ops},
+        params={
+            "org": org,
+            "subs": subs,
+            "wops": write_ops,
+            "rops": recall_ops,
+            "cross": list(_CROSS_NAMESPACE_SCOPES),
+        },
     )
     agents_payload, agent_namespaces_payload = _fold_sharing_agent_rows(agent_rows)
 
     # 2. Namespace membership + member counts. Combined in Python rather
     #    than a cross-FINAL SQL JOIN; the dataset is tens of rows per user.
-    my_grants_sql = (
-        """
-        SELECT namespace, any(role) AS role, max(granted_at) AS granted_at
-        FROM loom.namespace_grants FINAL
-        WHERE org = {org:String}
-          AND subject != 'test-suite'
-          AND {live}
-        GROUP BY namespace
-        ORDER BY granted_at DESC
-        """.replace("{live}", LIVE_GRANT)
-        if auth_off
-        else """
+    my_grants_sql = """
         SELECT namespace, role, granted_at
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String}
@@ -233,7 +224,6 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
           AND {live}
         ORDER BY granted_at DESC
         """.replace("{live}", LIVE_GRANT)
-    )
     my_grants = await ch.query_all(
         my_grants_sql,
         params={"org": org, "subs": subs},
@@ -300,17 +290,6 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
         }
         for r in my_grants
     ]
-    # Auth-off reads the whole org's grants, pulling in dormant + test
-    # namespaces. Surface the top 10 by recent activity (>=5 events/7d).
-    if auth_off:
-        namespaces_payload = [
-            n for n in namespaces_payload if (n["writes_7d"] + n["recalls_7d"]) >= 5
-        ]
-        namespaces_payload.sort(
-            key=lambda n: -(n["writes_7d"] + n["recalls_7d"]),
-        )
-        namespaces_payload = namespaces_payload[:10]
-
     # Exclude sentinel agents (`*` SPA wildcard, `-` no-agent default) from
     # the cross-ns total so it reflects MCP/SDK activity, not dashboard browsing.
     real_agents = [a for a in agents_payload if a["agent"] not in ("*", "-")]

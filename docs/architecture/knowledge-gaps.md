@@ -245,18 +245,26 @@ still asked one of its questions, counted again from the stored misses.
 
 ## Rolling upgrades
 
-An older build's erasure saga does not know `loom.search_misses` or `loom.knowledge_gaps`,
-so neither may gain rows while such a replica serves. While any live replica's schema is
-below the migration that adds them, or no heartbeat in `loom.instances` can be read, no
-miss is recorded, the worker writes nothing and `knowledge.gaps.list` answers 503
+An older build's erasure saga does not know `loom.search_misses` or `loom.knowledge_gaps`.
+While any live replica's schema is below the migration that adds them, or no heartbeat in
+`loom.instances` can be read, no miss is recorded, a `knowledge_gaps` pass that starts
+meanwhile writes nothing and `knowledge.gaps.list` answers 503
 (`every_replica_erases_gaps` in `server/knowledge/app/gaps.py`), as `namespace.guide_set`
 does ([rolling upgrades](rolling-upgrades.md)). The operator turns
 `knowledge_gaps_enabled` on only once every replica runs this build.
 
 Before a rollback to an older build, the operator turns `knowledge_gaps_enabled` off and
 deletes the rows of `loom.search_misses` and `loom.knowledge_gaps`, and runs the same
-delete once more after the first older replica serves, for what this build wrote in
-between.
+delete again for what this build wrote in between. Both writers check the gate once and
+insert later: a miss passes it when it is recorded and is inserted after the answer, as
+late as the shutdown drain, and the worker checks it when a pass starts and inserts each
+namespace's build as it goes. The second delete waits until every process of this build
+has exited and the send bound has passed since the last one exited (`send_bound_s` in
+`server/core/rmt_carry.py`, 80 s by default). Neither insert is guarded, and a miss is a
+waited async insert whose rows stay queued when its query ends early, so elapsed time
+alone does not settle them: the operator also confirms that on every ClickHouse replica
+neither `system.processes` nor `system.asynchronous_inserts` shows an insert into either
+table ([rollback](../operations/upgrades.md#rollback)).
 
 ## Invariants
 

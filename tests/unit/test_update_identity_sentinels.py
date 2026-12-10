@@ -22,7 +22,7 @@ async def _resolution_params(**identity: str) -> dict[str, Any]:
             return [{"memory_id": "m"}]
 
     inp = MemoryUpdateInput(org="o", namespace="ns", memory_key="k", value="v", **identity)
-    await update_mod._live_rows_for_key(inp, _CH())
+    await update_mod.live_rows_for_key(inp, _CH())
     return seen[0]
 
 

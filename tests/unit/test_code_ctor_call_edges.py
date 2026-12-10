@@ -29,7 +29,6 @@ import pytest
 pytest.importorskip("tree_sitter_cpp")
 
 from server.code.app.symbol import dispatch, verify
-from server.code.app.ttl_cache import clear_all
 from server.code.domain.extract.edges_treesitter import (
     _arity_ok,
     collect_call_names,
@@ -39,6 +38,7 @@ from server.code.domain.extract.edges_treesitter import (
 )
 from server.code.domain.extract.treesitter import parse_cpp, symbol_id
 from server.code.domain.index import epistemic as ep
+from server.core.ttl_cache import clear_all
 from server.settings import settings
 
 # ---- name shape -------------------------------------------------------------
@@ -351,12 +351,12 @@ def _convert(tmp_path: Path, *, changed=None, source: bool = True, full: bool = 
     docs = _docs()
     with (
         patch.object(scip_to_delta, "_ensure_scip_pb2", return_value=_PB),
-        patch.object(scip_to_delta, "_stream_documents", lambda data, pb, **_: iter(docs)),
+        patch.object(scip_to_delta, "_indexed_documents", lambda *a: enumerate(docs)),
         patch.object(scip_to_delta, "_top_level_records", lambda data: iter([])),
         patch.object(
             scip_to_delta,
             "_ctor_overloads",
-            lambda records, pb: {
+            lambda data, pb, skips: {
                 "DB::Widget": [
                     "(scip:49f6e7a06ebc5aa8)",
                     "(scip:d4f767463ce0a6b3)",
@@ -474,6 +474,9 @@ class _ApplyRepo:
     async def set_state(self, org, ns, key, value, detail=""):
         self.state.append((key, value, detail))
 
+    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
+        return set()
+
 
 @pytest.mark.asyncio
 async def test_apply_carries_confidence_and_records_the_feature() -> None:
@@ -510,7 +513,7 @@ async def test_apply_carries_confidence_and_records_the_feature() -> None:
     )
     repo = _ApplyRepo()
     with patch("server.code.app.index.scip_delta._indexable_prefixes", return_value=()):
-        stats = await apply_delta(repo, "o", "n", delta)  # type: ignore[arg-type]
+        stats = await apply_delta(repo, "o", "n", delta, tier="clang")  # type: ignore[arg-type]
     confs = sorted(float(r["confidence"]) for r in repo.rows["code_edges"])
     assert confs == [0.8, 1.0]
     assert stats.ctor_calls_recorded is True
@@ -525,7 +528,7 @@ async def test_apply_without_the_feature_writes_no_state() -> None:
     delta = ScipDelta.model_validate({"commit": "c0ffee", "files": []})
     repo = _ApplyRepo()
     with patch("server.code.app.index.scip_delta._indexable_prefixes", return_value=()):
-        stats = await apply_delta(repo, "o", "n", delta)  # type: ignore[arg-type]
+        stats = await apply_delta(repo, "o", "n", delta, tier="clang")  # type: ignore[arg-type]
     assert stats.ctor_calls_recorded is False and repo.state == []
 
 
@@ -582,6 +585,7 @@ class _ReadRepo:
         self._scip_paths = scip_paths
         self._edges = edges or []
         self.state_reads = 0
+        self.stale_marks: set[str] = set()
 
     async def symbols_by_name(self, org, ns, name, *, limit=50):
         s = self.symbols.get(name)
@@ -603,6 +607,9 @@ class _ReadRepo:
 
     async def scip_stale_paths(self, org, ns, paths):
         return {p for p in paths if p in getattr(self, "stale_paths", set())}
+
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
+        return set(sorted(self.stale_marks)[:limit]) if tier in ("clang", None) else set()
 
     async def all_state(self, org, ns):
         self.state_reads += 1
@@ -682,6 +689,54 @@ async def test_constructor_goes_back_to_exact_once_the_compiler_tier_carries_cto
         )
     assert out.epistemic == "exact" and out.causes == []
     assert "constructor" not in out.note
+
+
+async def test_a_skipped_file_withdraws_the_claim_a_clean_full_run_made(intel) -> None:
+    from server.code.api.models_symbol import CodeCallersInput
+
+    # a clean full run set the bit; a later run skipped src/new.cpp, which may hold the
+    # only factory call and has no edge: the empty answer is a lower bound until it converts
+    repo = _ReadRepo(state={"scip_ctor_calls": "1"}, scip_paths={"src/A.cpp"})
+    repo.stale_marks = {"src/new.cpp"}
+    with (
+        patch.object(intel, "CodeRepo", return_value=repo),
+        patch.object(dispatch, "_namespace_has_override_edges", return_value=True),
+    ):
+        out = await intel.handle_code_callers(
+            CodeCallersInput(
+                org="o", namespace="n", name="DB::ConcurrentHashJoin::ConcurrentHashJoin"
+            )
+        )
+    assert out.edges == [] and out.epistemic == "lower_bound"
+    # and the marked file may hold any caller, not only a factory call
+    assert out.causes == [ep.CAUSE_CTOR, ep.CAUSE_STALE]
+
+
+async def test_a_mark_written_after_the_probe_is_cached_withdraws_exact(intel) -> None:
+    from server.code.api.models_symbol import CodeCallersInput
+
+    # one process, no cache clear: a clean full run set the bit and the first answer is
+    # exact; a later delta marks src/new.cpp stale, then a converting delta clears it
+    repo = _ReadRepo(state={"scip_ctor_calls": "1"}, scip_paths={"src/A.cpp"})
+
+    async def callers() -> Any:
+        with (
+            patch.object(intel, "CodeRepo", return_value=repo),
+            patch.object(dispatch, "_namespace_has_override_edges", return_value=True),
+        ):
+            return await intel.handle_code_callers(
+                CodeCallersInput(
+                    org="o", namespace="n", name="DB::ConcurrentHashJoin::ConcurrentHashJoin"
+                )
+            )
+
+    assert (await callers()).epistemic == "exact"
+    repo.stale_marks = {"src/new.cpp"}
+    out = await callers()
+    assert out.epistemic == "lower_bound" and out.causes == [ep.CAUSE_CTOR, ep.CAUSE_STALE]
+    repo.stale_marks = set()
+    assert (await callers()).epistemic == "exact"
+    assert repo.state_reads == 1  # all three answers went through the one cached probe
 
 
 async def test_parser_only_seed_needs_the_edge_stage_at_the_running_stamp(intel) -> None:

@@ -15,7 +15,9 @@ user the IdP has deactivated loses Loom at their next refresh.
 Loom's own calls to the IdP (discovery, token, revocation, UserInfo, its
 signing keys) follow no redirect, and with `LOOM_OIDC_BACKCHANNEL_BASE_URL`
 those to the issuer's host go to that base instead, the issuer's host in
-`Host` (`_route`).
+`Host` and its scheme and host as `X-Forwarded-Proto` and `X-Forwarded-Host`,
+which an IdP behind a TLS-terminating proxy builds its issuer and endpoint
+URLs from (`_route`).
 A bot trust's keys never do (`signing_key`).
 """
 
@@ -54,13 +56,27 @@ def _origin(url: str) -> tuple[str, str, int | None]:
 
 
 def _route(url: str) -> tuple[str, dict[str, str]]:
-    """Route sign-in calls on the issuer's origin through the configured back channel."""
+    """Route sign-in calls on the issuer's origin through the configured back channel.
+
+    The headers name the issuer as the browser reaches it: `Host`, and the
+    forwarded scheme and host that an IdP behind a TLS-terminating proxy builds
+    its issuer and endpoint URLs from. The host carries the issuer's port when
+    the URL has one, as Loom's own router sends it, and there is no
+    `X-Forwarded-Port`: a provider that appends that header's port to the host
+    would otherwise name the port twice.
+    """
     base = settings.oidc_backchannel_base_url
     if not base or _origin(url) != _origin(settings.oidc_issuer):
         return url, {}
     to, target = urlsplit(base), urlsplit(url)
-    host = urlsplit(settings.oidc_issuer).netloc.rpartition("@")[2]
-    return urlunsplit((to.scheme, to.netloc, target.path, target.query, "")), {"Host": host}
+    issuer = urlsplit(settings.oidc_issuer)
+    host = issuer.netloc.rpartition("@")[2]
+    headers = {
+        "Host": host,
+        "X-Forwarded-Proto": issuer.scheme.lower(),
+        "X-Forwarded-Host": host,
+    }
+    return urlunsplit((to.scheme, to.netloc, target.path, target.query, "")), headers
 
 
 def _client() -> httpx.AsyncClient:
@@ -211,18 +227,20 @@ def error_code(response: httpx.Response) -> str:
     return str(body.get("error") or "") if isinstance(body, dict) else ""
 
 
-async def revoke(refresh_token: str) -> None:
+async def revoke(refresh_token: str) -> bool:
     """Revoke the IdP refresh token at the IdP's revocation endpoint (RFC 7009)
-    when it has one. Best effort: logout has already ended the Loom session."""
+    when it has one. Best effort: logout has already ended the Loom session.
+    False when the IdP could not be asked or did not accept the request, so a
+    caller can ask again."""
     if not refresh_token:
-        return
+        return True
     try:
         endpoint = (await _discover()).get("revocation_endpoint")
         if not endpoint:
-            return
+            return True  # nothing to ask, now or later
         url, headers = _route(str(endpoint))
         async with _client() as c:
-            await c.post(
+            response = await c.post(
                 url,
                 headers=headers,
                 data={
@@ -234,6 +252,10 @@ async def revoke(refresh_token: str) -> None:
             )
     except (httpx.HTTPError, ValueError) as e:
         log.warning("oidc: revoking the identity provider's token failed: %s", type(e).__name__)
+        return False
+    if not response.is_success:
+        log.warning("oidc: the identity provider refused a revocation: %s", response.status_code)
+    return response.is_success
 
 
 async def check_callback_issuer(iss: str) -> bool:

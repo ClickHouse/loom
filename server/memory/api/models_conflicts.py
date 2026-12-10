@@ -8,7 +8,9 @@ and cross-links them via `conflict_with`. `resolve` decisions:
 
 `allow` with a `peer_id` the memory does not list in `conflict_with` is a decision about
 two definitions of one name: both apply, and the pair is allowlisted with the content
-hash each one served, so an edit to either reopens their dispute.
+hash each one served, so an edit to either reopens their dispute. `confirm` records for
+such a pair that the two disagree, on the same two hashes: it prefers neither, exempts no
+write and is listed as no exception.
 """
 
 from __future__ import annotations
@@ -21,7 +23,9 @@ from pydantic import BaseModel, Field
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 
-ResolveDecision = Literal["revise", "contract", "allow"]
+# What settles a marked conflict; `conflicts.propose_revision` suggests only these.
+SettleDecision = Literal["revise", "contract", "allow"]
+ResolveDecision = Literal["revise", "contract", "allow", "confirm"]
 
 
 class ConflictsListInput(BaseModel):
@@ -82,7 +86,10 @@ class ConflictsResolveInput(BaseModel):
     # `namespace`.
     memory_id: str
     # `revise` keeps it and tombstones the peers; `contract` tombstones it and reactivates
-    # the peers; `allow` reactivates all and allowlists each key pair.
+    # the peers; `allow` reactivates all and allowlists each key pair for the two texts it
+    # read; `confirm` records that two definitions disagree. A later edit of either
+    # memory of an allowed pair is checked again, and a `confirm` settles no conflict: it
+    # takes the two definitions `memory_id` and `peer_id` name as they read now.
     decision: ResolveDecision
     # Optional: scope the resolve to one specific peer (revise against
     # just that one), which must be flagged too. If unset, the resolve fans
@@ -93,19 +100,23 @@ class ConflictsResolveInput(BaseModel):
     # claims of one `memory.definitions.disputes` dispute), or the call is refused by
     # name. It needs the admin role on `namespace` and a `reason`, changes no memory, and
     # allowlists the pair with both content hashes, so the dispute reads `allowed` until
-    # either definition is edited.
+    # either definition is edited. A `confirm` requires `peer_id` and takes the same two
+    # definitions on the same terms. It refuses a peer the memory lists in conflict_with
+    # and two definitions that declare different values of one `applies_to` key, and
+    # records the pair with both hashes as a confirmed disagreement: the dispute reads
+    # `confirmed` until either definition is edited, and no write is exempted.
     peer_id: str | None = None
     # Why; appended to tombstoned rows' `source_trace` and stored on allowlist rows
-    # (first 512 characters). Required for an allow of two definitions.
+    # (first 512 characters). Required for an allow of two definitions and for a confirm.
     reason: str = ""
     # Who resolved it, recorded beside `reason` on a tombstoned row (first 128
-    # characters); not checked against the token. Unused by `allow`, which records the
-    # token's actor, and then named in `ignored_args`.
+    # characters); not checked against the token. Unused by `allow` and `confirm`, which
+    # record the token's actor, and then named in `ignored_args`.
     resolved_by: str = ""
-    # For an allow of two definitions: the `content_sha256` of the definition `memory_id`
-    # names, as `memory.definitions.disputes` served it. When it or `peer_approved_sha256`
-    # is not the hash of the definition's current text the call is refused 409
-    # `PRECONDITION_FAILED` with both current hashes (`current_sha256`,
+    # For an allow of two definitions and for a confirm: the `content_sha256` of the
+    # definition `memory_id` names, as `memory.definitions.disputes` served it. When it
+    # or `peer_approved_sha256` is not the hash of the definition's current text the call
+    # is refused 409 `PRECONDITION_FAILED` with both current hashes (`current_sha256`,
     # `peer_current_sha256`): read the dispute again and decide on that text. Unused by
     # every other resolve, and then named in `ignored_args`.
     approved_sha256: str = Field(default="", max_length=64)
@@ -119,22 +130,24 @@ class ConflictsResolveOutput(BaseModel):
     # flagged, or a proposal awaiting review), also when a row the resolve would write
     # stopped being one while the call ran; no memory was written then. Without
     # `peer_id`, a peer that is not flagged or not in `namespace` is left as it is.
-    # An allow of two definitions is true once the pair is recorded, and false, as for
-    # an unknown memory, when the caller lacks the admin role on `namespace`.
+    # An allow of two definitions or a confirm is true once the pair is recorded, and
+    # false, as for an unknown memory, when the caller lacks the admin role on
+    # `namespace`.
     resolved: bool
     # The decision, echoed.
     decision: ResolveDecision
     # Every memory id this call tombstoned or reactivated; empty for an allow of two
-    # definitions, which changes no memory.
+    # definitions and for a confirm, which change no memory.
     affected_memory_ids: list[str]
     # When the resolve ran (UTC); null when nothing was resolved.
     resolved_at: datetime | None = None
     # The namespace's conflicted count under the caller's read scope, counted after the
     # writes; null when nothing was resolved or the count failed, and for an allow of two
-    # definitions.
+    # definitions or a confirm.
     total: int | None = None
-    # The request fields this call did not use: `resolved_by` on an `allow`, and the two
-    # approved hashes on a resolve that is not an allow of two definitions.
+    # The request fields this call did not use: `resolved_by` on an `allow` or a
+    # `confirm`, and the two approved hashes on a resolve that is neither an allow of two
+    # definitions nor a confirm.
     ignored_args: list[str] = Field(default_factory=list)
 
 
@@ -158,7 +171,7 @@ class _ConflictCandidateMemory(BaseModel):
 
 
 class _ConflictRevisionSuggestion(BaseModel):
-    decision: ResolveDecision
+    decision: SettleDecision
     target_local_id: int
     peer_local_ids: list[int]
     rationale: str
@@ -190,10 +203,15 @@ class _AllowlistRow(BaseModel):
     allowed_at: datetime
     allowed_by: str
     reason: str
+    # True when the pair exempts only the two texts it was allowed for; false for an
+    # exception by key, which applies to any text under its two keys until removed.
+    bound: bool = False
 
 
 class ConflictsAllowlistListOutput(BaseModel):
     # Live allowed key pairs (`memory_key_a` sorts before `memory_key_b`), newest first.
+    # A pair says whether it is bound to the texts it was allowed for; no content hash
+    # is served.
     rows: list[_AllowlistRow]
 
 

@@ -41,13 +41,13 @@ class CompilerTier(Protocol):
 @dataclass(frozen=True, slots=True)
 class StateInputs:
     # `loom.chunks` rows that are live, in every namespace (the knowledge plane's
-    # unscoped predicate: the invariant census reads all of them in one statement)
+    # unscoped predicate: the invariant census reads one slice of orgs per statement)
     live_chunk_sql: str
     # the memory types that never get an embedding row (the memory plane's)
     unembedded_memory_types: tuple[str, ...]
     # the usage event kinds an agent, not the server, writes
     agent_label_kinds: tuple[str, ...]
-    # the configured code repositories, as of the call
+    # the configured code repositories this deployment indexes itself, as of the call
     code_repos: Callable[[], Sequence[CodeRepo]]
     # conditions in the repo config this process could not use; None before
     # the config was first read

@@ -23,6 +23,7 @@ from loom_source_worker.host_backend import READER
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
 
+from tests.integration._eventually import within_cache_life
 from tests.integration._resources import unique_org
 from tests.integration.test_assigned_source_ch import _aged
 from tests.integration.test_knowledge_source_expiry import _pass_over
@@ -267,7 +268,7 @@ async def test_a_host_worker_imports_an_assigned_source_until_its_registrant_rem
     remove = {"org": org, "namespace": HOME, "name": NAME, "confirm": NAME}
     removed = _post(base, administrator, "knowledge.source.remove", remove)
     assert removed.status_code == 200, removed.text[:300]
-    assert removed.json() == {"name": NAME, "documents_pending": 0}
+    assert removed.json() == {"name": NAME, "documents_pending": 0, "copies": "retiring"}
     assert uri not in _hits(base, member, org)
     got = _post(base, member, "knowledge.get", {"org": org, "namespace": HOME, "source_uri": uri})
     assert got.status_code == 200 and got.json()["found"] is False, got.text[:300]
@@ -339,7 +340,10 @@ async def test_a_parked_host_workers_copies_are_retired_past_the_age_bound_and_i
             await cleanup.run_once()
         assert not await queue.pending(entry)
         assert [turn.counts for turn in (await host.run()).turns] == [_FIRST]
-        assert host.puts() == 2 and uri in _hits(base, member, org)
+        assert host.puts() == 2
+        # Each process of the server but the one that took the commit keeps the stamp
+        # it read while the source was past the bound.
+        assert await within_cache_life(lambda: uri in _hits(base, member, org))
     finally:
         await ch.disconnect()
         if pg.enabled():

@@ -59,6 +59,8 @@ import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
 import { sameFilter, useMemoryListRead, useMemorySearch, useSameFilter, type TagAgentFilter } from "./memoryListReads";
 import { PastTimeControl, timeChosen, usePastTime, type PastTime } from "../components/PastTimeControl";
+import { CHANGED_SINCE, MemoriesChanged } from "../components/ChangeList";
+import { useUrlParam } from "../lib/useUrlParam";
 import { MemoriesAtTime } from "./MemoriesAtTime";
 
 /** No time chosen: the live list. */
@@ -68,6 +70,8 @@ const NARROWED_DELETE =
   "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.";
 
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
+// Its chunk loads on the first open, so the page's first load does not carry it.
+const BulkExpireDialog = lazy(() => import("../flows/BulkExpireDialog").then((m) => ({ default: m.BulkExpireDialog })));
 
 // The cards the first screen shows. A page of a hundred mounts them all in one task
 // (395–681 ms of long tasks at 4x CPU, LCP 0.9–1.4 s); the first screen is about two
@@ -102,6 +106,9 @@ export function Recent() {
   // whichever control wrote it: Show under a memory's History switches the list behind it.
   // The live list is not mounted beside it, so its 8-second refresh does not run.
   const [time, setTime] = usePastTime();
+  // `?changed_since=` shows what changed after that record time in place of a list.
+  const changedSince = useUrlParam(CHANGED_SINCE);
+  if (changedSince) return <MemoriesChanged since={changedSince} />;
   if (timeChosen(time)) return <MemoriesAtTime time={time} onTime={setTime} />;
   return <MemoryList onTime={setTime} />;
 }
@@ -153,6 +160,13 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const deleteRoleReason = why("memory.delete_version");
   const deleteReason = deleteRoleReason ?? (narrowedToken(storedToken()) ? NARROWED_DELETE : null);
   const restoreReason = why("memory.restore");
+  // Expire by filter stays in view for a role that cannot call it, unavailable with why.
+  const expireReason = why("memory.apply");
+  const [expireOpen, setExpireOpen] = useState(false);
+  // A reason that appears while it is open closes it, so nothing is sent below the gate.
+  useEffect(() => {
+    if (expireReason) setExpireOpen(false);
+  }, [expireReason]);
   const selectable = !pinReason && !deleteRoleReason;
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
   const inspect = useStore((s) => s.inspect);
@@ -197,7 +211,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const [query, setQuery] = useState("");
   // Another namespace's conflict keys and agents are not this one's: they go during render,
   // before the new namespace's first read or paint can use them (useMemorySearch drops its
-  // results the same way).
+  // results the same way). An open bulk expire closes with them: its preview was of the
+  // namespace the page has left, and its write would go to this one.
   const namespaceKey = `${identity.org}/${identity.namespace}`;
   const [stateFor, setStateFor] = useState(namespaceKey);
   if (stateFor !== namespaceKey) {
@@ -205,6 +220,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     setConflictKeys(new Set());
     setAgentFilter(null);
     setSeenAgents([]);
+    setExpireOpen(false);
   }
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -329,7 +345,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // are still the last read's, and count for nothing.
   const mine = useStore((s) => s.myNamespaces);
   const authOff = isAuthDisabled();
-  const onboarding = useOnboarding(whoami?.subject ?? (authOff ? "local" : ""), namespaceKey);
+  const onboarding = useOnboarding(whoami?.subject ?? "", namespaceKey);
   const plainRead =
     entries !== null &&
     listedIn === namespaceKey &&
@@ -374,6 +390,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     searchWhy,
     searchExtra,
     searchAbstain,
+    rankedError,
     keywordTotal,
     keywordKeys,
     keywordFor,
@@ -792,6 +809,15 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                 on an empty conversation (New chat starts one). */}
             {!phone && <InsightsButton />}
             <NamespaceGuideButton identity={identity} compact={phone} />
+            {/* Not on a phone, for the same reason; an empty namespace keeps it, and its
+                preview says that nothing matches. */}
+            {!phone && (
+              <Unavailable reason={expireReason}>
+                <Button type="secondary" htmlType="button" onClick={() => setExpireOpen(true)}>
+                  Expire by filter
+                </Button>
+              </Unavailable>
+            )}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyNamespace && (
               <Unavailable reason={addReason}>
@@ -817,6 +843,18 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         reason={addReason}
         onAdded={() => bumpMemoriesVersion()}
       />
+      {expireOpen && !expireReason && (
+        <Suspense fallback={null}>
+          <BulkExpireDialog
+            identity={identity}
+            agents={seenAgents}
+            // The agent the list is filtered by, else the only agent seen.
+            agent={listFilter.agent || (seenAgents.length === 1 ? seenAgents[0] : "")}
+            onClose={() => setExpireOpen(false)}
+            onExpired={bumpMemoriesVersion}
+          />
+        </Suspense>
+      )}
 
       {/* The search, the filters and where the list stands, in the one bar that stays at
           the top as the list scrolls, in every state: nothing moves when the rows land. A
@@ -897,6 +935,13 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         <div className="mb-3">
           <PastTimeControl time={NO_TIME} onChange={onTime} />
         </div>
+      )}
+      {!searching && !ranking && rankedError && (
+        <p role="status" className="mb-3 text-xs text-text-muted">
+          {flatList.length > 0
+            ? `Ranked search failed (${rankedError}); showing the keyword matches only.`
+            : `Search failed (${rankedError}).`}
+        </p>
       )}
       {!searching && !ranking && searchAbstain && (
         <Alert
@@ -995,6 +1040,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         flatList.length === 0 &&
         !searching &&
         !ranking &&
+        !rankedError &&
         filterRead &&
         !filterPending &&
         (showDeleted && !narrowed ? null : (

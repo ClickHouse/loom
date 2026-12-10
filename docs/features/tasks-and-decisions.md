@@ -345,8 +345,9 @@ writer's decision row retires it; an expired row still counts as live. Another i
 superseded in the record plane and does not keep the record.
 
 - **Retires the record**: `memory.delete` or `memory.delete_version` of the writer's decision row, including
-  `memory.move` with `keep_redirect=false` and `memory.apply` with `action="delete"`, which delete through
-  `memory.delete`; `conflicts.resolve` and `memory.dedup_resolve` for the side they tombstone; `blacklist.add`
+  `memory.apply` with `action="delete"`, which deletes through `memory.delete_version`; `memory.move` with
+  `keep_redirect=false`, which tombstones the source row itself; `conflicts.resolve` and
+  `memory.dedup_resolve` for the side they tombstone; `blacklist.add`
   with `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and `decision.outcome` stop
   serving it, and `memory.record.history` shows the last version with `status="tombstoned"`. Two retirements that
   race can each write a tombstoned version, so history may list the tombstone twice.
@@ -709,8 +710,9 @@ that widens what agents may do also writes a `policy.widened` audit row.
 | `policy.decisions` | viewer | Read the decision ledger, filtered by `allow` / `deny`.                |
 
 The dashboard's **Policies** page (admin drawer) manages rules, dry-runs a call and reads the ledger. Settings:
-`LOOM_POLICY_MODE`, `LOOM_POLICY_MAX_WINDOW_SECONDS` (default 86,400) and `LOOM_POLICY_CACHE_TTL_SECONDS` (default 30;
-other replicas see a rule change within it), in [configuration: auth](../reference/configuration.md#auth).
+`LOOM_POLICY_MODE`, `LOOM_POLICY_MAX_WINDOW_SECONDS` (default 86,400), `LOOM_POLICY_CACHE_TTL_SECONDS` (default 30;
+other replicas see a rule change within it) and `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` (default 300; the age at which a
+process recounts a namespace's live rows), in [configuration: auth](../reference/configuration.md#auth).
 
 ## Limits
 
@@ -718,6 +720,19 @@ other replicas see a rule change within it), in [configuration: auth](../referen
   make the result write idempotent.
 - `decision.chain` stops at 4 hops; `decision.precedents` returns at most 25.
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
+- A `breadth_within` `fraction` reads the namespace's live-row count only when the actor was shown at least one key, and
+  may divide by a count up to twice `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` old, so a namespace that grows or shrinks
+  shifts the ratio by the rows written in that window. A count of 0 with keys shown makes the fraction 1, so a count
+  taken before the namespace filled cannot turn the rule off. Under `enforce`, a gated write is denied when its process
+  has no count that recent and the count fails; the next gated call counts again.
+- The count is per process, so each web worker (`LOOM_WEB_WORKERS`) of each replica keeps its own. A process serves its
+  cached count only when it gets a gated call on that namespace at least once every two TTLs. A namespace's calls are
+  spread over every process, so a namespace with fewer such calls than one per process per two TTLs waits for a count on
+  each of them, one statement more than the leaf alone. A process runs one count at a time per namespace and counts it
+  at most once per TTL while counts succeed, so the reads grow with the number of processes times the counted
+  namespaces' rows. A count that keeps failing, such as one that hits its deadline on a large namespace, is retried by
+  the next gated call, so the process counts back to back until one succeeds. A count is aged from its start, so with a
+  TTL under half of how long the count takes, every gated call waits for a recount.
 
 ## Related
 

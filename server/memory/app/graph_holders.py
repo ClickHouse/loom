@@ -1,25 +1,30 @@
 """Which rows hold a value, an edge or a fact now: the reads every graph write and
-repair fences on. They read `loom.memory`. Under the Postgres authority a first
-`memory.set` answers at its commit, so a fence of that write (its entity projection)
-first waits for its publication, up to its lease (`pg_batch.own_write_published`); every
-other row is read as ClickHouse holds it, as on a write whose publication is pending."""
+repair fences on. A fence on named values reads the authority's heads; the joins to
+triple links read `loom.memory` after the request's own publication
+(`pg_batch.own_write_published`). docs/architecture/storage-authority.md, "Publication",
+says what each sees between a commit and its flush."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from server.core import pg
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.repo_base import query_all_sliced
 from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.temporal_sql import (
     EDGE_HOLDS_VALUE_SQL,
     GRAPH_HOLDER_SQL,
+    HOLDS_VALUE_SQL,
     LIVE_STATUSES,
+    VALUE_STATUSES,
+    edge_holder_sql,
 )
+from server.memory.store import pg_memory
 from server.memory.store.pg_batch import own_write_published
 
 log = logging.getLogger(__name__)
@@ -36,6 +41,47 @@ def holds_edges(row: Mapping[str, Any]) -> bool:
 def holds_graph_facts(row: Mapping[str, Any]) -> bool:
     """`GRAPH_HOLDER_SQL` for a row in hand: `holds_edges`, and not 'high'."""
     return holds_edges(row) and row.get("sensitivity") != "high"
+
+
+def edge_holds_value(row: Mapping[str, Any]) -> bool:
+    """`EDGE_HOLDS_VALUE_SQL` for a row in hand: not deleted and not retired."""
+    return row.get("tombstoned_at") is None and row.get("status") in VALUE_STATUSES
+
+
+def holds_value(row: Mapping[str, Any]) -> bool:
+    """`HOLDS_VALUE_SQL` for a row in hand: `edge_holds_value`, and not 'high'."""
+    return edge_holds_value(row) and row.get("sensitivity") != "high"
+
+
+class HolderTest(NamedTuple):
+    """One test of whether a row holds a value, twice: as SQL over `loom.memory` with its
+    parameters, and as Python over a head in hand."""
+
+    sql: str
+    params: dict[str, Any]
+    holds: Callable[[Mapping[str, Any]], bool]
+
+
+# May hold graph facts (`GRAPH_HOLDER_SQL`).
+GRAPH_FACTS = HolderTest(GRAPH_HOLDER_SQL, {}, holds_graph_facts)
+# Holds its value and is not 'high' (`HOLDS_VALUE_SQL`).
+HOLDS_VALUE = HolderTest(HOLDS_VALUE_SQL, {}, holds_value)
+
+
+def edge_holder(entities: Sequence[str]) -> HolderTest:
+    """`edge_holder_sql` of `entities` as a `HolderTest`: a 'high' row holds the edges
+    between them only while it names every one."""
+    if not entities:
+        return HOLDS_VALUE
+    sql, params = edge_holder_sql(entities)
+    named = set(entities)
+
+    def holds(row: Mapping[str, Any]) -> bool:
+        if not edge_holds_value(row):
+            return False
+        return row.get("sensitivity") != "high" or named <= set(row.get("entities") or ())
+
+    return HolderTest(sql, params, holds)
 
 
 def as_text(raw: Any) -> str:
@@ -111,14 +157,13 @@ async def rows_holding(
     versions: list[tuple[str, str]],
     *,
     ch: Any,
-    holder: tuple[str, dict[str, Any]] = (GRAPH_HOLDER_SQL, {}),
+    holder: HolderTest = GRAPH_FACTS,
     key: tuple[str, str, str, str] | None = None,
 ) -> set[str]:
     """Of `versions`, (memory_id, content_sha256) pairs, the ids of the rows whose
-    current value is still that version and that pass `holder` (a test and its
-    parameters): by default GRAPH_HOLDER_SQL (may hold graph facts), or a weaker test
-    such as HOLDS_VALUE_SQL (not deleted, retired or 'high') or one `edge_holder_sql`
-    builds. `key` as `versions_held`."""
+    current value is still that version and that pass `holder`: by default GRAPH_FACTS
+    (may hold graph facts), or a weaker test such as HOLDS_VALUE (not deleted, retired or
+    'high') or one `edge_holder` builds. `key` as `versions_held`."""
     held = await versions_held(org, namespace, versions, ch=ch, holder=holder, key=key)
     return {memory_id for memory_id, _ in held}
 
@@ -129,22 +174,23 @@ async def versions_held(
     versions: list[tuple[str, str]],
     *,
     ch: Any,
-    holder: tuple[str, dict[str, Any]] = (GRAPH_HOLDER_SQL, {}),
+    holder: HolderTest = GRAPH_FACTS,
     key: tuple[str, str, str, str] | None = None,
 ) -> set[tuple[str, str]]:
     """`rows_holding`, answered by version: the pairs still current. A row revised
     twice in one write is asked about both values and holds only one. `key` (agent,
     user_id, session_id, memory_key), when every version is of that one row, narrows
-    the read to it through the table's sort key, as `memory.get_by_id` does."""
+    the read to it through that row's key on either authority."""
     if not versions:
         return set()
-    await own_write_published()
-    holder_sql, holder_params = holder
+    if pg.enabled():
+        heads = await pg_memory.heads_at_values(org, namespace, versions, key=key)
+        return {(h["memory_id"], h["content_sha256"]) for h in heads if holder.holds(h)}
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "versions": sorted(set(versions)),
-        **holder_params,
+        **holder.params,
     }
     prewhere = ""
     if key is not None:
@@ -158,7 +204,7 @@ async def versions_held(
         {prewhere}
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND (memory_id, content_sha256) IN {{versions:Array(Tuple(UUID, String))}}
-          AND {holder_sql}
+          AND {holder.sql}
         SETTINGS select_sequential_consistency = 1
         """,
         params=params,
@@ -175,7 +221,16 @@ async def edge_holders(
     a high row still names its entities."""
     if not versions:
         return {}
-    await own_write_published()
+    if pg.enabled():
+        heads = await pg_memory.heads_at_values(org, namespace, versions)
+        return {
+            (h["memory_id"], h["content_sha256"]): (
+                str(h["sensitivity"]),
+                {str(e) for e in h["entities"]},
+            )
+            for h in heads
+            if edge_holds_value(h)
+        }
     found = await ch.query_all(
         f"""
         SELECT DISTINCT toString(memory_id) AS id, toString(content_sha256) AS sha,

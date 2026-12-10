@@ -19,6 +19,7 @@ import ast
 import asyncio
 import inspect
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,6 +33,10 @@ from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.knowledge.api.models_citations import CitationAnswer
+from server.knowledge.app import gap_drafts, gaps
+from server.knowledge.app.citation_passage import Passage
+from server.knowledge.domain.citations import EXCERPT_BREAK, joined_passages
 from server.memory.api.models_curator import (
     CuratorFinding,
     CuratorStatusInput,
@@ -39,11 +44,13 @@ from server.memory.api.models_curator import (
 )
 from server.memory.api.models_stewardship import StewardshipListInput
 from server.memory.app import (
+    curator_draft_status,
     curator_drafts,
     curator_opinions,
     curator_questions,
     curator_status,
     finding_evidence,
+    receipt_reads,
     stewardship,
 )
 from server.memory.app import curator_gates as gates
@@ -51,8 +58,10 @@ from server.memory.app.stewardship import Attention
 from server.memory.domain import context_layout
 from server.memory.domain import curator as codes
 from server.memory.domain import reminders as reminder_rules
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.store import curator as store
-from server.memory.store import reads
+from server.memory.store import learnings, reads
+from server.memory.store import receipt_reads as receipt_store
 from server.memory.workers import curator as worker
 from server.observability import budget, degradations
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -60,7 +69,12 @@ from server.settings import settings
 from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
 from server.tasks.app.reminders import LastReminder
-from server.tasks.domain.session_runs import PASS_AGENT, PASS_VERSION_BASE, pass_run_id
+from server.tasks.domain.session_runs import (
+    PASS_AGENT,
+    PASS_VERSION_BASE,
+    pass_run_id,
+    request_run_id,
+)
 from server.workers import registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
@@ -269,6 +283,106 @@ def _stewardship_reads(
     return made
 
 
+# The read of the questions the gaps list still shows, which `_draft_reads` replaces.
+_KEPT_QUESTIONS = gap_drafts.kept_questions
+
+
+# A token of the quote check: a place, a length and a hash.
+def _token(start: int, length: int) -> str:
+    return f"{start}:{length}:{'c' * 64}"
+
+
+def _draft(
+    n: int, *, gap: str = "", tokens: tuple[str, ...] = (), value: str = "An answer."
+) -> dict:
+    """A drafted answer as the review queue stores it: candidate `n`, the answer to
+    the question of `gap`, resting on the quotes `tokens` name in revision 3 of a
+    document."""
+    pointer = {
+        "kind": "document",
+        "key": f"kb://doc-{n}.md",
+        "version": 3,
+        "sha256": "d" * 64,
+        "recheck": list(tokens),
+        "run_id": pass_run_id(NOW - 60),
+    }
+    return {
+        "candidate_id": _id(n),
+        "memory_key": f"curator/gap/{n:012x}",
+        "proposed_value": json.dumps(value),
+        "source_resource_id": gap or f"gap-{n}",
+        "evidence": json.dumps(pointer),
+    }
+
+
+def _found(
+    passage: str, start: int, end: int, *, actor: str = "human:dana", revision: int = 3
+) -> Passage:
+    """A `found` answer of the quote check with the text around its quote, read from
+    the row of `revision` that `actor` wrote."""
+    answer = CitationAnswer(verdict="found", recheck=_token(0, end - start), text_sha256="d" * 64)
+    answer._doc_revision = revision
+    answer._doc_actor, answer._doc_source_class = actor, "human"
+    answer._doc_ingested_at = datetime.fromtimestamp(NOW - DAY, UTC)
+    return Passage(answer, passage, [[start, end]])
+
+
+def _draft_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    rows: list[dict[str, Any]] | None = None,
+    waiting: int | None = None,
+    questions: dict[str, str] | Exception | None = None,
+    checks: dict[str, list[Passage]] | None = None,
+) -> list[str]:
+    """Answer the reads of the `drafts` section: `rows` as the drafts that wait, newest
+    first, `waiting` as how many the namespace holds when a test narrows the list,
+    `questions` as the question of each gap the gaps list still shows, or what that
+    read raises, and `checks` as the quote check's answers for the tokens of the
+    document at each address. Returns the addresses checked, in order."""
+    held = rows or []
+    checked: list[str] = []
+
+    async def pending_curator_drafts(
+        org: str, ns: str, *, limit: int, candidate_ids: list[str] | None = None
+    ) -> list[dict[str, Any]]:
+        assert (org, ns, limit) == (ORG, NS, codes.DRAFT_OPEN_MAX)
+        named = (
+            held
+            if candidate_ids is None
+            else [r for r in held if r["candidate_id"] in candidate_ids]
+        )
+        return named[:limit]
+
+    async def open_curator_drafts(org: str, ns: str, *, limit: int) -> int:
+        # The prerequisite reads one past the cap, the section up to it.
+        assert limit in (codes.DRAFT_OPEN_MAX, codes.DRAFT_OPEN_MAX + 1)
+        return min(waiting or 0, limit)
+
+    async def kept_questions(org: str, ns: str, gap_ids: list[str]) -> dict[str, str]:
+        assert (org, ns) == (ORG, NS)
+        if isinstance(questions, Exception):
+            raise questions
+        return {g: q for g, q in (questions or {}).items() if g in gap_ids}
+
+    async def passages(org: str, ns: str, references: list[dict[str, Any]]) -> list[Passage]:
+        assert (org, ns) == (ORG, NS)
+        (reference,) = references
+        # The reference the check takes: the row's namespace, and nothing of the pass.
+        assert set(reference) == {
+            "kind", "namespace", "key", "version", "sha256", "doc_sha256", "recheck", "missed"
+        } and reference["namespace"] == NS  # fmt: skip
+        checked.append(reference["key"])
+        return (checks or {})[reference["key"]]
+
+    monkeypatch.setattr(learnings, "pending_curator_drafts", pending_curator_drafts)
+    if waiting is not None:
+        monkeypatch.setattr(learnings, "open_curator_drafts", open_curator_drafts)
+    monkeypatch.setattr(curator_draft_status.gap_drafts, "kept_questions", kept_questions)
+    monkeypatch.setattr(curator_draft_status.citation_passage, "passages", passages)
+    return checked
+
+
 def _store(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -282,6 +396,7 @@ def _store(
     links: list[dict[str, Any]] | None = None,
     pinned: list[tuple[int, int]] | None = None,
     served: list[tuple[int, int]] | None = None,
+    broad: list[tuple[str, int, int]] | Exception | None = None,
     used: dict[int, int] | None = None,
     labelled: bool = True,
     guide: NamespaceGuideGetOutput | None = None,
@@ -290,17 +405,22 @@ def _store(
     switch: bool = True,
     fleet: bool = True,
     newest: dict[str, Any] | None = None,
+    request: dict[str, Any] | None = None,
 ) -> None:
     """Answer the handler's reads from lists: `harmed` as (row number, reports), `failed`
     as (key, failed runs that relied on it), `rows` as the rows the namespace holds,
     `pinned` as (row number, characters the startup context prints of its value) in key
     order, `unmeasured` as the pinned row numbers whose listed version is gone when its
-    value is read, `served` as (row number, days served on) with the most days first,
+    value is read, `served` as (row number, days served on) with the most days first
+    (the days the served-read log holds, whether or not they reach the day rule),
+    `broad` as (key, readers, sessions) for each key the read record counts, the most
+    readers first, or the error that read raises,
     `used` as the `used` labels of a row number inside the window, `labelled` as whether
     any fact has such a label at all. `mode` is the word the registry row holds,
     `switch` the deployment's, `fleet` whether every replica has the mode's migration
-    and `newest` the namespace's newest pass row; the clock reads NOW and the cadence is
-    a day. Every other prerequisite is met but the guide, which is `guide`."""
+    and `newest` the namespace's newest pass row, `request` its newest request row; the
+    clock reads NOW and the cadence is a day. Every other prerequisite is met but the
+    guide, which is `guide`."""
     live = rows or []
     pins = pinned or []
 
@@ -312,6 +432,11 @@ def _store(
         assert (org, namespaces, lower, limit) == (ORG, [NS], 0, 1)
         return [newest] if newest else []
 
+    async def request_rows(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
+        # The newest request of any age, of this namespace alone: one statement.
+        assert (org, namespaces, lower, each) == (ORG, [NS], 0, 1)
+        return [request] if request else []
+
     async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
         # No pending proposal a model may be sent: the opinions are read in `assist`
         # mode alone (tests/unit/test_curator_opinions.py).
@@ -321,10 +446,13 @@ def _store(
     monkeypatch.setattr(store, "opinion_rows", opinion_rows)
     monkeypatch.setattr(store, "pass_mode", pass_mode)
     monkeypatch.setattr(run, "pass_rows", pass_rows)
+    monkeypatch.setattr(run, "request_rows", request_rows)
     # The fleet is read in every mode: the `setup` list says whether it is ready.
     _gates(monkeypatch, fleet=fleet, guide=guide)
     # Nothing under stewardship and no reminder inbox, until a test says otherwise.
     _stewardship_reads(monkeypatch)
+    # No drafted answer waits, until a test says otherwise.
+    _draft_reads(monkeypatch)
     monkeypatch.setattr(curator_status, "time", ManualClock(float(NOW)))
     monkeypatch.setattr(settings, "curator_enabled", switch)
     monkeypatch.setattr(settings, "curator_cadence_seconds", DAY)
@@ -356,6 +484,25 @@ def _store(
     ) -> list[dict[str, Any]]:
         assert (window_days, min_days) == (7, 3)
         return [{"id": _id(n), "days": d} for n, d in (served or []) if d >= min_days][:limit]
+
+    async def served_days_of(
+        org: str, ns: str, ids: list[str], *, window_days: int, **_: Any
+    ) -> dict[str, int]:
+        assert window_days == 7 and len(ids) <= store.SCAN_CAP
+        return {_id(n): d for n, d in (served or []) if _id(n) in ids and d > 0}
+
+    async def broad_readers(
+        org: str, ns: str, *, window_days: int, min_readers: int, min_days: int, limit: int
+    ) -> list[dict[str, Any]]:
+        assert (window_days, min_readers, min_days) == (7, 3, 3)
+        if isinstance(broad, Exception):
+            raise broad
+        return [
+            {"item_key": key, "readers": readers, "sessions": sessions}
+            for key, readers, sessions in (broad or [])
+        ][:limit]
+
+    monkeypatch.setattr(curator_status, "broad_readers", broad_readers)
 
     async def usage_labelled(org: str, ns: str, **_: Any) -> bool:
         return labelled
@@ -428,6 +575,7 @@ def _store(
         ("shown_chars", shown_chars),
         ("unpinned_ids", unpinned_ids),
         ("served_days", served_days),
+        ("served_days_of", served_days_of),
         ("usage_labelled", usage_labelled),
         ("used_since", used_since),
     ):
@@ -474,6 +622,7 @@ async def test_a_section_not_asked_for_makes_no_read(monkeypatch: pytest.MonkeyP
         monkeypatch.setattr(store, name, unread)
     for name in ("stale_links", "current_guide"):
         monkeypatch.setattr(curator_status, name, unread)
+    monkeypatch.setattr(curator_status, "broad_readers", unread)
     out = (await _status(sections=["proposals"])).model_dump()
     assert {name for name in codes.STATUS_SECTIONS if out[name] is not None} == {"proposals"}
 
@@ -496,10 +645,11 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "decided_7d": 0,
             "over_scan_cap": False,
             "with_opinion": 0,
+            "opinion_withheld": 0,
             "unavailable": "",
         },
-        "flagged": {"items": [], "unavailable": ""},
-        "stale": {"items": [], "unavailable": ""},
+        "flagged": {"items": [], "unavailable": "", "partial": None},
+        "stale": {"items": [], "unavailable": "", "partial": None},
         "primer": {
             "guide_tokens": 0,
             "guide_budget_tokens": 200,
@@ -509,11 +659,11 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "over": False,
             "unavailable": "",
         },
-        "pin": {"items": [], "unavailable": ""},
+        "pin": {"items": [], "unavailable": "", "partial": None},
         # No pin, so nothing to lift: the namespace's usage labels are not asked about.
-        "unpin": {"items": [], "unavailable": ""},
+        "unpin": {"items": [], "unavailable": "", "partial": None},
         # The mode is not `assist`: no pass stored an opinion, and none is read.
-        "opinions": {"items": [], "unavailable": ""},
+        "opinions": {"items": [], "withheld": [], "unavailable": "", "request": None},
         # No cap and nothing spent.
         "budget": {
             "cap_usd": 0.0,
@@ -531,6 +681,8 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "last_reminder": None,
             "unavailable": "",
         },
+        # No drafted answer waits.
+        "drafts": {"open": 0, "cap": 20, "items": [], "unavailable": ""},
         # The fakes' deployment has a provider and its switch set; the namespace set no
         # mode and has no guide.
         "setup": [
@@ -672,7 +824,8 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
         | _gates_called(curator_questions)
         | _gates_called(curator_drafts)
     )
-    assert called == reads - {"deployment_on"}
+    # `counts_ready` stops no pass: without it a pass runs and stores no finding counts.
+    assert called == (reads - {"deployment_on"}) | {"counts_ready"}
     (row,) = [w for w in registry._WORKERS if w.name == worker.WORKER]
     assert row.module == worker.__name__
     for switch in (False, True):
@@ -1097,6 +1250,7 @@ async def test_the_section_is_in_the_default_set_and_gathered_with_the_others(
 _READS = (
     (store, "pass_mode"),
     (run, "pass_rows"),
+    (run, "request_rows"),
     (store, "proposal_queue"),
     (store, "proposals_filed"),
     (store, "proposals_decided"),
@@ -1105,6 +1259,8 @@ _READS = (
     (store, "rows_by_key"),
     (store, "rows_tagged"),
     (store, "served_days"),
+    (store, "served_days_of"),
+    (curator_status, "broad_readers"),
     (store, "unpinned_ids"),
     (store, "pinned_rows"),
     (store, "shown_chars"),
@@ -1519,6 +1675,159 @@ async def test_a_fact_served_often_is_a_pin_candidate_while_served_and_not_pinne
     assert cut is not None and [i.memory_key for i in cut.items] == ["b"]
 
 
+def _pinnable(pin: Any) -> list[tuple[str, int, int | None, int | None]]:
+    """Each pin candidate's key with its days, readers and sessions, in the order listed."""
+    return [(i.memory_key, i.count, i.readers, i.sessions) for i in pin.items]
+
+
+async def test_breadth_unread_keeps_the_day_candidates_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read record that cannot be counted hides the facts read by many readers: the
+    section lists the day candidates, says what is missing and the answer is degraded.
+    An empty list, or a failed op, would read as no broad fact."""
+    live = [_row(1, "a"), _row(2, "b")]
+    _store(monkeypatch, rows=live, served=[(1, 5), (2, 3)], broad=RuntimeError("refused"))
+    degradations.begin()
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and pin.unavailable == ""
+    assert _pinnable(pin) == [("a", 5, None, None), ("b", 3, None, None)]
+    assert pin.partial is not None
+    assert (pin.partial.code, pin.partial.title) == (
+        "breadth_unread",
+        "Facts read by many readers are not listed: the read record could not be counted",
+    )
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: breadth_unread"
+    ]
+
+
+async def test_receipts_off_gives_null_readers_and_breadth_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deployment that keeps no read record chose it: no statement is sent for one,
+    and the answer is not degraded."""
+    live = [_row(1, "a"), _row(2, "b")]
+    # The breadth read raises if it is made at all.
+    _store(monkeypatch, rows=live, served=[(1, 4)], broad=AssertionError("statement sent"))
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    degradations.begin()
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and _pinnable(pin) == [("a", 4, None, None)]
+    assert pin.partial is not None and pin.partial.code == codes.BREADTH_UNREAD
+    assert degradations.current() == []
+
+
+async def test_a_day_candidate_with_no_receipt_has_null_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Null is "not counted": a fact the read record holds no counted read of was not
+    read by 0 readers. The section is whole, so it carries no `partial`."""
+    live = [_row(1, "a"), _row(2, "b")]
+    _store(monkeypatch, rows=live, served=[(1, 4), (2, 3)], broad=[("b", 1, 0)])
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and pin.partial is None
+    assert _pinnable(pin) == [("a", 4, None, None), ("b", 3, 1, 0)]
+
+
+async def test_a_breadth_candidate_takes_its_days_from_the_served_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = [_row(n, key) for n, key in enumerate("abcdef", start=1)]
+    live.append(_row(7, "c", "conflicted"))
+    _store(
+        monkeypatch,
+        rows=live,
+        # Rows 1 and 2 are below the day rule; the log holds nothing for row 4.
+        served=[(1, 2), (2, 1)],
+        # `c` is held by two live rows, `d` was read by evaluations alone, `e` has two
+        # readers and `f` is pinned.
+        broad=[("a", 5, 9), ("c", 4, 4), ("d", 3, 0), ("f", 3, 3), ("b", 2, 2), ("e", 2, 1)],
+        pinned=[(6, 40)],
+    )
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and pin.partial is None
+    assert _pinnable(pin) == [("a", 2, 5, 9), ("d", 0, 3, 0)]
+    assert {i.code for i in pin.items} == {"served_often"}
+    assert all(i.apply is not None and i.apply.op == "memory.pin" for i in pin.items)
+
+
+async def test_candidates_are_ordered_by_days_then_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = [_row(n, key) for n, key in enumerate("abcdef", start=1)]
+    _store(
+        monkeypatch,
+        rows=live,
+        served=[(3, 5), (1, 3), (2, 3), (4, 3), (5, 3), (6, 1)],
+        # `a` has no counted read: its null readers sort as 0, after `e` and before
+        # nothing of its days. `b` and `d` tie and are listed by memory id.
+        broad=[("f", 9, 9), ("b", 4, 1), ("d", 4, 2), ("e", 1, 1)],
+    )
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None
+    assert _pinnable(pin) == [
+        ("c", 5, None, None),
+        ("b", 3, 4, 1),
+        ("d", 3, 4, 2),
+        ("e", 3, 1, 1),
+        ("a", 3, None, None),
+        ("f", 1, 9, 9),
+    ]
+    cut = (await _status(sections=["pin"], limit=2)).pin
+    assert cut is not None and [i.memory_key for i in cut.items] == ["c", "b"]
+
+
+@pytest.mark.parametrize("over", ["keys", "rows"])
+async def test_more_broad_keys_than_the_scan_cap_say_breadth_unread(
+    monkeypatch: pytest.MonkeyPatch, over: str
+) -> None:
+    """Past the scan cap the broad facts are a cut list, which would read as complete:
+    the day candidates are known and shown, and the section says what it leaves out."""
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    live = [_row(1, "a"), _row(2, "b"), _row(3, "c")]
+    if over == "keys":
+        broad = [("a", 5, 5), ("b", 4, 4), ("c", 3, 3)]
+    else:
+        # Two keys, and three live rows under them.
+        live.append(_row(4, "b"))
+        broad = [("a", 5, 5), ("b", 4, 4)]
+    _store(monkeypatch, rows=live, served=[(3, 3)], broad=broad)
+    degradations.begin()
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and pin.unavailable == ""
+    assert _pinnable(pin) == [("c", 3, None, None)]
+    assert pin.partial is not None and pin.partial.code == "breadth_unread"
+    # Nothing failed: the read answered, with more than the section lists.
+    assert degradations.current() == []
+    _store(monkeypatch, rows=live[:3], served=[(3, 3)], broad=broad[:2])
+    at = (await _status(sections=["pin"])).pin
+    assert at is not None and at.partial is None
+    assert _pinnable(at) == [("c", 3, None, None), ("a", 0, 5, 5), ("b", 0, 4, 4)]
+
+
+def test_the_title_is_built_from_the_three_constants() -> None:
+    assert (codes.PIN_MIN_DAYS, codes.PIN_WINDOW_DAYS, codes.PIN_MIN_READERS) == (3, 7, 3)
+    assert codes.FINDING_TITLES[codes.SERVED_OFTEN] == (
+        f"Served on {codes.PIN_MIN_DAYS} or more of the last {codes.PIN_WINDOW_DAYS} days, "
+        f"or to {codes.PIN_MIN_READERS} or more readers in them; a pin stamps the fact "
+        "with the person who pins it"
+    )
+    assert codes.FINDING_TITLES[codes.SERVED_OFTEN].startswith(
+        "Served on 3 or more of the last 7 days, or to 3 or more readers in them; "
+    )
+
+
+def test_both_surfaces_print_the_servers_pin_window() -> None:
+    """The command and the dashboard print "of 7 days" from a constant of their own:
+    one that drifts from the server's states a window the count was not made over."""
+    from loom import cli_curator
+
+    assert cli_curator.PIN_WINDOW_DAYS == codes.PIN_WINDOW_DAYS
+    page = Path(__file__).parents[2] / "frontend/src/views/admin/Curator.tsx"
+    assert f"const PIN_WINDOW_DAYS = {codes.PIN_WINDOW_DAYS};" in page.read_text()
+
+
 async def test_unpin_without_usage_labels_is_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1835,7 +2144,7 @@ async def test_the_pin_sections_at_their_scan_cap_say_too_large(
     assert out.primer is not None and out.pin is not None and out.unpin is not None
     # Three served rows and three pins against a cap of two: a part of either list
     # would read as the whole, and the tokens of a part are not the primer's.
-    assert (out.pin.unavailable, out.pin.items) == ("too_large", [])
+    assert (out.pin.unavailable, out.pin.items, out.pin.partial) == ("too_large", [], None)
     assert (out.unpin.unavailable, out.unpin.items) == ("too_large", [])
     # More pins than the section reads are over the pinned budget, counted or not, and
     # the guide is measured all the same.
@@ -2149,6 +2458,87 @@ async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> 
 
 
 @needs_clickhouse
+async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
+    ch = LocalCH(
+        ddl("memory_served_daily"),
+        # Two days of the window, one of them under two agent labels, and one before it.
+        _served_on(1, 0),
+        _served_on(1, 0, agent="other-reader"),
+        _served_on(1, 2),
+        _served_on(1, 7),
+        # Served, and not asked for.
+        _served_on(2, 1),
+        # Asked for, and served in another namespace alone.
+        _served_on(3, 0, ns="other"),
+    )
+    days = await store.served_days_of(ORG, NS, [_id(1), _id(3), _id(4)], window_days=7, ch=ch)
+    assert days == {_id(1): 2}
+    assert await store.served_days_of(ORG, NS, [], window_days=7, ch=ch) == {}
+
+
+def _receipt(key: str, actor: str, days_ago: int = 0, **kw: str) -> str:
+    """One receipt of a read of `key` by the token subject `actor`; `user` and `session`
+    are the ones the read named, `op` its operation and `consumer` the client's name."""
+    cols = {
+        "ts": f"now() - toIntervalDay({days_ago})",
+        "org": f"'{ORG}'",
+        "namespace": f"'{kw.get('ns', NS)}'",
+        "kind": f"'{kw.get('kind', 'memory')}'",
+        "item_key": f"'{key}'",
+        "operation": f"'{kw.get('op', 'memory.search')}'",
+        "actor": f"'{actor}'",
+        "user_id": f"'{kw.get('user', '-')}'",
+        "session_id": f"'{kw.get('session', '-')}'",
+        "consumer": f"'{kw.get('consumer', '')}'",
+    }
+    return f"INSERT INTO loom.read_receipts ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
+
+
+@needs_clickhouse
+async def test_broad_readers_counts_readers_sessions_and_days_of_recall_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rule of the breadth read lives in its statement: who is one reader, which
+    reads count, which sessions are distinct and which keys come back."""
+    ch = LocalCH(
+        ddl("read_receipts"),
+        # One reader under a user id and under the same name as a token subject, in
+        # either case; a second reader in the session id the first one named; a third
+        # that named no session.
+        _receipt("wide", "sa:desk", user="Ann", session="s1"),
+        _receipt("wide", "ann", session="s1"),
+        _receipt("wide", "bob", session="s1"),
+        _receipt("wide", "cat", op="context.pack"),
+        # Reads that count for nobody: a fetch by key, an inspecting client, a document
+        # of the same name, a read before the window and one in another namespace.
+        _receipt("wide", "dan", op="memory.get", session="s2"),
+        _receipt("wide", "eve", consumer="loom-ui", session="s3"),
+        _receipt("wide", "fay", kind="document", session="s4"),
+        _receipt("wide", "gus", 7, session="s5"),
+        _receipt("wide", "hal", ns="other", session="s6"),
+        # Two readers on two days reach neither rule.
+        _receipt("narrow", "ann", 0),
+        _receipt("narrow", "bob", 1),
+        # One reader on three days of the window, the first of them included.
+        *[_receipt("daily", "ann", day) for day in (0, 1, 6)],
+        # Three readers in another namespace.
+        *[_receipt("elsewhere", who, ns="other") for who in ("ann", "bob", "cat")],
+    )
+    monkeypatch.setattr(receipt_store, "_default_client", lambda: ch)
+
+    async def broad(limit: int) -> list[tuple[str, int, int, int]]:
+        rows = await receipt_reads.broad_readers(
+            ORG, NS, window_days=7, min_readers=3, min_days=3, limit=limit
+        )
+        return [
+            (r["item_key"], int(r["readers"]), int(r["sessions"]), int(r["days"])) for r in rows
+        ]
+
+    assert await broad(10) == [("wide", 3, 2, 1), ("daily", 1, 0, 3)]
+    assert await broad(1) == [("wide", 3, 2, 1)]
+
+
+@needs_clickhouse
 async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -> None:
     ch = LocalCH(
         ddl("memory"),
@@ -2302,6 +2692,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         "decided_7d": 1,
         "over_scan_cap": False,
         "with_opinion": 0,
+        "opinion_withheld": 0,
         "unavailable": "",
     }
     assert [(i.code, i.memory_id, i.memory_key, i.count) for i in out.flagged.items] == [
@@ -2418,3 +2809,507 @@ async def test_the_state_is_read_from_the_registry_row_and_the_newest_pass(
     )
     assert (other.mode, other.state, other.next_due_at) == ("off", "off", None)
     assert other.last_pass is not None and other.last_pass.counts == {"flagged": 7}
+
+
+# ---------------------------------------------------------------- the drafts section
+
+
+def _queued(
+    n: int,
+    status: str = "pending",
+    *,
+    kind: str = CURATOR_DRAFT_KIND,
+    value: str = '"an answer"',
+    ns: str = NS,
+    at: int = NOW,
+    version: int = 1,
+) -> str:
+    """A review candidate under the curator's key prefix, as the queue stores it."""
+    proposed = datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%d %H:%M:%S")
+    return (
+        "INSERT INTO loom.learnings_queue (candidate_id, org, namespace, memory_key, "
+        "memory_type, proposed_value, source_kind, source_resource_id, evidence, status, "
+        f"proposed_at, version) VALUES ('{_id(n)}', '{ORG}', '{ns}', 'curator/gap/{n}', "
+        f"'semantic', '{value}', '{kind}', 'gap-{n}', '{{}}', '{status}', '{proposed}', {version})"
+    )
+
+
+@needs_clickhouse
+async def test_drafts_are_told_by_the_kind() -> None:
+    """Fails when a candidate of another kind under the same key prefix, a decided
+    draft, one an erasure blanked or another namespace's is listed or counted toward
+    the cap: the list and the count are the store's statements, run over the table."""
+    ch = LocalCH(
+        ddl("learnings_queue"),
+        _queued(1),
+        _queued(2, kind="knowledge_gap"),
+        _queued(3, "rejected"),
+        _queued(4, "promoted"),
+        _queued(5, value=""),
+        _queued(6, ns="other"),
+        # Rejected after it was pending: read at its newest version.
+        _queued(7),
+        _queued(7, "rejected", version=9),
+        _queued(8, at=NOW + 60),
+    )
+    listed = await learnings.pending_curator_drafts(ORG, NS, limit=20, ch=ch)
+    # Newest first, with what the section reads of each and nothing else.
+    assert [str(row["candidate_id"]) for row in listed] == [_id(8), _id(1)]
+    assert listed[1] == {
+        "candidate_id": _id(1),
+        "memory_key": "curator/gap/1",
+        "proposed_value": '"an answer"',
+        "source_resource_id": "gap-1",
+        "evidence": "{}",
+    }
+    assert await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch) == 2
+    assert len(await learnings.pending_curator_drafts(ORG, NS, limit=1, ch=ch)) == 1
+
+    async def named(*ids: int) -> list[str]:
+        rows = await learnings.pending_curator_drafts(
+            ORG, NS, limit=20, candidate_ids=[_id(n) for n in ids], ch=ch
+        )
+        return [str(row["candidate_id"]) for row in rows]
+
+    # A named candidate is listed only when it is a draft that waits here.
+    assert await named(1, 2, 3, 4, 5, 6, 7) == [_id(1)]
+    assert await named(2, 3) == []
+    # A call that names candidates and none of them is one lists none, not every draft.
+    assert await named() == []
+
+
+async def test_the_drafts_section_counts_the_namespace_and_lists_the_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `open` is the length of a narrowed list, when `candidate_ids` does
+    not narrow it, when an id that is no UUID lists every draft, or when a section
+    that was not asked for reads the queue."""
+    _store(monkeypatch)
+    rows = [_draft(n) for n in (1, 2, 3)]
+    _draft_reads(monkeypatch, rows=rows)
+    out = (await _status(sections=["drafts"])).drafts
+    assert out is not None
+    assert (out.open, out.cap, out.unavailable) == (3, 20, "")
+    assert [item.candidate_id for item in out.items] == [_id(1), _id(2), _id(3)]
+    assert out.items[0].model_dump() == {
+        "candidate_id": _id(1),
+        "memory_key": "curator/gap/000000000001",
+        # The hash `learnings.list` serves for the draft's text.
+        "content_sha256": served_content_sha256("An answer."),
+        "question": None,
+        "question_state": "expired",
+        "source_uri": "kb://doc-1.md",
+        "revision": 3,
+        "source_actor": "",
+        "source_class": "",
+        "source_ingested_at": None,
+        "run_id": pass_run_id(NOW - 60),
+        # No token to check: nothing the draft rests on can be shown.
+        "evidence": {"verdict": "unchecked", "reason": "missing", "passage": "", "quote_spans": []},
+    }
+
+    _draft_reads(monkeypatch, rows=rows, waiting=3)
+    named = (await _status(sections=["drafts"], candidate_ids=[_id(2).upper(), _id(9)])).drafts
+    assert named is not None
+    assert (named.open, [item.candidate_id for item in named.items]) == (3, [_id(2)])
+    no_uuid = (await _status(sections=["drafts"], candidate_ids=["every"])).drafts
+    assert no_uuid is not None and (no_uuid.open, no_uuid.items) == (3, [])
+    with pytest.raises(ValidationError):
+        CuratorStatusInput(org=ORG, namespace=NS, candidate_ids=[_id(1)] * 101)
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the drafts section was not asked for")
+
+    monkeypatch.setattr(learnings, "pending_curator_drafts", unread)
+    assert (await _status(sections=["proposals"])).drafts is None
+
+
+async def test_an_unreadable_document_gives_no_passage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `passage`, a span or the document's writer is filled for a verdict
+    other than `found`: a reader who may not read the document, or whose check of one
+    quote was not made, is shown no text of it. Fails also when the writer of another
+    revision that holds the same text is served as the writer of the cited one."""
+    _store(monkeypatch)
+    text = "The refund window for annual plans is thirty days."
+    unreadable = CitationAnswer(verdict="unchecked", reason="unreadable")
+    superseded = CitationAnswer(verdict="unchecked", reason="superseded")
+    gone = CitationAnswer(verdict="not_in_cited_revision")
+    rows = [_draft(n, tokens=(_token(4, 13),)) for n in (1, 2, 3)]
+    rows.append(_draft(4, tokens=(_token(4, 13), _token(38, 11))))
+    rows.append(_draft(5))
+    rows.append(_draft(6, tokens=(_token(4, 13),)))
+    checked = _draft_reads(
+        monkeypatch,
+        rows=rows,
+        checks={
+            "kb://doc-1.md": [_found(text, 4, 17)],
+            # A check that answers a text beside a verdict that is not `found`.
+            "kb://doc-2.md": [Passage(unreadable, text, [[4, 17]])],
+            "kb://doc-3.md": [Passage(gone, text, [[4, 17]])],
+            # One quote stands and the other was not compared.
+            "kb://doc-4.md": [_found(text, 4, 17), Passage(superseded, "", [])],
+            # The same text, written again as revision 4 since the draft cited 3.
+            "kb://doc-6.md": [_found(text, 4, 17, actor="human:erin", revision=4)],
+        },
+    )
+    out = (await _status(sections=["drafts"])).drafts
+    assert out is not None and out.unavailable == ""
+    # A draft with no token is not checked at all.
+    assert checked == [f"kb://doc-{n}.md" for n in (1, 2, 3, 4, 6)]
+    found, *others, rewritten = out.items
+    assert found.evidence.model_dump() == {
+        "verdict": "found",
+        "reason": "",
+        "passage": text,
+        "quote_spans": [[4, 17]],
+    }
+    assert text[4:17] == "refund window"
+    assert (found.source_actor, found.source_class) == ("human:dana", "human")
+    assert found.source_ingested_at == _iso(NOW - DAY)
+    assert [(item.evidence.verdict, item.evidence.reason) for item in others] == [
+        ("unchecked", "unreadable"),
+        ("not_in_cited_revision", ""),
+        ("unchecked", "superseded"),
+        ("unchecked", "missing"),
+    ]
+    for item in others:
+        assert (item.evidence.passage, item.evidence.quote_spans) == ("", []), item
+    # The writer is shown beside a text the check compared, and beside no other.
+    assert [item.source_actor for item in others] == ["", "", "human:dana", ""]
+    for item in others:
+        assert text not in item.model_dump_json()
+    # The quotes stand in the text another revision holds: the passage is shown, and
+    # that revision's writer and time are not served beside the cited revision.
+    assert rewritten.evidence == found.evidence and rewritten.revision == 3
+    assert (rewritten.source_actor, rewritten.source_class) == ("", "")
+    assert rewritten.source_ingested_at is None
+
+
+def test_quotes_of_one_document_are_marked_in_one_passage() -> None:
+    """Fails when a span does not select its quote in the joined passage, when two
+    excerpts that overlap repeat their text, when two that do not touch are not set
+    apart, or when quotes that overlap are two spans."""
+    from server.knowledge.domain.citations import compared_text, locate_each, passage
+
+    filler = " ".join(f"word{n}" for n in range(200))
+    text = compared_text(
+        "Annual plans are refunded within thirty days of purchase. Monthly plans are "
+        f"not refunded. {filler} Refunds are paid to the card that was charged."
+    )
+    quotes = [
+        "paid to the card that was charged",
+        "refunded within thirty days",
+        "Monthly plans are not refunded",
+        "thirty days of purchase",
+    ]
+    tokens = [token for token, _ in locate_each(text, quotes)]
+    assert all(tokens)
+    joined, spans = joined_passages((token, *passage(text, token)) for token in tokens)
+    # The first three quotes stand in one excerpt, the last far from it in another.
+    near, far = joined.split(EXCERPT_BREAK)
+    assert near in text and far in text and near != far
+    assert text.count(near) == 1 and EXCERPT_BREAK not in text
+    marked = [joined[first:last] for first, last in spans]
+    assert marked == [
+        # Two quotes that overlap are one span.
+        "refunded within thirty days of purchase",
+        "Monthly plans are not refunded",
+        "paid to the card that was charged",
+    ]
+    assert spans == sorted(spans) and all(
+        a[1] < b[0] for a, b in zip(spans, spans[1:], strict=False)
+    )
+    # One quote is the passage `passage` gives, and no quote gives no passage.
+    alone = passage(text, tokens[0])
+    assert joined_passages([(tokens[0], *alone)]) == alone
+    assert joined_passages([]) == ("", [])
+
+
+async def test_an_expired_question_is_null_not_stale_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the question text is served after the gap is no longer kept: the
+    question is read from the gaps the list shows now, never from the draft."""
+    _store(monkeypatch)
+    rows = [_draft(1, gap="kept"), _draft(2, gap="left")]
+    _draft_reads(monkeypatch, rows=rows, questions={"kept": "what is the refund window"})
+    out = (await _status(sections=["drafts"])).drafts
+    assert out is not None
+    assert [(item.question, item.question_state) for item in out.items] == [
+        ("what is the refund window", "current"),
+        (None, "expired"),
+    ]
+
+    # The read behind it: no question while the gaps list shows none, and no statement.
+    asked: list[list[str]] = []
+
+    async def gap_heads(org: str, ns: str, gap_ids: list[str]) -> dict[str, str]:
+        asked.append(gap_ids)
+        return {"kept": "what is the refund window"}
+
+    monkeypatch.setattr(gap_drafts.repo, "gap_heads", gap_heads)
+    monkeypatch.setattr(gaps, "listed", lambda: False)
+    assert await _KEPT_QUESTIONS(ORG, NS, ["kept", "left"]) == {}
+    assert asked == []
+    monkeypatch.setattr(gaps, "listed", lambda: True)
+    assert await _KEPT_QUESTIONS(ORG, NS, ["left", "kept", "", "kept"]) == {
+        "kept": "what is the refund window"
+    }
+    assert asked == [["kept", "left"]]
+    assert await _KEPT_QUESTIONS(ORG, NS, []) == {} and len(asked) == 1
+
+
+@needs_clickhouse
+async def test_a_gap_that_left_the_latest_build_has_no_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the question of a gap an earlier build held is read after a later
+    build dropped it, or when another namespace's gap is read: the statement is run
+    over the table."""
+    from server.knowledge.store import gaps as gaps_store
+
+    def gap(build: int, gap_id: str, head: str = "", ns: str = NS) -> str:
+        return (
+            "INSERT INTO loom.knowledge_gaps (org, namespace, build, gap_id, head, samples, "
+            f"askers, asks, last_at) VALUES ('{ORG}', '{ns}', {build}, '{gap_id}', '{head}', "
+            "[], 3, 3, now())"
+        )
+
+    ch = LocalCH(
+        ddl("knowledge_gaps"),
+        # Each build holds its marker row and its gaps.
+        gap(1, ""),
+        gap(1, "left", "an old question"),
+        gap(1, "kept", "the question as build 1 held it"),
+        gap(2, ""),
+        gap(2, "kept", "what is the refund window"),
+        gap(3, "", ns="other"),
+        gap(3, "elsewhere", "another team asks", ns="other"),
+    )
+    monkeypatch.setattr(gaps_store, "_default_client", lambda: ch)
+    assert await gaps_store.gap_heads(ORG, NS, ["kept", "left", "elsewhere"]) == {
+        "kept": "what is the refund window"
+    }
+    assert await gaps_store.gap_heads(ORG, NS, []) == {}
+
+
+async def test_an_unread_drafts_section_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a read of the section that raises fails the op, or reads as no
+    draft waiting without a note in `degraded`."""
+    _store(monkeypatch)
+    _draft_reads(monkeypatch, rows=[_draft(1)], questions=ConnectionError("no answer"))
+    degradations.begin()
+    out = await _status(sections=["drafts", "proposals"])
+    assert out.drafts is not None and out.proposals is not None
+    assert out.drafts.model_dump() == {
+        "open": 0,
+        "cap": 20,
+        "items": [],
+        "unavailable": "unreadable",
+    }
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: drafts_unread"
+    ]
+
+
+# ---------------------------------------------------------------- a request for opinions
+
+
+def _request(
+    age_s: int, status: str = "active", metadata: Any = None, **stored: Any
+) -> dict[str, Any]:
+    """The row of a request filed `age_s` seconds before NOW, as `request_rows` reads
+    it. `metadata` is the stored text; else the open row of three proposals with
+    `stored` over it."""
+    filed = NOW - age_s
+    chosen = [(_id(n), f"{n:016x}") for n in (1, 2, 3)]
+    held = {**codes.request_open_metadata(chosen), **stored}
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "agent": PASS_AGENT,
+        "run_id": request_run_id(filed),
+        "status": status,
+        "started_at": datetime.fromtimestamp(filed, UTC).replace(tzinfo=None),
+        "duration_ms": 0 if status == "active" else 1500,
+        "metadata": json.dumps(held) if metadata is None else metadata,
+        "version": PASS_VERSION_BASE + 1,
+    }
+
+
+def _closed(outcome: str, answered: int = 0, **stored: Any) -> dict[str, Any]:
+    """What a closed request row's metadata holds: no id list, and `answered` opinions."""
+    opinion = {"hash_prefix": "0" * 16, "verdict": "fits", "reason": "in_scope"}
+    return {
+        "asked": 3,
+        "taken_s": NOW - 100,
+        "outcome": outcome,
+        "priced": True,
+        "prompt_version": 1,
+        "model": "ok",
+        "llm_calls": answered,
+        "spend_usd": 0.002 * answered,
+        "opinions": [
+            {**opinion, "memory_id": _id(n), "guide_revision": 3} for n in range(answered)
+        ],
+        "unanswered": [],
+        **stored,
+    }
+
+
+async def _served_request(monkeypatch: pytest.MonkeyPatch, row: Any, **more: Any) -> Any:
+    _store(monkeypatch, request=row, **more)
+    out = await _status(sections=["opinions"])
+    assert out.opinions is not None
+    return out.opinions.request
+
+
+async def test_the_status_reports_the_newest_request_and_its_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a state is read from the row's status alone, when a request no worker
+    closed reads as open for good, when the spend of an unpriced model reads as 0, or
+    when a stop code has no words."""
+    # A namespace with no request answers null, not an empty object.
+    assert await _served_request(monkeypatch, None, mode="assist") is None
+    queued, taken = codes.REQUEST_QUEUED_SECONDS, codes.PASS_ABANDONED_SECONDS
+    cases: list[tuple[str, dict[str, Any]]] = [
+        ("queued", _request(queued)),
+        ("expired", _request(queued + 1)),
+        ("running", _request(5000, taken_s=NOW - taken)),
+        ("abandoned", _request(5000, taken_s=NOW - taken - 1)),
+        ("done", _request(900, "completed", json.dumps(_closed("done", 3)))),
+        ("mode_changed", _request(900, "completed", json.dumps(_closed("mode_changed")))),
+        ("expired", _request(5000, "failed", json.dumps(_closed("expired", taken_s=0)))),
+        ("abandoned", _request(900, "failed", json.dumps(_closed("abandoned")))),
+        # A closed row whose outcome is not one of the four reads by its status.
+        ("abandoned", _request(900, "failed", json.dumps(_closed("error")))),
+        ("done", _request(900, "completed", json.dumps(_closed("")))),
+    ]
+    for state, row in cases:
+        said = await _served_request(monkeypatch, row, mode="assist")
+        assert said.state == state, (state, row["metadata"])
+        assert said.request_id == row["run_id"]
+    # Every state the wire names has a case.
+    assert {state for state, _ in cases} == {
+        "queued",
+        "running",
+        "done",
+        "mode_changed",
+        "expired",
+        "abandoned",
+    }
+
+    # The whole object of a request that answered two of three and then stopped.
+    row = _request(900, "completed", json.dumps(_closed("done", 2, model="over_cap")))
+    said = await _served_request(monkeypatch, row, mode="assist")
+    assert said.model_dump() == {
+        "request_id": request_run_id(NOW - 900),
+        "state": "done",
+        "filed_at": "2027-01-15T07:45:00.000Z",
+        "asked": 3,
+        "answered": 2,
+        "calls": 2,
+        "usd": 0.004,
+        "model": "over_cap",
+        "model_title": "The curator's share of the namespace's daily cost cap is spent",
+    }
+    # An open row answers its count and nothing of the model.
+    said = await _served_request(monkeypatch, _request(10), mode="assist")
+    assert (said.asked, said.answered, said.calls, said.usd) == (3, 0, 0, 0.0)
+    assert (said.model, said.model_title) == ("", "")
+    # A call of a model without a price: the spend is not known, and not 0.
+    row = _request(900, "completed", json.dumps(_closed("done", 3, priced=False)))
+    said = await _served_request(monkeypatch, row, mode="assist")
+    assert (said.calls, said.usd) == (3, None)
+    # Each code that ends the model work early has its words; `ok` and `not_called`
+    # are no stop.
+    for code, title in codes.REQUEST_MODEL_TITLES.items():
+        row = _request(900, "completed", json.dumps(_closed("done", model=code)))
+        said = await _served_request(monkeypatch, row, mode="assist")
+        assert (said.model, said.model_title) == (code, title) and title
+    assert set(codes.REQUEST_MODEL_TITLES) == {"no_provider", "off", "over_cap", "unavailable"}
+    for code in ("ok", "not_called", "a-code-of-a-later-build"):
+        row = _request(900, "completed", json.dumps(_closed("done", model=code)))
+        said = await _served_request(monkeypatch, row, mode="assist")
+        assert (said.model, said.model_title) == ("", "")
+    # A row whose metadata cannot be read still answers, with zeros.
+    for unread in ("not json", "[1, 2]", '{"asked": "3", "taken_s": true, "priced": 1}'):
+        said = await _served_request(monkeypatch, _request(900, "completed", unread))
+        assert (said.state, said.asked, said.answered, said.calls, said.usd) == (
+            "done",
+            0,
+            0,
+            0,
+            0.0,
+        )
+
+
+async def test_the_last_pass_of_the_status_skips_a_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the scheduled state, the next due time or the last pass is read from
+    a request's row: a request filed a minute ago would read as the namespace's newest
+    pass and push its next pass a cadence out."""
+    request = _request(60, "completed", json.dumps(_closed("done", 3)))
+    _store(monkeypatch, mode="assist", newest=_pass(DAY - 600), request=request)
+    out = await _status(sections=["opinions"])
+    assert out.last_pass is not None and out.last_pass.run_id == pass_run_id(NOW - DAY + 600)
+    assert (out.state, out.next_due_at) == ("ok", "2027-01-15T08:10:00.000Z")
+    assert out.opinions is not None and out.opinions.request.request_id == request["run_id"]
+    # With no pass the namespace waits for one, whatever its requests say.
+    _store(monkeypatch, mode="assist", request=request)
+    out = await _status(sections=["opinions"])
+    assert (out.state, out.last_pass) == ("waiting", None)
+    # The request is read only with the section that serves it.
+    _store(monkeypatch, mode="assist", request=request)
+    monkeypatch.setattr(run, "request_rows", None)
+    out = await _status(sections=["proposals"])
+    assert out.opinions is None and out.proposals is not None
+
+
+async def test_the_request_is_reported_outside_assist_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the request is served only where the opinions are: a request closed
+    because the namespace left `assist` could never be read as `mode_changed`, and one
+    past the scan cap would vanish with the lists."""
+    row = _request(900, "completed", json.dumps(_closed("mode_changed")))
+    for mode in ("off", "findings"):
+        said = await _served_request(monkeypatch, row, mode=mode)
+        assert (said.state, said.asked) == ("mode_changed", 3), mode
+    # A section that answers `too_large` still reports the request.
+    _store(monkeypatch, mode="assist", request=row)
+
+    async def too_many(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
+        return [
+            {"id": _id(n), "memory_key": f"k{n}", "version": 1, "content_sha256": "0" * 64}
+            for n in range(limit)
+        ]
+
+    monkeypatch.setattr(store, "opinion_rows", too_many)
+    out = await _status(sections=["opinions"])
+    assert out.opinions is not None and out.opinions.unavailable == "too_large"
+    assert out.opinions.request is not None and out.opinions.request.state == "mode_changed"
+    # A call that names proposals gets the request with its narrowed lists.
+    out = await _status(sections=["opinions"], memory_ids=[_id(1)])
+    assert out.opinions is not None and out.opinions.request is not None
+
+
+def test_the_rolling_upgrades_page_states_the_request_rule() -> None:
+    """Fails when the rule on a request for opinions leaves the page, or stops stating
+    what a replica a release behind does with the row and what a rollback leaves."""
+    page = (
+        Path(__file__).resolve().parents[2] / "docs/architecture/rolling-upgrades.md"
+    ).read_text()
+    rule = re.search(
+        r"^\d+\. \*\*A request for the curator's opinions\*\*(.*?)(?=^\d+\. \*\*|^## )",
+        page,
+        re.S | re.M,
+    )
+    assert rule is not None
+    text = " ".join(rule.group(1).split())
+    assert "no migration" in text
+    assert "`curq-`" in text
+    assert "never reads the range as a pass" in text
+    assert "reads `expired`" in text
+    assert "below the version floor" in text
+    assert "A rollback needs no step" in text

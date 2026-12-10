@@ -11,13 +11,17 @@ namespace's daily cost cap. A namespace in `assist` mode without a guide gets no
 and the `setup` list of `curator.status` says the guide is what it lacks. An `assist`
 pass also decides each question people keep asking: one a shared document answers is
 counted as `draftable`, one that only a user's own document answers is not, and one a
-definition draft claims is left to it; no pass writes a fact for any of them.
+definition draft claims is left to it; no pass writes a fact for any of them. A stored
+request for opinions on chosen proposals is served by the next tick, before its passes:
+its row holds the opinions and the spend, `curator.status` reports its state, and
+`run.list` and `run.get` leave the row out.
 
 The tick runs in-process, as the supervisor would call it, on the store the server
 under test writes to. It reads every namespace of the store that set a mode, so each
 test asserts on its own org. The mode is set over HTTP; a dead pass's row is planted
 through `ch_client`, since no op writes one. An `assist` tick asks a scripted model in
-place of the deployment's, so no test calls a provider.
+place of the deployment's, so no test calls a provider. A request's row is written
+in-process, as its filer writes it: no op of this build files one.
 
 The state depends on the deployment's switch, which a server reads at start and CI's
 runs without. `curator.status` is therefore read twice: in-process with the switch on,
@@ -30,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 import uuid
 from datetime import UTC, datetime
@@ -52,16 +57,20 @@ from server.memory.app import (
     definition_drafts,
 )
 from server.memory.domain import curator as codes
+from server.memory.store import curator as curator_store
 from server.memory.workers import curator as worker
 from server.observability import cost_accumulator
 from server.observability.events import get_emitter
 from server.settings import settings
+from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.tasks.app import run
 from server.tasks.domain.session_runs import (
     PASS_AGENT,
     PASS_GOAL,
     PASS_VERSION_BASE,
     is_pass_run_id,
     pass_run_id,
+    pass_started_s,
 )
 from tests.integration._resources import unique_org
 
@@ -71,6 +80,8 @@ OWNER = "owner@example.com"
 # What `last_pass` says of the model work and the repeated questions of a pass that
 # called no model and decided no question.
 NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0, "questions": []}
+# The `opinions` section of a namespace where no verdict is served and none is withheld.
+NO_OPINIONS: dict[str, Any] = {"items": [], "withheld": [], "unavailable": "", "request": None}
 
 
 class _Org:
@@ -398,17 +409,19 @@ GUIDE = "GUIDE-MARK This namespace holds how the team deploys."
 
 class _Model:
     """A model in place of the deployment's: it answers every call with one object,
-    charges `cost_usd` for it and keeps each prompt it was sent."""
+    charges `cost_usd` for it under the name `charged_as` and keeps each prompt it was
+    sent."""
 
-    def __init__(self, answer: str, cost_usd: float = 0.0) -> None:
+    def __init__(self, answer: str, cost_usd: float = 0.0, charged_as: str = "scripted-1") -> None:
         self.answer = answer
         self.cost_usd = cost_usd
+        self.charged_as = charged_as
         self.prompts: list[str] = []
 
     async def complete(self, system: str, user: str, **kw: Any) -> Any:
         self.prompts.append(user)
         if self.cost_usd:
-            cost_accumulator.report_charge("scripted-1", self.cost_usd)
+            cost_accumulator.report_charge(self.charged_as, self.cost_usd)
         return SimpleNamespace(text=self.answer)
 
 
@@ -499,9 +512,9 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
         },
         "guide_revision": 1,
         "prompt_version": 1,
-        "earlier_guide": False,
     }
-    assert served["proposals"]["with_opinion"] == 3
+    assert served["opinions"]["withheld"] == []
+    assert _opinion_counts(served) == (3, 0)
     last = served["last_pass"]
     assert (last["mode"], last["model"], last["llm_calls"], last["spend_usd"]) == (
         "assist",
@@ -523,18 +536,176 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
         "rollback-rule",
         "deploy-window",
     ]
-    assert after["proposals"]["with_opinion"] == 2
-    # A newer guide: each opinion stays, marked as made on an earlier revision.
+    assert _withheld(after) == {"lunch-order": "proposal_changed"}
+    assert _opinion_counts(after) == (2, 1)
+    # A newer guide: no verdict answers it, so none is served.
     await org.call(
         "namespace.guide_set", namespace=team, content=GUIDE + " Two.", expected_revision=1
     )
     newer = await org.call("curator.status", namespace=team, sections=["opinions"])
-    assert [o["earlier_guide"] for o in newer["opinions"]["items"]] == [True, True]
+    assert newer["opinions"]["items"] == []
+    assert _withheld(newer) == {
+        "rollback-rule": "evidence_changed",
+        "lunch-order": "proposal_changed",
+        "deploy-window": "evidence_changed",
+    }
     # `findings` again: the namespace no longer asks a model, and no opinion is served.
     await org.call("namespace.register", namespace=team, owner_email=OWNER, curator_mode="findings")
     off = await org.call("curator.status", namespace=team, sections=["proposals", "opinions"])
-    assert off["opinions"] == {"items": [], "unavailable": ""}
-    assert off["proposals"]["with_opinion"] == 0
+    assert off["opinions"] == NO_OPINIONS
+    assert _opinion_counts(off) == (0, 0)
+
+
+def _withheld(answer: dict[str, Any]) -> dict[str, str]:
+    """Why each withheld opinion of a `curator.status` answer is withheld, by key, in
+    the order listed."""
+    return {w["memory_key"]: w["reason"] for w in answer["opinions"]["withheld"]}
+
+
+def _opinion_counts(answer: dict[str, Any]) -> tuple[int, int]:
+    """The served verdicts and the withheld opinions the queue's section counts."""
+    return answer["proposals"]["with_opinion"], answer["proposals"]["opinion_withheld"]
+
+
+async def test_editing_a_proposal_withholds_its_opinion_with_the_reason(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a proposal whose opinion stopped applying reads as one no model was
+    asked about, when a verdict given under an earlier revision of the guide is served,
+    or when an entry outlives the pass that asked again."""
+    _asks(monkeypatch, _Model('{"verdict": "fits", "reason": "in_scope"}'))
+    team = await org.namespace("assist")
+    await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
+    await _propose(org, team, "deploy-window", "Deploys wait for a second review.")
+    await _propose(org, team, "rollback-rule", "Roll back before you debug.")
+    # The proposal edited below is filed last, so it is the newest and the last written:
+    # the lists have one order whichever second each proposal was filed in.
+    edited = await _propose(org, team, "lunch-order", "The team orders lunch at noon.")
+    assert (await worker.run_pass())["failed"] == 0
+    sections = ["proposals", "opinions"]
+    served = await org.call("curator.status", namespace=team, sections=sections)
+    assert (_opinion_counts(served), served["opinions"]["withheld"]) == ((3, 0), [])
+
+    # Proposed again with other text: the model read text the proposal no longer holds.
+    await _propose(org, team, "lunch-order", "The team orders lunch at one.")
+    after = await org.call("curator.status", namespace=team, sections=sections)
+    assert [o["memory_key"] for o in after["opinions"]["items"]] == [
+        "rollback-rule",
+        "deploy-window",
+    ]
+    assert after["opinions"]["withheld"] == [
+        {
+            "memory_id": edited["memory_id"],
+            "memory_key": "lunch-order",
+            "reason": "proposal_changed",
+            "title": "Text changed since opinion",
+        }
+    ]
+    assert _opinion_counts(after) == (2, 1)
+
+    # A new revision of the guide: the others answer a guide the namespace no longer has.
+    await org.call(
+        "namespace.guide_set", namespace=team, content=GUIDE + " Two.", expected_revision=1
+    )
+    newer = await org.call("curator.status", namespace=team, sections=sections)
+    assert newer["opinions"]["items"] == []
+    assert _withheld(newer) == {
+        "rollback-rule": "evidence_changed",
+        "lunch-order": "proposal_changed",
+        "deploy-window": "evidence_changed",
+    }
+    assert {w["title"] for w in newer["opinions"]["withheld"]} == {
+        "Text changed since opinion",
+        "Guide changed since opinion",
+    }
+    assert _opinion_counts(newer) == (0, 3)
+    # `limit` and `memory_ids` bound the entries as they bound the verdicts.
+    cut = await org.call("curator.status", namespace=team, sections=sections, limit=1)
+    assert (list(_withheld(cut)), _opinion_counts(cut)) == (["lunch-order"], (0, 3))
+    named = await org.call(
+        "curator.status", namespace=team, sections=sections, memory_ids=[edited["memory_id"]]
+    )
+    assert list(_withheld(named)) == ["lunch-order"]
+
+    # The next pass asks about each again, and every verdict is served. Only this
+    # namespace is made due: its newest pass reads as closed abandoned, which a tick
+    # follows with a pass whatever its age. A clock moved a cadence ahead would make
+    # every namespace of the store due.
+    last = (await org.passes(team))[-1]["run_id"]
+    _plant(
+        ch_client,
+        org,
+        team,
+        pass_started_s(last) + 1,
+        "failed",
+        '{"mode":"assist","outcome":"abandoned","counts":{},"unavailable":{},"duration_ms":0}',
+    )
+    assert (await worker.run_pass())["failed"] == 0
+    # The pass row of this namespace: a count of prompts would hold every namespace's.
+    newest = (await org.passes(team))[-1]["metadata"]
+    assert (newest["llm_calls"], {o["guide_revision"] for o in newest["opinions"]}) == (3, {2})
+    again = await org.call("curator.status", namespace=team, sections=sections)
+    assert [(o["memory_key"], o["guide_revision"]) for o in again["opinions"]["items"]] == [
+        ("lunch-order", 2),
+        ("rollback-rule", 2),
+        ("deploy-window", 2),
+    ]
+    assert (again["opinions"]["withheld"], _opinion_counts(again)) == ([], (3, 0))
+
+
+async def test_a_deleted_or_erased_proposal_serves_no_withheld_entry(
+    org: _Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry names a proposal that is no longer pending: a rejected, a
+    deleted or an erased one would be listed, and counted, as waiting for an opinion."""
+    _asks(monkeypatch, _Model('{"verdict": "fits", "reason": "in_scope"}'))
+    team, erased = await org.namespace("assist"), await org.namespace("assist")
+    for namespace in (team, erased):
+        await org.call(
+            "namespace.guide_set", namespace=namespace, content=GUIDE, expected_revision=0
+        )
+    for key in ("kept-rule", "rejected-rule", "deleted-rule"):
+        await _propose(org, team, key, f"The {key} holds for every deploy.")
+    await _propose(org, erased, "erased-rule", "The erased rule holds for every deploy.")
+    assert (await worker.run_pass())["failed"] == 0
+    # A new revision of each guide: every stored opinion is withheld.
+    for namespace in (team, erased):
+        await org.call(
+            "namespace.guide_set",
+            namespace=namespace,
+            content=GUIDE + " Two.",
+            expected_revision=1,
+        )
+    sections = ["proposals", "opinions"]
+    before = await org.call("curator.status", namespace=team, sections=sections)
+    assert set(_withheld(before)) == {"kept-rule", "rejected-rule", "deleted-rule"}
+    assert _opinion_counts(before) == (0, 3)
+    there = await org.call("curator.status", namespace=erased, sections=sections)
+    assert (list(_withheld(there)), _opinion_counts(there)) == (["erased-rule"], (0, 1))
+
+    listed = await org.call("memory.proposals", namespace=team)
+    hashes = {p["memory_key"]: p["content_sha256"] for p in listed["proposals"]}
+    rejected = await org.call(
+        "memory.proposal_decide",
+        namespace=team,
+        memory_keys=["rejected-rule"],
+        decision="reject",
+        approved_sha256={"rejected-rule": hashes["rejected-rule"]},
+    )
+    assert [d["decided"] for d in rejected["results"]] == [True], rejected
+    await org.call("memory.delete", namespace=team, agent="bot", memory_key="deleted-rule")
+    erasure = await org.call(
+        "erasure.request", scope_type="namespace", scope_value=erased, requester="sa:ops"
+    )
+    assert erasure["status"] == "completed", erasure
+
+    after = await org.call("curator.status", namespace=team, sections=sections)
+    assert (_withheld(after), _opinion_counts(after)) == (
+        {"kept-rule": "evidence_changed"},
+        (0, 1),
+    )
+    gone = await org.call("curator.status", namespace=erased, sections=sections)
+    assert (gone["opinions"], _opinion_counts(gone)) == (NO_OPINIONS, (0, 0))
 
 
 async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
@@ -617,7 +788,7 @@ async def test_setup_says_why_no_opinion_was_given(
 
     served = await org.call("curator.status", namespace=team, sections=["opinions", "budget"])
     assert served["last_pass"]["model"] == "not_called"
-    assert served["opinions"] == {"items": [], "unavailable": ""}
+    assert served["opinions"] == NO_OPINIONS
     # Every prerequisite is listed, with who can change it; the guide is the one the
     # namespace's admin has left.
     assert [entry["code"] for entry in served["setup"]] == [p.code for p in codes.SETUP]
@@ -649,6 +820,375 @@ async def test_setup_says_why_no_opinion_was_given(
     after = await org.call("curator.status", namespace=team, sections=["proposals"])
     assert {entry["code"]: entry["met"] for entry in after["setup"]}["guide"] is True
     assert after["budget"] is None
+
+
+# ---- a stored request for opinions on chosen proposals ----
+
+FITS = '{"verdict": "fits", "reason": "in_scope"}'
+# A model the price table lists: a call charged under it has a known cost.
+PRICED = next(iter(cost_accumulator.PRICE_PER_1K_TOKENS))
+RAN = '{"mode":"assist","outcome":"ok"}'
+
+
+async def _assist(org: _Org) -> str:
+    """A namespace in `assist` mode with a guide."""
+    team = await org.namespace("assist")
+    await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
+    return team
+
+
+async def _proposed(org: _Org, namespace: str, prefix: str, count: int) -> list[str]:
+    """The ids of `count` proposals filed in the namespace, in the order filed. Each
+    text names the namespace, so `_sent` tells the prompts about them from any other."""
+    filed = [
+        await _propose(org, namespace, f"{prefix}-{i}", f"Rule {prefix}-{i} of {namespace}.")
+        for i in range(count)
+    ]
+    return [str(f["memory_id"]) for f in filed]
+
+
+def _sent(model: _Model, namespace: str) -> list[str]:
+    """The prompts the model was sent about the namespace's proposals. A tick reads
+    every namespace of the store, so the count is taken of the test's own."""
+    return [p for p in model.prompts if f"of {namespace}." in p]
+
+
+async def _file(org: _Org, namespace: str, ids: list[str], filed_s: int | None = None) -> str:
+    """Store a request for opinions on the proposals `ids`, as its filer writes it: each
+    id with the keyed prefix of the content hash the proposal holds now. Returns the
+    request's id."""
+    rows = await curator_store.opinion_rows(org.org, namespace, limit=len(ids), ids=ids)
+    prefix = {r["id"]: curator_opinions.hash_prefix(r["content_sha256"]) for r in rows}
+    metadata = codes.request_open_metadata([(i, prefix[i]) for i in ids])
+    row = await run.open_request(org.org, namespace, filed_s or int(time.time()), metadata)
+    return str(row["run_id"])
+
+
+async def _requests(org: _Org, namespace: str) -> list[tuple[str, str, dict[str, Any]]]:
+    """The namespace's request rows, newest first: each as its id, status and metadata."""
+    rows = await run.request_rows(org.org, [namespace], 0, 200)
+    return [(str(r["run_id"]), str(r["status"]), run.pass_metadata(r)) for r in rows]
+
+
+async def _opinions(org: _Org, namespace: str, **more: Any) -> dict[str, Any]:
+    """The `opinions` section the server under test answers for the namespace."""
+    served = await org.call("curator.status", namespace=namespace, sections=["opinions"], **more)
+    return dict(served["opinions"])
+
+
+def _named(opinions: list[dict[str, Any]]) -> list[str]:
+    return sorted(str(o["memory_id"]) for o in opinions)
+
+
+async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a tick leaves a queued request unserved, when its row lacks an
+    opinion, a call or its cost, when the closed row keeps the id list, when the cost is
+    recorded under another operation, or when the scheduled pass of the same tick asks
+    again."""
+    per_call = 0.04
+    model = _Model(FITS, cost_usd=per_call, charged_as=PRICED)
+    _asks(monkeypatch, model)
+    team = await _assist(org)
+    ids = await _proposed(org, team, "rule", 3)
+    filed_s = int(time.time())
+    request_id = await _file(org, team, ids, filed_s)
+    reported = {
+        "request_id": request_id,
+        "state": "queued",
+        "filed_at": _at(filed_s),
+        "asked": 3,
+        "answered": 0,
+        "calls": 0,
+        "usd": 0.0,
+        "model": "",
+        "model_title": "",
+    }
+    queued = await _opinions(org, team)
+    assert (queued["request"], queued["items"]) == (reported, [])
+
+    await get_emitter().start()
+    try:
+        tick = await worker.run_pass()
+    finally:
+        await get_emitter().flush_now()
+    assert tick["failed"] == 0 and tick["requests"] >= 1, tick
+    ((served_id, status, meta),) = await _requests(org, team)
+    assert (served_id, status) == (request_id, "completed")
+    assert set(meta) == {
+        "asked",
+        "taken_s",
+        "outcome",
+        "priced",
+        "prompt_version",
+        "model",
+        "llm_calls",
+        "spend_usd",
+        "opinions",
+        "unanswered",
+    }
+    assert (meta["asked"], meta["outcome"], meta["priced"]) == (3, "done", True)
+    assert (meta["model"], meta["llm_calls"], meta["unanswered"]) == ("ok", 3, [])
+    assert meta["spend_usd"] == pytest.approx(3 * per_call)
+    assert filed_s <= meta["taken_s"] <= int(time.time())
+    # The opinions are stored in the request's order, as ids and codes.
+    assert [o["memory_id"] for o in meta["opinions"]] == ids
+    assert all((o["verdict"], o["reason"]) == ("fits", "in_scope") for o in meta["opinions"])
+    # The scheduled pass of the tick came after the request and asked nothing again.
+    (passed,) = await org.passes(team)
+    assert (passed["metadata"]["llm_calls"], passed["metadata"]["opinions"]) == (0, [])
+    assert len(_sent(model, team)) == 3
+
+    done = await _opinions(org, team)
+    assert done["request"] == reported | {
+        "state": "done",
+        "answered": 3,
+        "calls": 3,
+        "usd": pytest.approx(3 * per_call),
+    }
+    assert _named(done["items"]) == sorted(ids)
+    spent = ch_client.query(
+        "SELECT operation, agent, toFloat64(sum(upstream_cost_usd)) AS usd, sum(llm_calls) AS calls "
+        "FROM loom.agent_events WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND upstream_cost_usd > 0 GROUP BY operation, agent",
+        parameters={"org": org.org, "ns": team},
+    ).result_rows
+    assert spent == [("worker.curator", PASS_AGENT, pytest.approx(3 * per_call), 3)], spent
+
+
+class _Erasing(_Model):
+    """A model during whose first call an erasure of the namespace opens."""
+
+    def __init__(self, org: str, namespace: str) -> None:
+        super().__init__(FITS)
+        self.org, self.namespace = org, namespace
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        from server.core.ch import get_client
+
+        if not self.prompts:
+            erasure = {
+                "id": uuid.uuid4(),
+                "org": self.org,
+                "scope_type": "namespace",
+                "scope_value": self.namespace,
+                "requester": "test",
+                "status": "in_progress",
+                "failure_reason": "",
+                "version": time.time_ns(),
+            }
+            await get_client().insert("loom.erasure_requests", [erasure])
+        return await super().complete(system, user, **kw)
+
+
+async def test_a_namespace_erasure_during_a_request_empties_its_opinions(
+    org: _Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request an erasure reached stores an opinion: the row outlives the
+    proposal the erasure deletes, and an opinion names it."""
+    from server.core.ch import get_client
+
+    team = await _assist(org)
+    model = _Erasing(org.org, team)
+    _asks(monkeypatch, model)
+    ids = await _proposed(org, team, "rule", 3)
+    request_id = await _file(org, team, ids)
+    try:
+        assert (await worker.run_pass())["failed"] == 0
+        ((served_id, status, meta),) = await _requests(org, team)
+        served = await _opinions(org, team)
+    finally:
+        # A recovery worker would otherwise run this saga.
+        await get_client().execute(
+            "DELETE FROM loom.erasure_requests WHERE org = {org:String}", {"org": org.org}
+        )
+    assert (served_id, status, meta["outcome"]) == (request_id, "completed", "done")
+    # The calls were made and are counted; what they answered is not kept.
+    assert meta["llm_calls"] == 3 and len(model.prompts) >= 3
+    assert (meta["opinions"], meta["unanswered"]) == ([], [])
+    assert (served["request"]["state"], served["request"]["answered"]) == ("done", 0)
+    assert served["items"] == []
+
+
+async def test_run_list_and_run_get_leave_a_request_row_out(org: _Org, ch_client: Any) -> None:
+    """Fails when a reader of the namespace's runs is served a request's row, which
+    holds the ids of proposals its role may not read, or when an op tells the request's
+    id from one no run holds."""
+    team = await _assist(org)
+    request_id = await _file(org, team, await _proposed(org, team, "rule", 1))
+    a_pass = _plant(ch_client, org, team, int(time.time()) - 5, "completed", RAN)
+
+    for filters in ({}, {"agent": PASS_AGENT}, {"status": "active"}):
+        listed = await org.call("run.list", namespace=team, **filters)
+        expected = [] if filters.get("status") else [a_pass]
+        assert [r["run_id"] for r in listed["runs"]] == expected, filters
+        assert listed["total"] == len(expected), filters
+    missing = f"r-{uuid.uuid4().hex}"
+    for op in ("run.get", "run.reliance"):
+        answered = await org.call(op, namespace=team, run_id=request_id)
+        assert answered["found"] is False, op
+        assert answered == await org.call(op, namespace=team, run_id=missing), op
+    assert (await org.call("run.get", namespace=team, run_id=a_pass))["found"] is True
+    # The row is there, and `curator.status` is where its state is read.
+    ((stored_id, status, _),) = await _requests(org, team)
+    assert (stored_id, status) == (request_id, "active")
+    assert (await _opinions(org, team))["request"]["request_id"] == request_id
+    # Closed, so the tick of a test that follows has no request of this one to serve.
+    (row,) = await run.request_rows(org.org, [team], 0, 1)
+    await run.close_request(row, failed=True, metadata={"asked": 1, "outcome": "expired"})
+
+
+_STRESS_REQUESTS = 150
+_STRESS_READS = 20
+
+
+async def test_150_requests_keep_the_scheduled_opinions_served_and_ask_none_again(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """150 requests are served one after another in a namespace whose pass range holds
+    its 100 rows. Fails when an opinion a pass stored is no longer served, as it would
+    be if the requests' rows pushed the pass's row out of one shared lookback; when the
+    model is sent one content twice at one guide revision; or when `curator.status` is
+    over its budget at the 95th percentile of 20 calls with 100 rows in each range."""
+    model = _Model(FITS)
+    _asks(monkeypatch, model)
+    team = await _assist(org)
+    now = int(time.time())
+    # With the scheduled pass below, the pass range holds every row its lookback reads.
+    for i in range(codes.OPINION_LOOKBACK_ROWS - 1):
+        _plant(ch_client, org, team, now - 40 * 86400 - i, "completed", RAN)
+    scheduled = await _proposed(org, team, "kept", 3)
+    assert (await worker.run_pass())["failed"] == 0
+    assert len(_sent(model, team)) == 3
+    asked = await _proposed(org, team, "asked", _STRESS_REQUESTS)
+
+    # A second apart, the last one in the past: each request has its own id.
+    first = int(time.time()) - _STRESS_REQUESTS
+    for i, memory_id in enumerate(asked):
+        # Each names a proposal the pass answered and one no row answers.
+        await _file(org, team, [scheduled[i % 3], memory_id], first + i)
+        # The worker's serving of one namespace, as a tick calls it.
+        assert await worker._request(org.org, team) == (1, 0), i
+
+    sent = _sent(model, team)
+    assert len(sent) == 3 + _STRESS_REQUESTS == len(set(sent))
+    stored = await _requests(org, team)
+    assert len(stored) == _STRESS_REQUESTS > codes.REQUEST_LOOKBACK_ROWS
+    assert all((status, meta["llm_calls"]) == ("completed", 1) for _, status, meta in stored)
+    passes = await run.pass_rows(org.org, [team], 0, 2 * codes.OPINION_LOOKBACK_ROWS)
+    assert len(passes) == codes.OPINION_LOOKBACK_ROWS
+
+    took = []
+    for _ in range(_STRESS_READS):
+        started = time.perf_counter()
+        served = await _opinions(org, team)
+        took.append(time.perf_counter() - started)
+        assert (served["request"]["state"], served["request"]["answered"]) == ("done", 1)
+    p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
+    budget = OP_BUDGETS_P99_MS["curator.status"] * settings.latency_budget_multiplier / 1000
+    print(
+        f"\ncurator.status, {_STRESS_REQUESTS} requests and {len(passes)} passes,"
+        f" {_STRESS_READS} calls: p50 {sorted(took)[len(took) // 2] * 1000:.0f} ms,"
+        f" p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms"
+    )
+    assert p95 <= budget, f"p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms"
+    # The pass's opinions are served after more requests than the request range reads.
+    kept = await _opinions(org, team, memory_ids=scheduled)
+    assert _named(kept["items"]) == sorted(scheduled)
+
+
+async def test_two_replicas_tick_at_once_and_the_request_is_served_once(
+    org: _Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two replicas tick at once over one queued request. Fails when both take the row:
+    without the namespace's lease and the read under it each would ask the model about
+    every proposal the request names."""
+    model = _Model(FITS)
+    _asks(monkeypatch, model)
+    team = await _assist(org)
+    # The namespace's scheduled pass ran: the two ticks have the request alone to serve.
+    assert (await worker.run_pass())["failed"] == 0
+    ids = await _proposed(org, team, "rule", 3)
+    request_id = await _file(org, team, ids)
+
+    ticks = await asyncio.gather(worker.run_pass(), worker.run_pass())
+    assert all(t["failed"] == 0 for t in ticks), ticks
+
+    ((served_id, status, meta),) = await _requests(org, team)
+    assert (served_id, status, meta["outcome"]) == (request_id, "completed", "done")
+    assert (meta["llm_calls"], _named(meta["opinions"])) == (3, sorted(ids))
+    sent = _sent(model, team)
+    assert len(sent) == 3 == len(set(sent))
+
+
+class _Stalling(_Model):
+    """A model whose second call about the proposals of `namespace` does not answer
+    while `stalled`: a request's first opinion is in hand and its second is not."""
+
+    def __init__(self) -> None:
+        super().__init__(FITS)
+        self.stalled = True
+        self.namespace = ""
+        self.second = asyncio.Event()
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        answer = await super().complete(system, user, **kw)
+        if self.stalled and self.namespace and len(_sent(self, self.namespace)) == 2:
+            self.second.set()
+            await asyncio.Event().wait()
+        return answer
+
+
+async def test_a_worker_stopped_mid_request_stores_no_partial_opinion(
+    org: _Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tick is cancelled between two calls of a request, as the supervisor stops a
+    worker. Fails when the opinion in hand is stored or served, when the stopped worker
+    closes the row, when the row does not read `abandoned` once its taker is the pass
+    age gone, or when it blocks the request filed after it."""
+    model = _Stalling()
+    _asks(monkeypatch, model)
+    team = model.namespace = await _assist(org)
+    assert (await worker.run_pass())["failed"] == 0
+    ids = await _proposed(org, team, "rule", 3)
+    stopped = await _file(org, team, ids, int(time.time()) - 2)
+
+    tick = asyncio.create_task(worker.run_pass())
+    await asyncio.wait_for(model.second.wait(), timeout=60)
+    tick.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tick
+
+    served = await _opinions(org, team)
+    assert served["items"] == []
+    taken = served["request"]
+    assert (taken["request_id"], taken["state"]) == (stopped, "running")
+    assert (taken["answered"], taken["calls"]) == (0, 0)
+    ((_, status, meta),) = await _requests(org, team)
+    assert (status, meta["outcome"], "opinions" in meta) == ("active", "", False)
+    # The row as a worker that took it the pass age ago left it: no worker closed it,
+    # and it reads `abandoned`.
+    (row,) = await run.request_rows(org.org, [team], 0, 1)
+    await run.take_request(row, int(time.time()) - codes.PASS_ABANDONED_SECONDS - 1)
+    assert (await _opinions(org, team))["request"]["state"] == "abandoned"
+
+    # A later tick closes it and takes the request filed since.
+    model.stalled = False
+    later = await _file(org, team, ids)
+    assert (await worker.run_pass())["failed"] == 0
+    (newest, newest_status, answered), (dead, dead_status, left) = await _requests(org, team)
+    assert (dead, dead_status, left["outcome"], left["opinions"]) == (
+        stopped,
+        "failed",
+        "abandoned",
+        [],
+    )
+    assert (newest, newest_status, answered["outcome"]) == (later, "completed", "done")
+    assert _named(answered["opinions"]) == sorted(ids)
+    after = await _opinions(org, team)
+    assert (after["request"]["request_id"], after["request"]["state"]) == (later, "done")
+    assert _named(after["items"]) == sorted(ids)
 
 
 QUESTION = "what is the refund window for annual plans"
@@ -826,3 +1366,97 @@ async def test_a_question_whose_accepted_draft_left_only_its_fact_is_already_dra
 
     questions = await _walked(org, team, gap)
     assert questions["counts"] == {"draftable": 0, "already_drafted": 1}
+
+
+def _finding_counts_rows(ch_client: Any, org: _Org, namespace: str) -> int:
+    """The rows `loom.namespace_finding_counts` holds of the namespace."""
+    found = ch_client.query(
+        "SELECT count() FROM loom.namespace_finding_counts"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org.org, "ns": namespace},
+    )
+    return int(found.result_rows[0][0])
+
+
+async def test_an_erasure_opened_during_the_pass_stores_no_counts(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass an erasure reached keeps the finding counts it took: the
+    reports ran before the erasure was read and may count what it deleted since, and
+    the table's rows outlive the namespace."""
+    from server.core.ch import get_client
+
+    erased, kept = await org.namespace("findings"), await org.namespace("findings")
+    count_sections = curator_status.count_sections
+    opened: list[str] = []
+
+    async def opening(o: str, namespace: str, sections: Any, limit: int) -> Any:
+        # The erasure opens once the pass is under way, before its reports run.
+        if (o, namespace) == (org.org, erased) and not opened:
+            opened.append(namespace)
+            erasure = {
+                "id": uuid.uuid4(),
+                "org": org.org,
+                "scope_type": "namespace",
+                "scope_value": erased,
+                "requester": "test",
+                "status": "in_progress",
+                "failure_reason": "",
+                "version": time.time_ns(),
+            }
+            await get_client().insert("loom.erasure_requests", [erasure])
+        return await count_sections(o, namespace, sections, limit)
+
+    monkeypatch.setattr(curator_status, "count_sections", opening)
+    try:
+        assert (await worker.run_pass())["failed"] == 0
+        (row,) = await org.passes(erased)
+    finally:
+        # A recovery worker would otherwise run this saga.
+        await get_client().execute(
+            "DELETE FROM loom.erasure_requests WHERE org = {org:String}", {"org": org.org}
+        )
+    assert opened == [erased]
+    assert (row["status"], row["metadata"]["outcome"]) == ("completed", "erasure")
+    assert (row["metadata"]["counts"], row["metadata"]["findings_stored"]) == ({}, False)
+    assert _finding_counts_rows(ch_client, org, erased) == 0
+    # The counts were there to store: the other namespace's pass of the tick kept its own.
+    (other,) = await org.passes(kept)
+    assert (other["metadata"]["outcome"], other["metadata"]["findings_stored"]) == ("ok", True)
+    assert _finding_counts_rows(ch_client, org, kept) == 1
+
+
+async def test_a_restricted_namespace_that_is_not_served_stores_no_counts(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the reports of a pass read a restricted namespace on a deployment
+    that does not serve restricted namespaces to its workers: the counts would be a
+    read of it that no audit row records."""
+    secret, plain = await org.namespace("findings"), await org.namespace("findings")
+    # An operator's change to the directory row, written as a later version of it: no
+    # op of this test's token classifies a namespace.
+    ch_client.command(
+        "INSERT INTO loom.namespaces SELECT * REPLACE ('restricted' AS classification,"
+        " updated_at + 1 AS updated_at) FROM loom.namespaces FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org.org, "ns": secret},
+    )
+
+    def pass_rows(namespace: str) -> int:
+        found = ch_client.query(
+            "SELECT uniqExact(run_id) FROM loom.agent_runs WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND agent = {agent:String}",
+            parameters={"org": org.org, "ns": namespace, "agent": PASS_AGENT},
+        )
+        return int(found.result_rows[0][0])
+
+    monkeypatch.setattr(settings, "restricted_serve", False)
+    assert (await worker.run_pass())["failed"] == 0
+    assert (pass_rows(secret), _finding_counts_rows(ch_client, org, secret)) == (0, 0)
+    # The tick ran in this org: the namespace beside it has its pass and its counts.
+    assert (pass_rows(plain), _finding_counts_rows(ch_client, org, plain)) == (1, 1)
+
+    # Served, the namespace is read by a pass like any other, after its access row.
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    assert (await worker.run_pass())["failed"] == 0
+    assert (pass_rows(secret), _finding_counts_rows(ch_client, org, secret)) == (1, 1)

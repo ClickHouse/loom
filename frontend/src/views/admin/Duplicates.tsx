@@ -1,17 +1,13 @@
 import { useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Select } from "@clickhouse/click-ui/Select";
 import {
   collapseMemoryDuplicates,
-  consolidateMemories,
   listDocumentDuplicates,
-  listMemoryAgents,
   listMemoryDuplicates,
   repairOrphanDuplicates,
   resolveMemoryDuplicate,
   retireDocumentDuplicate,
   COLLAPSE_PAIRS,
-  CONSOLIDATE_READ,
   DUPLICATE_LIST_LIMIT,
   type Scope,
   type DocumentDuplicateCluster,
@@ -25,12 +21,13 @@ import { toast, toastError } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { Loading, Panel, SectionHeading } from "../../components/ui";
+import { NearDuplicateMerges } from "./NearDuplicateMerges";
 
 /**
  * Duplicates — the pairs the dedup worker flagged, memories and documents, each settled
- * by hand, and the namespace-wide repairs: mark the search rows of duplicates so search
- * skips them, bring back duplicates whose canonical is gone, and merge one agent's
- * near-duplicates with a model call per cluster.
+ * by hand, the namespace-wide repairs (mark the search rows of duplicates so search skips
+ * them, bring back duplicates whose canonical is gone), and one agent's near-duplicates,
+ * previewed and merged by ticked cluster.
  */
 export function DuplicatesPanel() {
   const identity = useIdentity();
@@ -41,6 +38,7 @@ export function DuplicatesPanel() {
     <div className="space-y-6">
       <Repairs scope={scope} onDone={refresh} />
       <MemoryDuplicates scope={scope} reload={reload} onDone={refresh} />
+      <NearDuplicateMerges scope={scope} onDone={refresh} />
       <DocumentDuplicates scope={scope} reload={reload} onDone={refresh} />
     </div>
   );
@@ -325,27 +323,11 @@ function DocumentCluster({
   );
 }
 
-type Question = { title: string; message?: string; confirmLabel?: string; danger?: boolean };
+type Question = { title: string };
 
 /** The namespace-wide repairs. Each asks before it writes. */
 function Repairs({ scope, onDone }: { scope: Scope; onDone: () => void }) {
-  const [agents, setAgents] = useState<string[]>([]);
-  const [agentsFailed, setAgentsFailed] = useState(false);
-  const [agent, setAgent] = useState("");
   const [busy, setBusy] = useState(false);
-  useAbortableEffect(
-    (signal, live) => {
-      setAgentsFailed(false);
-      listMemoryAgents(scope, { signal })
-        .then((a) => live() && setAgents(a.filter((x) => x !== "-")))
-        .catch(() => {
-          if (!live()) return;
-          setAgents([]);
-          setAgentsFailed(true);
-        });
-    },
-    [scope.org, scope.namespace],
-  );
 
   /** `ask` answers the confirmation to show, or null after saying there is nothing to do. */
   const run = async (ask: () => Promise<Question | null>, apply: () => Promise<string>) => {
@@ -400,25 +382,6 @@ function Repairs({ scope, onDone }: { scope: Scope; onDone: () => void }) {
         return `Brought back ${n} duplicate${n === 1 ? "" : "s"}.`;
       },
     );
-  // No dry run first: it makes the same model calls and only skips the write.
-  const consolidate = () =>
-    run(
-      async () => ({
-        title: `Merge near-duplicates among ${agent}'s newest ${CONSOLIDATE_READ} memories?`,
-        message:
-          "Memories written in the last hour are left out. Each cluster found becomes one merged memory, and the memories merged into it are deleted. Each cluster costs one model call.",
-        confirmLabel: "Merge",
-        danger: true,
-      }),
-      async () => {
-        const r = await consolidateMemories(scope, agent);
-        if (r.clusters_found === 0) return `Read ${r.examined} of ${agent}'s memories: no near-duplicates.`;
-        const kept = r.clusters_failed;
-        const why = r.clusters_refused_lossy ? ` (${r.clusters_refused_lossy} because the merge lost a detail)` : "";
-        const failed = kept ? `; ${kept} left as ${kept === 1 ? "it was" : "they were"}${why}` : "";
-        return `Merged ${r.consolidated.length} of ${r.clusters_found} clusters${failed}.`;
-      },
-    );
 
   return (
     <Panel>
@@ -430,33 +393,7 @@ function Repairs({ scope, onDone }: { scope: Scope; onDone: () => void }) {
         <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void repair()}>
           Repair orphaned duplicates
         </Button>
-        <div className="min-w-[200px]">
-          <Select
-            id="consolidate-agent"
-            label="Agent"
-            value={agent || undefined}
-            onSelect={setAgent}
-            placeholder={
-              agentsFailed
-                ? "Couldn't load the agents"
-                : agents.length === 0
-                  ? "No agent has written here"
-                  : "Pick an agent"
-            }
-            disabled={agents.length === 0}
-          >
-            {agents.map((a) => (
-              <Select.Item key={a} value={a}>
-                {a}
-              </Select.Item>
-            ))}
-          </Select>
-        </div>
-        <Button type="secondary" htmlType="button" disabled={busy || !agent} onClick={() => void consolidate()}>
-          Merge near-duplicates
-        </Button>
       </div>
-      <p className="mt-2 text-xs text-text-muted">Merging reads the agent's memories that belong to no user.</p>
     </Panel>
   );
 }

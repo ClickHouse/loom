@@ -478,3 +478,39 @@ async def test_the_mining_switch_alone_does_not_register_a_crawl_source_again(
     assert detail["code"] == ("BAD_CONFIG" if operator else "CREDENTIAL_REFUSED")
     assert ("crawl_options" in detail["message"]) is operator
     assert world["inserted"] == [] and states == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("bind_host", "creator"), [("127.0.0.1", "you"), ("0.0.0.0", "")])
+async def test_the_local_single_user_is_the_crawl_sources_creator(
+    in_request: None, monkeypatch: pytest.MonkeyPatch, bind_host: str, creator: str
+) -> None:
+    """Fails when a crawl source added without a token on a single-user server only this
+    machine reaches records no creator, or records `you` on any other server."""
+    from server.auth.context import set_current_auth
+    from tests.unit.single_user import serve
+
+    approved: list[KnowledgeSource] = []
+
+    async def approve(source: KnowledgeSource, _credential: str, *, expected: Any) -> Any:
+        approved.append(source)
+        return source, crawl_sources._Draft(source, None, None, deadline=0.0)
+
+    async def commit(*_a: Any) -> None:
+        return None
+
+    serve(monkeypatch, bind_host=bind_host)
+    set_current_auth(None)
+    monkeypatch.setattr(crawl_sources, "_approve", approve)
+    monkeypatch.setattr(crawl_sources, "_commit", commit)
+    request = KnowledgeSourceAddInput(
+        org="org",
+        namespace="team",
+        name="workspace",
+        kind="gdrive",
+        credential_mode="crawl",
+        credential="key",
+        crawl_options=_crawl_options("one@example.com"),
+    )
+    await crawl_sources.add(request, name="workspace", kind="gdrive", config={}, items=[])
+    assert [source.created_by for source in approved] == [creator]

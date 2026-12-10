@@ -19,7 +19,8 @@ here, once:
   (SINGLE_USER_FILLED_OPS) its namespace and the op's agent, where it left
   them out; the HTTP body every later phase reads.
 - `with_resolved_org` / `with_target`: before validation a blank or "-"
-  org is set to the org the call acts in and a padded org or namespace is
+  org is set to the org the call acts in, a blank or "-" namespace is left
+  out (validation names a required one) and a padded org or namespace is
   stripped; after authorization an absent optional namespace is set to the
   authorized one, and read-only operations take its absent optional org too.
   The handler therefore reads and writes where the call was
@@ -168,23 +169,31 @@ def resolve_org(op: Operation, org: Any, auth: AuthInfo | None) -> str | None:
 
 def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None) -> dict[str, Any]:
     """The arguments to validate, with `org` and `namespace` as the gate reads
-    them: an org sent as a blank or "-" string is the org the call acts in, and
-    a padded org or namespace is stripped. The handler, and a validator that
-    reads the org (an inbox's webhook secret names it), then see the tenant the
-    gate authorizes, never the literal "-" every token reaches or a padded name
-    an erasure of the org would miss. A copy: validation, and its own refusal
-    row, read it; every later refusal's ledger row reads the arguments as
-    admitted (over HTTP, after the single-user fill and the `@me` mapping). A
-    missing, null or non-string value is left for validation."""
+    them: an org sent as a blank or "-" string is the org the call acts in, a
+    namespace sent as one is left out, and a padded org or namespace is stripped.
+    The handler, and a validator that reads the org (an inbox's webhook secret
+    names it), then see the tenant the gate authorizes, never the literal "-"
+    every token reaches or a padded name an erasure of the org would miss. The
+    gate checks no namespace for a blank one, so an op that requires one answers
+    VALIDATION_FAILED naming it; one where it is optional runs without it, except
+    a `code.*` op, which takes the code namespace (`with_target`). A copy:
+    validation, and its own refusal row, read it; every later refusal's ledger
+    row reads the arguments as admitted (over HTTP, after the single-user fill
+    and the `@me` mapping). A missing, null or non-string value is left for
+    validation."""
     update: dict[str, str] = {}
     if isinstance(args.get("org"), str):
         org = resolve_org(op, args["org"], auth)
         if org and org != args["org"]:
             update["org"] = org
+    blank_namespace = False
     if isinstance(args.get("namespace"), str):
         namespace = present(args["namespace"])
+        blank_namespace = namespace is None
         if namespace and namespace != args["namespace"]:
             update["namespace"] = namespace
+    if blank_namespace:
+        return {**{k: v for k, v in args.items() if k != "namespace"}, **update}
     return {**args, **update} if update else args
 
 
@@ -194,12 +203,15 @@ async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool
     org-readable code rule and the restricted two-factor check, decided by
     `check_authorized` alone — and, for a refusal, whether it was made
     because a read it needed failed (server.auth.fail_closed): still
-    refused, but the server's failure."""
-    from server.auth.authz import check_authorized
+    refused, but the server's failure. A refused subject (`ActedForRefused`) is
+    raised: it is no answer about the namespace."""
+    from server.auth.authz import ActedForRefused, check_authorized
     from server.operations.base import Role
 
     try:
         await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
+    except ActedForRefused:
+        raise  # the subject's refusal, not the namespace's: answered as the op gate's
     except PermissionError as e:
         return False, bool(getattr(e, "unverified", False))
     except IdentityIncompleteError:
@@ -214,7 +226,9 @@ async def with_branch_name(
     namespace>@<branch>` replaced by the namespace that indexes that branch
     (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
     the gate authorizes the namespace it names, as it authorizes any other. A name
-    that is not that form, or names no repository, is left for the gate to refuse.
+    that is not that form, or names no repository, is left for the gate to refuse; a
+    restricted or closed repository the caller is kept from (`namespace_resolve.kept_from`)
+    counts as none.
     Raises UnknownBranchError for a branch the caller cannot read, and the gate's
     PermissionError, marked `unverified`, when a read check could not run. A copy."""
     name = args.get("namespace")
@@ -228,7 +242,10 @@ async def with_branch_name(
     async def readable(ns: str) -> tuple[bool, bool]:
         return (True, False) if auth is None else await may_read(auth, org, ns)
 
-    resolved = await nr.resolve_branch(org, name.strip(), readable)
+    async def hidden(ns: str) -> tuple[bool, bool]:
+        return (False, False) if auth is None else await nr.kept_from(auth, org, ns)
+
+    resolved = await nr.resolve_branch(org, name.strip(), readable, hidden)
     return {**args, "namespace": resolved} if resolved else args
 
 
@@ -262,7 +279,8 @@ async def with_single_user_identity(
     (`default_namespace`, as MCP asks it) and the agent on a SINGLE_USER_FILLED_OPS
     op. A field is filled when missing, null, or a string the gates read as absent
     (`_absent`: an agent of "-" is kept)."""
-    from server.identity.app.caller_home import caller_org, default_namespace
+    from server.auth.context import caller_org
+    from server.identity.app.caller_home import default_namespace
     from server.settings import settings
     from server.transport.arg_check import did_you_mean, unknown_args
 
@@ -291,13 +309,10 @@ async def with_single_user_identity(
         for name, value in fill.items()
         if value and name in fields and name not in meant and _absent(name, args.get(name))
     }
-    # A blank value the call sent is a missing one, named by validation, never the
-    # empty namespace or agent: on a field a near-miss key kept from the fill, and
-    # on a required namespace this op does not fill.
+    # A blank value the call sent on a field a near-miss key kept from the fill is a
+    # missing one, named by validation, never the empty org or agent
+    # (`with_resolved_org` leaves out every blank namespace).
     drop = {name for name in fill if name in meant}
-    namespace = fields.get("namespace")
-    if "namespace" not in update and namespace is not None and namespace.is_required():
-        drop.add("namespace")
     drop = {name for name in drop if isinstance(args.get(name), str) and _absent(name, args[name])}
     if not update and not drop:
         return args
@@ -366,10 +381,12 @@ async def authorize(
     if auth is None:
         _note_admitted(target)
         return
+    from server.auth.answer_tokens import is_answer_token
     from server.auth.authz import scope_flags
     from server.auth.gateway import is_end_user
     from server.auth.personal_namespace import ensure_personal_namespace_cached
     from server.code.app.member_writes import authorize_op
+    from server.core import org_registry
 
     # First contact for a federated subject that never ran self-signup.
     # Idempotent and process-cached; after impersonation, so a trusted caller
@@ -386,8 +403,14 @@ async def authorize(
         # subject naming no active bot) is refused before anything is provisioned for it
         # (`check_acted_for` admits every other call).
         # The personal namespace is the token's own org's: on a cell, written only
-        # where that org is held (a platform admin of another org acting here is not).
-        if auth.org == target.org or await tenancy.is_held(auth.org):
+        # where that org is held and its registry row admits it (a platform admin of
+        # another org acting here is not). The call itself is judged by its target.
+        # An assistant answer only reads, and with auth off its token is minted in
+        # whatever org the ask names, so it provisions nothing.
+        if not is_answer_token(auth) and (
+            auth.org == target.org
+            or (await tenancy.is_held(auth.org) and (await org_registry.lookup(auth.org)).admits)
+        ):
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )
@@ -593,9 +616,9 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
 
 @contextmanager
 def tenant_slot(auth: AuthInfo | None, target: Target | None) -> Iterator[None]:
-    """Hold one of the org's in-flight slots while the handler runs
-    (`server.core.tenant_slots`). The org is the verified token's, else the
-    target's, as for the rate limiter."""
+    """Hold one of the org's in-flight slots while the handler runs, and start the request's
+    vector-scan count (`server.core.tenant_slots`). The org is the verified token's, else
+    the target's, as for the rate limiter."""
     from server.core import tenant_slots
 
     org = _rate_limit_org(auth, target) if target is not None else _token_org(auth)

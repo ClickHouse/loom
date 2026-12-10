@@ -17,11 +17,13 @@ from server.core.ch import sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import state as index_state
 from server.erasure.domain.scopes import may_cover
 from server.memory.domain import refusals
+from server.memory.domain.vector_index import MEMORY_INDEX
 
 # Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
 # organization's too); a publisher one stripe of each of its scopes.
@@ -34,6 +36,12 @@ _writer: Callable[[], str] | None = None
 _shared_permit: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
     "shared_refusal_permit", default=None
 )
+
+
+class RefusalLocked(pg.PostgresUnavailableError):
+    """An erasure holds, or waits for, the organization's or the namespace's refusal lock
+    (`lock_postgres`). Raised before any statement that writes, so nothing was sent; the
+    answer stays the retryable 503 of a Postgres outage."""
 
 
 _CH_SCOPE = (
@@ -107,6 +115,46 @@ def assert_shared_publication(row: Mapping[str, Any], *, vector: bool = False) -
         raise ValidationError("A promotion requires its live source's admission")
 
 
+async def _refuse_unchecked_publication(
+    ch: _CHClient, source: Any, target_key: str, identity: tuple[str, ...]
+) -> None:
+    """Refuse to publish `source`'s content under `target_key` of the shared layer while
+    a required regression suite of the namespace that will serve it holds that content:
+    409 `CHECKS_REQUIRED`, or 503 when the suites did not answer. Content the live shared
+    row already holds is no new content and passes under any answer, so a repair of a
+    shared row's vector is never refused; that row is read only when the check would
+    otherwise refuse."""
+    from server.memory.domain import suite_gate
+    from server.memory.store import suite_gate as suite_reads
+    from server.memory.store.shared import fetch_shared
+
+    # The hash the publication permit binds and a runner records results under.
+    sha = sha256_value(source.value)
+    pair = (str(source.org), str(source.namespace), target_key, sha)
+    answer = await suite_reads.read_pairs(pair[0], pair[1], [(target_key, sha)], ch)
+    try:
+        check = suite_gate.verdict(pair, answer)
+    except suite_gate.Unanswered:
+        check = None  # not read: 503 below, unless the content is already shared
+    else:
+        if check is None:
+            return
+    shared = await fetch_shared(pair[0], pair[1], target_key, strong=True, ch=ch)
+    if (
+        shared is not None
+        and shared["tombstoned_at"] is None
+        and sha256_value(served_row_value(shared)) == sha
+    ):
+        return
+    if check is None:
+        raise BackendUnavailableError(suite_gate.SUITES_UNREAD)
+    # A source graded `high` is refused before this check, so the hash is served.
+    raise ChecksRequiredError(
+        [suite_gate.hold(pair, check, high=False, identity=identity)],
+        narrowed=answer.narrowed,
+    )
+
+
 @asynccontextmanager
 async def source_publication(
     ch: _CHClient, source: Any, target_key: str, *, refusal_users: set[str] | None = None
@@ -125,6 +173,8 @@ async def source_publication(
         raise ValidationError("Only an approved live source can be promoted")
     row = build_memory_version_row(source)
     key = identity_key(row)
+    # Before the fence: a refused promotion takes no admission fence of its source key.
+    await _refuse_unchecked_publication(ch, source, target_key, key)
     async with lease_writes.fenced_many(
         fence_names([row]), ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:
@@ -204,12 +254,22 @@ async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncItera
 
 
 async def _delete_old_shared(ch: _CHClient, row: Mapping[str, Any]) -> None:
+    """The key's rows below the retirement, in the table and in the history of shared
+    copies: a read at a past record time serves no copy whose source cannot be proved."""
     set_query_tag("memory.retire_orphan_shared")
+    params = {c: row[c] for c in ("org", "namespace", "memory_key", "version")}
     await ch.execute(
         "DELETE FROM loom.shared WHERE org={org:String} "
         "AND namespace={namespace:String} AND memory_key={memory_key:String} "
         "AND version < {version:UInt64}",
-        params={c: row[c] for c in ("org", "namespace", "memory_key", "version")},
+        params=params,
+        settings={"lightweight_deletes_sync": 2},
+    )
+    await ch.execute(
+        "DELETE FROM loom.shared_versions WHERE org = {org:String} "
+        "AND namespace = {namespace:String} AND memory_key = {memory_key:String} "
+        "AND version < {version:UInt64}",
+        params=params,
         settings={"lightweight_deletes_sync": 2},
     )
 
@@ -516,25 +576,50 @@ async def lock_postgres(
 ) -> None:
     """Lock scope admission before generation rows, including empty/new namespaces. An
     erasure locks its scope exclusively; a user erasure also locks the organization
-    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers."""
-    scopes: dict[str, bool] = {}
+    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers.
+
+    A writer does not queue for its organization and namespace locks: only an erasure
+    takes them exclusively, and a try-lock fails while one holds or waits for them, so
+    the writer answers `RefusalLocked` rather than holding a pooled connection for the
+    erasure's whole run. Its user locks, which a forget takes exclusively, and every later
+    lock of the transaction wait up to `pg_commit_lock_timeout_ms`. An erasure waits on
+    its own connection, unbounded."""
     orgs = {str(row["org"]) for row in rows}
-    if erasure is not None:
-        orgs.add(erasure[1])
-    exclusive_org = erasure is not None and erasure[0] == "user_id"
-    # Every transaction takes organization locks first, including multi-namespace erasure.
-    for org in sorted(orgs):
-        fn = "pg_advisory_xact_lock" if exclusive_org else "pg_advisory_xact_lock_shared"
-        await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", _scope("org", org, ""))
+    namespaces: dict[str, bool] = {}
+    users: dict[str, bool] = {}
     for row in rows:
         org = str(row["org"])
-        scopes[_scope("namespace", org, str(row["namespace"]))] = False
-        scopes[_scope("user_id", org, str(row.get("user_id") or "-"))] = forgetting
+        namespaces[_scope("namespace", org, str(row["namespace"]))] = False
+        users[_scope("user_id", org, str(row.get("user_id") or "-"))] = forgetting
     if erasure is not None:
-        scopes[_scope(*erasure)] = True
-    for name, exclusive in sorted(scopes.items()):
-        fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
-        await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
+        orgs.add(erasure[1])
+        if erasure[0] == "user_id":
+            users[_scope(*erasure)] = True
+        else:
+            namespaces[_scope(*erasure)] = True
+    exclusive_org = erasure is not None and erasure[0] == "user_id"
+    org_locks = {_scope("org", org, ""): exclusive_org for org in orgs}
+    # Every transaction takes organization locks first, including multi-namespace
+    # erasure, then namespace locks, then user locks.
+    for name, exclusive in [*sorted(org_locks.items()), *sorted(namespaces.items())]:
+        if erasure is not None:
+            await _advisory_lock(conn, name, exclusive=exclusive)
+        elif not await _try_shared_lock(conn, name):
+            raise RefusalLocked("an erasure holds this scope's writes; retry")
+    if erasure is None:
+        await pg.bound_lock_waits(conn)
+    for name, exclusive in sorted(users.items()):
+        await _advisory_lock(conn, name, exclusive=exclusive)
+
+
+async def _advisory_lock(conn: Any, name: str, *, exclusive: bool) -> None:
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
+
+
+async def _try_shared_lock(conn: Any, name: str) -> bool:
+    sql = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    return bool(await conn.fetchval(sql, name))
 
 
 async def _matches_postgres(
@@ -1009,8 +1094,12 @@ async def publication(
                     current = await pg_memory.heads_on_connection(
                         conn, [identity_key(r) for r in rows], lock=True
                     )
+                    # A usage fold between the two reads changes only the counters, which
+                    # `pg_memory.unchanged` ignores.
                     unchanged = {
-                        identity_key(r) for r in sources if current.get(identity_key(r)) == r
+                        identity_key(r)
+                        for r in sources
+                        if pg_memory.unchanged(r, current.get(identity_key(r)))
                     }
                     admitted = [
                         r
@@ -1101,7 +1190,9 @@ async def _embedding_retirements(
 
 
 async def _delete_old_vector(ch: _CHClient, row: Mapping[str, Any]) -> None:
-    """Clean an orphan without introducing a row after a physical erasure."""
+    """Clean an orphan without introducing a row after a physical erasure, and ask the
+    memory vector index to drop the copies of what it deleted (`request_purge`): the
+    publication holds its locks here, so the drop is left to the index build."""
     set_query_tag("memory.retire_orphan_vector")
     await ch.execute(
         "DELETE FROM loom.memory_embeddings WHERE org={org:String} "
@@ -1124,4 +1215,7 @@ async def _delete_old_vector(ch: _CHClient, row: Mapping[str, Any]) -> None:
             )
         },
         settings={"lightweight_deletes_sync": 2},
+    )
+    await index_state.request_purge(
+        MEMORY_INDEX, str(row["org"]), str(row["namespace"]), actor="process:memory-refusals", ch=ch
     )

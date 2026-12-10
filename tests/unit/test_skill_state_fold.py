@@ -7,6 +7,7 @@ revision.
 
 from __future__ import annotations
 
+import json
 from itertools import permutations
 from typing import Any
 
@@ -22,6 +23,10 @@ from server.identity.domain.skill_state import (
     WITHDRAWN,
     SkillState,
     fold,
+    forked_from_of,
+    lineage_of,
+    nearest_import,
+    serving_ended,
 )
 
 H1, H2, H3 = "a" * 64, "b" * 64, "c" * 64
@@ -323,3 +328,160 @@ def test_the_answer_does_not_depend_on_the_order_rows_are_given_in() -> None:
     assert (expected.latest_revision, expected.open_draft) == (2, 2)
     for shuffled in permutations(rows):
         assert fold(shuffled) == expected
+
+
+_SERVING = [_row(1, "save", 1, H1), _row(2, "publish", 1, H1)]
+
+
+@pytest.mark.parametrize(
+    ("later", "ends_at"),
+    [
+        # Nothing later, a draft, a reject and a repeat of the publish leave it served.
+        ([], None),
+        ([_row(3, "save", 2, H2), _row(4, "reject", 2, H2)], None),
+        ([_row(3, "publish", 1, H1)], None),
+        # A publish of another revision or hash, an archive and an unknown act end it.
+        ([_row(3, "save", 2, H2), _row(4, "publish", 2, H2)], 4),
+        ([_row(3, "publish", 1, H2)], 3),
+        ([_row(3, "archive", 0)], 3),
+        ([_row(3, "transfer", 1, H1)], 3),
+        # A delete that names it, and one with no hash at or above its number.
+        ([_row(3, "delete", 1, H1)], 3),
+        ([_row(3, "save", 2, H2), _row(4, "delete", 2)], 4),
+        ([_row(3, "save", 2, H2), _row(4, "delete", 2, H2)], None),
+        # The first of several, by `seq`, whatever order they are given in.
+        ([_row(5, "archive", 0), _row(4, "publish", 2, H2)], 4),
+        # A row below the deciding `seq` decided nothing then and ends nothing.
+        ([_row(1, "archive", 0)], None),
+    ],
+)
+def test_serving_ends_at_the_first_later_row_that_stops_it(
+    later: list[dict[str, Any]], ends_at: int | None
+) -> None:
+    """Fails when the rule disagrees with the fold: the fold of the rows up to and
+    including the answered one no longer serves the revision, and the fold of every
+    shorter prefix still does."""
+    served = fold(_SERVING).served
+    assert served is not None
+
+    ended = serving_ended(served, later)
+
+    assert (ended["seq"] if ended else None) == ends_at
+    for upto in sorted({row["seq"] for row in later}):
+        prefix = _SERVING + [row for row in later if row["seq"] <= upto]
+        still = _served(fold(prefix)) == (1, H1)
+        assert still == (ends_at is None or upto < ends_at), (upto, prefix)
+
+
+PLATFORM = {"namespace": "platform", "name": "deploy-notes", "revision": 3, "content_sha256": H1}
+DOCS = {"namespace": "docs", "name": "deploy-notes", "revision": 1, "content_sha256": H2}
+
+
+def _save(seq: int, revision: int, sha: str, source_class: str = "asserted", **origin: Any) -> Any:
+    """A `save` row with the two columns a lineage is read from."""
+    return _row(seq, "save", revision, sha, source_class=source_class, origin=json.dumps(origin))
+
+
+def _fork(seq: int, revision: int, sha: str, original: dict[str, Any]) -> Any:
+    return _save(seq, revision, sha, "imported", forked_from=original)
+
+
+def test_lineage_survives_a_plain_save() -> None:
+    """Fails when a save of the writer's own text over a fork, or a decision on it,
+    loses the fork's lineage, or a revision below the fork gains it."""
+    state = fold(
+        [
+            _save(1, 1, H1),
+            _fork(2, 2, H2, PLATFORM),
+            _row(3, "publish", 2, H2),
+            # A save stores its own `origin`: the lineage is read from the fork's row.
+            _save(4, 3, H3, source={"repo": "example.test/notes"}),
+        ]
+    )
+
+    assert lineage_of(state, 1) is None
+    assert lineage_of(state, 2) == PLATFORM
+    assert lineage_of(state, 3) == PLATFORM
+    assert lineage_of(state, 9) is None
+
+
+def test_an_import_from_elsewhere_ends_the_lineage() -> None:
+    """Fails when a save that declares its text imported from elsewhere keeps the
+    lineage of the fork below it, or a row with no `origin` breaks the read."""
+    state = fold(
+        [
+            _fork(1, 1, H1, PLATFORM),
+            _save(2, 2, H2, "imported", source={"repo": "example.test/other"}),
+            _row(3, "save", 3, H3, source_class="imported", origin=""),
+            _save(4, 4, H1),
+        ]
+    )
+
+    assert lineage_of(state, 1) == PLATFORM
+    assert [lineage_of(state, number) for number in (2, 3, 4)] == [None, None, None]
+
+
+def test_lineage_goes_with_a_deleted_fork_revision() -> None:
+    """Fails when a save over a deleted fork still names the original the deleted
+    revision was forked from."""
+    rows = [_save(1, 1, H1), _fork(2, 2, H2, PLATFORM), _save(3, 3, H3)]
+    assert lineage_of(fold(rows), 3) == PLATFORM
+
+    state = fold([*rows, _row(4, "delete", 2, H2)])
+
+    assert lineage_of(state, 2) is None
+    assert lineage_of(state, 3) is None
+
+
+def test_forking_again_replaces_the_lineage() -> None:
+    """Fails when a second fork leaves the first fork's original on the revisions at
+    or above it, or changes the lineage of the revisions below it."""
+    state = fold(
+        [
+            _fork(1, 1, H1, PLATFORM),
+            _save(2, 2, H2),
+            _fork(3, 3, H2, DOCS),
+            _save(4, 4, H3),
+        ]
+    )
+
+    found = [lineage_of(state, number) for number in (1, 2, 3, 4)]
+    assert found == [PLATFORM, PLATFORM, DOCS, DOCS]
+
+
+def test_nearest_import_is_the_highest_imported_save_at_or_below() -> None:
+    """Fails when the row that decides a lineage is not the highest imported save at
+    or below the revision asked: a save above it, a plain save, a deleted fork
+    revision, or any row for a revision that is void or was never saved."""
+    rows = [
+        _fork(1, 1, H1, PLATFORM),
+        _save(2, 2, H2),
+        _fork(3, 3, H2, DOCS),
+        _save(4, 4, H3),
+        _save(5, 5, H1, "imported", source={"repo": "example.test/other"}),
+    ]
+    state = fold(rows)
+
+    found = [nearest_import(state, number) for number in (1, 2, 3, 4, 5, 6)]
+    assert [held.revision if held else 0 for held in found] == [1, 1, 3, 3, 5, 0]
+    assert found[3] is state.revisions[3] and found[3].row["seq"] == 3
+    # A deleted fork revision is not it: the import below it decides again.
+    deleted = fold([*rows, _row(6, "delete", 3, H2)])
+    below = nearest_import(deleted, 4)
+    assert below is not None and below.revision == 1
+    assert nearest_import(deleted, 3) is None
+    assert nearest_import(fold([_save(1, 1, H1), _save(2, 2, H2)]), 2) is None
+
+
+def test_a_stored_origin_names_a_fork_only_with_its_four_values() -> None:
+    """Fails when an `origin` with no `forked_from`, an empty one, or one that lacks
+    the namespace, the name, the revision or the hash is read as a lineage, or a
+    whole one is not."""
+    assert forked_from_of(json.dumps({"forked_from": PLATFORM})) == PLATFORM
+    assert forked_from_of("") is None
+    assert forked_from_of("{}") is None
+    assert forked_from_of(json.dumps({"source": {"repo": "example.test/notes"}})) is None
+    assert forked_from_of(json.dumps({"forked_from": "platform/deploy-notes"})) is None
+    for key in PLATFORM:
+        partial = {k: v for k, v in PLATFORM.items() if k != key}
+        assert forked_from_of(json.dumps({"forked_from": partial})) is None, key

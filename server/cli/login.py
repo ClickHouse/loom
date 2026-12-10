@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | worklist`:
+copy-rule | proposals | history | corrections | worklist | memory`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -21,10 +21,10 @@ SDK_COMMANDS = {
     "curator": "Report what in a namespace needs a person, set its curator mode and name its "
     "reminders inbox (`loom curator --help`).",
     "skill": "List and read the server's skills, check a skill folder, save one as a draft, "
-    "publish, reject, archive or delete it, write a published skill to a folder, and "
-    "report which revisions were fetched (`loom skill --help`).",
-    "copy-rule": "Preview a namespace's copy rule, or run it to propose each new match "
-    "(`loom copy-rule --help`).",
+    "publish, reject, archive or delete it, write a published skill to a folder, report "
+    "which revisions were fetched, and fork another namespace's skill (`loom skill --help`).",
+    "copy-rule": "Preview a namespace's copy rule or run it to propose each new match, "
+    "consent to its schedule, and list a namespace's rules (`loom copy-rule --help`).",
     "proposals": "List a namespace's pending proposals, read one whole, and accept or reject "
     "by the hash of the text that was read (`loom proposals --help`).",
     "history": "Read what a memory key or a namespace held at another time, with what the "
@@ -33,6 +33,11 @@ SDK_COMMANDS = {
     "or reject a change plan (`loom corrections --help`).",
     "worklist": "Print what waits for a person's decision in a namespace, by kind, and one "
     "kind's rows (`loom worklist --help`).",
+    "memory": "Preview one change over a set of memories and apply a plan file; preview the "
+    "merges of an agent's near-duplicates and merge the clusters named by hash "
+    "(`loom memory --help`).",
+    "namespace": "List the namespaces you reach and whether each is in your sessions "
+    "(`loom namespace --help`).",
 }
 
 

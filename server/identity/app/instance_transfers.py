@@ -1,7 +1,7 @@
 """Handlers of the `instance.*` operations. They queue exports and imports, which the
 `instance_transfers` worker runs (`server.cli.instance_jobs`), and move a stored bundle's
-parts in and out. Only a platform admin's own token reaches them, with auth on: a bundle
-holds whole orgs."""
+parts in and out. Only a token that wields `platform_admin` reaches them, with auth on: a
+bundle holds whole orgs."""
 
 from __future__ import annotations
 
@@ -11,8 +11,7 @@ import binascii
 import json
 from typing import Any
 
-from server.auth import machines, tenancy
-from server.auth.authz import is_own_platform_admin
+from server.auth import authz, machines, tenancy
 from server.auth.context import current_auth
 from server.core import ch, leases
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -40,6 +39,7 @@ from server.identity.api.models_instance import (
 from server.identity.domain.instance_map import load_map, named_orgs, org_refusal, quoted
 from server.identity.store import instance_transfers as store
 from server.memory.app.provenance import writer_actor
+from server.operations.base import Role
 from server.settings import settings
 
 # The kinds of transfer that store a bundle.
@@ -55,12 +55,18 @@ def lease_name(transfer_id: str) -> str:
 
 
 def _admin() -> str:
-    """The requesting platform admin's actor; refused for anyone else, and with auth off."""
+    """The requesting platform admin's actor: a token that wields `platform_admin`
+    (`AuthorizationClaims.wielded_roles`); refused for anyone else, and with auth off."""
     auth = current_auth()
-    if not settings.auth_actually_required() or auth is None or not is_own_platform_admin(auth):
-        raise AuthInsufficientError(
-            "instance transfers need a platform admin's own token, on a server with auth on"
+    if (
+        not settings.auth_actually_required()
+        or auth is None
+        or not auth.has_role(Role.PLATFORM_ADMIN)
+    ):
+        refused = (
+            "instance transfers need a token that wields platform_admin, on a server with auth on"
         )
+        raise AuthInsufficientError(authz.unwielded_note(refused, authz.wielding_admits(auth)))
     return writer_actor()
 
 

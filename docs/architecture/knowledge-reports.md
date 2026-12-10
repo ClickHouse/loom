@@ -48,13 +48,21 @@ edited row's hash. A
 memory version is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
 `target_version` also takes a decimal string and a report carries `target_version_text`,
 the same version as a string, as `memory.get` carries `version_text`.
-Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at most 20
+Evidence is references only, `gap:<id>`, `reflection:<id>`, `run:<id>` or
+`schema_check:<result id>`, at most 20
 distinct ones, never copied text. Each reference, and the report's `run_id`, is checked as
 the caller would read what it points at (`server/knowledge/app/report_refs.py`): a run of
 the namespace, the reflection memory at that key under the report's identity tuple, and a
 gap of the latest build, which only namespace admins read, and only while
 `knowledge.gaps.list` shows them one (`listed` in `server/knowledge/app/gaps.py`): with
-gaps or query capture off, a build stored until its TTL ends is not read. A write that
+gaps or query capture off, a build stored until its TTL ends is not read. A
+`schema_check:` reference names a result of a [schema check](schema-checks.md) by the
+`result_id` `knowledge.schema_checks.run` and `knowledge.schema_checks.get` serve, a UUID
+in lower case with hyphens. It is read as a result of the report's own target in the
+report's namespace: the shared memory row or the namespace's own document the report is
+about. A report about one user's or one session's memory, about a mirrored copy of a
+document, or with no target cites none, and a result that erasure removed stops being
+served while the report still reads. A write that
 cites one the caller cannot read is refused as not found, and a read serves only those
 the caller can read then. A `run_id` of `-`, which the SDKs send on a call that names no
 run, means no run, as an empty one does: no run is checked and the report stores an empty
@@ -280,6 +288,14 @@ which is checked before the target is read, a stale `expected_version` is a 409 
 missing report a 404. This `reason` is not the op's `reason` field, which holds the
 maintainer's words.
 
+An accepted [correction plan](corrections.md#reports) resolves each report it names
+through this same update, as the reviewer who accepted it: a report about a memory row
+on the revision the plan's item published, and a report with no target by a reference to
+the row the plan added. Every rule above applies, so a resolution the rules refuse leaves
+the report open and the plan's line holds the refusal's code. A report someone resolved
+or dismissed meanwhile is left as it is. A plan resolves no report on a document: such a
+report is resolved or dismissed here, by a maintainer.
+
 Whether a resolve needs a revision or a reference is known only once the report is read,
 so these rules run under the report's claim, after the report is read and
 `expected_version` is checked. A resolve of a report id the namespace does not hold is a
@@ -383,6 +399,21 @@ answer no word of a report and no address of a mirrored copy, and raise when the
 fails. Each reads the namespace's range of the sort key, closed reports included, so its
 cost follows the reports the namespace holds, not the reports that are open.
 
+The namespace worklist is one such reader
+([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)):
+its `report` kind, listed to an admin, takes its total from `open_report_counts` and its
+entries from the queue's list statement, with the three open states, ordered by filing
+time, oldest first (`list_reports` with `oldest_first`), bounded by the call's limit
+(`server/knowledge/app/worklist.py`). It then reads which of the listed reports'
+documents the namespace itself holds, deleted ones included, and names the address of
+those alone: it prepares no mirror plan, serves no proof and names no mirrored copy. A
+copy of an assigned source nobody verified within the bound is left out before the read
+([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
+so its report lists with no address. An entry holds the report's id, kind, state and
+filing time and no word of the report. One read of the kind answers every call that
+asked for it while another ran, and each of those answers lists the `degraded` notes the
+read made, such as `knowledge: copy_stamps_unread`.
+
 A resolution is four columns, written together by a resolve and cleared together by a
 reopen. `resolution_revision` holds the target's corrected revision for a report about a
 target, and the revision the server read at the reference for a report with no target.
@@ -450,7 +481,9 @@ sharing the database has a schema below the migration that adds the table, or no
 heartbeat can be read, submit, update and evidence answer 503
 (`every_replica_stores_reports` in `server/knowledge/app/reports.py`), as knowledge gaps
 do ([rolling upgrades](rolling-upgrades.md)). Before a rollback, the
-operator deletes the table's rows, and again after the first older replica serves.
+operator deletes the table's rows, and again once every process of this build has
+exited and the send bound has passed since the last one exited (`send_bound_s` in
+`server/core/rmt_carry.py`, 80 s by default).
 
 The list's person filters and the fields below store nothing, so they need no gate. A
 replica one release behind ignores `assigned_to_me` and `filed_by_me` and names them in
@@ -481,6 +514,14 @@ write of that report drops the three and keeps the revision's digits, which then
 a worded resolution, and its erasure of the maintainer who wrote the report's reason
 clears that revision
 ([rolling upgrades](rolling-upgrades.md#the-rules), rule 121).
+
+A `schema_check:` reference is a value in the stored evidence list and needs no gate:
+nothing a replica stores or erases depends on it. A replica one release behind refuses
+the reference on `knowledge.reports.submit` with a 422, serves a report that holds one
+without it, and refuses `knowledge.reports.evidence` on such a report with a 422, since
+it checks the stored list together with the added one. A retry that reaches a replica of
+this build is served. After a rollback an older build serves such a report without the
+reference, and the reporter cannot add evidence to it there (rule 145).
 
 ## Dashboard
 

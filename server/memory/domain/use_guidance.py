@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Literal, cast, get_args
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.hashing import hash_text
 from server.memory.domain import proposal_review, trust
+from server.memory.domain.definition_disputes import State
 from server.memory.domain.provenance import SOURCE_CLASSES
 from server.memory.domain.redaction_lineage import is_content_hash
 
@@ -41,7 +42,9 @@ Reason = Literal[
 ]
 Review = Literal["human", "process", "stale", "none", "unknown"]
 Source = Literal["asserted", "extracted", "observed", "derived", "imported", "external", "unknown"]
-SourceState = Literal["unchanged", "changed", "missing", "not_applicable", "unknown"]
+# `not_syncing`: a document copy whose source needs a person, failed its last turn or
+# was verified by nobody for more than a day.
+SourceState = Literal["unchanged", "changed", "missing", "not_syncing", "not_applicable", "unknown"]
 CodeState = Literal[
     "fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"
 ]
@@ -62,6 +65,41 @@ class GuidanceFreshness(BaseModel):
     code: CodeState
 
 
+class OtherClaim(BaseModel):
+    """Another live definition that holds a name of the served one."""
+
+    memory_key: str
+    memory_id: str
+    version: int
+    # The hash `memory.promote` and `conflicts.resolve` take as an approved hash.
+    content_sha256: str
+    actor: str  # the writer of the claim's head
+    term: str  # as written
+    applies_to: dict[str, str]
+    # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string
+    # or the response already carries `RESPONSE_BODIES` bodies.
+    body: str | None
+
+
+class DefinitionDisputeDetail(BaseModel):
+    """The other live definitions of a served definition's names, in its namespace."""
+
+    state: State
+    names: list[str]  # folded, sorted, the first `DISPUTE_NAMES`
+    applies_to: dict[str, str]  # the scope the served definition declares
+    others: list[OtherClaim]  # by key, the first `OTHER_CLAIMS`
+    # A claim or a body was left out or cut, or the namespace's definitions were not all
+    # compared.
+    incomplete: bool
+
+
+# The bounds of one `DefinitionDisputeDetail`, and of the bodies one response carries.
+OTHER_CLAIMS = 3
+OTHER_BODY_CHARS = 600
+DISPUTE_NAMES = 8
+RESPONSE_BODIES = 20
+
+
 class UseGuidance(BaseModel):
     next_step: NextStep
     reasons: list[Reason]
@@ -70,6 +108,16 @@ class UseGuidance(BaseModel):
     review: Review
     freshness: GuidanceFreshness
     dispute: Dispute
+    # Set on a definition whose name another live definition of the namespace holds
+    # with different text; left off the wire otherwise.
+    definition_dispute: DefinitionDisputeDetail | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_no_dispute(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.definition_dispute is None:
+            data.pop("definition_dispute", None)
+        return data
 
 
 def _review(row: Mapping[str, Any]) -> Review:
@@ -135,6 +183,16 @@ def guidance_for_row(
     return _decided(source, lifecycle, _review(row), freshness, dispute_state)
 
 
+def document_guidance(source_class: str, source_state: str = "") -> UseGuidance:
+    """The guidance of a document hit, whose lifecycle and review are not read. With no
+    `source_state` from a sync state, only a writer's own document (`asserted`) is known
+    to have no source."""
+    state = source_state or ("not_applicable" if source_class == "asserted" else "unknown")
+    return guidance_for_row(
+        {"source_class": source_class}, code_state="not_applicable", source_state=state
+    )
+
+
 def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     """`guidance` as its other facts decide it with the code at `code_state`: what a reader
     serves for a revision whose links were checked against another branch than its answer's."""
@@ -142,6 +200,19 @@ def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     return _decided(
         guidance.source_class, guidance.lifecycle, guidance.review, freshness, guidance.dispute
     )
+
+
+def with_dispute(
+    guidance: UseGuidance, dispute: Dispute, detail: DefinitionDisputeDetail | None
+) -> UseGuidance:
+    """`guidance` as its other facts decide it with its definition's dispute read as
+    `dispute`, carrying `detail`. A conflicted row stays unresolved."""
+    state: Dispute = "unresolved" if guidance.lifecycle.status == "conflicted" else dispute
+    decided = _decided(
+        guidance.source_class, guidance.lifecycle, guidance.review, guidance.freshness, state
+    )
+    decided.definition_dispute = detail
+    return decided
 
 
 def _decided(
@@ -161,7 +232,11 @@ def _decided(
             "diagnostic_only",
         ),
         (dispute_state == "unresolved", "clarify_dispute", "dispute_unresolved"),
-        (freshness.source in {"changed", "missing"}, "recheck_source", "source_recheck_needed"),
+        (
+            freshness.source in {"changed", "missing", "not_syncing"},
+            "recheck_source",
+            "source_recheck_needed",
+        ),
         (
             freshness.code in {"changed", "unresolved", "missing"},
             "recheck_source",

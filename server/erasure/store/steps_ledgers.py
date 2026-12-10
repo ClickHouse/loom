@@ -59,6 +59,9 @@ from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
 from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
+from server.knowledge.domain.schema_checks import (
+    writer_lease_name as schema_check_writer_lease_name,
+)
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
@@ -724,18 +727,18 @@ async def delete_query_history_by_namespace(
         return count
 
 
+_COPY_RULE_TABLES = ("loom.memory_copy_rule_runs", "loom.memory_copy_rules")
+
+
 async def delete_copy_rules_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every copy rule stored in the namespace or reading from it, tombstones included:
-    names, typed conditions and the owner's subject."""
-    return await delete_scoped(
-        "loom.memory_copy_rules",
-        org=org,
-        scope_where=COPY_RULE_NS_EQ,
-        params={"ns": namespace},
-        ch=ch,
-    )
+    names, typed conditions and the owner's subject. Before them, the last unattended
+    run of each such rule, a deleted rule's included: times, counts and codes. The run
+    rows go first: a step that stops between the two leaves rules to delete, never a
+    run row whose rule is gone."""
+    return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_group_members_by_namespace(
@@ -751,26 +754,45 @@ async def delete_group_members_by_namespace(
     )
 
 
-async def delete_chunk_vector_state_by_namespace(
-    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+async def delete_index_state_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    table: str = "loom.chunk_vector_state",
+    ch: _CHClient | None = None,
 ) -> int:
-    """The state of the namespace's document vector index: its method, its reset
-    requests and its build row (names, a method word, counters and a cursor that is a
-    copy of a `loom.chunks` key). A lightweight delete: the rows leave every read at
-    once, so no process reads the method of an erased namespace after the step."""
+    """The state of the namespace's vector index in `table` (the document index's, or
+    `loom.memory_vector_state`): its method, its reset and purge requests, its size and
+    its build row (names, a method word, counters and a cursor that is a copy of a
+    source key). A lightweight delete: the rows leave every read at once, so no process
+    reads the method of an erased namespace after the step."""
     ch = ch or _default_client()
     one = isinstance(namespace, str)
     where = "org = {org:String} AND " + (NS_EQ if one else NS_IN)
     params = {"org": org, "ns": namespace if one else namespaces_of(namespace)}
-    row = await ch.query_one(
-        f"SELECT count() AS n FROM loom.chunk_vector_state WHERE {where}", params=params
-    )
+    row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {where}", params=params)
     n = int(row["n"]) if row else 0
     if n:
-        await erasure_mutations.run_lightweight_delete(
-            "loom.chunk_vector_state", where=where, params=params, ch=ch
-        )
+        await erasure_mutations.run_lightweight_delete(table, where=where, params=params, ch=ch)
     return n
+
+
+async def delete_index_build_row(
+    org: str,
+    namespace: str,
+    *,
+    table: str = "loom.chunk_vector_state",
+    ch: _CHClient | None = None,
+) -> None:
+    """The namespace's `build` row alone in `table` (a status word, counters and a
+    cursor that is a copy of a source key). The slot is in the predicate, so a `method`
+    or a `reset` row written while the delete runs stays."""
+    await erasure_mutations.run_lightweight_delete(
+        table,
+        where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
+        params={"org": org, "ns": namespace},
+        ch=ch,
+    )
 
 
 async def delete_memory_drops_by_namespace(
@@ -831,6 +853,54 @@ async def scrub_stewardship_by_user(
         final=False,
         ch=ch,
     )
+
+
+async def delete_schema_checks_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every definition, detach and result of the namespace's schema checks, under the
+    lease their writes take, and counts in sequence: a replica behind an acknowledged
+    row counts none."""
+    async with lease_writes.fenced(schema_check_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            count = await delete_scoped(
+                "loom.knowledge_schema_checks",
+                org=org,
+                scope_where=NS_EQ,
+                params={"ns": namespace},
+                ch=ch,
+            )
+        uncertain(False)
+        return count
+
+
+# The user leaves the rows they wrote; the rows stay. `actor` takes the sentinel, so a
+# definition whose author was erased is told from one that had none.
+SCHEMA_CHECKS_SCRUB = f"UPDATE actor = if({LABEL_ACTOR}, '{ERASED}', actor)"
+
+
+async def scrub_schema_checks_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The schema-check rows the user wrote under any of their spellings
+    (`LABEL_ACTOR`), in every namespace of the org, under the lease their writes take,
+    and counts in sequence: a replica behind an acknowledged row counts none."""
+    where = f"org = {{org:String}} AND {LABEL_ACTOR}"
+    async with lease_writes.fenced(schema_check_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            count = await erasure_mutations.count_then_mutate(
+                "loom.knowledge_schema_checks",
+                count_where=where,
+                mutation=SCHEMA_CHECKS_SCRUB,
+                mutation_where=where,
+                params={"org": org, "label_actors": label_actors(spellings)},
+                final=False,
+                ch=ch,
+            )
+        uncertain(False)
+        return count
 
 
 async def delete_skills_by_namespace(

@@ -1,7 +1,7 @@
 // A namespace's declared structure: typed-record schemas and their records, the profile
 // schema, the graph's ontology and the category registry.
 import { post } from "../api";
-import type { Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, RequestOpts } from "../api";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 const scope = (id: Scope) => ({ org: id.org, namespace: id.namespace });
@@ -60,16 +60,33 @@ export interface TypedRecord {
   status: string;
   valid_at: string | null;
   valid_to: string | null;
+  /** Set only by a query at a time: when the version shown was recorded. */
+  recorded_at?: string | null;
+  /** Set only by a query at a time: `current`, `changed` or `deleted` since. */
+  since?: string | null;
 }
 
 export const RECORD_LIMIT = 100;
 
+/** The records of a schema: the active ones, or with a time the records of then.
+ *  `known_as_of` is a record time and `as_of` a world time; an answer for a time carries
+ *  `coverage`, and one without it is not an answer for the time asked. */
 export async function queryRecords(
   id: Scope,
   schemaName: string,
-  opts: RequestOpts = {},
-): Promise<{ rows: TypedRecord[]; truncated: boolean }> {
-  return post("/v1/memory.record.query", { ...scope(id), schema_name: schemaName, limit: RECORD_LIMIT }, opts.signal);
+  opts: RequestOpts & { known_as_of?: string | null; as_of?: string | null } = {},
+): Promise<{ rows: TypedRecord[]; truncated: boolean; coverage?: Coverage | null }> {
+  return post(
+    "/v1/memory.record.query",
+    {
+      ...scope(id),
+      schema_name: schemaName,
+      limit: RECORD_LIMIT,
+      ...(opts.known_as_of ? { known_as_of: opts.known_as_of } : {}),
+      ...(opts.as_of ? { as_of: opts.as_of } : {}),
+    },
+    opts.signal,
+  );
 }
 
 export async function recordHistory(

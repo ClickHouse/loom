@@ -15,6 +15,7 @@ from server.core.errors import (
     OverloadedError,
     PreconditionFailedError,
     SensitiveDefinitionRefusedError,
+    ValidationError,
 )
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -43,6 +44,33 @@ async def require_draft_fleet() -> None:
         )
 
 
+async def preflight(org: str, namespace: str, key: str, value: Any) -> None:
+    """The refusals a definition's publication makes before it writes: a value that is
+    no definition, the namespace's ceiling, a name another shared definition holds, and
+    a value that reads as sensitive."""
+    names = definition_names(value)
+    if names is None:
+        raise ValidationError(
+            "a definition's value is a JSON object with a non-empty string term and, "
+            "optionally, a list of string aliases"
+        )
+    await promote._check_shared_definitions(org, namespace, names, key)
+    graded = await detect_level(await decoded_text(value))
+    if sensitivity_lapse("", graded) is not None:
+        raise SensitiveDefinitionRefusedError(
+            "a definition that reads as medium or high sensitivity is not promoted"
+        )
+
+
+async def shared_holds(org: str, namespace: str, key: str, content_sha256: str) -> bool:
+    """Whether the shared layer serves, under `key`, a live definition whose value has
+    the hash `content_sha256`. Read with sequential consistency."""
+    copy = await shared_repo.fetch_shared(org, namespace, key, strong=True)
+    if copy is None or copy["tombstoned_at"] is not None:
+        return False
+    return served_content_sha256(json.loads(copy["value"])) == content_sha256
+
+
 async def promote_candidate(
     org: str,
     namespace: str,
@@ -60,12 +88,7 @@ async def promote_candidate(
         org, namespace, settings.memory_shared_definitions_max + 1
     )
     key = plan.target_key(value, row["memory_key"], shared)
-    names = definition_names(value)
-    assert names is not None  # target_key validated the same value
-    await promote._check_shared_definitions(org, namespace, names, key)
-    graded = await detect_level(await decoded_text(value))
-    if sensitivity_lapse("", graded) is not None:
-        raise SensitiveDefinitionRefusedError("a sensitive definition draft is not promoted")
+    await preflight(org, namespace, key, value)
     identity = memory_repo.Identity(org=org, namespace=namespace, agent="-")
     head = await memory_repo.get_by_key(
         identity, key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
@@ -108,18 +131,23 @@ async def promote_candidate(
             raise
         uncertain(False)
     uncertain(True)
-    result = await promote.handle_memory_promote(
-        MemoryPromoteInput(
-            org=org,
-            namespace=namespace,
-            agent="-",
-            memory_key=key,
-            approved_sha256=served_content_sha256(value),
-            rationale=reason,
-        ),
-        reviewed_candidate_id=str(row["candidate_id"]),
-    )
-
+    try:
+        result = await promote.handle_memory_promote(
+            MemoryPromoteInput(
+                org=org,
+                namespace=namespace,
+                agent="-",
+                memory_key=key,
+                approved_sha256=served_content_sha256(value),
+                rationale=reason,
+            ),
+            reviewed_candidate_id=str(row["candidate_id"]),
+        )
+    except ChecksRequiredError:
+        # A required suite refuses the shared row before its fence and any insert: the
+        # draft stays pending and the writer fence is released now.
+        uncertain(False)
+        raise
     uncertain(False)
 
     from server.memory.app.provenance import writer_actor

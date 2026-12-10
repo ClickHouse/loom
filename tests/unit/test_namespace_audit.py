@@ -70,6 +70,7 @@ M_HASHKEY = "match(memory_key, {hash_key_re:String})"
 M_COORD = "hasAny(splitByChar('/', lower(m.memory_key))"
 M_EPI = "length(value) > {episodic_chars:UInt32}"
 M_VER = "FROM loom.memory_versions FINAL"
+M_SCAN = "AS vector_rows"
 # The one read after the checks: the live revision of every sampled row.
 M_CITE = "toString(memory_id) AS id, version, sensitivity"
 M_VALUE = "IN {keys:Array(Tuple(String, String, String, String))}"
@@ -142,20 +143,27 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     out, ch = await _run(monkeypatch, {})
     assert out.healthy is True and (out.criticals, out.warnings) == (0, 0)
     assert [f.code for f in out.findings] == list(na.FINDING_CODES)
-    assert len(out.findings) == 13 and out.infos == 13
+    assert len(out.findings) == 14 and out.infos == 14
     assert all(f.count == 0 and f.share == 0.0 and f.samples == [] for f in out.findings)
     assert out.skipped == []
     assert out.window_seconds == 7 * 86400 and out.summary.get_search_ratio == 0.0
     # every read is scoped to the namespace and binds the caller's values, never interpolates them
     assert all("{org:String}" in s and "{ns:String}" in s for s in ch.sqls)
-    assert all(p["org"] == "o" and p["ns"] == "ns" and p["win"] == 7 * 86400 for p in ch.params)
+    assert all(p["org"] == "o" and p["ns"] == "ns" for p in ch.params)
+    # the audit's own reads bind its parameters; the scan ceiling's count is the store's
+    own = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_SCAN not in sql]
+    assert all(p["win"] == 7 * 86400 for p in own)
     # the embed clip is the constant memory.set embeds by, not a literal
-    assert all(p["clip"] == na.EXCERPT_LIMIT for p in ch.params) and "1200" not in "".join(ch.sqls)
-    # the ledger reads are bounded by the window; the value reads are FINAL-scoped
+    assert all(p["clip"] == na.EXCERPT_LIMIT for p in own) and "1200" not in "".join(ch.sqls)
+    # the ledger reads are bounded by the window; the value reads are FINAL-scoped; the scan
+    # ceiling's count is not, as it counts the rows the scan reads
     assert all("INTERVAL {win:UInt32} SECOND" in s for s in ch.sqls if "agent_events" in s)
     assert all(
-        "FINAL" in s for s in ch.sqls if "FROM loom.memory " in s or "loom.memory_embeddings" in s
+        "FINAL" in s
+        for s in ch.sqls
+        if ("FROM loom.memory " in s or "loom.memory_embeddings" in s) and M_SCAN not in s
     )
+    assert sum(M_SCAN in s and "final" not in s.lower() for s in ch.sqls) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -189,6 +197,23 @@ async def test_exact_key_store_fires_on_the_measured_namespace(
     assert out.summary.gets == 6606 and out.summary.searches == 52 and out.summary.sets == 1687
     assert out.summary.get_search_ratio == pytest.approx(127.04)
     assert out.healthy is False and out.criticals == 1
+
+
+@pytest.mark.asyncio
+async def test_a_search_query_call_counts_as_a_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`loom_search` calls `search.query`, so a namespace read through it is searched by
+    meaning: the ledger read counts that op beside `memory.search` and `memory.ask`."""
+    _, ch = await _run(monkeypatch, {M_LEDGER: {"gets": 1220, "searches": 142, "sets": 1}})
+    ledger = next(sql for sql in ch.sqls if M_LEDGER in sql)
+    assert "operation IN ('memory.search', 'memory.ask', 'search.query')" in ledger
+
+
+def test_the_audit_and_the_mentor_count_the_same_searches() -> None:
+    """Two readers of one ledger define "a search by meaning"; they must not drift."""
+    from server.insights.app import mentor_rules
+
+    ops = {op.strip(" '") for op in na._LEDGER_SEARCHES.strip("()").split(",")}
+    assert ops == set(mentor_rules.RECALLS)
 
 
 @pytest.mark.asyncio
@@ -322,7 +347,11 @@ async def test_oversized_values_uses_the_advisory_setting(monkeypatch: pytest.Mo
     )
     f = _finding(out, "oversized_values")
     assert f.severity == "warning" and f.count == 3 and f.bytes == 3_000_000
-    audit_params = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_CITE not in sql]
+    audit_params = [
+        p
+        for sql, p in zip(ch.sqls, ch.params, strict=True)
+        if M_CITE not in sql and M_SCAN not in sql
+    ]
     assert all(p["advisory"] == settings.memory_value_advisory_chars for p in audit_params)
     assert "knowledge.upsert" in f.remedy
 
@@ -596,7 +625,7 @@ def test_no_check_reads_query_text() -> None:
 
 def test_every_finding_has_text_and_a_recipe_or_op_remedy() -> None:
     remedies = ("memory.", "working_memory", "knowledge.upsert", "context.offload", "guides/")
-    assert set(na._TEXT) == set(na.FINDING_CODES) and len(na.FINDING_CODES) == 13
+    assert set(na._TEXT) == set(na.FINDING_CODES) and len(na.FINDING_CODES) == 14
     for code, (detail, remedy) in na._TEXT.items():
         assert detail.endswith(".") and len(detail) > 40, code
         assert any(r in remedy for r in remedies), code
@@ -1152,26 +1181,28 @@ async def test_hot_key_completeness_compares_counts_of_one_statement(
 # code: (rule version, its built-in thresholds now, the thresholds at that version)
 _THRESHOLDS = {
     "exact_key_store": (
-        4,
+        5,
         (
             na.EXACT_KEY_STORE_RATIO,
             na.EXACT_KEY_STORE_MIN_GETS,
             na.HOT_KEY_READS,
             tuple(sorted(na.STRUCTURED_TYPES)),
             na.HOOK_READ_KEYS,
+            na._LEDGER_SEARCHES,
         ),
         (
             20.0,
             200,
             20,
             ("procedural",),
-            r"^repo:[^/]+/(?:test-cost/pytest|command-flags/shell)$",
+            r"^repo:[^/]+/(?:test-cost/pytest|command-(?:flags|cost)/shell)$",
+            "('memory.search', 'memory.ask', 'search.query')",
         ),
     ),
     "intentional_exact_key_reads": (
         3,
         (tuple(sorted(na.STRUCTURED_TYPES)), na.HOOK_READ_KEYS),
-        (("procedural",), r"^repo:[^/]+/(?:test-cost/pytest|command-flags/shell)$"),
+        (("procedural",), r"^repo:[^/]+/(?:test-cost/pytest|command-(?:flags|cost)/shell)$"),
     ),
     "hand_rolled_index_rows": (
         1,
@@ -1234,13 +1265,13 @@ _THRESHOLDS = {
         ),
     ),
     "telemetry_unavailable": (
-        4,
+        5,
         (na.TELEMETRY_LAG_SECONDS, na._REPORT_OPS),
         (
             60,
             "('namespace.audit', 'namespace.validate', 'namespace.summary', "
             "'namespace.inventory', 'namespace.tune', 'memory.inspect', 'knowledge.inspect', "
-            "'mentor.brief', 'namespace.worklist')",
+            "'mentor.brief', 'namespace.worklist', 'namespace.findings_history')",
         ),
     ),
 }
@@ -1789,3 +1820,53 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     assert f.count == 3 and f.evidence == []
     assert "evidence" in out.coverage.rules_skipped and not out.coverage.complete
     assert "evidence: PostgresUnavailableError" in out.skipped
+
+
+# ---------------------------------------------------------------------------
+# namespace_over_scan_ceiling — the vector rows against the live ceiling.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_scan_ceiling_warns_past_the_setting_and_counts_the_rows_past_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 1000)
+    out, ch = await _run(monkeypatch, {M_SCAN: {"vector_rows": 1250}})
+    f = _finding(out, "namespace_over_scan_ceiling")
+    assert (f.severity, f.count, f.population, f.share) == ("warning", 250, 1250, 0.2)
+    assert f.kind == "usage_heuristic" and f.samples == [] and f.samples_complete
+    assert out.healthy
+    # the audit sends the write flag's own count, so both judge the same number
+    from server.memory.store.embeddings import namespace_vector_rows
+
+    sent: list[str] = []
+
+    class _Flag:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> None:
+            sent.append(sql)
+
+    await namespace_vector_rows("o", "ns", ch=_Flag())  # type: ignore[arg-type]
+    assert [sql for sql in ch.sqls if M_SCAN in sql] == sent
+
+    at, _ = await _run(monkeypatch, {M_SCAN: {"vector_rows": 1000}})
+    assert _finding(at, "namespace_over_scan_ceiling").severity == "info"
+    under, _ = await _run(monkeypatch, {M_SCAN: {"vector_rows": 10}})
+    below = _finding(under, "namespace_over_scan_ceiling")
+    assert (below.severity, below.count, below.population) == ("info", 0, 10)
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 0)  # off
+    off, ch = await _run(monkeypatch, {M_SCAN: {"vector_rows": 10**9}})
+    # off sends no count and is neither run nor skipped: the report is still complete
+    assert not any(M_SCAN in sql for sql in ch.sqls)
+    assert off.skipped == [] and off.coverage.complete
+    assert "namespace_over_scan_ceiling" not in off.coverage.rules_run
+    assert all(f.code != "namespace_over_scan_ceiling" for f in off.findings)
+    # read once per report: switched off mid-report, the check judges the report's ceiling
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 1000)
+    audit = na.new_audit(_inp(), _CH({M_SCAN: {"vector_rows": 1250}}))
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 0)
+    await na.run_checks(audit, audit.codes(), summary_steps=())
+    got = [f for f in audit.findings if f.code == "namespace_over_scan_ceiling"]
+    assert [(f.severity, f.count) for f in got] == [("warning", 250)]

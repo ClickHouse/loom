@@ -22,7 +22,6 @@ SOURCES_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": ["col-board"]}
 async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
     from server.identity.store import namespace_census as nc
-    from server.insights.app.ops import _read_schema_sql
     from server.insights.store.admin import budget_violations_sql
     from server.llm.cache import read_sql
     from server.memory.app import chunk_links as cl
@@ -40,7 +39,6 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     bounds = ((), sweep_sql.SORT_KEY, sweep_sql.AGENT_KEY)
     for sql in (
         read_sql(),
-        _read_schema_sql(),
         ir.integrity_counts_sql(),
         ir.DIM0_WITH_VECTOR_SQL,
         ir.TOMBSTONE_STATUS_DRIFT_SQL,
@@ -48,7 +46,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ir.HIGH_WITH_EMBEDDING_SQL,
         nc.UNREGISTERED_LIVE_SQL,
         nc.BENCH_GC_CANDIDATES_SQL,
-        budget_violations_sql("AND org = {org:String}" if scoped else ""),
+        budget_violations_sql("AND org IN {orgs:Array(String)}" if scoped else ""),
         cl.KEYS_SQL,
         *(
             build(
@@ -129,13 +127,15 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await ir.integrity_counts(ch=ch)
     await admin_repo.list_loom_tables(ch=ch)
-    await admin_repo.budget_violations(3600, 50, org=org, ch=ch)
+    await admin_repo.budget_violations(3600, 50, orgs=[org] if org else None, ch=ch)
     # The worker_status reads the admin handler and the
     # supervisor make (latest row per key, the resume cursor).
     from server.workers import status_store
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
+    # What one worker's passes of 28 days counted: its own range of the sort key.
+    await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store
@@ -153,25 +153,10 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.observability import budget
 
     await budget.namespaces_over_cap([(ORG, NS), (ORG, "n2")], ch=ch)
-    # The usage fold's lightweight UPDATE of loom.memory's counters.
+    # The usage fold's batch: the totals page, the identity read, the reinforcement rows.
     from server.memory.workers import usage_fold as uf
 
     now = datetime(2026, 1, 1, tzinfo=UTC)
-    target = uf._Target(
-        memory_id="00000000-0000-0000-0000-000000000001",
-        org=ORG,
-        namespace=NS,
-        agent="a",
-        user_id="-",
-        memory_key="k1",
-        evidence=1,
-        recall=1,
-        last_recalled=now,
-        reinforcement=None,
-        last_activity=now,
-    )
-    await uf._fold_memory_rows(ch, [target], 10)
-    await uf._derive_watermark(ch, now)
     await uf._fold_batch(ch, uf.UsageFoldConfig(), uf.UsageFoldResult(), (now, ORG, NS, "m1"))
 
 
@@ -194,6 +179,8 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
             if p.default is not inspect.Parameter.empty:
                 if pname in ("org", "namespace") and org is not None:
                     kwargs[pname] = org if pname == "org" else NS
+                elif pname == "orgs" and org is not None:
+                    kwargs[pname] = [org]
                 continue
             value: Any
             if pname == "group_by":
@@ -497,6 +484,11 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The source list's count of withheld copies: several sources' copies in one
+    # statement, grouped by the source id each address names.
+    await sources.count_copies_by_source(
+        ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
     # The copies of the documents a turn names: at most 500 addresses, each a point of
     # the documents' sort key inside (org, namespace) and a granule of the chunks',
     # which sort by embedding model before address.
@@ -511,6 +503,9 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace of its org, then the sync state of each in one read.
     await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
     await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    # The stamp read of the withhold bound: the active assigned sources of a request's
+    # namespaces.
+    await sources.assigned_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     # Whether a namespace was made as an agent's home, by its directory tag.
     await sources.trust_made(
         ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch

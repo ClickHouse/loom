@@ -163,17 +163,28 @@ class CredentialStore(Protocol):
     async def get_token(self, connection_id: UUID) -> tuple[TokenRecord | None, int] | None: ...
 
 
-def _authorized_audience(record: CredentialRecord, profile: ApprovedProfile) -> str:
-    """The audience of an account a person authorized, which reads only through a
-    profile that carries an authorization block and has the record's own audience."""
-    audience = record.audience
-    if (
-        profile.authorization is None
-        or audience is None
-        or audience != profile.config.bearer_audience
-    ):
+class TokenRefresh(Protocol):
+    """Answers the token record a load goes on with, given the one it read and its
+    version: the same record, or a newer one stored in its place."""
+
+    async def __call__(
+        self,
+        connection_id: UUID,
+        block: Authorization,
+        audience: str,
+        token: TokenRecord,
+        version: int,
+    ) -> TokenRecord: ...
+
+
+def _authorized(record: CredentialRecord, profile: ApprovedProfile) -> tuple[Authorization, str]:
+    """The block and the audience of an account a person authorized, which reads only
+    through a profile that carries an authorization block and has the record's own
+    audience."""
+    block, audience = profile.authorization, record.audience
+    if block is None or audience is None or audience != profile.config.bearer_audience:
         raise ReadFailure("denied")
-    return audience
+    return block, audience
 
 
 def _bearer(
@@ -186,7 +197,7 @@ def _bearer(
             raise ReadFailure("denied")
         return None
     if record.auth == "oauth":
-        authorized = _authorized_audience(record, profile)
+        _, authorized = _authorized(record, profile)
         # The person authorizes again once the token record is gone or past its expiry.
         if token is None or token.expires_at <= time.time():
             raise ReadFailure("reconnect")
@@ -251,6 +262,13 @@ class DirectBackend:
         # Startup refuses an empty, oversized or duplicated profile list.
         self._store = store
         self._profiles = {profile.digest: profile for profile in copy.deepcopy(profiles)}
+        self._refresh: TokenRefresh | None = None
+
+    def refresh_with(self, refresh: TokenRefresh) -> None:
+        """Pass every token record a read, an access check or an enrollment loads
+        through `refresh`. It is set after construction: the service that refreshes is
+        built on the enrollment service, which is built on this backend."""
+        self._refresh = refresh
 
     async def _resolve(
         self, org: str, profile_digest: str, connection_id: UUID
@@ -259,18 +277,27 @@ class DirectBackend:
         if profile is None or org not in profile.organizations:
             raise ReadFailure("denied")
         record = await self._store.get(connection_id)
+        # A record answers only under the organization and profile it is bound to: for
+        # any other, no token is loaded and none is refreshed with another profile's
+        # block.
+        if record.binding.org != org or record.binding.profile_digest != profile_digest:
+            raise ReadFailure("denied")
         return record, profile
 
     async def _token(
         self, record: CredentialRecord, profile: ApprovedProfile
     ) -> TokenRecord | None:
         """The token record beside an `oauth` record, read only for a profile that suits
-        the record; None for any other record and for a token record that is gone."""
+        the record and refreshed when it is about to expire; None for any other record
+        and for a token record that is gone."""
         if record.auth != "oauth":
             return None
-        _authorized_audience(record, profile)
-        found = await self._store.get_token(record.binding.connection_id)
-        return None if found is None else found[0]
+        block, audience = _authorized(record, profile)
+        connection_id = record.binding.connection_id
+        token, version = await self._store.get_token(connection_id) or (None, 0)
+        if token is None or self._refresh is None:
+            return token
+        return await self._refresh(connection_id, block, audience, token, version)
 
     async def resolve(self, binding: ReadBinding) -> BoundReader:
         record, profile = await self._resolve(
@@ -280,7 +307,7 @@ class DirectBackend:
 
     async def current(self, binding: ReadBinding) -> ConnectionBinding:
         """The binding record alone: the recheck before each upstream request reads no
-        token record."""
+        token record and refreshes none."""
         record, _ = await self._resolve(binding.org, binding.profile_digest, binding.connection_id)
         return record.binding
 

@@ -102,6 +102,7 @@ class LeaseBusy(Exception):
 
     def __init__(self, name: str, holder: str | None = None) -> None:
         super().__init__(name)
+        self.name = name
         self.holder = holder
 
 
@@ -512,6 +513,11 @@ def work_left(lease: Lease, ttl_s: float) -> float:
     """Seconds left for the work under `lease` (`_WORK_SHARE` of its TTL), counted
     from when its winning attempt was sent."""
     return lease.renewed_at + ttl_s * _WORK_SHARE - time.monotonic()
+
+
+def claim_ttl_s(work_s: float) -> float:
+    """The TTL of a claim whose block needs `work_s` seconds (`_WORK_SHARE`)."""
+    return work_s / _WORK_SHARE
 
 
 def statement_bound(ttl_s: float) -> float:

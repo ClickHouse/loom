@@ -578,6 +578,42 @@ describe("Tasks page", () => {
     expect(screen.getByText("duplicate of private#3990")).toBeInTheDocument();
   });
 
+  // Fails when a reminder's row offers Unblock or Reopen (which queue it for an agent's
+  // pull), when Dismiss opens the reason dialog, or when another reason is sent.
+  it("Dismiss sends task.wont_do with the reason dismissed", async () => {
+    const reminder = task("reminder", {
+      kind: "namespace_reminder",
+      status: "blocked",
+      blocked_on: "human",
+      title: "Weekly reminder for team",
+      from_agent: "namespace_reminder",
+      from_subject: "process:namespace_reminder",
+    });
+    vi.mocked(listTasks)
+      .mockResolvedValueOnce({ tasks: [...ROWS, reminder], truncated: false })
+      .mockResolvedValue({
+        tasks: [...ROWS, { ...reminder, status: "wont_do" as const, reason: "dismissed" }],
+        truncated: false,
+      });
+    seed(admin, [row("admin")]);
+    const user = userEvent.setup();
+    render(<Tasks />);
+    await screen.findByRole("row", { name: "Weekly reminder for team" });
+    await user.click(screen.getByRole("button", { name: "Actions for Weekly reminder for team" }));
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Dismiss", "Cancel task…", "Copy id"]);
+    await user.click(screen.getByRole("menuitem", { name: "Dismiss" }));
+    await waitFor(() =>
+      expect(wontDoTask).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "reminder", "dismissed"),
+    );
+    expect(wontDoTask).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Closed, it offers no move back to the queue.
+    await user.click(laneHead(/^Closed/));
+    await waitFor(() => expect(groupRows(/^Closed/)).toContain("Weekly reminder for team"));
+    await user.click(screen.getByRole("button", { name: "Actions for Weekly reminder for team" }));
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Copy id"]);
+  });
+
   it("Back in a row's dialog returns the focus to the row", async () => {
     seed(admin, [row("admin")]);
     const user = userEvent.setup();

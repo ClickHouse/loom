@@ -2122,7 +2122,9 @@ async def test_an_unreadable_mirror_is_retried_not_read_as_removed_code(env) -> 
     try:
         result = code_link_pass.PassResult()
         await code_link_recheck.recheck_all(result)
-        assert result.errors  # reported, not read as a deletion
+        # the mirror is not on this host: named and left alone, not read as a deletion
+        assert any(s.startswith(f"recheck {ORG}/{TRUNK}: ") for s in result.skipped)
+        assert not result.errors
     finally:
         (repo.root / ".git-away").rename(git_dir)
     assert [link["state"] for link in await _links(mid)] == ["fresh"]
@@ -4871,6 +4873,7 @@ async def test_a_user_erasure_waits_out_a_pass_about_to_publish_its_cursor(
     assert not [v for (v,) in cursors if user in v]
 
 
+@pytest.mark.lite_zero_server_uuid
 @pytest.mark.parametrize(
     ("scoped", "tag_kind"),
     [

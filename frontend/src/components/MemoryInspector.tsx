@@ -58,9 +58,12 @@ import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
+import { AmendPastPeriod } from "./AmendPastPeriod";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
+import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
+import { RevisionCompare } from "./RevisionCompare";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
@@ -70,6 +73,7 @@ import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
 import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
+import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
 import { ThreadReplayDialog, type ReplayThread } from "./ThreadReplayDialog";
 import { absoluteTime, relativeTime, formatValue, parseChTime, SENTINEL_AGENTS } from "../lib/format";
@@ -227,10 +231,19 @@ export function MemoryInspector({
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
   const [editing, setEditing] = useState(false);
+  // The refusal of a required regression suite, kept beside the form that was refused: the
+  // open editor's save, and the Restore of the superseded row on screen.
+  const [editHold, setEditHold] = useState<SuiteHold | null>(null);
+  const [restoreHold, setRestoreHold] = useState<SuiteHold | null>(null);
+  // Whether the editor is open now, for a save that answers after its render.
+  const editOpen = useRef(false);
+  editOpen.current = editing;
   const [draft, setDraft] = useState("");
   // Save refused the draft as no JSON over a stored object; cleared by the next keystroke.
   const [draftRefused, setDraftRefused] = useState(false);
   const [diffVersion, setDiffVersion] = useState<number | null>(null);
+  // The versions ticked in History, as decimal strings, oldest tick first: two are compared.
+  const [ticked, setTicked] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   // Who answers for the memory, read and assigned in a dialog over the drawer. It holds the
@@ -400,8 +413,14 @@ export function MemoryInspector({
     setBringingBack(null);
     setStewardOf(null);
     setRestoring(false);
+    setRestoreHold(null);
     setDetail(null);
     setHistory(null);
+    // A change list opens its key with the change's two versions ticked, and History open.
+    const opened = useStore.getState().inspectedCompare;
+    const compare = opened?.key === memoryKey ? opened.versions : null;
+    setTicked(compare ?? []);
+    if (compare) setSections((cur) => (cur.history ? cur : { ...cur, history: true }));
     setRelated(null);
     setLineage(null);
     setProvenance(null);
@@ -439,6 +458,9 @@ export function MemoryInspector({
   }, [identity, memoryKey, readMemory]);
 
   const loadHistory = (key: string) => memoryHistory(identity, key, 8).then((r) => r.rows || []);
+  // Tick or untick a version for the comparison; a third tick drops the oldest one.
+  const tick = (version: string) =>
+    setTicked((cur) => (cur.includes(version) ? cur.filter((v) => v !== version) : [...cur, version].slice(-2)));
   // The History section reads the key at the times its control holds in the address.
   const [pastTime, setPastTime] = usePastTime();
   const pastRead = usePastRead(identity, memoryKey, pastTime, sections.history);
@@ -556,6 +578,8 @@ export function MemoryInspector({
   const shareable =
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
   const redactReason = why("memory.redact");
+  // Shown only to a role that can send it: the form is a rare, deliberate write.
+  const mayAmend = why("memory.amend") === null;
   const judgeReason = why("memory.outcome");
   // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
   // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
@@ -571,6 +595,9 @@ export function MemoryInspector({
   const setReason = member ? null : why("memory.set");
   const deleteReason = member ? null : why("memory.delete");
   const verifyReason = why("memory.verify");
+  // Who a suite's hold tells to record results and offers the suite's page: an administrator
+  // of the memory's namespace, when the pages show that namespace.
+  const suiteAdmin = !elsewhere && why("knowledge.suites.get") === null;
   // A steward answers for a memory the namespace shares, never one user's or session's row
   // and never a sensitive one: the server would answer those as not found or refuse them.
   const stewardReason = ![detail?.user_id, detail?.session_id].every((v) => !v || v === "-")
@@ -880,6 +907,7 @@ export function MemoryInspector({
     formSession.current += 1;
     setDraft(formatValue(detail.value));
     setDraftRefused(false);
+    setEditHold(null);
     setEditing(true);
   };
 
@@ -963,6 +991,14 @@ export function MemoryInspector({
       });
       toast("Saved", "ok");
     } catch (e) {
+      // A save that answers after its editor or the drawer closed, or after another Edit, has
+      // no form to stand beside: its failure is toasted and leaves the open form's notice
+      // alone. A closed drawer renders no more, so `editOpen` alone would still read open.
+      const here = formSession.current === session && editOpen.current && showing();
+      const hold = here ? suiteHold(e) : null;
+      if (here) setEditHold(hold);
+      // A suite's hold is shown under the text it refused, in place of a toast.
+      if (hold) return;
       if (!committedAnyway("Save failed", e)) return;
     }
     // A save that answers after another Edit leaves that editor open.
@@ -1027,6 +1063,7 @@ export function MemoryInspector({
         }
         return;
       }
+      setRestoreHold(null);
       // Nothing to restore means the row changed since it was read: show it as it is now.
       toast(r.restored ? "Restored" : "Nothing to restore", r.restored ? "ok" : "info");
       try {
@@ -1037,7 +1074,12 @@ export function MemoryInspector({
       }
     } catch (e) {
       if (stale()) toastError(`Restore of ${memoryKey} failed`, e);
-      else toastError("Restore failed", e);
+      else {
+        // A suite's hold is shown under the row it refused, in place of a toast.
+        const hold = suiteHold(e);
+        setRestoreHold(hold);
+        if (!hold) toastError("Restore failed", e);
+      }
     } finally {
       if (!stale()) setRestoring(false);
     }
@@ -1233,6 +1275,7 @@ export function MemoryInspector({
                         autoFocus
                         {...fieldError("memory-value-error", draftRefused && NOT_JSON)}
                       />
+                      {editHold && <SuiteHoldNotice hold={editHold} admin={suiteAdmin} retry="save" />}
                       <div className="flex items-center justify-end gap-2">
                         <Button type="secondary" htmlType="button" onClick={() => setEditing(false)}>
                           Cancel
@@ -1294,6 +1337,11 @@ export function MemoryInspector({
                             </Button>
                           </Unavailable>
                         </dd>
+                        {restoreHold && (
+                          <dd className="col-span-2">
+                            <SuiteHoldNotice hold={restoreHold} admin={suiteAdmin} retry="restore" />
+                          </dd>
+                        )}
                       </>
                     ) : (
                       <Row label="Status" value={statusLabel(detail.status)} />
@@ -1570,8 +1618,32 @@ export function MemoryInspector({
                       time={pastTime}
                       onChange={setPastTime}
                       coverage={pastRead.state === "answered" ? pastRead.coverage : null}
+                      scope={{ org: identity.org, namespace: identity.namespace }}
                     />
                   </div>
+                  {!timeChosen(pastTime) && ticked.length === 2 && history !== null && (
+                    <div className="mb-3">
+                      <RevisionCompare
+                        identity={identity}
+                        memoryKey={memoryKey}
+                        versions={[ticked[0], ticked[1]]}
+                        rows={history}
+                        labelOf={(version) => {
+                          const at = history.findIndex((h) => h.version_text === version);
+                          return at < 0 ? null : `v${history.length - at}`;
+                        }}
+                      />
+                    </div>
+                  )}
+                  {mayAmend && detail && (
+                    <div className="mb-3">
+                      <AmendPastPeriod
+                        id={rowIdentity(identity, detail)}
+                        memoryKey={memoryKey}
+                        onAmended={rereadHistory}
+                      />
+                    </div>
+                  )}
                   {timeChosen(pastTime) ? (
                     <PastTimeAnswer read={pastRead} />
                   ) : !done.has("history") || history === null ? (
@@ -1592,6 +1664,15 @@ export function MemoryInspector({
                         const changed = historyChange(h, previousVersion(history, idx));
                         return (
                           <div key={h.version} className="rounded-md bg-surface-2 overflow-hidden">
+                            {h.version_text && (
+                              <div className="px-2 pt-1.5">
+                                <Checkbox
+                                  label={`Compare ${label}`}
+                                  checked={ticked.includes(h.version_text)}
+                                  onCheckedChange={() => tick(h.version_text ?? "")}
+                                />
+                              </div>
+                            )}
                             <button
                               type="button"
                               onClick={() => (isCurrent ? undefined : setDiffVersion(isOpen ? null : h.version))}
@@ -1705,6 +1786,24 @@ export function MemoryInspector({
                     </div>
                   )}
                 </Disclosure>
+
+                {/* A check binds content the namespace shares: one user's or one session's
+                    memory and a sensitive one have none, as they take no steward. */}
+                {[detail.user_id, detail.session_id].every((v) => !v || v === "-") && detail.sensitivity !== "high" && (
+                  <SchemaCheckSection
+                    key={`${identity.namespace}/${memoryKey}/${detail.agent || "-"}`}
+                    place={{ org: identity.org, namespace: identity.namespace }}
+                    target={{ kind: "memory", key: memoryKey, agent: detail.agent || "-" }}
+                    read={{
+                      sha: detail.content_sha256 || null,
+                      write: {
+                        kind: "memory",
+                        version: detail.version_text ?? undefined,
+                        sha256: detail.content_sha256 ?? "",
+                      },
+                    }}
+                  />
+                )}
               </>
             )}
           </div>
@@ -1953,9 +2052,9 @@ function ProvenanceSection({
                 </Tip>
               ) : p.source_kind === "conversation" ? (
                 <>
-                  From a conversation · <span className="text-text-muted">transcript not retained</span>
+                  From a conversation · <span className="text-text-muted">transcript not available</span>
                   <div className="text-xs text-text-muted">
-                    Recording was off, or it expired past the 180-day window.
+                    Recording was off, it expired past the 180-day window, or you may not read it.
                   </div>
                 </>
               ) : (

@@ -32,6 +32,10 @@ for a in "$@"; do
       [[ -f "$c" ]] && printf '%s\\t%s\\n' "$c" "$(tr -d '\\n' <"$c")" >>"$CALLS.tsconfig"
     done
   fi
+  if [[ -n "${FAIL_TARGET:-}" && "$a" == "$FAIL_TARGET" ]]; then
+    echo "error TS5023: Unknown compiler option" >&2
+    exit "${FAIL_RC:-1}"
+  fi
 done
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 """
@@ -40,12 +44,27 @@ _FAKE_PYTHON = """#!/usr/bin/env bash
 # Forward discover/filter/merge/paths/utf8 to the real helpers; stub only the converter.
 case "${1-}" in
   *scip_ts_projects.py|*scip_merge_indexes.py|*scip_ts_paths.py|*utf8_paths.py) exec "$REAL_PYTHON" "$@" ;;
+  *scip_to_delta.py) [[ -n "${REAL_CONVERT:-}" ]] && exec "$REAL_PYTHON" "$@" ;;
 esac
 {
   printf 'convert'
   for a in "$@"; do printf '\\t%s' "$a"; done
   printf '\\n'
 } >>"$CALLS"
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [[ "${args[i]}" == --failed-files ]]; then
+    f="${args[i + 1]}"
+    # A name holding a tab or a newline rides the list NUL-separated, one entry, as
+    # the merge writes it; a plain list stays newline-separated. Read either shape,
+    # as the converter's `_path_list` reads it.
+    if [[ $(wc -c <"$f") -ne $(tr -d '\\000' <"$f" | wc -c) ]]; then
+      while IFS= read -r -d '' p; do printf 'failed\\t%s\\n' "${p//$'\\n'/\\\\n}" >>"$CALLS"; done <"$f"
+    else
+      while IFS= read -r p; do printf 'failed\\t%s\\n' "$p" >>"$CALLS"; done <"$f"
+    fi
+  fi
+done
 while [[ $# -gt 0 ]]; do
   [[ "$1" == "--dry-run" ]] && echo '{}' >"$2"
   [[ "$1" == "--index" && -n "${MERGED-}" ]] && cp "$2" "$MERGED"
@@ -148,9 +167,25 @@ def _run(
     repo: Path,
     base: str,
     head: str,
-    scip: str = _FAKE_SCIP,
     extra_env: dict[str, str] | None = None,
+    scip: str = _FAKE_SCIP,
 ) -> str:
+    proc, log = _run_status(tmp_path, repo, base, head, extra_env, scip=scip)
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(
+            proc.returncode, proc.args, output=proc.stdout, stderr=proc.stderr
+        )
+    return log
+
+
+def _run_status(
+    tmp_path: Path,
+    repo: Path,
+    base: str,
+    head: str,
+    extra_env: dict[str, str] | None = None,
+    scip: str = _FAKE_SCIP,
+) -> tuple[subprocess.CompletedProcess[str], str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     calls = tmp_path / "calls"
@@ -174,15 +209,17 @@ def _run(
     }
     # Don't leak a parent SCIP_TS_PROJECTS into the test.
     env.pop("SCIP_TS_PROJECTS", None)
+    env.pop("SCIP_STOP_ON_FAILED_DOCUMENT", None)
     env.pop("SCIP_TS_PATHS", None)
-    subprocess.run(
+    env.update(extra_env or {})
+    proc = subprocess.run(
         ["bash", str(_SCRIPT), str(repo), base, head],
         env=env,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
-    return calls.read_text() if calls.exists() else ""
+    return proc, calls.read_text() if calls.exists() else ""
 
 
 def _runs(log: str) -> list[list[str]]:
@@ -270,6 +307,142 @@ def test_delta_indexes_only_the_project_that_changed(tmp_path: Path) -> None:
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
     assert _targets(_runs(log)) == ["packages/app"]
+
+
+def _failed(log: str) -> list[str]:
+    return [line.split("\t", 1)[1] for line in log.splitlines() if line.startswith("failed\t")]
+
+
+def test_a_failing_member_leaves_the_others_and_lists_its_files(tmp_path: Path) -> None:
+    """A full pass: packages/lib's indexer exits non-zero. packages/app's index is
+    still merged and converted, and packages/lib's files go to the converter as
+    failed, so the server keeps their rows and marks them stale."""
+    repo = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, "--full", head, {"FAIL_TARGET": "packages/lib"})
+    assert proc.returncode == 0, proc.stderr
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    assert "packages/lib failed (exit 1)" in proc.stderr
+    assert _failed(log) == ["packages/lib/src/b.ts"]
+    assert "--full" in _convert_args(log)
+
+
+def test_a_member_whose_directory_name_is_one_newline_still_counts_as_a_survivor(
+    tmp_path: Path,
+) -> None:
+    """A member directory is a whole path. A pass whose only member is named by a
+    single newline used to report every member failed: the survivor was tracked as a
+    newline-separated list and stripped, which erases that name."""
+    repo = tmp_path / "repo"
+    member = "\n"
+    (repo / member / "src").mkdir(parents=True)
+    (repo / member / "tsconfig.json").write_text(json.dumps({"include": ["src"]}))
+    (repo / member / "src" / "n.ts").write_text("export const n = 1;\n")
+    (repo / "tsconfig.json").write_text(json.dumps({"files": [], "references": [{"path": member}]}))
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, _ = _run_status(tmp_path, repo, "--full", head)
+    assert "every member failed" not in proc.stderr
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_failed_members_file_with_a_tab_in_its_name_is_listed_as_failed(
+    tmp_path: Path,
+) -> None:
+    """git C-quotes a name holding a tab on a line list, and the quoted line names
+    no path; `ls-files -z` carries the raw bytes to the merge, so the failed member's
+    file still reaches the converter and keeps its rows, marked stale."""
+    repo = _repo(tmp_path)
+    (repo / "packages/lib/src/a\tb.ts").write_text("export const ab = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tab")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, "--full", head, {"FAIL_TARGET": "packages/lib"})
+    assert proc.returncode == 0, proc.stderr
+    assert _failed(log) == ["packages/lib/src/a\tb.ts", "packages/lib/src/b.ts"]
+
+
+def test_a_full_pass_lists_a_failed_file_whose_name_holds_a_tab(tmp_path: Path) -> None:
+    """The skip record survives the whole way: `ls-files -z` names the file, the
+    merge writes the failed list NUL-separated, and the real converter lists the file
+    as skipped, so the server keeps its rows and marks them stale."""
+    repo = _repo(tmp_path)
+    (repo / "packages/lib/src/a\tb.ts").write_text("export const ab = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tab")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, _ = _run_status(
+        tmp_path, repo, "--full", head, {"FAIL_TARGET": "packages/lib", "REAL_CONVERT": "1"}
+    )
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert delta["skipped_files"] == [
+        "packages/lib/src/a\tb.ts",
+        "packages/lib/src/b.ts",
+    ]
+
+
+def test_a_failing_member_in_a_delta_lists_every_file_it_owns(tmp_path: Path) -> None:
+    """The converter lists only the window's files as skipped; it needs the rest to
+    know which references in the window lost their definition."""
+    repo = _repo(tmp_path)
+    (repo / "packages/lib/src/c.ts").write_text("export const c = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "add c")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    (repo / "packages/lib/src/b.ts").write_text("export const b = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "both")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, base, head, {"FAIL_TARGET": "packages/lib"})
+    assert proc.returncode == 0, proc.stderr
+    assert _failed(log) == ["packages/lib/src/b.ts", "packages/lib/src/c.ts"]
+    assert "--changed-files" in _convert_args(log)
+
+
+@pytest.mark.parametrize("rc", [134, 137])
+def test_a_member_killed_by_a_signal_fails_the_pass(tmp_path: Path, rc: int) -> None:
+    """A V8 heap abort (134) or a SIGKILL (137) says nothing about the member's
+    sources: the pass fails, so the watermark stays and the next pass retries it."""
+    repo = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    env = {"FAIL_TARGET": "packages/lib", "FAIL_RC": str(rc)}
+    proc, log = _run_status(tmp_path, repo, "--full", head, env)
+    assert proc.returncode == rc
+    assert not any(line.startswith("convert") for line in log.splitlines())
+    assert not (tmp_path / "delta.json").exists()
+
+
+def test_a_pass_whose_every_member_failed_fails(tmp_path: Path) -> None:
+    """Nothing converted: the pass fails and the watermark stays, as before."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/lib/src/b.ts").write_text("export const b = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "lib")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, base, head, {"FAIL_TARGET": "packages/lib"})
+    assert proc.returncode != 0
+    assert not any(line.startswith("convert") for line in log.splitlines())
+    assert not (tmp_path / "delta.json").exists()
+
+
+def test_the_stop_switch_fails_the_pass_on_a_failing_member(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(
+        tmp_path,
+        repo,
+        "--full",
+        head,
+        {"FAIL_TARGET": "packages/app", "SCIP_STOP_ON_FAILED_DOCUMENT": "1"},
+    )
+    assert proc.returncode != 0
+    assert _targets(_runs(log)) == ["packages/app"]
+    assert not (tmp_path / "delta.json").exists()
 
 
 def test_delta_with_shared_config_indexes_every_member(tmp_path: Path) -> None:
@@ -398,6 +571,122 @@ def test_member_path_with_a_space_survives_full_and_delta_passes(tmp_path: Path)
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
     assert _targets(_runs(log)) == ["packages/my app"]
+
+
+def test_a_failed_member_whose_name_is_a_token_of_another_is_not_skipped(
+    tmp_path: Path,
+) -> None:
+    """`app` is a word inside `packages/my app`, not the same member.
+
+    Both indexers fail. The failed-member list must hold both names, so the
+    converter receives both members' files: a spaced name read as a token of
+    another would drop `app`'s paths, and a full pass could retire the
+    compiler rows of a member whose indexer failed.
+    """
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [
+                    {"path": "packages/my app"},
+                    {"path": "app"},
+                    {"path": "packages/lib"},
+                ],
+            }
+        ),
+        "packages/my app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/my app/src/a.ts": "export const a = 1;\n",
+        "app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "app/src/a.ts": "export const a = 1;\n",
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    writer = tmp_path / "scip_writer.py"
+    writer.write_text(_SCIP_WRITER)
+    # Both names hold "app", so both indexers fail; packages/lib still converts.
+    proc, log = _run_status(
+        tmp_path,
+        repo,
+        "--full",
+        head,
+        {
+            "BROKEN_PROJECT": "app",
+            "INDEXED": str(tmp_path / "indexed"),
+            "MERGED": str(tmp_path / "merged.scip"),
+            "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+            "SCIP_WRITER": str(writer),
+        },
+        scip=_FAKE_SCIP_INDEXING,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _failed(log) == ["app/src/a.ts", "packages/my app/src/a.ts"]
+
+
+def test_a_failed_member_is_not_conflated_with_a_line_of_another_members_name(
+    tmp_path: Path,
+) -> None:
+    """`packages/long\\npackages/lib` holds a line that is the member `packages/lib`.
+
+    Both indexers fail. Each is its own member: the failed list carries the files of
+    both, so the shorter member's rows are not retired as if it had not failed.
+    """
+    repo = tmp_path / "repo"
+    long_member = "packages/long\npackages/lib"
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [
+                    {"path": "packages/app"},
+                    {"path": long_member},
+                    {"path": "packages/lib"},
+                ],
+            }
+        ),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        f"{long_member}/tsconfig.json": json.dumps({"include": ["src"]}),
+        f"{long_member}/src/a.ts": "export const a = 1;\n",
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    writer = tmp_path / "scip_writer.py"
+    writer.write_text(_SCIP_WRITER)
+    # Both names hold "packages/lib", so both indexers fail; packages/app still converts.
+    proc, log = _run_status(
+        tmp_path,
+        repo,
+        "--full",
+        head,
+        {
+            "BROKEN_PROJECT": "packages/lib",
+            "INDEXED": str(tmp_path / "indexed"),
+            "MERGED": str(tmp_path / "merged.scip"),
+            "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+            "SCIP_WRITER": str(writer),
+        },
+        scip=_FAKE_SCIP_INDEXING,
+    )
+    assert proc.returncode == 0, proc.stderr
+    # The stub prints a newline in a name as a backslash and an n, so one entry stays on one line.
+    assert _failed(log) == ["packages/lib/src/b.ts", "packages/long\\npackages/lib/src/a.ts"]
 
 
 def test_full_pass_starts_one_indexer_process_per_member(tmp_path: Path) -> None:
@@ -982,6 +1271,75 @@ def test_a_referenced_project_whose_tsconfig_fails_to_load_fails_the_pass(
     assert "convert" not in (tmp_path / "calls").read_text()
 
 
+def _sibling_repo(tmp_path: Path) -> Path:
+    """`lib` references `app`, the sibling the umbrella also names. `lib`'s run
+    drops that reference, so its process reads no document of `app`'s."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        "packages/lib/tsconfig.json": json.dumps(
+            {"include": ["src"], "references": [{"path": "../app"}]}
+        ),
+        "packages/lib/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return repo
+
+
+def test_a_members_run_that_drops_a_sibling_reference_keeps_its_own_failure(
+    tmp_path: Path,
+) -> None:
+    """`lib` references `app`, and its generated config drops that reference: the
+    process reads `lib`'s documents alone, so no other member's delta needs them.
+    Its config fails to load and the run exits 1 — `lib`'s failure, not the pass's:
+    `app`'s index is merged and converted, and `lib`'s files go to the converter as
+    failed, so the server keeps their rows and marks them stale."""
+    repo = _sibling_repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    vendor = _SCRIPT.parent / "vendor"
+    writer = tmp_path / "scip_writer.py"
+    writer.write_text(_SCIP_WRITER)
+    indexed = tmp_path / "indexed"
+    merged = tmp_path / "merged.scip"
+    proc, log = _run_status(
+        tmp_path,
+        repo,
+        "--full",
+        head,
+        scip=_FAKE_SCIP_INDEXING,
+        extra_env={
+            "BROKEN_PROJECT": "packages/lib",
+            "INDEXED": str(indexed),
+            "MERGED": str(merged),
+            "SCIP_VENDOR": str(vendor),
+            "SCIP_WRITER": str(writer),
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert indexed.read_text().splitlines() == ["packages/app/tsconfig.json"]
+    assert _failed(log) == ["packages/lib/src/b.ts"]
+    assert "--full" in _convert_args(log)
+    import sys
+
+    sys.path.insert(0, str(vendor))
+    import scip_pb2
+
+    index = scip_pb2.Index()
+    index.ParseFromString(merged.read_bytes())
+    assert {doc.relative_path for doc in index.documents} == {"packages/app/indexed.ts"}
+    assert _git(repo, "status", "--porcelain", "--ignored") == ""
+
+
 def test_a_tracked_file_with_the_generated_config_name_is_left_as_it_is(
     tmp_path: Path,
 ) -> None:
@@ -999,3 +1357,43 @@ def test_a_tracked_file_with_the_generated_config_name_is_left_as_it_is(
         "packages/app/tools/indexed.ts",
         "packages/lib/indexed.ts",
     }
+
+
+def _plan_targets(log: str) -> list[str]:
+    """Each indexer run's target, read from its raw line: `run\tindex\t<target>\t--output\t<file>`.
+
+    `_targets` splits the line on tabs, which is what the harness's own reader must not do
+    to a path; this reader takes everything between the record kind and `--output` whole.
+    """
+    return [m.group(1) for m in re.finditer(r"^run\tindex\t(.*)\t--output\t", log, re.M)]
+
+
+def test_a_member_directory_holding_a_tab_is_indexed_whole(tmp_path: Path) -> None:
+    """The plan's fields are NUL-separated, so a member directory with a tab in its name
+    reaches the indexer as one target and its rows land.
+
+    Read as tab-separated fields, `packages/li<TAB>b` is cut at the tab: the indexer runs
+    `packages/li`, the delta exits successfully and carries no skip record for the member,
+    and the worker retires the compiler rows the member held.
+    """
+    repo = tmp_path / "repo"
+    member = "packages/li\tb"
+    files = {
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": member}]}
+        ),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        f"{member}/tsconfig.json": json.dumps({"include": ["src"]}),
+        f"{member}/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, "--full", head)
+    assert _plan_targets(log) == ["packages/app", member]

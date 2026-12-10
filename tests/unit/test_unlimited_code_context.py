@@ -99,7 +99,7 @@ async def test_map_header_obeys_a_tiny_explicit_cap(monkeypatch):
     from server.code.app import context, fan_in
     from server.embedding import embedder
 
-    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900, maxsize=10))
+    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900, name="code.map", maxsize=10))
     monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="test"))
     monkeypatch.setattr(context, "_call_graph_hubs", AsyncMock(return_value=([], {})))
     monkeypatch.setattr(fan_in, "top_under", AsyncMock(return_value=[]))

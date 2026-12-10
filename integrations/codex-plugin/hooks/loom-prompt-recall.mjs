@@ -31,6 +31,7 @@ import {
   envNumber,
   envSwitch,
   gitToplevel,
+  hookClient,
   pathUnder,
   planeEnabled,
   postBounded,
@@ -44,7 +45,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { holdPromptRecords } from "../lib/file-context.mjs";
-import { codeLookup, memoryRequested, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
+import { codeLookup, memoryRequested, pickAsked, searchQuery, shouldRecall } from "../lib/prompt-pack.mjs";
 import {
   acceptPack,
   DEFAULT_MAX_CHARS,
@@ -105,6 +106,32 @@ function fileHookDefers(res, prompt, cwd, scope, asksMemory) {
   return (cite) => leftToFileHook(places[cite], prompt, isFile);
 }
 
+/** The keys of the repository's rows that this prompt's session has in the
+ *  plugin's own lines (hooks/loom-prompt-rows.mjs), under that hook's conditions:
+ *  a bug report of a Claude Code session with an id, in a checkout whose
+ *  repository has an id, with the test report on; the test cost row where the
+ *  session has the report, the command conventions row and the command cost
+ *  row where the session is told them (`conventionsOn`). The rows are
+ *  memories of the namespace the recall searches and match every prompt
+ *  about the repository: the pack is asked to leave them out
+ *  (`exclude_keys`), so its hits are the next ones. A row that gives no line
+ *  (lib/test-cost.mjs, lib/command-flags.mjs, lib/command-cost.mjs) is left
+ *  out too.
+ *  The rows' libraries are loaded only for a bug report of Claude Code. */
+async function rowsInOwnLines(sessionId, prompt, token, cwd, scope) {
+  if (hookClient() !== "claude-code" || !sessionId || !scope.repo?.id) return [];
+  if (!pickAsked(codeLookup(prompt, token), token) || !gitToplevel(cwd)) return [];
+  const [{ conventionsOn, seenReport, testReportOn }, { costKey }, { flagsKey }, { commandsKey }] = await Promise.all([
+    import("../lib/test-report.mjs"),
+    import("../lib/test-cost.mjs"),
+    import("../lib/command-flags.mjs"),
+    import("../lib/command-cost.mjs"),
+  ]);
+  if (!testReportOn()) return [];
+  const told = conventionsOn();
+  return [seenReport(sessionId) && costKey(scope), told && flagsKey(scope), told && commandsKey(scope)].filter(Boolean);
+}
+
 export function firstPromptDone(sessionId) {
   return fs.existsSync(firstMarkerPath(sessionId));
 }
@@ -146,12 +173,13 @@ async function main() {
 
   const cwd = payload.cwd || process.cwd();
   const scope = resolveScope(cwd);
+  const excludeKeys = await rowsInOwnLines(payload.session_id, prompt, token, cwd, scope);
   // One number for both ends: the hook stops waiting at `bound`, and the server
   // answers with the sections that finished by three quarters of it (`deadline_ms`).
   const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
   const res = await postBounded(
     "context.pack",
-    recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K, deadlineMs: bound }),
+    recallBody(scope, payload, prompt, { budget: BUDGET, topK: TOP_K, deadlineMs: bound, excludeKeys }),
     { token, serverUrl: resolveServerUrl(), timeoutMs: bound },
   );
   if (!acceptPack(res, MIN_CONF)) {

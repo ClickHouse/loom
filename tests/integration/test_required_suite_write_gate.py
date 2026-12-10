@@ -103,8 +103,18 @@ def _landed(queue: _Queue) -> None:
     _serves(queue, stamp, FREE_KEY)
 
 
+def _retired(queue: _Queue) -> None:
+    """Polls with a sleep: an async test runs it in a thread, off the shared loop."""
+    wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
+
+
 async def _retire(org: str, key: str) -> None:
-    """Tombstone `key` as an expiry does, so `memory.restore` can serve it again."""
+    """Tombstone `key` as an expiry does, so `memory.restore` can serve it again.
+
+    A test awaits this on the loop the tests share: the store client and the Postgres
+    pool belong to the loop that opened them. On a loop of its own, the pool it opened
+    could not be closed while the shared loop held one, and stayed registered, so
+    every later close in the process was refused."""
     if pg.enabled():
         await pg.open_pool()
     try:
@@ -160,25 +170,25 @@ def test_set_update_and_update_by_id_are_refused_then_written_after_results(
     _serves(queue, third)
 
 
-def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
+async def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
     """Fails when a restore of a retired key serves text the suite never checked: the
     text was written and retired before the suite was required. The retirement is the
     restorable kind; an explicit delete refuses its value for good."""
     assert _set(queue, KEY, TEXT).status_code == 200
-    _serves(queue, TEXT)
-    asyncio.run(_retire(queue.org, KEY))
-    wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
+    await asyncio.to_thread(_serves, queue, TEXT)
+    await _retire(queue.org, KEY)
+    await asyncio.to_thread(_retired, queue)
     queue.publish(required=True)
 
     restore = {"agent": AGENT, "memory_key": KEY}
     detail = _held(queue.post("memory.restore", restore, "writer"))
     assert detail["held"][0]["content_sha256"] == sha256_value(TEXT)
-    _landed(queue)
+    await asyncio.to_thread(_landed, queue)
     assert _served(queue)["found"] is False
 
     queue.record(sha256_value(TEXT))
     assert queue.call("memory.restore", restore, "writer")["restored"] is True
-    _serves(queue, TEXT)
+    await asyncio.to_thread(_serves, queue, TEXT)
 
 
 @pytest.mark.parametrize(
@@ -186,7 +196,7 @@ def test_a_restore_of_unchecked_text_is_refused(queue: _Queue) -> None:
     [TEXT, {"window": "Tue and Thu", "owner": None}],
     ids=["text", "object_with_a_null_field"],
 )
-def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
+async def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
     queue: _Queue, value: Any
 ) -> None:
     """Fails when the refusal of a restore of a retired `high` row serves the hash to a
@@ -203,11 +213,13 @@ def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
         return got if got["found"] else None
 
     # What the key serves, which for the object need not be the value sent.
-    before = wait_until(_found, max_wait=15, description="the written row to be served")
+    before = await asyncio.to_thread(
+        wait_until, _found, max_wait=15, description="the written row to be served"
+    )
     if isinstance(value, str):
         assert before["content_sha256"] == sha256_value(value)
-    asyncio.run(_retire(queue.org, KEY))
-    wait_until(lambda: not _served(queue)["found"], description="the retirement to be read")
+    await _retire(queue.org, KEY)
+    await asyncio.to_thread(_retired, queue)
     queue.publish(required=True)
 
     restore = {"agent": AGENT, "memory_key": KEY}
@@ -228,7 +240,8 @@ def test_a_refused_restore_of_a_high_row_names_the_read_that_serves_its_hash(
 
     queue.record(newest["content_sha256"])
     assert queue.call("memory.restore", restore, "writer")["restored"] is True
-    assert _serves(queue, before["value"])["content_sha256"] == before["content_sha256"]
+    served = await asyncio.to_thread(_serves, queue, before["value"])
+    assert served["content_sha256"] == before["content_sha256"]
 
 
 def test_a_copy_and_a_move_onto_a_covered_key_are_refused_and_change_nothing(
@@ -674,7 +687,7 @@ async def test_writers_race_a_requirement_published_midway(
     # The added median: the same writes with a reader that reads nothing, interleaved.
     wired = suite_gate._reader
 
-    async def _none(org_: str, ns: str, pairs: Any) -> SuiteAnswer:
+    async def _none(org_: str, ns: str, pairs: Any, _ch: Any) -> SuiteAnswer:
         return SuiteAnswer(frozenset((org_, ns, k, sha) for k, sha in pairs))
 
     timed: dict[bool, list[float]] = {True: [], False: []}

@@ -1,20 +1,6 @@
-"""A namespace's document vector index: its state slots and what a write copies into it.
-
-`loom.chunk_vector_state` holds at most three rows per namespace, one per slot. Each
-slot has one kind of writer, so no writer overwrites another's fact:
-
-- `method`: the namespace's document vector search method, `brute_force` or `hnsw`.
-- `reset`: a request to build the index again from an empty partition; its `detail`
-  holds the reason.
-- `build`: what the index build did. Its `detail` holds `fill_started_at`, when its
-  last fill statement started, by ClickHouse's clock.
-
-`written_at` is the row's version: the newest row of a slot wins. A reset takes the
-later of the clock of the ClickHouse replica that runs its insert and one millisecond
-after the slot's newest row, so the resets of a namespace order as they were written
-whatever the replicas' clocks, where the statement's sequentially consistent read sees
-every acknowledged insert (ClickHouse Cloud and a single server). Rows of two slots
-written on two replicas order by those replicas' clocks.
+"""A namespace's document vector index: its `IndexSpec`, the document bounds of its
+build, and what a chunk write copies into it. The slots, the build's values and the
+bounds every index shares are in `server/core/vectors/index/domain.py`.
 
 Pure: no I/O.
 """
@@ -24,37 +10,29 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
-# The migration that creates `loom.chunk_vector_state`. A build that reports it writes
-# an index row with every chunk of a namespace whose method is `hnsw` and runs the
-# erasure step that resets the index.
-VECTOR_INDEX_MIGRATION: Final = 155  # tests/unit/test_vector_index_state.py ties it to the file
+from server.core.vectors.index.domain import READY_AT, IndexSpec, IndexState
+from server.settings import settings
 
-METHOD: Final = "method"
-RESET: Final = "reset"
-BUILD: Final = "build"
-SLOTS: Final = (METHOD, RESET, BUILD)
+DOCUMENT_INDEX: Final = IndexSpec(
+    index_table="loom.chunk_vectors",
+    state_table="loom.chunk_vector_state",
+    migration=155,  # tests/unit/test_vector_index_state.py ties it to the file
+    worker="knowledge_vector_index",
+    cap=lambda: settings.knowledge_vector_index_max_namespaces_per_org,
+)
 
-BRUTE_FORCE: Final = "brute_force"
-HNSW: Final = "hnsw"
-
-# Why an index is built again.
-RESET_ERASURE: Final = "erasure"
-RESET_REEMBED: Final = "reembed"
-# An erasure's reset says whether its partition drop is still to come, so a saga that
-# stopped between the drop and its second reset writes that reset when it resumes.
-DROP_PENDING: Final = "pending"
-DROP_DONE: Final = "done"
-
-# How long a process serves the state it read. An index is whole only once this
-# period and a write's time limit have passed since its method row changed.
-# not a setting: the wait before an index is called whole is derived from it.
-STATE_CACHE_SECONDS: Final = 30.0
-# The time limit of one fill statement of the index build. No partition is dropped
-# inside it, so no fill statement that read a chunk commits after a drop.
-# not a setting: the fill statement and every wait before a drop share it.
-FILL_TIME_LIMIT_SECONDS: Final = 120
-# The key of a `build` row's `detail` that holds the start of its last fill statement.
-FILL_STARTED_AT: Final = "fill_started_at"
+# Provisional, until a measurement on a corpus of production size pins them.
+# The rows one fill statement copies, about.
+# not a setting: a fill statement must end inside FILL_TIME_LIMIT_SECONDS.
+FILL_BATCH_ROWS: Final = 40_000
+# The keys a reader of the candidates takes beyond its page: an index row whose chunk
+# is no longer live uses one up.
+CANDIDATE_SPARE_KEYS: Final = 10
+# Dead rows (index rows whose chunk is no longer live) that start a build: this share
+# of the partition, or any at all once the build is this old.
+DEAD_ROWS_SHARE: Final = 0.2
+# not a setting: it is how long a retired chunk's vector stays in the index table.
+DEAD_ROWS_SECONDS: Final = 7 * 86400
 
 INDEX_NOT_WRITTEN: Final = (
     "The namespace's vector index could not be written. Retry, or set the namespace's "
@@ -77,13 +55,57 @@ INDEX_COLUMNS: Final = (
     "embedding",
 )
 
+# A chunk's key in a namespace's index: its address, its position and its ingestion.
+Key = tuple[str, int, int]
 
-def indexed_namespaces(rows: Iterable[Mapping[str, Any]]) -> frozenset[str]:
-    """The namespaces whose `method` row says `hnsw`, from an org's state rows (the
-    newest row of each slot, as a `FINAL` read returns them)."""
-    return frozenset(
-        str(r["namespace"]) for r in rows if r.get("slot") == METHOD and r.get("value") == HNSW
+
+def parse_key(raw: Any) -> Key:
+    """A chunk key as a `build` row's `detail` holds it: a list of three values."""
+    uri, idx, version = raw
+    return str(uri), int(idx), int(version)
+
+
+def worn(counts: Mapping[str, int], state: IndexState) -> bool:
+    """Whether the index is to be built again from an empty partition: it holds a key
+    twice (two fills inserted one row), or its dead rows, the rows whose chunk is no
+    longer live, passed their bound: a share of the partition, or any at all in a
+    build that has been ready for seven days."""
+    ready_ms = state.ages_ms.get(READY_AT, 0)
+    return (
+        counts["n"] != counts["keys"]
+        or counts["dead"] > DEAD_ROWS_SHARE * counts["n"]
+        or bool(counts["dead"] and ready_ms > DEAD_ROWS_SECONDS * 1000)
     )
+
+
+# A chunk's key across namespaces, as a search's keyed read takes it.
+ChunkKey = tuple[str, str, int, int]
+
+
+def nearest_unretired(
+    candidates: Iterable[Mapping[str, Any]], keep: int
+) -> tuple[dict[ChunkKey, float], bool]:
+    """Of a candidate read's rows, nearest first: the first `keep` keys whose version
+    is not flagged retired, each once with its distance, and whether more such keys
+    followed them."""
+    nearest: dict[ChunkKey, float] = {}
+    more = False
+    for row in candidates:
+        if row["retired"]:
+            continue
+        key = (
+            str(row["namespace"]),
+            str(row["source_uri"]),
+            int(row["chunk_idx"]),
+            int(row["doc_version"]),
+        )
+        if key in nearest:
+            continue
+        if len(nearest) == keep:
+            more = True
+            break
+        nearest[key] = float(row["distance"])
+    return nearest, more
 
 
 def index_rows(

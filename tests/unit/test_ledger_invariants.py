@@ -103,6 +103,32 @@ def test_get_ledger_distinguishes_a_version_read_from_an_unchanged_poll(emitter:
     assert "first body" not in first_row.args.values()
 
 
+@pytest.mark.parametrize("complete", [True, False])
+def test_the_review_brief_ledger_row_records_its_complete_flag(
+    emitter: _Emitter, complete: bool
+) -> None:
+    from server.code.api.models_review import CodeReviewBriefOutput
+
+    identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    for op_name, result in (
+        ("code.review_brief", CodeReviewBriefOutput(complete=complete)),
+        ("knowledge.query", {"complete": True}),
+    ):
+        ledger.emit_agent_event(
+            op_name=op_name,
+            identity=identity,
+            request_id="req",
+            latency_ms=1,
+            success=True,
+            error_code="",
+            raw_args={},
+            result=result,
+        )
+    brief, other = emitter.events
+    assert brief.args["out_complete"] == str(complete).lower()
+    assert "out_complete" not in other.args  # another op's `complete` means something else
+
+
 def test_http_row_names_model_and_scope(emitter: _Emitter) -> None:
     _paid_ask()
     ledger.emit_agent_event(
@@ -268,12 +294,8 @@ def test_success_row_carries_no_error_keys(emitter: _Emitter) -> None:
 def test_paid_error_reaches_the_counter(emitter: _Emitter, monkeypatch: pytest.MonkeyPatch) -> None:
     from server.observability import metrics
 
-    seen: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(
-        metrics,
-        "record_paid_error",
-        lambda op, *, namespace, error_code: seen.append((op, namespace, error_code)),
-    )
+    seen: list[str] = []
+    monkeypatch.setattr(metrics, "record_paid_error", seen.append)
     _paid_ask()
     ledger.emit_agent_event(
         op_name="memory.set_from_messages",
@@ -284,7 +306,7 @@ def test_paid_error_reaches_the_counter(emitter: _Emitter, monkeypatch: pytest.M
         error_code="RATE_LIMITED",
         raw_args=_ASK_ARGS,
     )
-    assert seen == [("memory.set_from_messages", "team", "RATE_LIMITED")]
+    assert seen == ["memory.set_from_messages"]
     # an unpaid failure is not a paid error (fresh accumulator, nothing spent)
     _cost.begin_op()
     ledger.emit_agent_event(

@@ -10,6 +10,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import server.memory.store as memory_repo
+from server.core import usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.identity.app.request_scope import request_scope
@@ -22,7 +24,11 @@ from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
+from server.memory.domain.use_guidance import (
+    UseGuidance,
+    document_guidance,
+    guidance_for_row,
+)
 from server.memory.store.sql import FILE_LISTING_VISIBLE
 from server.observability import degradations
 
@@ -72,13 +78,14 @@ async def recall_guidance_for_rows(
 
 @dataclass
 class _StackFill:
-    """The bundle as it fills: entries, tokens used against the budget, and
-    whether a section was cut."""
+    """The bundle as it fills: entries, tokens used against the budget, whether a
+    section was cut, and how many selected rows the head filter dropped."""
 
     budget: int
     entries: list[_StackEntry] = field(default_factory=list)
     used: int = 0
     truncated: bool = False
+    stale_dropped: int = 0
     section_counts: dict[str, int] = field(
         default_factory=lambda: dict.fromkeys(
             ("profile", "pinned", "recent_recall", "procedure", "knowledge"), 0
@@ -134,6 +141,17 @@ async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
         log.warning("memory.stack: profile.render fan-out failed: %s", e)
 
 
+async def _raise_to_usage_totals(
+    ch: Any, input: MemoryStackInput, rows: list[dict[str, Any]]
+) -> None:
+    """Raise the counters of the rows a section serves to their usage totals."""
+    totals = await memory_repo.usage_totals_by_id(
+        input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=ch
+    )
+    for r in rows:
+        r.update(usage_counters.raised(r, totals.get(str(r["memory_id"]))))
+
+
 async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> None:
     """Section 2: pinned memories."""
     params: dict[str, Any] = {
@@ -167,7 +185,10 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         """,
         params=params,
     )
-    pinned_rows = await current_file_rows(input.org, pinned_rows)
+    # Neither the WHERE nor the ORDER BY reads the counters: raise only the rows served.
+    await _raise_to_usage_totals(ch, input, pinned_rows)
+    pinned_rows, dropped = await current_file_rows(input.org, pinned_rows)
+    fill.stale_dropped += dropped
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, pinned_rows)
     for r, use_guidance in zip(pinned_rows, guidance, strict=True):
@@ -212,15 +233,19 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         "medium_ok": 1 if medium_ok else 0,
     }
     scope = scope_and(request_scope(), params)
+    # The WHERE and the ORDER BY read the counters as last folded, from this writer's
+    # rows of the fold's table; the rows served are raised to their usage totals.
+    usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
     recent_rows = await ch.query_all(
         f"""
-        SELECT memory_key, memory_type, value, recall_count,
-               evidence_count, last_recalled_at, actor,
+        SELECT memory_key, memory_type, value, recall_count, evidence_count,
+               last_recalled_at, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
                content_sha256, source_resource_id, source_trace, conflict_with,
                memory_id, namespace, tags, files, user_id, agent, session_id, version,
                redacted_at
         FROM loom.memory FINAL
+        {usage}
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND agent = {{agent:String}}
@@ -230,16 +255,18 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND status IN ('active', 'conflicted')
           AND (sensitivity != 'medium' OR {{medium_ok:UInt8}} = 1)
           AND pinned = 0
-          AND recall_count > 0
+          AND {usage_counters.RECALL_COUNT} > 0
           {scope}
-        ORDER BY (recall_count + evidence_count * 0.5) DESC,
-                 coalesce(last_recalled_at, created_at) DESC
+        ORDER BY ({usage_counters.RECALL_COUNT} + {usage_counters.EVIDENCE_COUNT} * 0.5) DESC,
+                 coalesce({usage_counters.LAST_RECALLED_AT}, created_at) DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,
     )
+    await _raise_to_usage_totals(ch, input, recent_rows)
     most_recent_excerpt = ""
-    recent_rows = await current_file_rows(input.org, recent_rows)
+    recent_rows, dropped = await current_file_rows(input.org, recent_rows)
+    fill.stale_dropped += dropped
     note_selected(input.namespace, recent_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, recent_rows)
     for r, use_guidance in zip(recent_rows, guidance, strict=True):
@@ -328,9 +355,8 @@ def _render(fill: _StackFill, hits: list[Any]) -> MemoryStackOutput:
                 memory_type="knowledge",
                 value=value,
                 tokens=cost,
-                use_guidance=guidance_for_row(
-                    {"source_class": getattr(hit, "source_class", "")}, code_state="not_applicable"
-                ),
+                # No sync state is read for the stack: a worker's copy reads `unknown`.
+                use_guidance=document_guidance(str(getattr(hit, "source_class", "") or "")),
             )
         )
     return MemoryStackOutput(
@@ -339,6 +365,7 @@ def _render(fill: _StackFill, hits: list[Any]) -> MemoryStackOutput:
         tokens_budget=fill.budget,
         truncated=fill.truncated,
         section_counts=fill.section_counts,
+        stale_dropped=fill.stale_dropped,
     )
 
 

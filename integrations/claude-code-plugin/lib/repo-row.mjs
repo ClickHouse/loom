@@ -1,6 +1,7 @@
 // The one memory row a repository has of a kind, as a session reads it at a
 // bug report and revises it at its end: what a test run costs
-// (lib/test-cost.mjs) and the command conventions (lib/command-flags.mjs).
+// (lib/test-cost.mjs), the command conventions (lib/command-flags.mjs) and
+// what a slow shell call costs (lib/command-cost.mjs).
 //
 // The session keeps the row it read, a miss too, in its private state. A
 // later prompt in the checkout sends no read, and the session's end knows
@@ -50,14 +51,17 @@ export async function heldRow(kind, sessionId, root, scopeOf, keyOf, parse, opti
  * agent that wrote the row), else a first row (`absent`): a row another
  * session wrote since refuses it. The value names no file to the server
  * (`files: []`), its class says a tool measured it, and `tag` names its kind.
+ * `entities` are the names the value was composed of: a row stored with none
+ * has a model asked for them at every version.
  */
-export function rowPost(held, value, tag) {
+export function rowPost(held, value, tag, entities) {
   const body = {
     ...held.asked,
     agent: held.row?.agent || held.asked.agent,
     value,
     tags: [`repo:${held.repo}`, `source:${hookClient()}`, tag],
     files: [],
+    entities,
     source_class: "external",
     if_match_sha256: held.row?.sha || "absent",
   };

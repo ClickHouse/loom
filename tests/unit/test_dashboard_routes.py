@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -188,6 +189,31 @@ def test_the_page_says_whether_the_assistant_chat_is_set_up(client, monkeypatch,
     assert f"window.__LOOM_ASSISTANT = {'true' if on else 'false'};" in r.text
 
 
+def test_a_signed_in_page_names_no_single_user(client) -> None:
+    r = client.get("/memories")
+    assert "__LOOM_AUTH_OFF_SUBJECT" not in r.text
+    assert "__LOOM_AUTH_OFF_ORG" not in r.text
+
+
+def test_an_auth_off_page_names_the_single_user_and_its_org(client, monkeypatch) -> None:
+    """With auth off the dashboard acts as the subject and org a no-token MCP or HTTP call
+    acts as, written as script-safe literals: the org is operator text."""
+    from server.auth import default_namespace
+    from server.settings import settings
+
+    async def _provisioned() -> None:
+        return None
+
+    monkeypatch.setattr(default_namespace, "ensure_default_namespace_cached", _provisioned)
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr(settings, "self_signup_org", "acme</script>")
+    r = client.get("/memories")
+    assert "window.__LOOM_AUTH_DISABLED = true;" in r.text
+    assert 'window.__LOOM_AUTH_OFF_SUBJECT = "you";' in r.text
+    assert 'window.__LOOM_AUTH_OFF_ORG = "acme<\\/script>";' in r.text
+
+
 def test_a_referer_on_the_default_port_is_the_public_origin(client, monkeypatch) -> None:
     from server.settings import settings
 
@@ -247,3 +273,35 @@ def test_hsts_max_age_zero_sends_no_hsts(client, monkeypatch: pytest.MonkeyPatch
     r = client.get("/v1/whoami")
     assert "strict-transport-security" not in r.headers
     assert r.headers["x-frame-options"] == "DENY"
+
+
+@pytest.mark.parametrize(
+    ("over", "peer", "on"),
+    [
+        ({}, "127.0.0.1", True),
+        ({}, "10.0.0.7", False),
+        ({"public_base_url": "https://loom.example"}, "127.0.0.1", False),
+        ({"identity_provider": "gateway", "auth_required": True}, "127.0.0.1", False),
+    ],
+)
+def test_the_page_says_whether_its_user_decides_as_the_single_user(
+    client, monkeypatch, over: dict[str, Any], peer: str, on: bool
+) -> None:
+    """Fails when the dashboard offers the single user's decisions (publish, accept,
+    review) on a server others can reach, to a page loaded from another host, or with
+    sign-in on; or withholds them from the local single user."""
+    from starlette.testclient import TestClient
+
+    from server.auth import default_namespace
+    from server.main import app
+    from tests.unit.single_user import serve
+
+    async def provisioned() -> None:
+        return None
+
+    monkeypatch.setattr(default_namespace, "ensure_default_namespace_cached", provisioned)
+    serve(monkeypatch, **over)
+    page = TestClient(app, client=(peer, 50000), base_url="http://localhost:7777")
+    r = page.get("/memories")
+    assert r.status_code == 200, r.text
+    assert f"window.__LOOM_SINGLE_USER = {'true' if on else 'false'};" in r.text
