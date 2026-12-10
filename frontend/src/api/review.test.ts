@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   collapseMemoryDuplicates,
+  consolidateApply,
   consolidateMemories,
   decideProposals,
   listMemoryDuplicates,
@@ -30,6 +31,8 @@ describe("review requests", () => {
       agent: "claude-code",
       limit: 200,
       min_age_seconds: 3600,
+      // The tab previews: the call that merges every cluster is not one it makes.
+      dry_run: true,
     });
     expect(sent.get("memory.dedup_collapse")).toMatchObject({ ...scope, dry_run: true, limit: 5000 });
     expect(sent.get("memory.dedup_list")).toMatchObject({ ...scope, limit: 50 });
@@ -46,6 +49,41 @@ describe("review requests", () => {
       return body;
     });
   }
+
+  it("an apply sends the hash, the key, the text and the members without their text", async () => {
+    const member = (key: string) => ({
+      memory_key: key,
+      memory_id: `id-${key}`,
+      content_sha256: "c".repeat(64),
+      value: `the text of ${key}`,
+      value_truncated: false,
+    });
+    const cluster = {
+      cluster_hash: "a".repeat(64),
+      canonical_key: "home_city",
+      canonical_value: "Lives in Lisbon.",
+      merged_keys: ["city", "town"],
+      cluster_size: 2,
+      members: [member("city"), member("town")],
+    };
+    const [applied] = await bodies(() => consolidateApply(scope, "claude-code", [cluster]));
+    expect(applied).toEqual({
+      ...scope,
+      agent: "claude-code",
+      clusters: [
+        {
+          cluster_hash: "a".repeat(64),
+          canonical_key: "home_city",
+          canonical_value: "Lives in Lisbon.",
+          members: ["city", "town"].map((key) => ({
+            memory_key: key,
+            memory_id: `id-${key}`,
+            content_sha256: "c".repeat(64),
+          })),
+        },
+      ],
+    });
+  });
 
   it("a keyed read sends the keys", async () => {
     const [keyed, whole] = await bodies(async () => {

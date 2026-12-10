@@ -267,13 +267,13 @@ async def handle_namespace_restore(
         # soft-deleted one, which is reactivated with every other column
         # carried forward. Reuses the probe above.
         if target_existing is not None and not bool(target_existing.get("active", False)):
-            with identity_write():
+            with identity_write(input.org):
                 await ch.insert(
                     "loom.namespaces", [{**target_existing, "active": True, "updated_at": now}]
                 )
             await grant_cache.changed(input.org)  # the claim cap reads account ties from this table
         elif target_existing is None:
-            with identity_write():
+            with identity_write(input.org):
                 await ch.insert(
                     "loom.namespaces",
                     [

@@ -23,6 +23,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from pydantic import ValidationError
+from starlette.requests import ClientDisconnect
 
 from server.auth.authz import ActedForRefused
 from server.auth.bearer import missing_bearer, verify_bearer_header
@@ -31,7 +32,7 @@ from server.auth.jwt import AuthInfo
 from server.code.app.common import (
     schedule_code_trace_validation_failure,
 )
-from server.core import idempotency, llm_free
+from server.core import idempotency, llm_free, request_work
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
@@ -146,10 +147,12 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
     tokens when auth_required=True.
     """
     # Counts its own refusals; an end-user token is served here.
-    auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
+    auth = await verify_bearer_header(
+        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+    )
     if auth is None:
         if settings.auth_actually_required():
-            raise missing_bearer()
+            raise missing_bearer(surface="op")
         return None
 
     from server.auth.gateway import effective_auth
@@ -164,7 +167,7 @@ def _refused_assertion(e: PermissionError) -> HTTPException:
     """403 for an `X-Loom-On-Behalf-Of` the bearer may not send, counted as an auth refusal."""
     from server.observability.metrics import record_auth_refusal
 
-    record_auth_refusal(e, transport="http")
+    record_auth_refusal(e, transport="http", surface="op")
     return HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": str(e)})
 
 
@@ -272,6 +275,17 @@ async def _read_body(
     422."""
     try:
         parsed = await request.json()
+    except ClientDisconnect as e:
+        # The caller closed the connection before the body arrived: the request was
+        # never invalid, so its row says so; nobody is left to read the answer.
+        _emit_event(op, request_id, {}, 0, success=False, error_code="CLIENT_DISCONNECTED", error=e)
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "CLIENT_DISCONNECTED",
+                "message": "The client closed the connection before the body arrived",
+            },
+        ) from e
     except Exception as e:
         _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED", error=e)
         raise HTTPException(
@@ -354,6 +368,7 @@ async def _idempotency_gate(
         response.headers["X-Idempotent-Replay"] = "true"
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
+        request_work.mark_replayed()  # no handler ran: the usage meter bills it once
         _emit_event(op, request_id, raw_body, elapsed_ms, success=True, error_code="")
     return replay
 
@@ -570,26 +585,6 @@ async def _bind_context_and_policy(
     return payload
 
 
-def _record_failure(
-    op: Operation, identity: dict[str, str], elapsed_ms: int, error_code: str
-) -> None:
-    # Failures must reach the same counter as successes — as mcp.py
-    # already does — or `loom.requests{success="false"}` is permanently
-    # empty for HTTP and every error-rate panel reads clean while the
-    # dashboard's users see 500s. Same attribute set as the success
-    # tick in _finish_success, so the two series divide.
-    try:
-        otel.record_op(
-            op.name,
-            namespace=identity["namespace"],
-            success=False,
-            duration_ms=elapsed_ms,
-            error_code=error_code,
-        )
-    except Exception:  # noqa: BLE001 — telemetry never changes a response
-        pass
-
-
 def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
     """Stamp the authorized tenant on the call span and the span it runs under."""
     request_id, auth, identity = call.request_id, call.auth, call.identity
@@ -629,8 +624,8 @@ async def _grant_capture_level(op: Operation, call: _HttpCall) -> None:
 
 
 async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[Any, int]:
-    """The handler call. A failure leaves its ledger row and the failure tick,
-    and answers with its status: the handler's own
+    """The handler call. A failure leaves its ledger row (which ticks the request
+    metrics), and answers with its status: the handler's own
     HTTPException as raised, a LoomServerError as its code, anything else a
     500 INTERNAL_ERROR. Returns the result and the elapsed milliseconds."""
     request_id, raw_body, identity = call.request_id, call.raw_body, call.identity
@@ -650,9 +645,8 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
             # The row names the status and the detail's code, so a refused
             # request is not a mute row.
             error=_http_exception_note(he),
+            answered=he,
         )
-        code = he.detail.get("code") if isinstance(he.detail, dict) else None
-        _record_failure(op, identity, elapsed_ms, str(code or "HANDLER_HTTP_ERROR"))
         detail = handler_failure_detail(he.detail, he.status_code, op.idempotent)
         raise HTTPException(he.status_code, detail=detail, headers=he.headers) from he
     except LoomServerError as le:
@@ -668,7 +662,6 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
             # HANDLER_HTTP_ERROR rows say what failed.
             error=le,
         )
-        _record_failure(op, identity, elapsed_ms, le.code)
         detail = handler_failure_detail(le.to_detail(), le.status_code, op.idempotent)
         raise HTTPException(status_code=le.status_code, detail=detail, headers=le.headers()) from le
     except Exception as e:
@@ -691,7 +684,6 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
             error_code="INTERNAL_ERROR",
             error=e,
         )
-        _record_failure(op, identity, elapsed_ms, "INTERNAL_ERROR")
         raise HTTPException(
             status_code=500,
             detail={
@@ -713,7 +705,7 @@ async def _finish_success(
     elapsed_ms: int,
     idem: tuple[idempotency.Scope | None, str | None],
 ) -> Any:
-    """After a successful handler: the ledger row, the success tick, the
+    """After a successful handler: the ledger row (which ticks the request metrics), the
     retrieval-quality metrics, the op.ok log line, the response body (with
     its ignored_args) and the post-handler rows. Returns
     the response body."""
@@ -728,12 +720,6 @@ async def _finish_success(
         success=True,
         error_code="",
         result=result,
-    )
-    otel.record_op(
-        op.name,
-        namespace=identity["namespace"],
-        success=True,
-        duration_ms=elapsed_ms,
     )
     # Retrieval-quality metrics. Duck-typed on the response, so every
     # search-shaped op is covered without a per-op branch here; a no-op for
@@ -959,6 +945,7 @@ def _emit_event(
     error_code: str,
     result: Any = None,
     error: BaseException | None = None,
+    answered: BaseException | None = None,
 ) -> None:
     identity = ledger_identity(raw_body)
     # memory_key (memory.* family) lets cost.summary roll up per key; empty
@@ -980,6 +967,7 @@ def _emit_event(
         raw_args=raw_body,
         result=result,
         error=error,
+        answered=answered,
         server_fault=answered_unverified(),
         **sli_columns(op.name, "http"),
     )

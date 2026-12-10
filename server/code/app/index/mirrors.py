@@ -30,7 +30,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from typing import Any
 
-from server.code.app.index import gitrepo, pass_fetch, repo_registry
+from server.code.app.index import gitrepo, pass_fetch, repo_registry, sandbox
 from server.code.app.index.bootstrap import (
     clone_and_pin,
     history_enabled,
@@ -76,16 +76,19 @@ _TASK: asyncio.Task[None] | None = None
 
 
 def _groups(cfgs: list[Any]) -> dict[str, list[Any]]:
-    """Entries by mirror: the branches of one repository share it."""
+    """Entries by mirror: the branches of one repository share it. An entry another
+    Loom instance indexes has none, so no loop of the host sees it."""
     out: dict[str, list[Any]] = {}
     for cfg in cfgs:
-        if cfg.git_dir:
+        if cfg.git_dir and not repos.externally_indexed(cfg):
             out.setdefault(cfg.git_dir, []).append(cfg)
     return out
 
 
 def _absent_reason(cfg: Any) -> str:
     """Why this host will not clone `cfg`'s mirror for a read; '' when it will."""
+    if repos.externally_indexed(cfg):
+        return repos.INDEXED_ELSEWHERE
     if not cfg.git_remote:
         return "names no remote to clone"
     if reason := network_refusal(cfg):
@@ -110,8 +113,9 @@ async def dir_on_disk(cfg: Any) -> str:
     `LOOM_GIT_HISTORY` says. For a writer of the index, which reads the mirror its own
     pass cloned (`history_bound.publish`): a host that keeps no mirrors for its history
     reads still publishes what it indexed. A read made for a request asks `present_dir`
-    or `history_dir`, which answer for the setting too."""
-    if cfg is None:
+    or `history_dir`, which answer for the setting too. An entry another Loom instance
+    indexes has no mirror here: a directory left at its `git_dir` is not read."""
+    if cfg is None or repos.externally_indexed(cfg):
         return ""
     return cfg.git_dir if await asyncio.to_thread(_present, cfg) else ""
 
@@ -147,9 +151,14 @@ async def history_dir(
     mirror and says why (a status read, a brief of a posted post-image) and for a pass
     that leaves the clone to the ingest pass. A present mirror that lacks `head` serves
     as it is and fetches its branch in the background; while the last such fetch failed,
-    the read names it (`git_mirror: fetch_failed`)."""
+    the read names it (`git_mirror: fetch_failed`). An entry another Loom instance
+    indexes has no mirror on any host: the answer says so (`repos.INDEXED_ELSEWHERE`)
+    before the setting or the disk is read, so a directory left at its `git_dir` serves
+    no read."""
     if cfg is None:
         return "", NO_ENTRY_MIRROR
+    if repos.externally_indexed(cfg):
+        return "", f"no_git_mirror: {cfg.label} {repos.INDEXED_ELSEWHERE}"
     if not history_enabled():
         return "", NO_GIT_HISTORY
     if await asyncio.to_thread(_present, cfg):
@@ -463,9 +472,10 @@ async def gc_if_due(git_dir: str) -> None:
 
 
 async def _low_priority_git(git_dir: str, *args: str) -> int:
-    """A housekeeping git command at the lowest CPU priority, bounded by
-    `code_mirror_gc_timeout_s`; its exit code, -1 when it timed out."""
-    argv = ["nice", "-n", "19", "git", "--git-dir", git_dir, *args]
+    """A housekeeping git command at the lowest CPU priority and, like a repository
+    job, OOM score 1000, bounded by `code_mirror_gc_timeout_s`; its exit code, -1 when
+    it timed out."""
+    argv = [*sandbox.oom_argv(), "nice", "-n", "19", "git", "--git-dir", git_dir, *args]
     proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.DEVNULL)
     rc = -1
     try:
@@ -497,8 +507,9 @@ def _tree_bytes(path: str) -> int:
 async def _named_paths() -> tuple[set[str], set[str]] | None:
     """(mirrors, checkouts) an active entry names; None when that
     is not known for sure (the registry unreadable, the operator's JSON broken), so
-    nothing is swept."""
-    cfgs = repos.configured_repos()
+    nothing is swept. An entry another Loom instance indexes names neither: what is
+    left from the time this deployment indexed it is swept."""
+    cfgs = repos.local_repos()
     if repos.config_error_count():
         return None
     try:

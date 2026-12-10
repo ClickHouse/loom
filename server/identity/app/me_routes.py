@@ -51,6 +51,9 @@ async def me_set_default_namespace(
     now = naive_utc_now_seconds()
     # The row carries every column anything reads. `extraction_paused` is left to its
     # default: the column stays in the table (migrations only add), and nothing reads it.
+    # Committed, not batched: the table is partitioned by org, so a shared flush still
+    # makes a part per org, and a flush that spans more than 100 orgs fails for every
+    # insert in it.
     await get_client().insert(
         "loom.user_state",
         [
@@ -108,6 +111,9 @@ _SHARING_RECALL_OPS = [
     "code.examples",
     "code.conventions",
 ]
+# The recorded `namespace_scope` values of a search that read more than the namespace it
+# was addressed to. An event records the scope as the caller sent it.
+_CROSS_NAMESPACE_SCOPES = ("all_mine", "taken_up")
 
 
 def _fold_sharing_agent_rows(
@@ -115,9 +121,10 @@ def _fold_sharing_agent_rows(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """One row per agent × namespace, and the same summed per agent.
 
-    A cross-namespace recall is a read whose recorded `namespace_scope` was `all_mine` — it
-    spanned the caller's own namespaces (the all_mine fan-out), not only the one it was
-    addressed to. Rows logged without the argument are not claimed as cross-namespace; code
+    A cross-namespace recall is a read whose recorded `namespace_scope` is one of
+    `_CROSS_NAMESPACE_SCOPES`: it read the caller's own namespaces (the all_mine fan-out)
+    or the ones the caller took up, not only the one it was addressed to. Rows logged
+    without the argument are not claimed as cross-namespace; code
     reads never are, a repository is one namespace.
     """
     per_ns: list[dict[str, Any]] = []
@@ -186,7 +193,7 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
                countIf(operation IN {{wops:Array(String)}}) AS writes,
                countIf(operation IN {{rops:Array(String)}}) AS recalls,
                countIf(operation IN {{rops:Array(String)}}
-                       AND args['namespace_scope'] = 'all_mine') AS cross_ns
+                       AND args['namespace_scope'] IN {{cross:Array(String)}}) AS cross_ns
         FROM {MASKED_EVENTS}
         WHERE org = {{org:String}}
           AND namespace IN ({grant_subq})
@@ -197,7 +204,13 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
         GROUP BY agent, namespace
         ORDER BY writes + recalls DESC
         """,
-        params={"org": org, "subs": subs, "wops": write_ops, "rops": recall_ops},
+        params={
+            "org": org,
+            "subs": subs,
+            "wops": write_ops,
+            "rops": recall_ops,
+            "cross": list(_CROSS_NAMESPACE_SCOPES),
+        },
     )
     agents_payload, agent_namespaces_payload = _fold_sharing_agent_rows(agent_rows)
 

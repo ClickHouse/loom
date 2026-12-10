@@ -1391,8 +1391,8 @@ def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_cl
 
 def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_client):
     """With the lane full, a leg's reads still run the schema guard's ledger refresh, the
-    namespace probes, the tracker-link snapshot refresh and the tracker registry refresh,
-    outside the lane: a refusal is never kept as every request's answer (an idle guard, a
+    namespace probes (the constructor probe's state read and its stale-marks read), the
+    tracker-link snapshot refresh and the tracker registry refresh, outside the lane: a refusal is never kept as every request's answer (an idle guard, a
     namespace held on the dispatch heuristics, an empty snapshot)."""
     from server.code.app.symbol import coverage as symbol_coverage
     from server.code.app.symbol import dispatch
@@ -1411,6 +1411,8 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
             return ledger
         if "SELECT 1 AS one" in sql:
             return [{"one": 1}]
+        if "state_value != ''" in sql:
+            return []  # the marks read: no file is marked stale
         if "FROM loom.code_index_state" in sql and "state_key IN" not in sql:
             return [ctor]
         if "FROM loom.qa_sources" in sql:
@@ -1441,7 +1443,7 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
     assert status._cache["value"]["pending"] == [] and "error" not in status._cache["value"]
     assert ch_schema_guard._schema_guard["at"] is not None
     assert binding._OVERRIDES_AT > -math.inf and registry_sources._LOADED_AT > 0
-    assert len(driver.seen) == 5 and not any(in_lane for _sql, in_lane in driver.seen)
+    assert len(driver.seen) == 6 and not any(in_lane for _sql, in_lane in driver.seen)
 
 
 def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkeypatch, real_client):
@@ -1450,8 +1452,7 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
     nothing, so the next request reads again rather than taking the refusal as its
     answer."""
     from server.code.app import coverage as code_coverage
-    from server.code.app import ttl_cache
-    from server.core import ch_schema_guard
+    from server.core import ch_schema_guard, ttl_cache
     from server.core.schema import status
     from server.tracker.app import binding
 
@@ -1503,9 +1504,9 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
         refuse.update(at=at, count=0)
         (unread,) = _unread_of_calls(1)
         kept = {
-            f"ttl{i}:{key}": value
+            f"ttl{i}:{key}": entry.value
             for i, cache in enumerate(ttl_cache._CACHES)
-            for key, (_exp, value) in cache._items.items()
+            for key, entry in cache._items.items()
         }
         kept |= {f"control:{k}": v[:2] for k, v in code_coverage._control_cache.items()}
         if status._cache["value"] is not None:

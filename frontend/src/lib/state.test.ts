@@ -105,6 +105,20 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload of the Schema checks tab loses the states it is filtered to (boot
+  // rebuilds the address from the view's own keys), a link to the filtered tab drops them,
+  // or they ride into another page's address.
+  it("the review queue keeps check_state in its address", () => {
+    setLocation("/admin/review_queue?tab=schema_checks&check_state=drift%2Cunable&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe(
+      "/admin/review_queue?tab=schema_checks&check_state=drift%2Cunable",
+    );
+    expect(navigationHref("admin:review_queue", { tab: "schema_checks", check_state: "missing" })).toBe(
+      "/admin/review_queue?tab=schema_checks&check_state=missing",
+    );
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails if a reload of an open suite lands on the list, or the suite's name rides into
   // another page's address.
   it("Regression suites lives at /admin/suites and keeps its open suite", () => {
@@ -604,6 +618,20 @@ describe("a navigation leaves a place for Back to restore", () => {
     expect(left.get("term")).toBeNull();
     expect(left.get("tab")).toBe("definitions");
     expect(left.get("namespace")).toBe("other");
+  });
+
+  // Fails when the Library of another namespace opens its Sources section because the
+  // namespace left had it open: the key says which section one namespace's page shows.
+  it("a namespace switch drops the sources key", () => {
+    useStore.setState({ view: "knowledge", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+    history.replaceState(null, "", "/library?sources=open");
+    // The Library owns the key: a navigation to it keeps it, and one elsewhere drops it.
+    const carried = (href: string) => new URL(href, window.location.origin).searchParams.get("sources");
+    expect(carried(navigationHref("knowledge"))).toBe("open");
+    expect(carried(navigationHref("knowledge", { sources: "open" }))).toBe("open");
+    expect(carried(navigationHref("memories"))).toBeNull();
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    expect(window.location.search).toBe("?namespace=other");
   });
 
   it("a switch takes a run out of the URL, and Back to another namespace's entry does too", () => {

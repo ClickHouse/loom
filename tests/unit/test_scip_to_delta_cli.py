@@ -61,8 +61,9 @@ def _index(tmp_path: Path, name: str = "index.scip") -> Path:
 
 
 def _lines(tmp_path: Path, name: str, paths: list[str]) -> Path:
+    """A window list as `git_paths` writes it: NUL-separated raw names."""
     p = tmp_path / name
-    p.write_text("".join(f"{x}\n" for x in paths))
+    p.write_bytes(b"".join(x.encode() + b"\0" for x in paths))
     return p
 
 
@@ -516,15 +517,19 @@ def test_documentation_that_is_not_utf8_is_read_and_the_rest_converted(tmp_path:
     assert f["doc"] == "note-???"
 
 
-def test_a_symbol_that_is_not_utf8_still_fails_the_run(tmp_path: Path) -> None:
-    # a `?` in a name could make it another symbol's, so a name is never rewritten
+def test_a_symbol_that_is_not_utf8_skips_its_document(tmp_path: Path) -> None:
+    # a `?` in a name could make it another symbol's, so a name is never rewritten: the
+    # document that holds it is skipped (named, marked), and the rest of the index converts
     raw = _index(tmp_path).read_bytes().replace(b"(cc)", _SURROGATE + b")")  # same length
     with pytest.raises(DecodeError):
         _pb().Index.FromString(raw)
     proc = _convert_raw(tmp_path, raw)
-    assert proc.returncode != 0
-    assert "src/b.cpp: refused with its text read as UTF-8" in proc.stderr
-    assert not (tmp_path / "delta.json").exists()
+    assert proc.returncode == 0, proc.stderr
+    assert "warning: skipped document 'src/b.cpp'" in proc.stderr
+    assert "refused with its text read as UTF-8" in proc.stderr
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert delta["skipped_files"] == ["src/b.cpp"]
+    assert "src/b.cpp" not in _names(delta)
 
 
 def test_only_the_bytes_of_text_fields_change() -> None:

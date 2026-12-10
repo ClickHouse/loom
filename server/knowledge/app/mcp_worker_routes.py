@@ -37,6 +37,8 @@ class WorkerProfile:
     digest: str
     modes: frozenset[WorkerMode]
     team_access: bool = False
+    # A person connects their own account on the profile from a browser.
+    person_authorization: bool = False
 
     # The strict routes model fixes each field's shape; a profile never names every org.
     def __post_init__(self) -> None:

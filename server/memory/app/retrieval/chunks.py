@@ -84,7 +84,16 @@ def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> tuple[list[st
     return identity, state
 
 
-def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any]) -> str:
+# The chunks stage 2's two branches name, as `_chunk_parent_pred` takes them.
+_CAND_CHUNKS = (
+    "(session_id, chunk_index) IN arrayZip({cand_sess:Array(String)}, {cand_idx:Array(UInt32)})"
+)
+_NB_CHUNKS = (
+    "(session_id, chunk_index) IN arrayZip({nb_sess:Array(String)}, {nb_idx:Array(UInt32)})"
+)
+
+
+def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "") -> str:
     """Exclude an unserved known parent on every read; retain session-only evidence.
 
     The parent identity keeps anonymous spellings equivalent and named writers
@@ -92,17 +101,33 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any]) -> str:
     Hard tags additionally require a matching searchable parent. Both stages
     and neighbour windows use this predicate. Long point-write chunks have a
     synthetic session; the pool checks those against their current value.
+
+    `chunks` is a predicate over `loom.memory_chunks` for a statement that
+    names the chunks it reads. Only their parents can match, so the read of
+    `loom.memory` is keyed to those parents' identities, in both anonymous
+    spellings, instead of merging every row of the namespace. The chunk read
+    has no FINAL: a superset of identities excludes the same rows.
     """
     from server.core.tag_sql import tag_predicate
     from server.memory.domain.search_sql import hard_tag_filter
 
     identity, state = _chunk_parent_state(q, params)
+    known = identity
+    if chunks:
+        known = [
+            *identity,
+            "(agent, user_id, session_id, memory_key) IN (SELECT agent, "
+            "arrayJoin(if(user_id IN ('', '-'), ['', '-'], [user_id])), "
+            "arrayJoin(if(session_id IN ('', '-'), ['', '-'], [session_id])), "
+            "parent_memory_key FROM loom.memory_chunks WHERE org = {org:String} "
+            f"AND namespace = {{ns:String}} AND {chunks})",
+        ]
     parent = (
         "AND (c.agent, if(c.user_id = '', '-', c.user_id), "
         "if(c.session_id = '', '-', c.session_id), c.parent_memory_key) NOT IN "
         "(SELECT agent, if(user_id = '', '-', user_id), "
         "if(session_id = '', '-', session_id), memory_key FROM loom.memory FINAL WHERE "
-        + " AND ".join(identity)
+        + " AND ".join(known)
         + " AND NOT ("
         + " AND ".join(state)
         + "))"
@@ -306,7 +331,8 @@ def _chunk_window_idents(anchors: list[tuple[str, int]]) -> list[tuple[str, int]
 
 def _chunk_stage2_one_trip_sql(
     *,
-    chunk_agent_pred: str,
+    cand_pred: str,
+    nb_pred: str,
     overlap_join: str,
     overlap_count_select: str,
     distance_select: str,
@@ -337,13 +363,13 @@ def _chunk_stage2_one_trip_sql(
     55 MB of `embedding` for 18 chunks, 5.5 MB with it; the statement 66 →
     17 MB. The fact leg's identity PREWHERE is the same move written by hand.
     """
-    identity = f"""
-              WHERE c.org = {{org:String}}
-                AND c.namespace = {{ns:String}}
-                AND c.embedding_model = {{model:String}}
+    identity = """
+              WHERE c.org = {org:String}
+                AND c.namespace = {ns:String}
+                AND c.embedding_model = {model:String}
                 AND c.embedding_dim > 0
                 AND c.tombstoned_at IS NULL
-                {chunk_agent_pred}"""
+                """
     cand_branch = f"""
             (SELECT
                 c.agent AS agent,
@@ -359,7 +385,7 @@ def _chunk_stage2_one_trip_sql(
                 0 AS is_neighbor
             FROM loom.memory_chunks AS c FINAL
             {overlap_join}
-            {identity}
+            {identity}{cand_pred}
                 AND (c.session_id, c.chunk_index) IN arrayZip({{cand_sess:Array(String)}}, {{cand_idx:Array(UInt32)}})
             ORDER BY distance ASC, c.session_id ASC, c.chunk_index ASC,
                      c.created_at DESC, c.content_sha256 ASC
@@ -381,7 +407,7 @@ def _chunk_stage2_one_trip_sql(
                 0 AS entity_overlap_count,
                 1 AS is_neighbor
             FROM loom.memory_chunks AS c FINAL
-            {identity}
+            {identity}{nb_pred}
                 AND (c.session_id, c.chunk_index) IN arrayZip({{nb_sess:Array(String)}}, {{nb_idx:Array(UInt32)}}))"""
     return f"""
         SELECT
@@ -600,7 +626,7 @@ async def _chunk_anchor_windows(
     *,
     prefetched: list[tuple[str, int]],
     window_rows: list[dict[str, Any]],
-    chunk_agent_pred: str,
+    q: SearchQuery,
     chunk_params: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """The neighbour rows of the chosen anchors. The windows of stage 1's best
@@ -617,7 +643,7 @@ async def _chunk_anchor_windows(
     ]
     if fallback_anchors:
         neighbor_sql, neighbor_params = _chunk_neighbor_sql(
-            fallback_anchors, chunk_agent_pred=chunk_agent_pred, base_params=chunk_params
+            fallback_anchors, q=q, base_params=chunk_params
         )
         try:
             neighbor_rows.extend(await _chunk_query(ch, neighbor_sql, neighbor_params))
@@ -684,9 +710,13 @@ async def _search_memory_chunks(
     }
     # Identity terms here; the read's tag filter and served statuses
     # are carried through the parent row.
-    chunk_agent_pred = _chunk_identity_pred(q, chunk_params)
-    if parent_pred := _chunk_parent_pred(q, chunk_params):
-        chunk_agent_pred = f"{chunk_agent_pred}\n          {parent_pred}"
+    identity_pred = _chunk_identity_pred(q, chunk_params)
+
+    def scoped(chunks: str = "") -> str:
+        """The leg's identity and parent predicates, for a statement reading `chunks`."""
+        return f"{identity_pred}\n          {_chunk_parent_pred(q, chunk_params, chunks)}"
+
+    stage1_pred = scoped()  # binds the predicates' parameters before the stages copy them
     overlap_join, overlap_count_select = _chunk_overlap_join(q, chunk_params)
 
     # Two stages. Stage 1 is the shape the codes-first read accepts
@@ -705,7 +735,7 @@ async def _search_memory_chunks(
         "chunk_limit": int(chunk_params["chunk_limit"]) * 2,
     }
     try:
-        stage1_sql = _chunk_candidates_sql(chunk_agent_pred)
+        stage1_sql = _chunk_candidates_sql(stage1_pred)
         candidates = await _chunk_query(ch, stage1_sql, stage1_params)
     except Exception as err:  # the fact leg answers without the chunk plane
         degradations.partial("memory.search", "chunk_leg_dropped", err)
@@ -766,7 +796,8 @@ async def _search_memory_chunks(
     )
     date_select, date_join = _chunk_date_sql(keyed=True, neighbors=neighbors)
     sql = _chunk_stage2_one_trip_sql(
-        chunk_agent_pred=chunk_agent_pred,
+        cand_pred=scoped(_CAND_CHUNKS),
+        nb_pred=scoped(_NB_CHUNKS),
         overlap_join=overlap_join,
         overlap_count_select=overlap_count_select,
         distance_select=distance_select,
@@ -832,7 +863,7 @@ async def _search_memory_chunks(
         anchor_keys,
         prefetched=prefetched,
         window_rows=window_rows,
-        chunk_agent_pred=chunk_agent_pred,
+        q=q,
         chunk_params=chunk_params,
     )
     seen_keys = {h.memory_key for h in primary_hits}
@@ -867,7 +898,7 @@ def _served(hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[S
 def _chunk_neighbor_sql(
     anchor_keys: list[tuple[str, int]],
     *,
-    chunk_agent_pred: str,
+    q: SearchQuery,
     base_params: dict[str, Any],
 ) -> tuple[str, dict[str, Any]]:
     """The separate ±1 neighbour-window statement: a third round trip, only
@@ -875,31 +906,31 @@ def _chunk_neighbor_sql(
     the same way as their anchors and scoped like them (the leg's identity and
     parent predicates)."""
     date_select, date_join = _chunk_date_sql()
-    neighbor_predicates = []
     neighbor_params: dict[str, Any] = {
         "q": base_params["q"],
         "org": base_params["org"],
         "ns": base_params["ns"],
         "model": base_params["model"],
     }
-    # Every parameter the leg's identity and parent predicates name (agent, run_id, user,
-    # session, session set, tags) — bound from the stage statements' own params.
-    for k in set(re.findall(r"\{(\w+):", chunk_agent_pred)):
-        neighbor_params[k] = base_params[k]
     for i, (sess, idx) in enumerate(anchor_keys):
-        ns_key = f"ns{i}"
-        idx_lo = f"lo{i}"
-        idx_hi = f"hi{i}"
-        neighbor_params[ns_key] = sess
-        neighbor_params[idx_lo] = max(0, idx - 1)
-        neighbor_params[idx_hi] = idx + 1
-        # Qualified: `c.` keeps the predicate unambiguous next to the date
-        # joins, which also expose session_id.
-        neighbor_predicates.append(
-            f"(c.session_id = {{{ns_key}:String}} "
-            f" AND c.chunk_index BETWEEN {{{idx_lo}:UInt32}} "
-            f" AND {{{idx_hi}:UInt32}})"
+        neighbor_params[f"ns{i}"] = sess
+        neighbor_params[f"lo{i}"] = max(0, idx - 1)
+        neighbor_params[f"hi{i}"] = idx + 1
+
+    def windows(col: str) -> str:
+        return " OR ".join(
+            f"({col}session_id = {{ns{i}:String}} "
+            f" AND {col}chunk_index BETWEEN {{lo{i}:UInt32}} "
+            f" AND {{hi{i}:UInt32}})"
+            for i in range(len(anchor_keys))
         )
+
+    # The statement's own predicate is `c.`-qualified, as every chunk statement's
+    # is; the parents' subquery reads the chunk table alone and names its columns bare.
+    # The identity terms carry the run (`run_id`), user and session bounds; both
+    # builders bind the parameters they name.
+    identity_pred = _chunk_identity_pred(q, neighbor_params)
+    parent_pred = _chunk_parent_pred(q, neighbor_params, f"({windows('')})")
     neighbor_sql = f"""
             SELECT
                 concat('chunk:', toString(c.session_id),
@@ -921,8 +952,9 @@ def _chunk_neighbor_sql(
               AND c.embedding_model = {{model:String}}
               AND c.embedding_dim > 0
               AND c.tombstoned_at IS NULL
-              {chunk_agent_pred}
-              AND ({" OR ".join(neighbor_predicates)})
+              {identity_pred}
+              {parent_pred}
+              AND ({windows("c.")})
         """
     return neighbor_sql, neighbor_params
 

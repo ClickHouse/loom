@@ -7,12 +7,19 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { Title } from "@clickhouse/click-ui/Title";
-import { getMySharingSummary, isAuthDisabled, type SharingSummary, type CodeRepoSummary } from "../api";
-import { sharedCodeRepos, sharedMine } from "../lib/sharedReads";
+import {
+  getMySharingSummary,
+  isAuthDisabled,
+  markNamespaceSeen,
+  type SharingSummary,
+  type CodeRepoSummary,
+} from "../api";
+import { invalidateShared, sharedCodeRepos, sharedMine } from "../lib/sharedReads";
 import { useStore, useIdentity } from "../lib/state";
 import { canCallCodeRepos } from "../lib/canCall";
 import { Skeleton } from "../components/Skeleton";
 import { EmptyState } from "../components/EmptyState";
+import { InYourSessions } from "../components/InYourSessions";
 import { andList, displayAgent, SENTINEL_AGENTS } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { PageContainer } from "../layout/PageContainer";
@@ -51,6 +58,18 @@ export function Sharing() {
   const navigate = useStore((s) => s.navigate);
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
+  // The caller's visit takes a namespace up. The stored row says so at once, read from the
+  // store now so a list read that landed since is kept, and the next list read confirms it.
+  const takeUp = async (namespace: string) => {
+    await markNamespaceSeen(identity.org, namespace);
+    const { myNamespaces, setMyNamespaces } = useStore.getState();
+    if (myNamespaces) {
+      setMyNamespaces(
+        myNamespaces.map((r) => (r.namespace === namespace ? { ...r, in_sessions: true, is_new: false } : r)),
+      );
+    }
+    invalidateShared("mine:");
+  };
   // The titles are read only once the summary names a collection.
   const collectionRows = useSharedCollections(
     data?.namespaces.some((n) => isCollectionName(n.namespace)) ? identity.org : null,
@@ -205,8 +224,8 @@ export function Sharing() {
         <p className="mt-2 text-xs text-text-muted leading-relaxed">
           {spanned && `Totals span the ${spanned} you hold a grant on. `}A write is any operation that puts knowledge
           into a namespace — a memory, a captured observation, a seeded conversation, a typed record. A recall is a
-          memory search or a code read. A cross-namespace recall is a search that fanned out across all your own
-          namespaces, not only the one it was addressed to.
+          memory search or a code read. A cross-namespace recall is a search that read more than the namespace it was
+          addressed to: all your own namespaces, or the ones you took up.
         </p>
       </section>
 
@@ -253,6 +272,11 @@ export function Sharing() {
                         {n.recalls_7d.toLocaleString()} recall{n.recalls_7d === 1 ? "" : "s"}
                       </span>
                     </div>
+                    {/* Stated only from the stored list_mine rows: no line while they are absent. */}
+                    <InYourSessions
+                      entry={mine?.find((r) => r.namespace === n.namespace)}
+                      onTakeUp={() => takeUp(n.namespace)}
+                    />
                   </div>
                 </div>
               ))}

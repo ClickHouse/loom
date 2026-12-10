@@ -66,6 +66,10 @@ class WorkerSpec:
     # work arrives in bursts asks often while there is some and seldom while
     # there is none, instead of scanning its table at one cadence for both.
     idle_interval_seconds: float | None = None
+    # The sleep after a clean pass that left work it could not finish
+    # (`pass_context.mark_behind()`); None → `interval_seconds`. A worker that catches up
+    # in bounded passes runs the next one soon instead of an interval later.
+    behind_interval_seconds: float | None = None
 
     def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
         """The pass deadline. `git_fetch_timeout_s` is the timeout the budgets are
@@ -123,6 +127,8 @@ class _Worker:
     also_requires: str | None = None
     # WorkerSpec.idle_interval_seconds from this settings field.
     idle_interval: str | None = None
+    # WorkerSpec.behind_interval_seconds from this settings field.
+    behind_interval: str | None = None
     # WorkerSpec.max_pass_seconds: float() of a settings field.
     max_pass_setting: str | None = None
     # Seconds added to `max_pass_setting`: a harness timeout leaves the steps
@@ -174,6 +180,9 @@ def _spec_for(row: _Worker) -> WorkerSpec:
         idle_interval_seconds=(
             getattr(settings, row.idle_interval) if row.idle_interval is not None else None
         ),
+        behind_interval_seconds=(
+            getattr(settings, row.behind_interval) if row.behind_interval is not None else None
+        ),
     )
 
 
@@ -195,6 +204,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.insights.workers.audit_verifier",
         "audit_verifier_enabled",
         "audit_verifier_interval_seconds",
+        behind_interval="audit_verifier_behind_interval_seconds",
     ),
     _Worker(
         "adoption_telemetry",
@@ -231,6 +241,12 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker(
         "retention_reconcile",
         "server.memory.workers.retention_reconcile",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
+        "retention_recalc",
+        "server.erasure.workers.retention_recalc",
         "retention_reconcile_enabled",
         "retention_reconcile_interval_seconds",
     ),
@@ -278,6 +294,23 @@ _WORKERS: tuple[_Worker, ...] = (
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
     ),
+    # Postgres retention: idempotency keys, deletion evidence, settled deliveries and
+    # expired ingestion jobs. Always on, whatever pg_delivery_enabled says: switching
+    # delivery off must not stop retention; idle under the ClickHouse authority.
+    _Worker(
+        "pg_retention_sweep",
+        "server.memory.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+    ),
+    _Worker(
+        "knowledge_pg_retention_sweep",
+        "server.knowledge.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+    ),
     # Clears the payloads of the Postgres authority's revisions every ClickHouse backup
     # holds; idle under the ClickHouse authority.
     _Worker(
@@ -297,6 +330,10 @@ _WORKERS: tuple[_Worker, ...] = (
     # Always on: naming a namespace's reminder inbox is the opt-in, and a pass with none
     # named is one statement. It reads neither the curator's switch nor a curator mode.
     _Worker("namespace_reminder", "server.memory.workers.namespace_reminder", None, 3600),
+    # Always on: each pass reads the live switch `copy_rule_runs_enabled`, which a row
+    # here would read once at boot. A pass with no rule due is two statements: the fleet
+    # read and the due read.
+    _Worker("copy_rule_runs", "server.memory.workers.copy_rule_runs", None, 900),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -304,6 +341,11 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         "keeper_sweep_interval_seconds",
     ),
+    # Always on: a cell's copy of its orgs' rows in the router's org directory, and the
+    # registration of the orgs placed before the directory; with LOOM_CELL unset a pass does
+    # nothing.
+    _Worker("org_directory_sync", "server.identity.workers.org_directory_sync", None, 2),
+    _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60),
     # Always on: the exports and imports a platform admin queued over the API, one a pass.
     _Worker(
         "instance_transfers",
@@ -549,6 +591,17 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
+        None,
+        60,
+        # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Selects the namespaces whose memory vectors get an HNSW index, then builds,
+    # verifies and drops each one's index; one read of the state table when there is
+    # none and the index is turned off.
+    _Worker(
+        "memory_vector_index",
+        "server.memory.workers.vector_index",
         None,
         60,
         # the work a pass starts inside its budget, and the statements that end it

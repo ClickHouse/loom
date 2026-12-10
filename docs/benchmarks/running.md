@@ -12,6 +12,79 @@ virtualenv on the path, the harness silently runs that checkout's code. The `mak
 targets set `PYTHONPATH` this way (`BENCH_PYTHON` in the `Makefile`), and the commands
 below assume it is exported. `python bench/<name>.py --help` lists a harness's flags.
 
+## Stale recall of code-linked notes
+
+The exposure tier of [stale-recall-bench](https://github.com/alchimestre/stale-recall-bench)
+checks out each note's revision, asks the adapter to store it, then checks out the task
+base and scores the text the adapter prints. A note is shown when its excerpt appears
+verbatim. The tier makes no model call. The adapter is `bench/stale_recall_loom.py`: it
+writes each note with `memory.set` and the repository tag, reindexes that commit with
+`loom code backfill --no-fetch`, and prints the notes whose code links are not all
+`missing`.
+
+The bench's own clone is blobless. The code index needs a full bare mirror of
+`https://github.com/sphinx-doc/sphinx.git`, and `git_remote` must be that URL so the
+repository tag matches the one the adapter writes. Every note path in the corpus is under
+`sphinx/`, and the index prefix is that directory. Leave code ingest off: a refresh would
+fetch the remote and walk forward to its tip. The link worker has to be on. The bench
+kills an adapter call after 120 seconds, and `code.index_status` can serve a head for
+`code_status_ttl_s` after the backfill writes it, so this run sets that TTL to 1 second.
+
+The commands below are the run that produced the
+[measured results](./results.md#stale-recall-of-code-linked-notes). ClickHouse was
+`clickhouse/clickhouse-server@sha256:87d1e66deb68b6a080a8e3821dae3e536dfe2b5c84cb0b8015c8a95f65c790d8`
+(server 26.11.14.9). The bench commit was `604f422ee6d84000735f69393114612e2a5406ec`
+(bun 1.4.4). The server's build commit was `0c882608e747d59afc4e6a093247d13033ad64cc`.
+
+```bash
+git clone --bare https://github.com/sphinx-doc/sphinx.git /tmp/sphinx.git
+git clone https://github.com/alchimestre/stale-recall-bench.git /tmp/stale-recall-bench
+git -C /tmp/stale-recall-bench checkout 604f422ee6d84000735f69393114612e2a5406ec
+( cd /tmp/stale-recall-bench && bun install )
+export LOOM_REPO="$PWD"
+export LOOM_CH_CONTAINER=ch-stale-recall LOOM_CH_HOST_PORT=18123 LOOM_CH_NATIVE_HOST_PORT=19000
+export LOOM_CLICKHOUSE_IMAGE=clickhouse/clickhouse-server@sha256:87d1e66deb68b6a080a8e3821dae3e536dfe2b5c84cb0b8015c8a95f65c790d8
+bash dev/ci_start_clickhouse.sh
+export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18123 LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev
+export LOOM_AUTH_REQUIRED=false LOOM_JWT_SECRET="$(openssl rand -hex 32)"
+export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
+export LOOM_BACKGROUND_WORKERS=on LOOM_CODE_INGEST_ENABLED=false
+export LOOM_MEMORY_CODE_LINKS_ENABLED=true
+export LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS=5 LOOM_MEMORY_CODE_LINKS_SETTLE_SECONDS=10
+export LOOM_CODE_STATUS_TTL_S=1
+export LOOM_CODE_REPOS_JSON='[{"org":"bench","namespace":"code-sphinx","repo":"sphinx-doc/sphinx","git_dir":"/tmp/sphinx.git","git_remote":"https://github.com/sphinx-doc/sphinx.git","git_branch":"master","path_prefixes":"sphinx/","public":true,"org_readable":true}]'
+export LOOM_INSTANCE_LABEL=iso:stale-recall LOOM_BUILD_COMMIT="$(git rev-parse HEAD)"
+export LOOM_BASE_URL=http://127.0.0.1:7790
+.venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
+server_pid=$!
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
+  kill -0 "$server_pid" || exit 1
+  sleep 2
+done
+export LOOM_ORG=bench LOOM_CODE_NAMESPACE=code-sphinx
+export LOOM_REPO_REMOTE=https://github.com/sphinx-doc/sphinx.git
+export LOOM_BIN="$PWD/.venv/bin/loom"
+export LOOM_STALE_RECALL_STATUS_WAIT=5 LOOM_STALE_RECALL_LINK_TIMEOUT=45
+cd /tmp/stale-recall-bench
+bun run exposure "$LOOM_REPO/bench/stale_recall_loom.py"
+bun run exposure adapters/flat.ts adapters/truthiness.ts adapters/kage.ts
+```
+
+`$LOOM_REPO` is this checkout. Set `LOOM_STALE_RECALL_OUT` to a path outside the bench's
+state directory to keep the adapter's per-call link counts; the bench deletes that
+directory when the case ends. The adapter exits when an ingest links fewer notes than it
+wrote, or a recall's link check has not reached the base commit, so that run is not scored.
+
+The same `bun run exposure` command runs the bench's local similarity adapter. That
+adapter's name is a product name this repository does not carry; the
+[result table](./results.md#stale-recall-of-code-linked-notes) records what it scored.
+
+Copying `bench/stale_recall_loom.py` into the bench's `adapters/` directory is the
+upstream adapter. It needs a running Loom, `LOOM_BASE_URL`, a code index of the task
+repository and the link worker. Nothing in the bench's protocol changes. This repository
+does not open that change.
+
 ## Scoped glossary retrieval
 
 The glossary experiment reads reviewed aliases in a single collection. Each link names a
@@ -219,6 +292,49 @@ oracle split is the cheap smoke run and is not comparable to S:
 
 Run `make bench-quick` before changing the `LOOM_LLM_MODEL` or `LOOM_EMBEDDING_MODEL`
 default, or making another LLM provider the default.
+
+### Replaying a ranking-neutral change
+
+A change that claims not to move ranking replays `memory.search` on main and on the
+change over the served-status fixture, `bench/fixtures/served_status/`: a committed corpus
+of active rows, run restatements, moved keys, orphaned duplicates, conflicted pairs, keys
+superseded from a second session and proposals, with stale mirror rows among the
+duplicates. Both builds run the `local` embedder, so no step calls a provider. Run the
+procedure once with `LOOM_STORAGE_AUTHORITY=postgres` and once on the ClickHouse
+authority. The servers keep `memory_conflict_resolver_enabled` off, its default.
+
+`bench/served_status_fixture.py` keeps each copy's state in the file `--state` names.
+`seed` needs `LOOM_CH_*` for the store the server writes to: no op writes a stale mirror,
+so it inserts one. It exits 1, and erases the copy, when a status, the restamp, the
+`memory.dedup_collapse` counts, a moved key's seated canonical or an orphan's drop is not
+what the corpus expects.
+
+```bash
+SSF="env PYTHONPATH=$PWD .venv/bin/python bench/served_status_fixture.py"
+RR="env PYTHONPATH=$PWD .venv/bin/python bench/retrieval_recall.py"
+$SSF seed --org bench --state m1.json
+$RR --dataset bench/fixtures/served_status/queries.json \
+  --org bench --namespace "$(jq -r .namespace m1.json)" \
+  --param reinforcement_weight=0 --param auto_touch=false --out m1-queries-default.csv
+$SSF verify --state m1.json
+```
+
+1. On main, seed copies `m1` and `m2`.
+2. Run `retrieval_recall.py` on each copy over `queries.json` and `replay_only.json`, with
+   three parameter sets: the defaults, `--param include_duplicates=true`, and
+   `--param include_superseded=true --param include_proposed=true`. Every run passes
+   `--param reinforcement_weight=0 --param auto_touch=false`, so no search moves a later
+   one. Then `verify` each copy: a status or dedup count that moved voids the run.
+3. For each file and parameter set,
+   `$SSF compare m1-X.csv m2-X.csv --write-stable stable-X.json` keeps the queries whose
+   returned keys agree. Ties sort arbitrarily, so only those are held.
+4. On the change's build, seed copy `p`, make the same runs and `verify` it.
+5. The replay gate: `$SSF compare m1-X.csv p-X.csv --only-stable stable-X.json` exits 0
+   for every file and parameter set.
+6. The recall gate: `$SSF recall m1-queries-default.csv p-queries-default.csv` exits 1
+   when recall, MRR or rank@1 falls, or when either run has an errored query.
+   `replay_only.json` holds the queries with no served answer, so it is never scored.
+7. `$SSF erase --state` each copy.
 
 ### Sweeps and A/B
 
@@ -764,6 +880,7 @@ skips paths with a `datasets` segment.
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
+| `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |
 | `bench/fixtures/op_planning_tasks.jsonl`                                         | 42 tasks (retired ones in `op_planning_tasks_retired.jsonl`)                    | `op_planning.py`                                                        | Hand-written tasks with a gold plan and store assertions                                                  |

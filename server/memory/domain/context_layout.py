@@ -28,6 +28,7 @@ RECALLED_SECTIONS = frozenset(
         "namespace_guide",
         "memory_stack",
         "memories",
+        "taken_up_memories",
         "procedures",
         "decisions",
         "knowledge",
@@ -107,6 +108,8 @@ def _section_budget(input: Any, name: str, fallback_tokens: int) -> int:
 # provider prompt-cache prefix); the query-shaped sections follow.
 # `skills` and `other_namespaces` are first: the pack's budget grows by their
 # length (`added_chars`), so the cut falls where it falls without them.
+# `taken_up_memories` follows `memories`, whose search answers it: the budget grows
+# by its length too, so no other section is shorter with it than without.
 _DEFAULT_SECTION_ORDER = [
     "skills",
     "other_namespaces",
@@ -117,6 +120,7 @@ _DEFAULT_SECTION_ORDER = [
     "mentor",
     "memory_stack",
     "memories",
+    "taken_up_memories",
     "procedures",
     "decisions",
     "knowledge",
@@ -127,8 +131,8 @@ _DEFAULT_SECTION_ORDER = [
 # Per-mode default token budget of each section (chars = tokens * 4).
 # `namespace_health` is a 400-char block and `mentor` a 480-char block; a
 # `section_token_budgets` override raises either like any other.
-# `skills` and `other_namespaces` have one budget each in every mode: together
-# they are the most a pack exceeds `token_budget` by (`added_chars`).
+# `skills`, `other_namespaces` and `taken_up_memories` have one budget each in every
+# mode: together they are the most a pack exceeds `token_budget` by (`added_chars`).
 _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
     "startup": {
         "skills": 200,
@@ -140,6 +144,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "mentor": 120,
         "profile": 700,
         "memories": 500,
+        "taken_up_memories": 300,
         "procedures": 350,
         "decisions": 200,
         "knowledge": 250,
@@ -156,6 +161,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "mentor": 120,
         "profile": 450,
         "memories": 750,
+        "taken_up_memories": 300,
         "procedures": 450,
         "decisions": 300,
         "knowledge": 500,
@@ -172,6 +178,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "mentor": 120,
         "profile": 350,
         "memories": 900,
+        "taken_up_memories": 300,
         "procedures": 500,
         "decisions": 350,
         "knowledge": 700,
@@ -188,6 +195,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "mentor": 120,
         "profile": 400,
         "memories": 700,
+        "taken_up_memories": 300,
         "procedures": 600,
         "decisions": 400,
         "knowledge": 350,
@@ -205,6 +213,7 @@ _BLOCK_LABELS = {
     "skills": "core.skills",
     "other_namespaces": "core.other_namespaces",
     "memories": "recall.memories",
+    "taken_up_memories": "recall.taken_up_memories",
     "procedures": "skill.procedures",
     "decisions": "governance.decisions",
     "knowledge": "archive.knowledge",
@@ -246,7 +255,7 @@ def _stable_sections(input: Any) -> set[str]:
     query, so it is stable only when neither is given. The memories section is
     stable only for the zero-query startup recall (pins + recency); a query makes
     it a search.
-    procedures, knowledge and conversations always need a query."""
+    taken_up_memories, procedures, knowledge and conversations always need a query."""
     stable = {
         "skills",
         "other_namespaces",
@@ -265,9 +274,9 @@ def _stable_sections(input: Any) -> set[str]:
 
 
 # The sections served on top of the caller's `token_budget`: the listing of
-# published skills and the content of other namespaces, which a session is given
-# unasked and which spend none of the home sections' budget.
-ADDED_SECTIONS = frozenset({"skills", "other_namespaces"})
+# published skills and the content of other namespaces (their guides and pins, and
+# the hits a `taken_up` pack asks for), which spend none of the home sections' budget.
+ADDED_SECTIONS = frozenset({"skills", "other_namespaces", "taken_up_memories"})
 
 
 def added_chars(

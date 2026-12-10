@@ -406,6 +406,82 @@ async def test_slot_gate_fails_fast_with_503_and_counts_waiters(
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow 1"]
 
 
+async def _until(condition: Any) -> None:
+    """Wait for `condition`, failing in 2 s rather than hanging."""
+    async with asyncio.timeout(2):
+        while True:
+            if condition():
+                return
+            await asyncio.sleep(0.001)
+
+
+async def test_pool_has_room_counts_free_slots_and_refuses_behind_a_waiter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when optional work is told that the pool has room for statements that would
+    wait for a slot: more than are free, or any while another statement waits."""
+    fake = _FakeAsync(plan={"SELECT slow": [0.3, 0.3, 0.3]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    assert ch_mod.pool_has_room(2) and not ch_mod.pool_has_room(3)
+    holders = [asyncio.create_task(c.query_all("SELECT slow 1"))]
+    await _until(lambda: ch_mod.pool_reading()["in_use"] == 1)
+    assert ch_mod.pool_has_room(1) and not ch_mod.pool_has_room(2)
+    holders += [asyncio.create_task(c.query_all(f"SELECT slow {n}")) for n in (2, 3)]
+    await _until(lambda: ch_mod.pool_reading()["waiters"] == 1)
+    assert not ch_mod.pool_has_room(0)
+    await asyncio.gather(*holders)
+    assert ch_mod.pool_has_room(2)
+    # With the gate off no statement waits for a slot.
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 0)
+    assert ch_mod.pool_has_room(1000)
+
+
+def test_a_read_in_a_stops_when_cut_block_is_sent_read_only() -> None:
+    """Fails when a read of the block lacks `readonly = 2`, without which ClickHouse does
+    not stop a statement whose client closed its connection, when a write of the block
+    carries it and is refused, or when it outlives the block."""
+    write = "INSERT INTO loom.t (a) VALUES (1)"
+    assert "readonly" not in ch_mod.statement_settings("SELECT 1")
+    with ch_mod.stops_when_cut():
+        assert ch_mod.statement_settings("SELECT 1")["readonly"] == 2
+        assert ch_mod.statement_settings("WITH 1 AS a SELECT a")["readonly"] == 2
+        assert "readonly" not in ch_mod.statement_settings(write)
+        # The caller's own value stands.
+        assert ch_mod.statement_settings("SELECT 1", {"readonly": 1})["readonly"] == 1
+    assert "readonly" not in ch_mod.statement_settings("SELECT 1")
+
+
+def test_shared_work_started_in_a_stops_when_cut_block_is_sent_as_any_read() -> None:
+    """Fails when a cache fill or a task other requests join, started inside the block,
+    carries the block's `readonly = 2`: that work's answer is every request's, so a
+    profile that refuses the setting would fail a read every request shares."""
+    with ch_mod.stops_when_cut():
+        with ch_mod.shared_work():
+            assert "readonly" not in ch_mod.statement_settings("SELECT 1")
+        assert "readonly" not in ch_mod.shared_context().run(ch_mod.statement_settings, "SELECT 1")
+        assert ch_mod.statement_settings("SELECT 1")["readonly"] == 2
+
+
+async def test_the_fact_legs_shared_probes_are_not_sent_as_a_cut_callers_read() -> None:
+    """Fails when the key-axis probe or the patch-part probe, awaited inside a
+    `stops_when_cut()` block, carries the block's `readonly = 2`: each keeps a refused
+    read as every search's reading."""
+    from server.core.vectors import patch_parts
+    from server.memory.app.retrieval import key_axis
+
+    sent: list[bool] = []
+
+    class _Probe:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append("readonly" in ch_mod.statement_settings("SELECT 1"))
+            return []
+
+    with ch_mod.stops_when_cut():
+        await key_axis.key_axis_auto("org", "ns-read-when-cut", ch=_Probe())
+        await patch_parts.probe_patch_parts(_Probe())
+    assert sent == [False, False]
+
+
 async def test_best_effort_work_holds_its_kinds_slots_and_never_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

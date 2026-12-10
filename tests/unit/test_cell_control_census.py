@@ -152,10 +152,21 @@ EXEMPT_WRITERS = {
         ("register", "INSERT INTO", "loom_router.cells"): 1,
         ("register", "INSERT INTO", "loom_router.hosts"): 1,
         ("register", "INSERT INTO", "loom_router.audit"): 1,
-        ("_place_one", "INSERT INTO", "loom_router.placements"): 1,
-        ("_place_one", "UPDATE", "loom_router.cells"): 1,
+        ("place_one", "INSERT INTO", "loom_router.placements"): 1,
+        ("place_one", "UPDATE", "loom_router.cells"): 1,
         ("place", "INSERT INTO", "loom_router.audit"): 1,
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
+        # A directory row for each placed org: the org directory, not a cell's control.
+        ("register_orgs", "INSERT INTO", "loom_router.org_directory"): 1,
+    },
+    # The org directory's rows and audit. `reconciled` writes only the generation a cell
+    # read its feed under, and only while that is still the cell's mutation generation.
+    "server/router/orgs.py": {
+        ("_audit", "INSERT INTO", "loom_router.audit"): 1,
+        ("create", "INSERT INTO", "loom_router.org_directory"): 1,
+        ("update", "UPDATE", "loom_router.org_directory"): 1,
+        ("reconciled", "UPDATE", "loom_router.cells"): 1,
+        ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
     },
 }
 
@@ -183,6 +194,14 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_record_online", "INSERT INTO", "{schema}"): 1,
         ("_apply", "INSERT INTO", "{schema}"): 1,
     },
+    # The vector index's ALTER over a fixed list of index tables, and the state rows of
+    # an index spec's state table.
+    "server/core/schema/vector_index_ddl.py": {
+        ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
+    },
+    "server/core/vectors/index/state.py": {("sql", "INSERT INTO", "{t}"): 6},
+    # Each index table, emptied when a re-embedding publishes.
+    "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
         ("copy_sql", "INSERT INTO", "loom.{dst}"): 1,
         ("apply", "DROP TABLE", "loom.{twin}"): 2,
@@ -193,6 +212,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
     "server/erasure/store/reclaim.py": {("apply_deleted_mask", "ALTER TABLE", "{table}"): 1},
+    "server/erasure/store/retention_recalc.py": {
+        ("check_or_submit_recalculation", "ALTER TABLE", "{table}"): 1
+    },
     # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
     # an erasure's removal from the copy, each over a fixed list of the copy's tables.
     "server/cli/authority_mover.py": {
@@ -296,10 +318,6 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/redaction.py": {("delete_by_key", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/term_freq.py": {("rebuild", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/webhooks.py": {("mark_dead", "INSERT INTO", "{ATTEMPTS}"): 1},
-    "server/memory/workers/usage_fold.py": {
-        ("_apply_update", "UPDATE", "{table}"): 1,
-        ("_apply_update", "ALTER TABLE", "{table}"): 1,
-    },
     "server/storage/retention_overrides.py": {
         ("compute_alters", "ALTER TABLE", "{target.table}"): 1,
         ("current_ttl_matches", "ALTER TABLE", "{table}"): 1,
@@ -333,6 +351,15 @@ MIGRATION_WRITERS = {
     },
     "schemas/router_migrations/005_control_generation.sql": {
         ("ALTER TABLE", "loom_router.cells"): 1
+    },
+    # The org directory and its feed; the feed's seed and its trigger function's upsert.
+    "schemas/router_migrations/006_org_directory.sql": {
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.org_directory"): 1,
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.org_feed"): 1,
+        ("INSERT INTO", "loom_router.org_feed"): 2,
+        ("DROP TRIGGER", "loom_router.placements"): 1,
+        ("DROP TRIGGER", "loom_router.org_directory"): 1,
+        ("ALTER TABLE", "loom_router.cells"): 1,
     },
 }
 
@@ -583,7 +610,8 @@ def function(path: str, name: str) -> ast.AST:
             [
                 "_control_transaction(locked, seconds=CONTROL_MAX_S)",
                 "control_refusal(found, expected)",
-                "_configuration_commit(conn, found, current, pending, new, action)",
+                "_configuration_commit(conn, found, current, pending, new, action, "
+                "registered=named, taken=taken)",
             ],
         ),
         *[
@@ -644,10 +672,10 @@ def test_reads_registration_and_immutable_placement_are_explicit_exceptions():
     # Operator reads may audit, but cannot bypass control guards for a state write.
     assert any(call.startswith("_audit(") for call in calls(found.functions["attach_read"]))
     assert "_rerun_refusal(held, reg)" in calls(found.functions["register"])
-    assert "_place_one(conn, org, cell_name, candidate, refusal)" in calls(found.functions["place"])
-    assert "_cell(locked)" in calls(found.functions["place"])
+    assert "place_one(conn, org, cell_name, candidate, refusal)" in calls(found.functions["place"])
+    assert "cell_of(locked)" in calls(found.functions["place"])
     assert "verify(candidate)" in calls(found.functions["place"])
-    assert "refusal(candidate)" in calls(found.functions["_place_one"])
+    assert "refusal(candidate)" in calls(found.functions["place_one"])
     for name in ("set_limit", "rotate_credential"):
         assert not any(call.startswith("claim(") for call in calls(found.functions[name]))
 

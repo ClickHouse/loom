@@ -42,16 +42,33 @@ class ContextPackInput(_Identity):
         default=None, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN
     )
     # Size cap of the rendered pack in tokens (about 4 characters each), not counting
-    # the `skills` section, which adds at most 200 tokens, and the `other_namespaces`
-    # section, which adds at most 400; a longer pack is cut and `truncated` is set.
-    # The other sections are cut where they are cut without those two.
+    # the `skills` section, which adds at most 200 tokens, the `other_namespaces`
+    # section, which adds at most 400, and the `taken_up_memories` section, which adds
+    # at most 300; a longer pack is cut and `truncated` is set. No other section is
+    # shorter with those three than without.
     token_budget: int = Field(default=2000, ge=200, le=12000)
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
     top_k: int = Field(default=5, ge=1, le=20)
+    # Memory keys the caller already holds, for a pack with a `query`: the search behind the
+    # memories and decisions sections drops them before it cuts its `top_k` hits, so the
+    # next hits take their places.
+    exclude_keys: list[str] = Field(
+        default_factory=list, max_length=200, json_schema_extra=MCP_HIDDEN
+    )
     # Same semantics as memory.search.read_scope; binds to this op's user_id /
     # session_id. The token's claim is the ceiling.
     read_scope: Literal["namespace", "own_user", "own_session"] = "namespace"
+    namespace_scope: Literal["taken_up"] | None = Field(
+        default=None,
+        description=(
+            "'taken_up': the memories recalled for `query` come with a `taken_up_memories` "
+            "section, the matching accepted memories of the first three namespaces the "
+            "caller took up; at most 300 tokens on top of token_budget. Unset: the "
+            "deployment's default scope."
+        ),
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Section budgets and search recipe, with no LLM call in any mode: `startup` (fast
     # recall; with no query it serves pins and recent memories), `task` and `handoff`
     # (balanced), `debug` (quality). The recipe sets the search planes, never LLM steps.
@@ -78,9 +95,10 @@ class ContextPackInput(_Identity):
     )
     # Optional caller-specified block ordering. Values are section names: skills,
     # other_namespaces, working_memory, profile, namespace_health, namespace_guide,
-    # mentor, memory_stack, memories, procedures, decisions, knowledge, conversations,
-    # runs. Empty keeps Loom's default ordering. An order that puts a section ahead of
-    # skills or other_namespaces lets the pack's cut fall inside them.
+    # mentor, memory_stack, memories, taken_up_memories, procedures, decisions,
+    # knowledge, conversations, runs. Empty keeps Loom's default ordering. An order that
+    # puts a section ahead of skills or other_namespaces lets the pack's cut fall inside
+    # them; taken_up_memories follows memories by default, and the cut can fall inside it.
     block_order: list[str] = Field(
         default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
     )
@@ -147,7 +165,8 @@ class ContextPackOutput(BaseModel):
     _served_items: list[Any] = PrivateAttr(default_factory=list)
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
-    # cut to `token_budget` plus the `skills` and `other_namespaces` sections.
+    # cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories`
+    # sections (at most 200, 400 and 300 tokens).
     rendered: str
     # Each section's body by name, in block order; sections that rendered nothing are absent.
     sections: dict[str, str]
@@ -163,7 +182,11 @@ class ContextPackOutput(BaseModel):
     # `other_namespaces` entry also names the `namespaces` it serves, the ones whose
     # pinned rows did not all fit (`pins_cut`) and its `added_chars`, the characters
     # the pack may exceed `token_budget * 4` by. The `skills` entry carries its own
-    # `added_chars`, and `left_out`, the listed skills that have no line.
+    # `added_chars`, and `left_out`, the listed skills that have no line. The
+    # `taken_up_memories` entry, the third section served on top of the budget (at most
+    # 300 tokens), carries its own `added_chars`, the `namespaces` of its lines and the
+    # taken-up `namespaces_skipped`, the ones after the third and, with no `user_id`, those
+    # of the first three past `search_scope_ceiling_rows`.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # How many sections rendered something.
     section_count: int
@@ -174,15 +197,16 @@ class ContextPackOutput(BaseModel):
     # Echo of the input `mode`.
     mode: str = "task"
     # Budget pressure. `tokens_estimate` is the rendered
-    # pack's size on the same estimator the blocks use, the `skills` and
-    # `other_namespaces` sections included; `fill_ratio` is the size without those
-    # two over `token_budget`. A harness that watches the ratio climb across
+    # pack's size on the same estimator the blocks use, the `skills`,
+    # `other_namespaces` and `taken_up_memories` sections included; `fill_ratio` is the
+    # size without those three over `token_budget`. A harness that watches the ratio climb across
     # sessions knows the always-loaded sections are due a rewrite before the
     # pack starts truncating: a size trigger exposed as a number instead of
     # acted on server-side.
     tokens_estimate: int = 0
-    # The pack's tokens without the `skills` and `other_namespaces` sections over
-    # `token_budget`, to three places: the same figure with and without them.
+    # The pack's tokens without the `skills`, `other_namespaces` and `taken_up_memories`
+    # sections (the third at most 300 tokens) over `token_budget`, to three places: the
+    # same figure with and without them.
     fill_ratio: float = 0.0
     # The leading run of `rendered` that does not depend on `query` or
     # `situation` — the same bytes for every question this identity asks

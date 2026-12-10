@@ -14,24 +14,27 @@ import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { listKnowledgeSources, syncKnowledgeSourceNow } from "../api/knowledgeSources";
-import { useStore } from "../lib/state";
+import { setViewParam, urlParam, useStore } from "../lib/state";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ApiError } from "../lib/errors";
 import { useAbortableEffect } from "../lib/hooks";
 import {
   actorScope,
   copiesExpired,
+  copiesWithheld,
   copyCountsLine,
   detailsHidden,
   isAssignedSource,
   isWorkerSource,
   kindLabel,
+  workerModeWords,
   silentLine,
   SYNC_OFF,
   syncBadge,
   syncCounts,
   syncRequestWords,
   unconvertedDetail,
+  withheldSourcesWords,
   type KnowledgeSource,
   type PlaceNoun,
   type SyncTone,
@@ -44,6 +47,7 @@ import { IconButton } from "../components/IconButton";
 import { BusyButton } from "../components/ui/BusyButton";
 import { toast, toastError } from "../components/Toast";
 import { ListTime, LoadingSkeleton, TipTarget } from "../components/ui";
+import { Tip } from "../components/ui/Tooltip";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import type { SourceDestinations } from "./SourceDestination";
@@ -85,6 +89,8 @@ type State =
       selfService: boolean;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
       copyCounts: string;
+      /** How many sources have withheld copies, in words; "" for none. */
+      withheld: string;
     }
   | { kind: "absent" }
   | { kind: "refused" }
@@ -93,18 +99,26 @@ type State =
 type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
-  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents);
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, an assigned source's to every reader of
-  // its namespace, and any other worker source's to nobody.
+  // its namespace, and any other worker source's to nobody. It names a connected
+  // source's owner to the place's administrators.
   const worker = isWorkerSource(s);
   const assigned = isAssignedSource(s);
+  // Its copies are stored and no read serves them: how many, since when, and when they go.
+  const withheld = assigned ? copiesWithheld(s.sync, s.created_at) : "";
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld);
   // What an assigned source waits for, in words: its badge alone would hide the remedy.
-  const waits = assigned && (badge.tone === "warn" || badge.tone === "danger") ? badge.tip : "";
+  // The withheld line is shown below whatever the badge says.
+  const waits =
+    assigned && (badge.tone === "warn" || badge.tone === "danger") && badge.tip !== withheld ? badge.tip : "";
   const expired = assigned ? copiesExpired(s.sync, s.created_at) : "";
-  // Its copies are still stored: the line says for how long nobody verified them.
-  const silent = assigned ? silentLine(s.sync, s.created_at) : "";
+  // Its copies are still served: the line says for how long nobody verified them. The
+  // withheld line says the same and more.
+  const silent = assigned && !withheld ? silentLine(s.sync, s.created_at) : "";
   const privateSync = detailsHidden(s) || worker;
+  // How a source worker's registration reads: its mode is its freshness statement.
+  const mode = workerModeWords(s);
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   return (
@@ -116,6 +130,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             {s.name}
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
+          {mode && <span className="text-xs text-text-muted">{mode}</span>}
           {assigned && (
             // The account host assigned it and is the only place it is changed.
             <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
@@ -127,6 +142,12 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             <TipTarget tip={badge.tip}>
               <Badge text={badge.text} state={TONE_STATE[badge.tone]} size="sm" />
             </TipTarget>
+          ) : privateSync && !worker && !s.owned_by_caller && s.owner_subject ? (
+            // An administrator of the place is told whom to ask: only the owner reconnects it.
+            <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
+              Connected by <NameBadge name={s.owner_subject} quiet />, who sees its sync state. Ask them to reconnect it
+              if results are missing.
+            </span>
           ) : privateSync ? (
             <span className="text-xs text-text-muted">
               {worker
@@ -164,6 +185,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
         )}
         {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
         {expired && <div className="text-xs text-text-muted break-words">{expired}</div>}
+        {withheld && <div className="text-xs text-text-muted break-words">{withheld}</div>}
         {silent && <div className="text-xs text-text-muted break-words">{silent}</div>}
         {s.sync.error && s.sync.status !== "ok" && (
           <div className="text-xs text-text-muted break-words">{s.sync.error}</div>
@@ -226,7 +248,9 @@ function ScopedSourcesList({
   const [state, setState] = useState<State>({ kind: "loading" });
   const headingId = useId();
   const panelId = useId();
-  const [open, setOpen] = useState(false);
+  // The Library's section opens from its address (`?sources=open`), so a reload and a
+  // copied link show the same; a repository card's list has no section and reads no key.
+  const [open, setOpen] = useState(() => !!section && urlParam("sources") === "open");
   const phone = useMedia(PHONE_QUERY);
   const heading = useRef<HTMLHeadingElement>(null);
   const listFocus = useRef<HTMLElement>(null);
@@ -287,6 +311,7 @@ function ScopedSourcesList({
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
           copyCounts: copyCountsLine(r.copy_counts),
+          withheld: withheldSourcesWords(r.copy_counts),
         });
       } catch (e) {
         if (!live()) return;
@@ -615,17 +640,37 @@ function ScopedSourcesList({
   if (!section) return list;
   const count = state.kind === "ready" ? state.sources.length : 0;
   const name = count > 0 ? `${section} (${count})` : section;
-  const toggle = { "aria-expanded": open, "aria-controls": panelId, onClick: () => setOpen((v) => !v) };
+  const toggle = {
+    "aria-expanded": open,
+    "aria-controls": panelId,
+    onClick: () => {
+      setViewParam("sources", open ? null : "open");
+      setOpen(!open);
+    },
+  };
+  // The list this toggle was shown for already says whether a source's copies are
+  // withheld: the mark costs no request.
+  const withheld = state.kind === "ready" ? state.withheld : "";
+  const label = withheld ? `${name}: ${withheld}` : name;
   return (
     <>
       {/* A disclosure toggle; its icon alone, with a tooltip, on a phone, where the header
           has no room for another label. */}
       {phone ? (
-        <IconButton icon="connect" label={name} {...toggle} />
+        <IconButton icon={withheld ? "warning" : "connect"} label={label} {...toggle} />
       ) : (
-        <Button type="empty" htmlType="button" iconRight={open ? "chevron-up" : "chevron-down"} {...toggle}>
-          {name}
-        </Button>
+        <Tip content={label} disabled={!withheld} describes={false}>
+          <Button
+            type="empty"
+            htmlType="button"
+            iconLeft={withheld ? "warning" : undefined}
+            iconRight={open ? "chevron-up" : "chevron-down"}
+            aria-label={withheld ? label : undefined}
+            {...toggle}
+          >
+            {name}
+          </Button>
+        </Tip>
       )}
       {open &&
         panel &&

@@ -78,6 +78,7 @@ are on `agent.account` and `agent.deployment`.
 | Knowledge: upload, read, download | `knowledge.add`, `knowledge.list`, `knowledge.search`, `/v1/knowledge.download?org=…&namespace=…&source_uri=…`                                       | `agent.knowledge.add(...)`, `.list()`, `.download(source_uri)`                                                                                           |
 | Load a corpus again               | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                            | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                                        |
 | Namespaces: create, settings      | `namespace.register`, `namespace.get`, `namespace.list_mine`, `policy.set`, `blacklist.add`                                                          | `agent.namespaces.*`, `agent.policy.*`, `agent.blacklist.*`                                                                                              |
+| Extraction rules of a namespace   | `loom call extraction_policy.get scope=namespace --namespace <ns>` ([who reads them](../features/memory/extraction.md#operator-extraction-policy))   | `agent.client.extraction_policy.get(...)`                                                                                                                |
 | Join a namespace                  | `namespace.browse`, `namespace.join`, `namespace.leave`                                                                                              | `agent.client.namespace.join(...)`                                                                                                                       |
 | Approve join requests             | `grants.pending_for_me`, then `grants.approve namespace=… subject=… decision=approve` (or `reject`)                                                  | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                                               |
 | Members and grants                | `grants.list`, `grants.invite` (a person), `grants.create` (anyone else), `grants.revoke`                                                            | `agent.grants.*`, `agent.client.grants.invite(...)`                                                                                                      |
@@ -89,13 +90,15 @@ are on `agent.account` and `agent.deployment`.
 | Work the report queue             | `knowledge.reports.list`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.evidence` ([each call](#work-the-report-queue))    | `agent.client.knowledge.reports_list(...)`, `.reports_get(...)`, `.reports_update(...)`, `.reports_evidence(...)`                                        |
 | Corrections                       | `knowledge.corrections.open --data @open.json`; `loom corrections list`, `show`, `cancel`, `accept` ([corrections](../architecture/corrections.md))  | `agent.client.knowledge.corrections_open(...)`, `.corrections_get(...)`, `.corrections_list(...)`, `.corrections_cancel(...)`, `.corrections_apply(...)` |
 | Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> kinds:='[]'`; `loom worklist` ([what waits for a decision](#what-waits-for-a-decision))                           | `agent.client.namespace.worklist(...)`                                                                                                                   |
+| Ask AI: the draft cards           | `namespace.tune`, then `namespace.tune_apply` with the chosen ids ([reviewed drafts](#apply-reviewed-tune-drafts))                                   | `agent.client.namespace.tune(...)`, `.tune_apply(...)`                                                                                                   |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                                                |
-| Review queue (proposals)          | `loom proposals list`, `show <key>`, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                            |
+| Review queue (merge duplicates)   | `loom memory consolidate --out`, then `--apply` ([chosen clusters](#merge-chosen-near-duplicates)); `memory.consolidate`, `memory.consolidate_apply` | `agent.client.memory.consolidate(...)`, `.consolidate_apply(...)`                                                                                        |
+| Review queue (proposals)          | `loom proposals list`, `show <key>` with citations, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script)) | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                            |
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's team or product: `memory.set` with `applies_to` in its value                | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                             | `agent.client.conflicts.resolve(...)`                                                                                                                    |
 | Confirm a definition dispute      | `conflicts.resolve` with `decision=confirm`, both ids, both content hashes and a reason; `conflicts.allowlist_remove` with the two keys withdraws it | `agent.client.conflicts.resolve(...)`, `agent.conflicts.allowlist_remove(...)`                                                                           |
 | Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))        | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                                  |
-| Bulk change, protected rows       | `loom memory apply --tag <t> --pinned no --verified no --action ...` ([bulk expire](../features/memory/retention-and-erasure.md#writer-set-expiry))  | `agent.memory.apply("expire", filter={"tags_all": [...], "pinned": False, "verified": False}, limit=..., expire={...}, reason=...)`                      |
+| Bulk change, protected rows       | `loom memory apply ... --out <file>`, then `loom memory apply --from <file> --apply` ([a reviewed bulk change](#apply-a-reviewed-bulk-change))       | `agent.memory.apply(...)` as a preview, then with `rows=MemoryClient.rows_of(preview)` ([apply a reviewed bulk change](#apply-a-reviewed-bulk-change))   |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules))          | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)`                  |
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule))                        | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`                     |
 | Copy rule run                     | `loom copy-rule run <id> --apply --revision <n>` ([run a rule](../features/namespaces-and-sharing.md#run-a-rule))                                    | `agent.client.memory.copy_rule_run({"rule_id": ..., "dry_run": False, "revision": ...})`                                                                 |
@@ -107,6 +110,7 @@ are on `agent.account` and `agent.deployment`.
 | Runs                              | `run.list`, `run.get`, `loom call run.reliance run_id=<id> namespaces:='["<other>"]'`, `loom call run.revision_runs key=<key>`                       | `agent.run.*`                                                                                                                                            |
 | Skills: list, read, check         | `loom skill list`, `loom skill show <name> --builtin`, `loom skill check <dir>` ([skills](../features/skills.md))                                    | `agent.client.skill.list(...)`, `.get(...)`, `.check(...)`                                                                                               |
 | Skills: save a draft, delete      | `loom skill save <dir>`, `loom skill delete <namespace>/<name>` ([skills](../features/skills.md))                                                    | `agent.client.skill.save(...)`, `.delete(...)`                                                                                                           |
+| Skills: fork another namespace's  | `loom skill fork <namespace>/<name> --namespace <ns>` ([skills](../features/skills.md#fork-a-skill-to-another-namespace))                            | `agent.client.skill.fork(...)`                                                                                                                           |
 | Skills: review a draft, archive   | `loom skill diff`, `loom skill publish`, `reject`, `archive` ([skills](../features/skills.md#review-a-draft))                                        | `agent.client.skill.decide(...)`                                                                                                                         |
 | Skills: pull to a folder, compare | `loom skill pull <namespace>/<name> --to <dir>`, `loom skill status <dir>` ([skills](../features/skills.md#pull-a-skill-to-a-folder))                | `loom.skills.write_skill(...)`, `.read_lock(...)`, `.served_state(...)`                                                                                  |
 | Skills: fetches of a revision     | `loom skill usage <namespace>[/<name>]`, `--by-subject` for an administrator ([skills](../features/skills.md#see-which-revisions-were-fetched))      | `agent.client.skill.usage(...)`                                                                                                                          |
@@ -136,6 +140,173 @@ that namespace. The admin views need an org or platform admin.
 
 Give a shared credential only what the collection's least-privileged reader may read:
 everyone who can see the collection reads the copies it imports.
+
+## Apply a reviewed bulk change
+
+`memory.apply` writes only the rows a preview showed, at the versions it showed. Preview by
+keys, a filter or a search, read the rows, then send back the ones to change:
+
+```python
+from loom.memory import MemoryClient
+
+expire = {"ttl_seconds": 86400}
+preview = await agent.memory.apply(
+    "expire",
+    reason="old notes",
+    filter={"tags_all": ["old"], "pinned": False, "verified": False},
+    limit=100,
+    expire=expire,
+)
+rows = MemoryClient.rows_of(preview)  # the rows that would apply, each {memory_key, version}
+if rows:
+    done = await agent.memory.apply(
+        "expire", reason="old notes", rows=rows, dry_run=False, expire=expire
+    )
+```
+
+`rows_of` takes each row's `version_text`, the version as exact decimal text, and raises
+`ValueError` when a row carries none: that server cannot apply a reviewed preview. Drop a
+row from `rows` to leave it as it is. In `done`, a row written since the preview is
+`refused` and is not written over
+([what each row answers](../features/memory/writing.md#changing-and-retiring-facts)).
+
+The write is idempotent: a retry with the same idempotency key returns the stored answer,
+and the SDKs draw a new key for each call. A client that sets its own key sends none with
+a preview, or a new one each time: a preview repeated under one key returns the stored
+preview, not the rows as they are now.
+
+### Preview to a plan file and apply it
+
+`loom memory apply` makes the two calls as two commands, with the preview saved between
+them as a plan file to read, trim and hand to someone else:
+
+```bash
+loom memory apply --namespace team --agent bot --tag old --pinned no --verified no \
+  --action expire --expire-ttl-seconds 86400 --reason "old notes" --out plan.jsonl
+loom memory apply --namespace team --from plan.jsonl --apply
+```
+
+The first command is always a dry run. It takes one target: the selecting flags (`--tag`,
+`--any-tag`, `--type`, `--key-prefix`, `--created-before`, `--created-after`,
+`--confidence-lte`, `--source-trace`, narrowed by `--pinned`, `--verified` and
+`--has-files`), `--key` once for each memory (at most 500), or `--query` with an optional
+`--min-score`. It prints the totals and a line a row, and `--out` writes the rows that
+would apply to the plan file, replacing a file of that name. A row the preview refused is
+printed and is not in the file. Without `--out` nothing is saved.
+
+The plan file is JSON lines in UTF-8 and holds no memory's text:
+
+```jsonl
+{"plan": "memory.apply", "preview_id": "3f2a9c1e5b7d4a60b8e2c4d6f1a39b57", "org": "acme", "namespace": "team", "agent": "bot", "user_id": "-", "session_id": "-", "action": "expire", "reason": "old notes", "expire": {"ttl_seconds": 86400}}
+{"memory_key": "note/a", "version": "1765000000000000001", "pinned": false, "verified": false, "has_files": false}
+{"memory_key": "note/b", "version": "1765000000000000002", "pinned": false, "verified": false, "has_files": false}
+```
+
+- The first line is the head: an id drawn for this preview, the org, the namespace, the
+  identity the preview read under, the action with its block (`expire`, `lock`, `label` or
+  `demote`; `delete` has none) and the reason.
+- Each line after it is one row: its key and its version as decimal text. The three marks
+  are for the reader and are not sent back. Delete a line to leave that memory as it is.
+
+The second command takes the action, the identity, the reason and the rows from the file.
+Without `--apply` it prints what it would send and sends nothing. With `--apply` it sends
+one `memory.apply` with `target.rows` and `dry_run: false`, prints a line a row and the
+counts, and exits 1 when a row was refused or failed. `--from -` reads the plan from
+standard input. `--apply` without `--from` is refused: the command writes only what it
+read from a plan file.
+
+It refuses each of these before it sends anything, and names the file and the line of a
+fault in the file:
+
+- a flag beside `--from` that the file carries: a target, an action, an identity,
+  `--reason`, `--limit` or `--out`;
+- a line that is not a JSON object, a head without `"plan": "memory.apply"`, an org, a
+  namespace, an agent, an action or a reason, or without the block its action needs;
+- a row without a key, with a version that is not decimal digits, or with a key an earlier
+  line names;
+- more than 1,000 rows;
+- a plan of another namespace than `--namespace`, or of another org than `--org` (the
+  token's org when `--org` is not given).
+
+A plan with no row sends nothing and exits 0.
+
+The idempotency key is the hash of the file's bytes, so the same file is the same request
+and an edited file is another. A new preview is a new file and a new request, even over
+rows that did not change. A second run of the same file inside the server's idempotency
+window prints the first answer and writes nothing. After the window, or after a call that
+was cut off, it applies the rows not yet changed and reports the others as refused
+(`PRECONDITION_FAILED` or `NOT_FOUND`) or unchanged. When the call does not answer, the
+command says to run it again and exits 1.
+
+## Merge chosen near-duplicates
+
+`memory.consolidate` with `dry_run` previews each cluster of near-duplicates: the text
+the model merged it into, its `members` and a `cluster_hash`.
+`memory.consolidate_apply` writes the clusters chosen from that answer, each as previewed
+and with no model call.
+
+`loom memory consolidate` makes the two calls as two commands, with the preview saved
+between them:
+
+```bash
+loom memory consolidate --namespace team --agent bot --out clusters.json
+loom memory consolidate --namespace team --agent bot --apply clusters.json
+loom memory consolidate --namespace team --agent bot --apply clusters.json --only <hash>
+```
+
+`--out` writes the preview's answer to the file unchanged and prints one line for each
+cluster: its hash, how many memories it merges and the key the merged memory takes. The
+file holds memory text, so only its owner can read it. `--apply` alone prints the file's
+clusters and sends nothing. With `--only`, repeated for each cluster and at most 50, it
+merges the clusters named and prints each one's status. The command has no form that
+merges every cluster. A hash binds the namespace, the agent and the user id of its
+preview, so both commands take the same `--agent` and `--user-id`. The command sends a
+cluster answered `not_reached` again, until none is left or a call reaches none of the
+clusters it was sent. It exits 0 when every cluster named is `applied` or
+`already_applied`, and 1 otherwise.
+
+The same two calls with `loom call`:
+
+```console
+$ loom call memory.consolidate agent=<agent> dry_run:=true > preview.json
+$ jq '{agent: "<agent>", clusters: [.consolidated[0]]}' preview.json > chosen.json
+$ loom call memory.consolidate_apply --data @chosen.json | jq '.clusters[] | {status, reason, canonical_key}'
+```
+
+Send a chosen entry as it was answered. A cluster whose text, key or members differ from
+the preview, or whose memories changed since, is answered `skipped` with `changed` and
+nothing of it is written; preview again. A cluster answered `not_reached` is sent again
+([what each answer means](../features/memory/conflicts-and-refusal.md#duplicates)).
+
+## Apply reviewed tune drafts
+
+`namespace.tune` drafts changes to a namespace's guide and categories.
+`namespace.tune_apply` applies the drafts a person chose from that answer, each named by
+its `target`, `id` and `current_revision`, never by a value:
+
+```console
+$ loom call namespace.tune namespace=<ns> > drafts.json
+$ jq '.proposals[] | select(.target == "namespace.guide") | {id, current_revision, proposed}' drafts.json
+$ loom call namespace.tune_apply namespace=<ns> \
+    proposals:='[{"target":"namespace.guide","id":"<id>","current_revision":<n>}]' \
+    | jq '.results[] | {target, status, code, detail, revision, undo}'
+```
+
+Pass the `min_rows` and `max_category_proposals` the first call was made with when they
+were not the defaults. A draft that changed since it was read is answered `refused` or
+`not_proposed` and nothing of it is written; read the drafts again
+([what each status means](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)).
+
+An applied guide draft answers `undo` with a `restore_revision` and an
+`expected_revision`. To put the guide back, read the earlier text and save it over the
+draft's revision; with a `restore_revision` of 0 there was no guide, and `content=""`
+clears it:
+
+```console
+$ loom call namespace.guide_get namespace=<ns> revision:=<restore_revision> | jq '{content}' > earlier.json
+$ jq '. + {namespace: "<ns>", expected_revision: <expected_revision>}' earlier.json > undo.json
+$ loom call namespace.guide_set --data @undo.json
+```
 
 ## Work the report queue
 
@@ -178,14 +349,15 @@ dashboard shows the same report on the **Review queue**'s **Curator** tab.
 ```console
 $ loom curator status --namespace support
 curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 0, primer 1, unpin 1
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
 flagged: 1
   Reported harmful (4): refund-window  fix with memory.update_by_id
 stale: 1
   Linked code changed: upload-backoff (src/uploads/retry.py::retry_upload)  fix with memory.update_by_id
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
-pin: 0
+pin: 1
+  Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it (served on 5 of 7 days to 4 readers in 9 sessions): deploy-checklist  fix with memory.pin
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
 stewardship: 3 overdue, 1 due, 2 with nobody to act
@@ -235,6 +407,12 @@ $ loom call memory.update_by_id memory_id=<memory_id> if_match_sha256=<hash> val
 The write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
 report. An `unpin` finding's arguments are complete: pass them to `memory.unpin` as they
 are.
+
+A pin candidate's line says the days of the last 7 it was served on, then the readers and
+sessions it was served to, as counts; it says the days alone when its readers were not
+counted. When the namespace's read record could not be counted, the section line says so
+after its count, `pin: 2 (Facts read by many readers are not listed: the read record
+could not be counted)`, and the list holds only the facts served on 3 days or more.
 
 The last lines are about [stewardship](../architecture/stewardship.md#reminders): how
 many items wait for a person, by state, and how many name nobody who can act, or
@@ -380,10 +558,12 @@ the reviews are recorded; it is not posted again in its week
 
 ## Run a scheduled copy rule from a scheduler
 
-A copy rule whose owner consented to a
-[schedule](../architecture/copy-rules.md#schedule) is run by a job with a service
-account's token ([bots and CI jobs](#bots-and-ci-jobs)) that holds writer on the
-namespace that keeps the rule. The job needs no revision and no person signed in:
+The server runs a copy rule whose owner consented to a
+[schedule](../architecture/copy-rules.md#schedule) when it is due, with no job
+([the worker](../architecture/copy-rules.md#the-worker)). A job that runs a due rule
+at a time of its own uses a service account's token
+([bots and CI jobs](#bots-and-ci-jobs)) that holds writer on the namespace that keeps
+the rule. The job needs no revision and no person signed in:
 
 ```console
 $ loom copy-rule run runbooks --namespace team --apply

@@ -33,6 +33,8 @@ REASON_TITLES: dict[str, str] = {
     "policy_unmet": "Evidence thresholds not met",
     "untested": "No graded run relied on it",
     "stale": f"Waiting {STALE_AFTER_DAYS} days, never used",
+    "source_unavailable": "Source cannot be read",
+    "same_text_pending": "Same text also proposed",
 }
 _BLOCKERS = frozenset(
     {"contradicts_fact", "harm_reported", "usage_unread", "sensitive", "checks_required"}
@@ -57,11 +59,16 @@ def advise(
     created_at: datetime | None,
     now: datetime,
     checks_held: bool = False,
+    source_unavailable: bool = False,
+    same_text: bool = False,
 ) -> tuple[Advice, list[Reason]]:
     """The advice and its reasons for a proposal with these served fields. `usage_read`
     is false when the usage counters could not be read: their zeros then say nothing, so
     the row is neither advised `accept` nor called unused. `checks_held` is true when the
     row's `checks` say the suite is required and the state is not `satisfied`.
+    `source_unavailable` is true when the row's `source.state` is `unavailable`; it
+    informs and blocks nothing, so a proposal whose source was removed keeps its advice.
+    `same_text` is true when the row's `same_text_total` is above 0; it informs too.
     `created_at` and `now` are naive UTC."""
     graded = graded_passes + graded_fails > 0
     waited = created_at is not None and now - created_at >= timedelta(days=STALE_AFTER_DAYS)
@@ -76,6 +83,8 @@ def advise(
         "policy_unmet": graded and not ready,
         "untested": not graded,
         "stale": waited and usage_read and used_count == 0,
+        "source_unavailable": source_unavailable,
+        "same_text_pending": same_text,
     }
     codes = [code for code in REASON_TITLES if holds[code]]
     advice: Advice = ""

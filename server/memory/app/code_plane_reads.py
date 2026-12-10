@@ -135,7 +135,7 @@ async def lessons_for_symbol(
         limit=limit,
         changed=[mid for mid, state in states.items() if state == "changed"],
     )
-    served = await current_file_rows(org, served)
+    served, _dropped = await current_file_rows(org, served)
     rows = {str(r["mid"]): r for r in served}
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(relocation({**a, "state": state}) for a, state, _ in matched) and bool(

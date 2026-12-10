@@ -400,7 +400,9 @@ def _set_up(ch: Any, user: str, reader: str | None) -> int:
     if server.no_refresh:
         print(
             f"· may not {preflight.REFRESH_GRANT} on {quote(database())}.*, so purged code "
-            "stays in the refreshable views until their next refresh; an admin can run "
+            "stays in the refreshable views until their next refresh and user erasures "
+            "are abandoned at agent_events.scrub (request them again after the grant); "
+            "an admin can run "
             f"GRANT {preflight.REFRESH_GRANT} ON {quote(database())}.* TO `{user}`"
         )
 

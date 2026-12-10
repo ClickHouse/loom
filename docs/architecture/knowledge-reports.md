@@ -410,7 +410,9 @@ those alone: it prepares no mirror plan, serves no proof and names no mirrored c
 copy of an assigned source nobody verified within the bound is left out before the read
 ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
 so its report lists with no address. An entry holds the report's id, kind, state and
-filing time and no word of the report.
+filing time and no word of the report. One read of the kind answers every call that
+asked for it while another ran, and each of those answers lists the `degraded` notes the
+read made, such as `knowledge: copy_stamps_unread`.
 
 A resolution is four columns, written together by a resolve and cleared together by a
 reopen. `resolution_revision` holds the target's corrected revision for a report about a

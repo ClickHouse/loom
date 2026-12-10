@@ -7,6 +7,7 @@ import type {
   Identity,
   MemoryApplyBody,
   MemoryApplyResult,
+  MemoryApplyWrite,
   MemoryById,
   MemoryChangeKind,
   MemoryChangesResponse,
@@ -394,12 +395,12 @@ export async function copyMemoryTo(
   });
 }
 
-// Expire the memories a filter selects (memory.apply); with `dry_run`, list what that would
-// do and write nothing. The enforcing call writes its rows one at a time, so it gets the
-// long-call bound.
+// Expire memories in bulk (memory.apply): a preview lists what a filter selects and writes
+// nothing, and the write names the previewed rows to change. The write changes its rows one
+// at a time, so it gets the long-call bound.
 export async function applyMemories(
   id: Pick<Identity, "org" | "namespace">,
-  body: MemoryApplyBody,
+  body: MemoryApplyBody | MemoryApplyWrite,
   opts: RequestOpts = {},
 ): Promise<MemoryApplyResult> {
   return post<MemoryApplyResult>(

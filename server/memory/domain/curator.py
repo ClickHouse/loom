@@ -3,9 +3,10 @@ caller may ask for, the code of each finding with its `title`, the code a sectio
 answers when it cannot be computed, the thresholds of the pin findings and the startup
 budgets the primer is measured against. A surface prints the title it is sent, so every
 surface says the same words. The modes, the bounds and outcomes of the scheduled pass,
-the codes and bounds of its model step, of its question walk and of its draft step, and
-the state that says whether the curator runs in a namespace follow, then what the curator
-needs before it runs."""
+the codes and bounds of its model step, of its question walk and of its draft step, the
+states and bounds of a request for opinions on chosen proposals, and the state that says
+whether the curator runs in a namespace follow, then what the curator needs before it
+runs."""
 
 from __future__ import annotations
 
@@ -46,7 +47,7 @@ GRADED_FAILS = "graded_fails"
 # stale: a fact whose linked code changed, or whose source document changed
 STALE_LINK = "stale_link"
 SOURCE_CHANGED = "source_changed"
-# pin: a fact that is not pinned and is served day after day
+# pin: a fact that is not pinned and is served day after day, or to several readers
 SERVED_OFTEN = "served_often"
 # unpin: a pinned fact with no `used` label, or one of the least used while the pinned
 # facts are over their startup budget
@@ -57,6 +58,8 @@ OVER_BUDGET_PIN = "over_budget_pin"
 # A pin candidate was served on this many of the last PIN_WINDOW_DAYS days.
 PIN_MIN_DAYS = 3  # not a setting: the finding's title and the op's reference state it
 PIN_WINDOW_DAYS = 7  # not a setting: the finding's title and the op's reference state it
+# A pin candidate was served to this many readers in the last PIN_WINDOW_DAYS days.
+PIN_MIN_READERS = 3  # not a setting: the finding's title and the op's reference state it
 # A pinned fact with no `used` event in this many days is an unpin candidate.
 UNPIN_UNUSED_DAYS = 30  # not a setting: the finding's title and the op's reference state it
 
@@ -71,7 +74,8 @@ FINDING_TITLES: dict[str, str] = {
     STALE_LINK: "Linked code changed",
     SOURCE_CHANGED: "Source document changed",
     SERVED_OFTEN: (
-        f"Served on {PIN_MIN_DAYS} or more of the last {PIN_WINDOW_DAYS} days; "
+        f"Served on {PIN_MIN_DAYS} or more of the last {PIN_WINDOW_DAYS} days, or to "
+        f"{PIN_MIN_READERS} or more readers in them; "
         "a pin stamps the fact with the person who pins it"
     ),
     UNUSED_PIN: f"Pinned, with no use labelled in {UNPIN_UNUSED_DAYS} days",
@@ -86,6 +90,12 @@ UNREADABLE = "unreadable"
 # The unpin section of a namespace where no fact has a `used` event: nobody labels usage
 # there, so a pin without one is not known to be unused.
 NO_USAGE_LABELS = "no_usage_labels"
+# The pin section when the readers of the read record could not be counted: it lists the
+# facts served on enough days and says that the ones read by many readers are missing.
+BREADTH_UNREAD = "breadth_unread"
+BREADTH_UNREAD_TITLE = (
+    "Facts read by many readers are not listed: the read record could not be counted"
+)
 
 # The one write that fixes a flagged or stale fact, and what keeps it from overwriting a
 # change made since the report.
@@ -405,6 +415,117 @@ def question_facts(metadata: Mapping[str, object]) -> dict[str, int]:
         return {}
     # A bool is an int to isinstance, and no count.
     return {code: counts[code] for code in QUESTION_TITLES if type(counts.get(code)) is int}
+
+
+# ---- a request for opinions on chosen proposals (`server/memory/workers/curator.py`) ---
+
+# The state of a request, derived on every read from its row's status and two times.
+# `queued`: filed, and no worker took it yet. `running`: a worker took it. `done`: the
+# worker closed it after its model step. `mode_changed`: the namespace's mode was no
+# longer `assist` when the worker took it, or before a call. `expired`: no worker took
+# it within REQUEST_QUEUED_SECONDS. `abandoned`: its worker stopped, or its model step
+# raised. Only `queued` and `running` are open.
+REQUEST_QUEUED = "queued"
+REQUEST_RUNNING = "running"
+REQUEST_DONE = "done"
+REQUEST_MODE_CHANGED = "mode_changed"
+REQUEST_EXPIRED = "expired"
+REQUEST_ABANDONED = "abandoned"
+# The outcomes a closed request's row may hold.
+_REQUEST_CLOSED = frozenset(
+    {REQUEST_DONE, REQUEST_MODE_CHANGED, REQUEST_EXPIRED, REQUEST_ABANDONED}
+)
+
+# How long a request waits for a worker before it reads `expired`: the worker's tick
+# plus the supervisor's bound on a tick, so one filed just after a tick started is still
+# `queued` when the next tick reaches it.
+# not a setting: derived from the worker's registry row, which a test compares it with
+REQUEST_QUEUED_SECONDS = 300 + 900
+# The request rows a namespace's opinions are read back from, beside the pass rows of
+# OPINION_LOOKBACK_ROWS: a range of its own, so requests push no pass out of the read.
+# not a setting: bounds one read of the ledger, about 600 KB at PASS_METADATA_MAX a row
+REQUEST_LOOKBACK_ROWS = 100
+# The newest request rows of a namespace a tick reads. A namespace has one open request
+# at a time, and the rows before it are closed.
+# not a setting: a read bound; a row past it reads `expired` or `abandoned` unclosed
+REQUEST_ROWS_A_TICK = 5
+# How far back a tick reads request rows, so its read does not grow with the requests
+# the ledger keeps. A request older than REQUEST_QUEUED_SECONDS is no longer served.
+# not a setting: a read bound; an open row before it reads `expired` or `abandoned` unclosed
+REQUEST_TICK_BACK_SECONDS = 86_400
+
+# Why the model work of a request stopped before its last proposal, in words: the
+# `MODEL_` codes that end the work early.
+REQUEST_MODEL_TITLES: dict[str, str] = {
+    MODEL_NO_PROVIDER: "The deployment has no model provider",
+    MODEL_OFF: "The org's model calls are switched off, or the switch could not be read",
+    MODEL_OVER_CAP: "The curator's share of the namespace's daily cost cap is spent",
+    MODEL_UNAVAILABLE: "Three calls in a row failed",
+}
+
+
+def request_state(*, status: str, outcome: str, filed_s: int, taken_s: int, now_s: int) -> str:
+    """The state of a request whose row holds `status` and, in its metadata, `outcome`
+    and `taken_s` (0 for a row no worker took), filed at `filed_s`; every time in epoch
+    seconds. A closed row reads the outcome it holds, and without one of the four
+    `abandoned` when it failed and `done` when it completed. An open row reads `queued`
+    or `running` by its age, and past it `expired` or `abandoned`, whether or not a
+    worker closed it since."""
+    if status != "active":
+        if outcome in _REQUEST_CLOSED:
+            return outcome
+        return REQUEST_ABANDONED if status == "failed" else REQUEST_DONE
+    if not taken_s:
+        return REQUEST_QUEUED if now_s - filed_s <= REQUEST_QUEUED_SECONDS else REQUEST_EXPIRED
+    return REQUEST_RUNNING if now_s - taken_s <= PASS_ABANDONED_SECONDS else REQUEST_ABANDONED
+
+
+def request_open_metadata(chosen: Sequence[tuple[str, str]]) -> dict[str, object]:
+    """What the row of a request holds while it is open: the proposals it names, each
+    as its id and the keyed prefix of its content hash, and no key or value."""
+    return {
+        "asked": len(chosen),
+        "ids": [{"memory_id": memory_id, "hash_prefix": prefix} for memory_id, prefix in chosen],
+        "taken_s": 0,
+        "outcome": "",
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class RequestFacts:
+    """What a request row's metadata says of its request."""
+
+    # The proposals the request names.
+    asked: int = 0
+    # The epoch second a worker took it; 0 for one no worker took.
+    taken_s: int = 0
+    # How it was closed; '' while it is open.
+    outcome: str = ""
+    # Whether every model call it made has a price.
+    priced: bool = True
+    # The proposals an open row names, each as (id, hash prefix); a closed row names none.
+    ids: tuple[tuple[str, str], ...] = ()
+
+
+def request_facts(metadata: Mapping[str, object]) -> RequestFacts:
+    """What a request row's metadata holds. A value of another type reads as not there:
+    0 for a count or a time, '' for a word, priced for the mark, no entry for an id."""
+    asked, taken_s, outcome, priced, ids = (
+        metadata.get(k) for k in ("asked", "taken_s", "outcome", "priced", "ids")
+    )
+    pairs = [
+        (entry.get("memory_id"), entry.get("hash_prefix"))
+        for entry in (ids if isinstance(ids, list) else ())
+        if isinstance(entry, Mapping)
+    ]
+    return RequestFacts(
+        # A bool is an int to isinstance, and no count.
+        asked=asked if type(asked) is int else 0,
+        taken_s=taken_s if type(taken_s) is int else 0,
+        outcome=outcome if isinstance(outcome, str) else "",
+        priced=priced if isinstance(priced, bool) else True,
+        ids=tuple((i, p) for i, p in pairs if isinstance(i, str) and isinstance(p, str)),
+    )
 
 
 # ---- whether the curator runs in a namespace (`curator.status`) -----------------------

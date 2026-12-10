@@ -358,7 +358,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     registry: list[Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from server.cli import hygiene
-    from server.erasure.store import steps_graph, steps_ledgers
+    from server.erasure.store import steps_graph, steps_ledgers, steps_memory
 
     scopes: list[Any] = []
 
@@ -366,20 +366,21 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
         scopes.append(scope)
         return {}
 
-    async def _late_receipts(org: str, scope_type: str, scope: Any, **_: Any) -> int:
+    async def _none_left(org: str, scope_type: str, scope: Any, **_: Any) -> int:
         scopes.append(scope)
         return 0
 
     monkeypatch.setattr(steps_graph, "count_orphan_row_links", _orphans)
-    monkeypatch.setattr(steps_ledgers, "count_late_read_receipts", _late_receipts)
+    monkeypatch.setattr(steps_ledgers, "count_late_read_receipts", _none_left)
+    monkeypatch.setattr(steps_memory, "count_shared_versions_before", _none_left)
     row = {
         "id": "e1", "org": ORG, "scope_type": "namespace", "scope_value": "team",
         "purge": False, "requested_at": datetime(2026, 3, 4, 5, 6, 7),
         "verified_at": datetime(2026, 3, 4, 5, 9, 0),
     }  # fmt: skip
     assert asyncio.run(hygiene._re_verify_completed(None, row, resume=False)) == 0
-    # Both checks read the namespace and its mirror, as the saga erased them.
-    assert scopes == [["team", MIRROR], ["team", MIRROR]]
+    # Each check reads the namespace and its mirror, as the saga erased them.
+    assert scopes == [["team", MIRROR]] * 3
 
 
 def test_a_listing_row_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:

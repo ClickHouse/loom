@@ -24,7 +24,6 @@ import threading
 import time
 import types
 import unittest.mock
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -97,15 +96,47 @@ def auth_account_lifecycle(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_search_scope_state() -> Iterator[None]:
+    """The scope-size flag keeps each namespace's vector count per process, and a write
+    starts a count beside its answer; the vector-scan slots are counted per org. Each test
+    starts with none."""
+    from server.core import tenant_slots
+    from server.memory.app import scan_ceiling
+
+    scan_ceiling.reset()
+    tenant_slots._VECTOR_SCANS.clear()
+    yield
+    scan_ceiling.reset()
+    tenant_slots._VECTOR_SCANS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_usage_meter_state() -> Iterator[None]:
+    """A metered request or model call adds to this process's usage meter, which would
+    start a flush loop on the session's event loop and flush at exit to whatever
+    ClickHouse answers: no loop starts, and each test starts and ends with no totals.
+    (Not `monkeypatch`: an autouse fixture that takes it makes every test's monkeypatch
+    outlive the process-state check.)"""
+    from server.observability import usage_meter
+
+    start_loop = usage_meter._start_loop
+    usage_meter._start_loop = lambda: None  # type: ignore[assignment]
+    usage_meter.reset()
+    yield
+    usage_meter.reset()
+    usage_meter._start_loop = start_loop  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_vector_index_state() -> Iterator[None]:
     """A knowledge write asks which namespaces have a vector index, and the answer is
     kept per org for a cache period: without this a test would be served the state
     another test's fake answered, and only the first write of an org would read it."""
-    from server.knowledge.app import vector_index_state
+    from server.core.vectors.index import state as index_state
 
-    vector_index_state.reset_cache()
+    index_state.reset_cache()
     yield
-    vector_index_state.reset_cache()
+    index_state.reset_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -121,6 +152,23 @@ def mirror_latch_world(monkeypatch):
     world = KeeperWorld()
     monkeypatch.setattr(mirror_latch, "get_client", lambda: world)
     yield world
+
+
+@pytest.fixture(autouse=True)
+def _no_retention_stamp_reads() -> Iterator[None]:
+    """`ch.insert` stamps each row bound for a table under namespace retention from the
+    namespace directory (`server/identity/app/retention_stamp.py`). The unit fakes of the
+    driver hold no directory, so here an insert leaves the rows as the test built them;
+    the stamper's own tests call it directly."""
+    from server.core import retention_stamps
+
+    async def _unread(ch: Any, table: str, rows: list[dict[str, Any]]) -> None:
+        return None
+
+    before = retention_stamps._stamper
+    retention_stamps.set_row_stamper(_unread)
+    yield
+    retention_stamps._stamper = before
 
 
 @pytest.fixture(autouse=True)
@@ -282,7 +330,7 @@ def auth_attempts(monkeypatch: pytest.MonkeyPatch) -> FakeAuthAttempts:
     monkeypatch.setattr(
         keyring, "_now", lambda: datetime.fromtimestamp(fake.now, UTC).replace(tzinfo=None)
     )
-    monkeypatch.setattr(attempts, "_known_over", OrderedDict())
+    attempts._known_over.clear()
     return fake
 
 
@@ -550,8 +598,25 @@ def _no_repo_job_sandbox() -> Iterator[None]:
 
     before = sandbox._available
     sandbox._available = False
+    sandbox._choom.cache_clear()  # _choom caches what a test's stubbed shutil.which returned
     yield
     sandbox._available = before
+    sandbox._choom.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unit tests start as a CLI does: the process holds no org registry map and reads the
+    one row it needs, here an empty registry that is not required, as a cell has before
+    anything writes `loom.orgs`. The registry's own tests set its state themselves."""
+    from server.core import cell, org_registry
+
+    async def _no_row(org: str) -> org_registry.RegistryAnswer:
+        return org_registry.RegistryAnswer(None, required=False)
+
+    org_registry._reset_for_tests()
+    cell._reset_for_tests()
+    monkeypatch.setattr(org_registry, "_read_row", _no_row)
 
 
 @pytest.fixture(autouse=True)
@@ -878,11 +943,9 @@ def _nobody_deactivated_over_scim() -> Iterator[None]:
 
     before = scim.deactivated
     scim.deactivated = not_deactivated  # type: ignore[assignment]
-    authz._ENDED.clear()  # the acted-for check's memo of the same read
-    authz._READING.clear()  # and its reads in flight, which a closed loop may leave
+    authz._READING.clear()  # the acted-for check's reads in flight, which a closed loop may leave
     yield
     scim.deactivated = before
-    authz._ENDED.clear()
     authz._READING.clear()
 
 
@@ -1106,12 +1169,12 @@ def _test_double_bound_at_import_dropped() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _code_caches_cold() -> Iterator[None]:
-    """Every code-plane process cache (`server.code.app.ttl_cache.TtlCache`) empty before
-    and after each test: a cache a test filled from one fake repo would answer the next
-    test's reads (the ErrorCodes table of a citation, a namespace's probe verdicts, a
-    repository map), an order-dependent failure."""
-    from server.code.app.ttl_cache import clear_all
+def _process_caches_cold() -> Iterator[None]:
+    """Every process cache (`server.core.ttl_cache.TtlCache`) empty before and after
+    each test: a cache a test filled from one fake would answer the next test's reads
+    (a person's spellings, a SCIM decision, a namespace's probe verdicts, a repository
+    map), an order-dependent failure."""
+    from server.core.ttl_cache import clear_all
 
     clear_all()
     yield
@@ -1522,7 +1585,9 @@ def no_directory_ties(monkeypatch: pytest.MonkeyPatch) -> None:
         spellings = await aliases.read_aliases(org, subject, None)
         return spellings, len(spellings) > 1
 
-    monkeypatch.setattr("server.auth.aliases._CACHE", {})
+    from server.auth import aliases
+
+    aliases._CACHE.clear()
     monkeypatch.setattr("server.auth.aliases.read_aliases", _alone)
     monkeypatch.setattr("server.auth.aliases.verified_tie", _tie)
     monkeypatch.setattr("server.identity.store.grants.stored_spellings", _as_given)

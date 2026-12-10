@@ -35,7 +35,7 @@ module ClickHouse
       CODE = "ASSISTANT_SELF_CALL"
     end
 
-    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, or its provider, model price or credentials are missing.
+    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, lacks a provider, model, price or credentials, has a zero answer ceiling, or uses a route Loom refuses while the inference gateway is required.
     class AssistantUnavailable < Error
       CODE = "ASSISTANT_UNAVAILABLE"
     end
@@ -225,6 +225,11 @@ module ClickHouse
       CODE = "CATEGORY_NOT_FOUND"
     end
 
+    # `CELL_FULL`: HTTP 409. 409 — `org.create` found the cell it places new orgs on closed, not attached, or at its placement limit (`loom cell limit`).
+    class CellFull < Error
+      CODE = "CELL_FULL"
+    end
+
     # `CELL_NOT_READY`: Server code
     class CellNotReady < Error
       CODE = "CELL_NOT_READY"
@@ -243,6 +248,11 @@ module ClickHouse
     # `CLAIM_LOST`: HTTP 409. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not…
     class ClaimLost < Error
       CODE = "CLAIM_LOST"
+    end
+
+    # `CLIENT_DISCONNECTED`: Server code
+    class ClientDisconnected < Error
+      CODE = "CLIENT_DISCONNECTED"
     end
 
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
@@ -380,6 +390,11 @@ module ClickHouse
       CODE = "DEFINITION_PROMOTION_REFUSED"
     end
 
+    # `DIRECTORY_RECONCILING`: HTTP 409. 409 — the cell an org is placed on has not read the router's org directory to its end since its last control claim or a directory restore, so the directory writes no row of its orgs yet; the message…
+    class DirectoryReconciling < Error
+      CODE = "DIRECTORY_RECONCILING"
+    end
+
     # `DUPLICATE_FIELD`: Server code
     class DuplicateField < Error
       CODE = "DUPLICATE_FIELD"
@@ -488,6 +503,11 @@ module ClickHouse
     # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body.
     class IdentityIncomplete < Error
       CODE = "IDENTITY_INCOMPLETE"
+    end
+
+    # `INDEXED_ELSEWHERE`: Server code
+    class IndexedElsewhere < Error
+      CODE = "INDEXED_ELSEWHERE"
     end
 
     # `INTEGRATION_NOT_CONFIGURED`: Server code
@@ -650,6 +670,11 @@ module ClickHouse
       CODE = "NOT_FOUND"
     end
 
+    # `NOT_IN_LEDGER`: Server code
+    class NotInLedger < Error
+      CODE = "NOT_IN_LEDGER"
+    end
+
     # `NO_CELL`: Server code
     class NoCell < Error
       CODE = "NO_CELL"
@@ -700,9 +725,34 @@ module ClickHouse
       CODE = "ORDER_RECENT_NO_RERANK"
     end
 
+    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the router's org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name…
+    class OrgExists < Error
+      CODE = "ORG_EXISTS"
+    end
+
     # `ORG_MISMATCH`: Server code
     class OrgMismatch < Error
       CODE = "ORG_MISMATCH"
+    end
+
+    # `ORG_NOT_FOUND`: HTTP 404. 404 — the org a call acts in has no row in this cell's org registry, which is required here (docs/architecture/cells.md, "The org registry").
+    class OrgNotFound < Error
+      CODE = "ORG_NOT_FOUND"
+    end
+
+    # `ORG_NOT_PLACED`: Server code
+    class OrgNotPlaced < Error
+      CODE = "ORG_NOT_PLACED"
+    end
+
+    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which only the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority).
+    class OrgRegistryUnavailable < Error
+      CODE = "ORG_REGISTRY_UNAVAILABLE"
+    end
+
+    # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry").
+    class OrgSuspended < Error
+      CODE = "ORG_SUSPENDED"
     end
 
     # `ORG_TOO_LONG`: Server code
@@ -710,7 +760,7 @@ module ClickHouse
       CODE = "ORG_TOO_LONG"
     end
 
-    # `OVERLOADED`: HTTP 503. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the document bucket's…
+    # `OVERLOADED`: HTTP 503. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the process's Postgres…
     class Overloaded < Error
       CODE = "OVERLOADED"
     end
@@ -785,7 +835,7 @@ module ClickHouse
       CODE = "PUBLICATION_PENDING"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests); `retry_after_s` is the hint the SDK's retry layer honours.
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (for example the org's in-flight requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's retry layer honours.
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end
@@ -873,6 +923,11 @@ module ClickHouse
     # `SCHEMA_REQUIRES_KEY`: Server code
     class SchemaRequiresKey < Error
       CODE = "SCHEMA_REQUIRES_KEY"
+    end
+
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — a memory.search or memory.search_trace reads the whole namespace and the namespace holds more vector rows than `search_scope_ceiling_rows`.
+    class ScopeTooLarge < Error
+      CODE = "SCOPE_TOO_LARGE"
     end
 
     # `SECTION_NOT_FOUND`: Server code
@@ -973,6 +1028,11 @@ module ClickHouse
     # `SOURCE_NOT_SERVED`: Server code
     class SourceNotServed < Error
       CODE = "SOURCE_NOT_SERVED"
+    end
+
+    # `SOURCE_PAUSED`: HTTP 409. 409 — the worker source is paused, so it takes no refresh request.
+    class SourcePaused < Error
+      CODE = "SOURCE_PAUSED"
     end
 
     # `SOURCE_QUOTA`: Server code
@@ -1105,7 +1165,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (220 codes); a code not
+    # The Error subclass for each server code (232 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1152,10 +1212,12 @@ module ClickHouse
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
+      "CELL_FULL" => CellFull,
       "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
       "CHECKS_REQUIRED" => ChecksRequired,
       "CLAIM_LOST" => ClaimLost,
+      "CLIENT_DISCONNECTED" => ClientDisconnected,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,
@@ -1183,6 +1245,7 @@ module ClickHouse
       "DEFINITION_CEILING" => DefinitionCeiling,
       "DEFINITION_NAME_TAKEN" => DefinitionNameTaken,
       "DEFINITION_PROMOTION_REFUSED" => DefinitionPromotionRefused,
+      "DIRECTORY_RECONCILING" => DirectoryReconciling,
       "DUPLICATE_FIELD" => DuplicateField,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
@@ -1205,6 +1268,7 @@ module ClickHouse
       "IDEMPOTENT_IN_PROGRESS" => IdempotentInProgress,
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
+      "INDEXED_ELSEWHERE" => IndexedElsewhere,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
       "INVALID_AGG" => InvalidAgg,
@@ -1237,6 +1301,7 @@ module ClickHouse
       "NOT_A_SOURCE" => NotASource,
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
       "NOT_FOUND" => NotFound,
+      "NOT_IN_LEDGER" => NotInLedger,
       "NO_CELL" => NoCell,
       "NO_FIELDS_PROVIDED" => NoFieldsProvided,
       "NO_OPERATOR_CREDENTIAL" => NoOperatorCredential,
@@ -1247,7 +1312,12 @@ module ClickHouse
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
       "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
       "ORDER_RECENT_NO_RERANK" => OrderRecentNoRerank,
+      "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
+      "ORG_NOT_FOUND" => OrgNotFound,
+      "ORG_NOT_PLACED" => OrgNotPlaced,
+      "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
+      "ORG_SUSPENDED" => OrgSuspended,
       "ORG_TOO_LONG" => OrgTooLong,
       "OVERLOADED" => Overloaded,
       "OVERRIDE_NOT_STORED" => OverrideNotStored,
@@ -1282,6 +1352,7 @@ module ClickHouse
       "SCHEMA_NOT_FOUND" => SchemaNotFound,
       "SCHEMA_PENDING" => SchemaPending,
       "SCHEMA_REQUIRES_KEY" => SchemaRequiresKey,
+      "SCOPE_TOO_LARGE" => ScopeTooLarge,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,
       "SELF_SERVICE_OFF" => SelfServiceOff,
@@ -1302,6 +1373,7 @@ module ClickHouse
       "SOURCE_METADATA_LOCKED" => SourceMetadataLocked,
       "SOURCE_NOT_FOUND" => SourceNotFound,
       "SOURCE_NOT_SERVED" => SourceNotServed,
+      "SOURCE_PAUSED" => SourcePaused,
       "SOURCE_QUOTA" => SourceQuota,
       "SOURCE_REPLACED" => SourceReplaced,
       "SOURCE_RETIRING" => SourceRetiring,

@@ -214,6 +214,9 @@ export interface WhoAmI {
   /** The roles the server's checks count; absent from an older replica (`wieldedRoles`). */
   wielded_roles?: string[];
   is_service_account?: boolean;
+  /** The token carries a `creator` and acts within that account's live grants; absent from
+   *  an older replica. */
+  delegated?: boolean;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -342,6 +345,9 @@ export interface MemoryListResponse {
 export interface MemoryApplyRow {
   memory_key: string;
   status: "would_apply" | "applied" | "refused" | "noop" | "failed";
+  /** The row's version as decimal text: the number is above 2^53, which a JSON number
+   *  rounds. A write names a previewed row by it; a server one release behind sends none. */
+  version_text?: string;
   /** Why a row was refused or failed, in the server's words. */
   detail: string;
   pinned?: boolean;
@@ -378,7 +384,8 @@ export interface MemoryApplyFilter {
   has_files?: false;
 }
 
-/** A bulk expire of one agent's memories filed under no user and no session. */
+/** The preview of a bulk expire of one agent's memories filed under no user and no
+ *  session: what a filter selects, with nothing written. */
 export interface MemoryApplyBody {
   agent: string;
   target: { filter: MemoryApplyFilter };
@@ -386,7 +393,14 @@ export interface MemoryApplyBody {
   expire: { ttl_seconds: number };
   reason: string;
   limit: number;
-  dry_run: boolean;
+  dry_run: true;
+}
+
+/** The write of a previewed bulk expire: the previewed rows to change, each at the
+ *  version the preview showed. A row written since is refused, not written over. */
+export interface MemoryApplyWrite extends Omit<MemoryApplyBody, "target" | "limit" | "dry_run"> {
+  target: { rows: Array<{ memory_key: string; version: string }> };
+  dry_run: false;
 }
 
 export interface Identity {
@@ -543,8 +557,17 @@ async function readJson<T>(r: Response): Promise<T> {
   }
 }
 
-export async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  return readJson(await request("POST", path, body, signal));
+/** POST an op's JSON body and parse the answer. `idempotencyKey` goes as the
+ *  `Idempotency-Key` header: a call sent again with the same key and body answers what the
+ *  first one did, so a retry after a lost answer writes nothing twice. */
+export async function post<T>(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+  opts: { idempotencyKey?: string } = {},
+): Promise<T> {
+  const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
+  return readJson(await request("POST", path, body, signal, headers));
 }
 
 /** POST JSON and answer the ok Response unread, for a body that streams (the assistant's
@@ -1054,10 +1077,15 @@ export interface MyNamespaceEntry {
   description: string;
   joined_at: string | null;
   is_new: boolean;
+  /** Whether the caller took the namespace up, which is when a session's context pack reads
+   *  its guide and pinned memories. `null`, or no field from a server a release behind,
+   *  states nothing: the row holds no memories for a session, its grant is a request, or
+   *  the state could not be read. */
+  in_sessions?: boolean | null;
 }
 
-/** POST /v1/namespace.mark_seen: the caller picked `namespace` in the picker, so list_mine
- *  stops calling it new. */
+/** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:
+ *  list_mine stops calling it new and answers it as in the caller's sessions. */
 export async function markNamespaceSeen(org: string, namespace: string): Promise<void> {
   return post("/v1/namespace.mark_seen", { org, namespace });
 }
@@ -1077,10 +1105,10 @@ export interface MemoryProvenanceLink {
 export interface MemoryProvenance {
   found: boolean;
   source_trace: string;
-  source_kind: string; // conversation | extracted | observed | consolidated | app | manual | other
+  source_kind: string; // conversation | learning | run | contrast | document | extracted | observed | consolidated | app | manual | other
   source_label: string;
   thread_id: string;
-  thread_exists: boolean; // is the source conversation transcript still retained?
+  thread_exists: boolean; // is the source transcript retained where the caller's read scope reads it?
   thread_title: string;
   agent: string;
   session_id: string;

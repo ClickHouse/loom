@@ -186,7 +186,7 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         org=ORG,
         namespace=NS,
         query_triples=[("user", "likes", "tea")],
-        expand_synonyms=c["triples"],
+        verb_sets=[["likes", "enjoy"]] if c["triples"] else None,
     )
     await fetch_derived_aggregate(
         ch,
@@ -316,6 +316,15 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await M.list_history(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+    # the head of each key that carries an id, and the consolidation run that names a
+    # deleted id as a source at its tombstone's second
+    from server.memory.store import consolidation_runs
+
+    one = "00000000-0000-0000-0000-000000000001"
+    await M.live_heads(ORG, [one], [NS], strong=c["as_of"], ch=ch)
+    await consolidation_runs.merged_into(
+        ORG, [(NS, one, datetime(2026, 1, 1))], strong=c["as_of"], ch=ch
+    )
 
 
 async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narrowed: bool) -> None:
@@ -391,6 +400,8 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
     await _past_time_search(ch, scope, record_ns, narrowed=c["narrowed"])
     await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    # the text of the first ranked shared copies the history serves
+    await past_time.shared_rows(ORG, NS, [("k1", 3), ("k2", 1)], 5, ch=ch)
     # the keys that changed in a window: the key that ends a page's span, the page to
     # the end of the scope and up to a key, its detail rows and the counts; narrowed,
     # with a retention window and without what a user erasure's fence drops, which the

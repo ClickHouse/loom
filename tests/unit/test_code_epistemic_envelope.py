@@ -174,6 +174,9 @@ class _Repo:
     async def scip_stale_paths(self, org, ns, paths):
         return {p for p in paths if p in getattr(self, "stale_paths", set())}
 
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
+        return set()
+
     indexed = {"src/A.cpp", "src/Constants.h"}  # in code_files; Constants.h has no symbols
 
     async def live_paths_present(self, org, ns, paths):

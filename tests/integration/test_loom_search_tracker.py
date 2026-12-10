@@ -13,7 +13,12 @@ import pytest
 
 from tests.integration._resources import ch_target, unique_org
 
-pytestmark = pytest.mark.usefixtures("ch_target_required")
+pytestmark = [
+    pytest.mark.usefixtures("ch_target_required"),
+    pytest.mark.lite_differs(
+        "creates ClickHouse users or settings profiles; chDB runs every statement as its one user"
+    ),
+]
 
 
 @pytest.fixture

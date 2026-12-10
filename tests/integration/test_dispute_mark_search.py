@@ -1,7 +1,8 @@
 """The dispute mark on a `memory.search` hit through the server: a served definition
 that another definition of its name disagrees with reads `unresolved` and carries the
 other claim, whose revision the read's receipt names, as does the receipt of a context
-pack that lists the hit's guidance; a search that serves no definition carries no mark;
+pack that lists the hit's guidance and of a `memory.ask` that serves the hit; a search
+that serves no definition carries no mark;
 a second claim written after a search is in the next search's mark; a mark statement
 past its deadline is ended by ClickHouse; and at the ceiling of a namespace's
 definitions, fifty searches at once each read the dispute or `unknown`, never `none`,
@@ -42,8 +43,14 @@ AT_ONCE = (1, 2, 5, SEARCHES)
 # rest of the bound is neighbouring rows in the granules.
 NAMES_BYTES = 3 * 1024 * 1024
 # The located heads are key columns and each one's redaction mark, about 38 KiB here;
-# the head read is bounded by the stored text of the definitions that share a name.
+# the same bound holds the allowed-pair read.
 HEADS_BYTES = 512 * 1024
+# The head read fetches the rows of the definitions that share a name by their
+# (memory_id, version), and ClickHouse reads the whole granule that holds a row:
+# loom.memory keeps 128 rows a granule, so once the namespace's parts are merged that is
+# 128 definitions of this size, and their other columns, for each granule the shared
+# rows sit in. Two such granules bound it; one granule read 455 to 550 KiB here.
+HEAD_ROWS_BYTES = 2 * 128 * (BODY_CHARS + 1024)
 STAGES = ("located", "names", "heads", "exceptions")
 # The names are read once by each server process, before its first mark.
 NAMES_READS = 8
@@ -277,6 +284,51 @@ async def test_a_pack_notes_the_other_claim_of_a_mark_it_lists_as_served(
         assert (plain["version"], plain["content_sha256"]) in [(int(v), str(h)) for v, h in noted]
 
 
+async def test_an_ask_notes_the_other_claim_as_served(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`memory.ask` marks the definitions of its pool itself. Fails when the governed
+    definition an ask serves with no model call reads anything but `unresolved`, when it
+    does not carry the other claim as `memory.get` serves it, or when the receipt of
+    the ask misses that claim at the version the mark names."""
+    lead, reader, org, ns = _agents(control_plane_url, mint_test_token, "dispute-ask")
+    async with lead as admin, reader as bot:
+        finance = await _disputed(admin)
+        await _marked(bot)
+
+        async def asked() -> tuple[str, dict[str, Any], dict[str, Any]] | None:
+            rid = f"ask-{uuid.uuid4().hex[:12]}"
+            ask = {"query": QUERY, "top_k": 5, "allow_synthesis": False}
+            out = await _call(bot, "memory.ask", request_id=rid, **ask)
+            hits = [h for h in out["results"] if h.get("governed")]
+            guidance = (hits[0].get("use_guidance") or {}) if hits else {}
+            return (rid, out, hits[0]) if guidance.get("dispute") == "unresolved" else None
+
+        rid, out, hit = await eventually(asked, description="the ask's hit reads unresolved")
+        assert out["source"] == "retrieval_only" and PLAIN_KEY in out["memory_keys"]
+        assert hit["memory_key"] == PLAIN_KEY
+        detail = hit["use_guidance"]["definition_dispute"]
+        assert (detail["state"], detail["names"]) == ("suspected", ["active user"])
+        (other,) = detail["others"]
+        assert (other["memory_key"], other["version"], other["content_sha256"], other["body"]) == (
+            FINANCE_KEY,
+            finance["version"],
+            finance["content_sha256"],
+            NINETY["body"],
+        )
+        noted = await _other_receipts(ch_client, org, ns, rid)
+        assert finance["version"] in [int(v) for v, _ in noted]
+
+        # An answer the model writes serves the same hits, and no step of it is degraded
+        # by the mark.
+        out = await _call(bot, "memory.ask", query=QUERY, top_k=5)
+        governed = [h for h in out["results"] if h.get("governed")]
+        assert out["source"] == "synthesized" and governed
+        others = governed[0]["use_guidance"]["definition_dispute"]["others"]
+        assert [o["memory_key"] for o in others] == [FINANCE_KEY]
+        assert not [d for d in out.get("degraded") or [] if "dispute_mark" in str(d)]
+
+
 async def test_a_second_claim_written_after_a_search_is_in_the_next_searchs_mark(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
@@ -475,7 +527,7 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
             ran = _mark_statements(ch_client, f"{tag}-at{n}-")
             print("\n" + _measured(label, took, marks, ran))
             for stage, kind, read, _ in ran:
-                bound = NAMES_BYTES if stage == "names" else HEADS_BYTES
+                bound = {"names": NAMES_BYTES, "heads": HEAD_ROWS_BYTES}.get(stage, HEADS_BYTES)
                 assert read <= bound, (label, stage, kind, read)
             names_reads += sum(1 for stage, *_ in ran if stage == "names")
         assert served, "a search served the governed definition"

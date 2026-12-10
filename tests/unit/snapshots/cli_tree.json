@@ -4298,7 +4298,9 @@
                 "remove_link",
                 "remove_item_json",
                 "mining",
-                "mining"
+                "mining",
+                "paused",
+                "paused"
                ]
               }
              ],
@@ -4308,6 +4310,13 @@
                "dests": [
                 "mining",
                 "mining"
+               ]
+              },
+              {
+               "required": false,
+               "dests": [
+                "paused",
+                "paused"
                ]
               }
              ],
@@ -4506,6 +4515,36 @@
                "type": null,
                "required": false,
                "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--pause"
+               ],
+               "dest": "paused",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Pause a worker source: it is not synced until it is resumed. Given alone.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--resume"
+               ],
+               "dest": "paused",
+               "action": "_StoreFalseAction",
+               "default": null,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Resume a paused worker source. Given alone.",
                "metavar": null
               }
              ]
@@ -6566,7 +6605,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential (knowledge.source.update).",
+             "help": "Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a worker source (knowledge.source.update).",
              "metavar": "update"
             },
             {
@@ -11420,6 +11459,99 @@
       }
      ]
     },
+    "lite": {
+     "prog": "loom lite",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "func": "server.cli.serve:_cmd_lite"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "port",
+        "path",
+        "open"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--port"
+       ],
+       "dest": "port",
+       "action": "_StoreAction",
+       "default": 7777,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "builtins:int",
+       "required": false,
+       "help": "Loopback port to serve on (default: 7777)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--path"
+       ],
+       "dest": "path",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--open"
+       ],
+       "dest": "open",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Open the dashboard in a browser once it is up",
+       "metavar": null
+      }
+     ]
+    },
     "migrate": {
      "prog": "loom migrate",
      "usage": null,
@@ -14979,7 +15111,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Two things are counted: their orphan row links (entity_triple_rows and entity_edge_rows rows whose memory has no live row and no row written since the census) and the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in); --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Three things are counted: their orphan row links (entity_triple_rows and entity_edge_rows rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in) and the shared_versions rows of the scope stamped before that second, which a build without the table left; --resume deletes them",
        "metavar": "ISO_TIMESTAMP"
       },
       {
@@ -20288,6 +20420,9 @@
         "thread_id",
         "file",
         "discover",
+        "project",
+        "newest",
+        "retention_days",
         "list",
         "title",
         "since",
@@ -20437,6 +20572,51 @@
       },
       {
        "option_strings": [
+        "--project"
+       ],
+       "dest": "project",
+       "action": "_AppendAction",
+       "default": [],
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Project name or path from --discover to batch-import (repeatable).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--newest"
+       ],
+       "dest": "newest",
+       "action": "_StoreAction",
+       "default": 0,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "server.cli.shell:_newest_arg",
+       "required": false,
+       "help": "Import at most the N newest sessions per run (0 = all).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--retention-days"
+       ],
+       "dest": "retention_days",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "server.cli.shell:_retention_days_arg",
+       "required": false,
+       "help": "Skip sessions older than N days (0 = use namespace setting or no limit).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--list"
        ],
        "dest": "list",
@@ -20558,6 +20738,7 @@
         "query",
         "top_k",
         "search_mode",
+        "namespace_scope",
         "json_agent"
        ]
       }
@@ -20717,6 +20898,25 @@
       },
       {
        "option_strings": [
+        "--namespace-scope"
+       ],
+       "dest": "namespace_scope",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": [
+        "this",
+        "all_mine",
+        "taken_up"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Namespaces to read: this (the addressed one), all_mine (also your own namespaces) or taken_up (the addressed one, and up to three hits from the namespaces you took up, printed after it). Default: the deployment's.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--json-agent"
        ],
        "dest": "json_agent",
@@ -20727,7 +20927,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Emit `{command, query, results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.).",
+       "help": "Emit `{command, query, results, taken_up_results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.).",
        "metavar": null
       }
      ]
@@ -21199,6 +21399,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "namespace": {
+     "prog": "loom namespace",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -21228,6 +21452,7 @@
     "audit-namespace": "loom audit-namespace",
     "mentor": "loom mentor",
     "serve": "loom serve",
+    "lite": "loom lite",
     "migrate": "loom migrate",
     "reconcile-status": "loom reconcile-status",
     "period-digest": "loom period-digest",
@@ -21282,7 +21507,8 @@
     "history": "loom history",
     "corrections": "loom corrections",
     "worklist": "loom worklist",
-    "memory": "loom memory"
+    "memory": "loom memory",
+    "namespace": "loom namespace"
    },
    "choices_help": [
     {
@@ -21414,6 +21640,11 @@
      "dest": "serve",
      "help": "Boot the control plane (uvicorn).",
      "metavar": "serve"
+    },
+    {
+     "dest": "lite",
+     "help": "Run Loom Lite: the server on embedded chDB, for one user on this machine.",
+     "metavar": "lite"
     },
     {
      "dest": "migrate",
@@ -21657,7 +21888,7 @@
     },
     {
      "dest": "skill",
-     "help": "List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, and report which revisions were fetched (`loom skill --help`).",
+     "help": "List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, report which revisions were fetched, and fork another namespace's skill (`loom skill --help`).",
      "metavar": "skill"
     },
     {
@@ -21687,8 +21918,13 @@
     },
     {
      "dest": "memory",
-     "help": "Preview one change over the memories a filter selects, with the pinned and verified rows counted, and write it with `--apply` (`loom memory --help`).",
+     "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash (`loom memory --help`).",
      "metavar": "memory"
+    },
+    {
+     "dest": "namespace",
+     "help": "List the namespaces you reach and whether each is in your sessions (`loom namespace --help`).",
+     "metavar": "namespace"
     }
    ]
   }

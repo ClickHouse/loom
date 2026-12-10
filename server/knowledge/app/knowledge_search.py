@@ -55,7 +55,7 @@ from server.knowledge.domain.search_order import (
 )
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
-from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.domain.use_guidance import document_guidance
 from server.observability import degradations
 from server.settings import settings
 
@@ -140,9 +140,7 @@ class _SearchRenderer:
             await proofs.check()
         for hit in top:
             # Publication checks establish access to this revision, independent of factual review.
-            hit.use_guidance = guidance_for_row(
-                {"source_class": hit.source_class}, code_state="not_applicable"
-            )
+            hit.use_guidance = document_guidance(hit.source_class, hit._source_state)
         if _missed(self.input, top, skipped=bool(self.skipped), dropped=bool(dropped)):
             gaps_app.record_miss(
                 op="knowledge.search",
@@ -261,6 +259,10 @@ class SearchRequest:
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+    if input.known_as_of is not None:
+        from server.knowledge.app import past_time
+
+        return await past_time.search_past(input)
     if input.live_sources:
         return await _search_with_live_sources(input)
     checked = await checked_knowledge_search(input)

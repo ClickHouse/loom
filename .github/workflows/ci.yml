@@ -618,6 +618,9 @@ jobs:
       # No Loom pod reaches the instance metadata service, with the policy on or off.
       - name: metadata egress
         run: python3 scripts/gates/helm_metadata_egress.py
+      # The workers StatefulSet: a claim per pod, a publish without a surge, the web cache unchanged.
+      - name: workers
+        run: python3 -m scripts.gates.helm_workers
       # Native assistant enablement adds no workload, store or network access.
       - name: assistant isolation
         run: python3 scripts/gates/helm_assistant_isolation.py
@@ -629,6 +632,18 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
+      # The web pods switch every compiler tier off; the chart's list matches COMPILER_TIER_SWITCHES.
+      - name: compiler tiers off the web pods
+        run: python3 -m scripts.gates.helm_compiler_tiers
+      - name: install promtool v3.5.0
+        run: |
+          curl -sSfL -o /tmp/prometheus.tgz https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
+          echo "e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a  /tmp/prometheus.tgz" | sha256sum -c -
+          tar -xzf /tmp/prometheus.tgz -C /tmp prometheus-3.5.0.linux-amd64/promtool
+          sudo install /tmp/prometheus-3.5.0.linux-amd64/promtool /usr/local/bin/promtool
+      # The server-fault SLO expression monitoring.md states, run as a recording rule.
+      - name: server-fault SLO rule tests
+        run: python3 -m scripts.gates.server_fault_promtool
 
   agent-plugins:
     needs: validate-ref
@@ -768,8 +783,8 @@ jobs:
   # Each part is its own runner and ClickHouse. The numbered parts each run their
   # share of tests/integration (LOOM_TEST_SHARD, whole files: tests/_shards.py)
   # against an auth-off server; the isolation gates part runs the provider staging
-  # tests, the tenant-isolation gates against an auth-on server, and the
-  # analyzer corpus.
+  # tests, the tenant-isolation gates against an auth-on server, the usage meter's
+  # cases against a server enforcing the history policy, and the analyzer corpus.
   integration:
     name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 6', matrix.part) }}
     needs: [validate-ref, clickhouse]
@@ -950,6 +965,7 @@ jobs:
           pytest tests/integration -q --durations=20
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
+          --ignore=tests/integration/test_usage_meter_requests.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1056,6 +1072,7 @@ jobs:
           tests/integration/test_run_begin_claims.py
           tests/integration/test_run_retract_credit.py
           tests/integration/test_mcp_session_run_scope.py
+          tests/integration/test_read_receipts_narrowed_token.py
           tests/integration/test_projection_failures_restricted.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
@@ -1070,6 +1087,30 @@ jobs:
           tests/integration/test_copy_rules_stored.py
           tests/integration/test_copy_rule_erasure.py
           tests/integration/test_copy_rule_unattended.py
+          tests/integration/test_copy_rule_runs_worker.py
+      # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
+      # against a server that enforces the history policy (`policy_mode` is read at boot).
+      - name: Boot control plane with the history policy enforced
+        id: policy_on
+        if: matrix.part == 'isolation' && !cancelled() && steps.migrate.outcome == 'success'
+        env:
+          LOOM_POLICY_MODE: enforce
+          LOOM_INSTANCE_LABEL: "ci:integration-policy"
+        run: |
+          LOOM_WEB_WORKERS=3 PORT=7779 nohup sh scripts/serve.sh > server-policy.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://localhost:7779/v1/health && exit 0
+            sleep 1
+          done
+          echo "policy-enforcing control plane never became healthy"
+          tail -100 server-policy.log
+          exit 1
+      - name: pytest usage meter (history policy enforced)
+        if: matrix.part == 'isolation' && !cancelled() && steps.policy_on.outcome == 'success'
+        env:
+          LOOM_BASE_URL: http://localhost:7779
+          LOOM_POLICY_MODE: enforce
+        run: pytest -q tests/integration/test_usage_meter_requests.py
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
@@ -1085,6 +1126,7 @@ jobs:
           path: |
             server.log
             server-auth.log
+            server-policy.log
             extractor.log
 
   # The seconds per test file of both suites, which the next split balances by when
@@ -1183,6 +1225,14 @@ jobs:
       # Stock Postgres with one synchronous standby (dev/ci_start_postgres.sh).
       LOOM_STORAGE_AUTHORITY: postgres
       LOOM_PG_DSN: postgres://loom:loomdev@localhost:5432/loom
+      # The smallest pool and session caps boot accepts, so a request path that holds both
+      # pooled connections while it waits for a third (a nested hold) waits out the 5 s and
+      # fails its test. Reads that only queue side by side pass: the long wait keeps the
+      # other tests' requests from being refused.
+      LOOM_PG_POOL_MAX_SIZE: "2"
+      LOOM_PG_DEDICATED_MAX_SESSIONS: "1"
+      LOOM_PG_DEDICATED_LONG_MAX_SESSIONS: "1"
+      LOOM_PG_ACQUIRE_WAIT_MS: "5000"
       # The cells router's directory: a database of its own on the same server.
       LOOM_ROUTER_PG_DSN: postgres://loom:loomdev@localhost:5432/loom_router
       # An org's own Postgres with pg_clickhouse, reading the SQL surface
@@ -1213,6 +1263,25 @@ jobs:
         env:
           LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
         run: bash dev/ci_start_postgres.sh
+      # psql, pg_dump and pg_restore of the server's major, first on PATH, for the
+      # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py).
+      - name: Install the Postgres client of the server's major
+        if: ${{ matrix.profile == 'storage' }}
+        env:
+          PG_MAJOR: ${{ matrix.postgres }}
+        run: |
+          set -euo pipefail
+          keys=/usr/share/postgresql-common/pgdg
+          sudo install -d "$keys"
+          # The PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, pinned by hash.
+          sudo curl -fsSL -o "$keys/apt.postgresql.org.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $keys/apt.postgresql.org.asc" | sha256sum -c -
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends "postgresql-client-$PG_MAJOR"
+          echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
       - name: Create the router directory's database
         run: docker exec loom-pg psql -U loom -d loom -qc "CREATE DATABASE loom_router"
       - name: Start Postgres with pg_clickhouse
@@ -1245,9 +1314,11 @@ jobs:
         run: >-
           pytest -q
           tests/integration/test_pg_authority.py
+          tests/integration/test_pg_connection_budget.py
           tests/integration/test_mcp_worker_pg_fence.py
           tests/integration/test_mcp_worker_pg_erasure.py
           tests/integration/test_mcp_worker_pg_member_page.py
+          tests/integration/test_worker_authorize_routes.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_knowledge_pg_heads.py
@@ -1287,9 +1358,13 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
+          tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
+          tests/integration/test_consolidation_run_ids.py
+          tests/integration/test_memory_id_liveness.py
           tests/integration/test_bulk_conflicts.py
           tests/integration/test_blacklist.py
           tests/integration/test_idempotency.py
@@ -1301,9 +1376,12 @@ jobs:
           tests/integration/test_router_directory_pg.py
           tests/integration/test_pg_online_index.py
           tests/integration/test_pg_newest_key_ids.py
+          tests/integration/test_pg_file_rows.py
           tests/integration/test_pg_delivery_barrier.py
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_cell_unset_gate_pg.py
+          tests/integration/test_upgrade_vacuum_check_pg.py
+          tests/integration/test_backup_drill_pg.py
           tests/integration/test_cell_prepare.py
           tests/integration/test_cell_prepared_bot_native.py
           tests/integration/test_cell_bot_bootstrap_native.py
@@ -1327,6 +1405,7 @@ jobs:
           tests/integration/test_cell_control_fence.py
           tests/integration/test_directory_control_cleanup.py
           tests/integration/test_cell_org_triggers_pg.py
+          tests/integration/test_org_registry_pg.py
           tests/integration/test_source_access_store.py
           tests/integration/test_source_document_store.py
           tests/integration/test_worker_copy_withhold.py
@@ -1491,7 +1570,8 @@ jobs:
       # authority never held, and the isolation part's other files (run claims, the
       # extraction queue, projection failures) hold no Postgres row: they run on the
       # ClickHouse job. Of the copy rule runs, one test reads its proposal back through
-      # the Postgres read paths; the others read ClickHouse rows and run on that job.
+      # the Postgres read paths and one looks a `served_to` rule's receipts up by the
+      # authority's heads; the others read ClickHouse rows and run on that job.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -1514,6 +1594,9 @@ jobs:
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_pg_authority.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
+          tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
+          tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice
+          tests/integration/test_copy_rule_preview.py::test_a_rule_with_served_to_runs_under_the_postgres_authority
           -k "not test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope
           and not test_a_superseded_hit_never_names_a_successor_outside_the_scope"
       # Last in the storage profile: `loom reconcile` acts on the whole database,

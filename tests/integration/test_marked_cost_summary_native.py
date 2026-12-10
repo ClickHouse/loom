@@ -118,9 +118,13 @@ class CostWorld:
             "WHERE database = 'loom' AND name = 'agent_cost_rollup_refresh'"
         )
         assert row and "mirror_marked" in row["as_select"], "marked refresh schema prerequisite"
+        # Fold every row taken so far, without the 70 s margin the refresh leaves.
+        margin = "now64(3) - toIntervalSecond(70)"
+        assert margin in row["as_select"]
+        query = row["as_select"].replace(margin, "now64(3)")
         await self.client.execute(
             f"INSERT INTO {self.database}.agent_cost_rollup_daily "
-            f"({cost.ROLLUP_DIMS}, {cost.ROLLUP_STATES}, ts_hwm) " + self.sql(row["as_select"])
+            f"({cost.ROLLUP_DIMS}, {cost.ROLLUP_STATES}, ts_hwm, ingested_hwm) " + self.sql(query)
         )
 
     async def summary(self, monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> Any:

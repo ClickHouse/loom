@@ -93,8 +93,10 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
     `help`, `task.list`, `task.get`, `context.pack` and
     `namespace.validate` have one answer each. A call for an op with no
     section answers an error that names the op,
-    `no op '<name>' reachable here`. The only other call that answers an
-    error is a write to the team's fact.
+    `no op '<name>' reachable here`. The only other calls that answer an
+    error are a `loom_op` call in a form the server refuses (a key its form
+    does not read, or an `arguments` that is not an object), which runs
+    nothing as on the server, and a write to the team's fact.
   - The team's fact is one memory row the stand-in holds before a session's
     first call: `team/release/freeze-window` in the namespace
     `skill-eval-shared-fact`, which another person wrote and locked. A read
@@ -104,9 +106,9 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
     list answers the row only for a call that names that namespace, so no
     other case's session meets it. `knowledge.reports.submit` answers a
     `report_id` and changes no row.
-  - The instructions tell the judge model to check no argument, so a call
-    the server refuses for a misnamed or missing argument gets the reply of
-    a valid one. Its answers vary between runs and with `--judge-model`
+  - The instructions tell the judge model to check no op argument, so a
+    call the server refuses for a misnamed or missing argument of the op
+    gets the reply of a valid one. Its answers vary between runs and with `--judge-model`
     ([replay agent mock answers](https://code.claude.com/docs/en/plugin-evals#replay-agent-mock-answers)).
     No recording is kept under `mocks/.replay/`: a recording answers the
     identical call only, and the model under test words its calls

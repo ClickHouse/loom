@@ -223,6 +223,15 @@ never starts an operator-configured entry; one without a `git_head` watermark is
 until `loom code backfill` runs. Every setting is in the
 [configuration reference](../../reference/configuration.md#code).
 
+An entry's `indexer` key says who builds its index: `local` (the default) or `external`.
+An `external` entry is not cloned, fetched or indexed by this deployment's workers, and
+no replica keeps a mirror of it: another Loom instance builds its index. No operation of
+this build takes an index from another instance, so such an entry has no index.
+`code.repos` and `code.index_status` report the entry's `indexer`. A value that is
+neither skips the entry: the server logs the reason once and counts the entry in
+`loom.code.repos_config_errors`. What such an entry refuses is in the
+[runbook](../../operations/code-index-operations.md#an-entry-indexed-by-another-loom-instance).
+
 ## Who can read
 
 Code namespaces follow the usual grant rules
@@ -257,7 +266,8 @@ row.
 
 An entry's directory row is written by `loom code init`, the first ingest pass that finds
 its mirror cloned, `code.repo.add` and `code.repo.add_branch`, and by `code.repo.set_access`
-on a branch added here that has none. A repository registered `open` keeps that rule when
+on a branch added here that has none. An entry whose `indexer` is `external` has no
+mirror: an ingest pass writes its row. A repository registered `open` keeps that rule when
 its entry later restricts it, until `code.repo.set_access` sets `approval`. A row first
 registered as a memory namespace stays one until an admin of it calls `namespace.register`
 with `kind: "code"`.
@@ -280,7 +290,7 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 
 | Symptom                                                  | Cause and fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A configured entry never indexes                         | no `git_head` watermark: run `loom code init` and `loom code backfill`; or the namespace was added from the page (removed since or not), and the log says the entry is skipped: list it under another namespace                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| A configured entry never indexes                         | no `git_head` watermark: run `loom code init` and `loom code backfill`; or the namespace was added from the page (removed since or not), and the log says the entry is skipped: list it under another namespace; or its `indexer` is `external`, and this deployment does not index it                                                                                                                                                                                                                                                                                                                                                                                                |
 | Adding a repository answers `SANDBOX_UNAVAILABLE`        | this deployment cannot run the sandbox: list the repository in `LOOM_CODE_REPOS_JSON` instead (unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which skips those too), or see the [sandbox requirements](../../operations/code-index-operations.md#repository-job-sandbox)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Adding a repository answers `AUTH_INSUFFICIENT`          | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A self-service card stays at `error`                     | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |

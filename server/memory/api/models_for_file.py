@@ -165,3 +165,7 @@ class MemoryForFileOutput(BaseModel):
     # rows the op records as served to the agent. Not in the MCP result, which would
     # repeat `rendered`.
     printed: list[_MemoryForFilePrintedRow] = Field(default_factory=list)
+    # Rows the read selected that the memory authority no longer serves at the revision
+    # read (rewritten, retired, deleted, redacted or expired since): dropped with no
+    # refill, so a short answer says why. 0 with ClickHouse as the only authority.
+    stale_dropped: int = 0

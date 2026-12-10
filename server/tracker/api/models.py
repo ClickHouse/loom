@@ -19,6 +19,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.core.past_time import Coverage
 from server.operations.base import MCP_HIDDEN
 
 # One frame, symbol, trace line or path: a deep template frame runs to a few thousand
@@ -571,16 +572,20 @@ class TrackerDuplicateCheckOutput(BaseModel):
     # On none / related, PRs that may already address the
     # draft (code.pr_check) — [{number, title, state, relation, score, merged_at}]
     related_prs: list[dict[str, Any]] = Field(default_factory=list)
+    # Set when `as_of` was sent: which items existed and whether each was closed are as
+    # of that instant (level `identified`); their titles, texts, vectors and the
+    # thresholds are today's, so the block is never complete.
+    coverage: Coverage | None = None
 
 
 class TrackerSourceListInput(BaseModel):
     """The tracker sources of an org: every configured source with
     its contract verdict, breaker and freshness, and the tracker namespaces reading
     it — each with the directory row's effective join rule and the caller's
-    own standing there (`member_role`, `pending_role`) and, for a caller that reads
-    through a creator, the creator's role there (`inherited_role`), so a card can
-    offer Join / Request / Open without another call. Org-level: any signed-in
-    principal of the org may read it; no user or password is ever returned."""
+    own grant and request there (`member_role`, `pending_role`) and the role it reads
+    the namespace with (`held_role`), so a card can offer Join / Request / Open without
+    another call. Org-level: any signed-in principal of the org may read it; no user or
+    password is ever returned."""
 
     org: str = Field(..., description="The org whose tracker sources to list.")
     # Right after the caller's own add — re-read the registry
@@ -594,13 +599,15 @@ class TrackerSourceListOutput(BaseModel):
     #   breaker: {state, consecutive_failures},
     #   freshness: {issues, prs, last_refresh_at} (a standard namespace's view; {} when
     #              the source could not be read in time or has none),
-    #   namespaces: [{namespace, kind: "qa", visibility, repos[], classification,
+    #   namespaces: [{namespace, kind: "tracker", visibility, repos[], classification,
     #                 join_policy (effective: open|approval|closed), registered,
-    #                 member_role, pending_role,
-    #                 inherited_role (the creator's role an inheriting service account
-    #                 or a delegated token reads with, a delegated token's capped at its
-    #                 claim, where it holds no grant of its own, off a restricted
-    #                 namespace; "" otherwise)}]}]
+    #                 member_role, pending_role (the caller's own grant and request,
+    #                 which Leave and Withdraw end),
+    #                 held_role (the role the caller holds it with: its own grant's,
+    #                 else an inheriting service account's creator's off a restricted
+    #                 namespace; a delegated token's, as its gate admits it, its
+    #                 creator's within the token's claim and, on a restricted namespace,
+    #                 at most its own grant; "" for none)}]}]
     sources: list[dict[str, Any]] = Field(default_factory=list)
     # Whether tracker.source.add/rotate/remove answer on this
     # deployment (LOOM_TRACKER_SELF_SERVICE_ENABLED) — the page offers the

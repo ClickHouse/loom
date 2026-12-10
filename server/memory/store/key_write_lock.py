@@ -1,10 +1,12 @@
-"""Per-key lock for conditional memory writes (`memory.set`'s `if_match_sha256`,
-`memory.delete_version`).
+"""Per-key lock for memory writes whose check runs before their insert.
 
 The check runs before the insert (for a set, before the embed too), so two writers could
 both pass it. Writers of one key are serialized per process, and across processes by a
 lease (`server.core.leases`); a Keeper that fails refuses the write (503) rather than lock
-this process alone. `lease` holds a lock of any name across hosts for as long as a job runs.
+this process alone. Under the Postgres authority these writers also commit only over the
+head they read, and still take the lock, which the build before this one relies on
+(rolling-upgrades rule 151). `lease` holds a lock of any name across hosts for as long as a
+job runs.
 """
 
 from __future__ import annotations

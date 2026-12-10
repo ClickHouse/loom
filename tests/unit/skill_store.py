@@ -9,9 +9,10 @@
 seams of a save, a fork, a delete, a decision, a listing or a usage report that reach
 other stores: the fleet gate, the namespace kinds, the namespace's claim, the role
 gate, the alias directory, the namespaces the caller took up, the audit log, the
-request ledger and the namespace's retention. The role gate answers from the token's
-role claims, as `tests/unit/test_reviewer_rule.py` does, and so does the check a fork
-makes of the namespace that holds the original (`authz.row_in_scope`).
+request ledger, the namespace's retention, and the run ledger and the memory store a
+revision's evidence is read from. The role gate answers from the token's role claims, as
+`tests/unit/test_reviewer_rule.py` does, and so does the check a fork or a save with
+evidence makes of another namespace (`authz.row_in_scope`).
 
 `ORIGINAL` is a second namespace: `Skills.original` puts a published skill there for a
 fork to copy.
@@ -36,6 +37,7 @@ from server.identity.api.models_skills import SkillFile, SkillForkInput, SkillSa
 from server.identity.app import (
     namespace_membership,
     skill_delete,
+    skill_evidence,
     skill_save,
     skill_usage,
     skills,
@@ -137,6 +139,23 @@ class Skills:
         self.retention_days = 0
         # The namespaces whose skill rows or text a call read, in order.
         self.read: list[str] = []
+        # What the read of the rows' `origin` and the read of the last deciding acts
+        # were asked, in order, and whether each fails.
+        self.origins_asked: list[list[tuple[str, int]]] = []
+        self.origins_fail = False
+        self.last_asked: list[dict[str, Any]] = []
+        self.last_fails = False
+        # The `(namespace, id)` pairs of the runs and the memories that exist, what each
+        # evidence reader was asked (its kind, and whether the namespace's claim was
+        # held), whether each fails, the namespaces `row_in_scope` was asked about, and
+        # whether the claim is held now.
+        self.runs: set[tuple[str, str]] = set()
+        self.memories: set[tuple[str, str]] = set()
+        self.evidence_reads: list[tuple[str, bool]] = []
+        self.runs_fail = False
+        self.memories_fail = False
+        self.scopes_asked: list[str] = []
+        self.claimed = False
 
     def add(self, name: str, seq: int, act: str, revision: int, sha: str, **fields: Any) -> None:
         """A row another call, or a later build, wrote."""
@@ -307,9 +326,14 @@ class Skills:
         skipped: Sequence[str],
         *,
         every: Sequence[str],
+        names: Sequence[str] | None = None,
         ch: Any = None,
     ) -> list[dict[str, Any]]:
-        rows = self._of(org, namespaces)
+        if self.last_fails:
+            raise RuntimeError("the read of the last acts failed")
+        asked = {"namespaces": list(namespaces), "skipped": tuple(skipped), "every": tuple(every)}
+        self.last_asked.append({**asked, "names": None if names is None else list(names)})
+        rows = [r for r in self._of(org, namespaces) if names is None or r["name"] in names]
         top: dict[tuple[str, str], int] = {}
         for r in rows:
             if r["act"] not in skipped:
@@ -322,6 +346,15 @@ class Skills:
             or (r["act"] not in skipped and r["seq"] == top[(r["namespace"], r["name"])])
         ]
         return [{c: r[c] for c in _LINE} for r in last]
+
+    async def origins(
+        self, org: str, namespace: str, pairs: Sequence[tuple[str, int]], *, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        if self.origins_fail:
+            raise RuntimeError("the read of the origins failed")
+        self.origins_asked.append(list(pairs))
+        rows = [r for r in self._of(org, [namespace]) if (r["name"], r["seq"]) in pairs]
+        return [{c: r[c] for c in ("name", "seq", "origin")} for r in rows]
 
     async def skill_acts(
         self, org: str, namespace: str, name: str, *, ch: Any = None
@@ -355,6 +388,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         "insert_rows",
         "namespace_acts",
         "last_acts_but",
+        "origins",
         "skill_acts",
         "body",
         "removal_unfinished",
@@ -375,15 +409,36 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     @asynccontextmanager
     async def holding(name: str, **_: Any) -> AsyncIterator[bool]:
         store.claims.append(name)
-        yield store.held
+        store.claimed = True
+        try:
+            yield store.held
+        finally:
+            store.claimed = False
 
     async def admits(self: authz.CachedGate, namespace: str, role: Role) -> bool:
         return namespace in self.auth.namespaces and any(r >= role for r in self.auth.roles)
 
     async def row_in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
         auth = current_auth()
-        assert auth is not None, "the stand-in answers for a token"
+        store.scopes_asked.append(namespace)
+        if auth is None:  # no auth context reads every namespace, as the gate answers
+            return True
         return namespace in auth.namespaces and any(r >= role for r in auth.roles)
+
+    async def existing_run_ids(org: str, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
+        store.evidence_reads.append(("run", store.claimed))
+        if store.runs_fail:
+            raise RuntimeError("the run ledger read failed")
+        return set(pairs) & store.runs
+
+    async def live_or_merged(
+        org: str, pairs: Sequence[tuple[str, str]], *, strong: bool
+    ) -> dict[tuple[str, str], bool]:
+        assert strong, "evidence is read with sequential consistency"
+        store.evidence_reads.append(("memory", store.claimed))
+        if store.memories_fail:
+            raise RuntimeError("the memory head read failed")
+        return {pair: pair in store.memories for pair in pairs}
 
     async def to_search(org: str, namespace: str, scope: str | None, **_: Any) -> Split:
         if scope != "all_mine":
@@ -408,6 +463,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     async def retention_days(org: str, namespace: str, **_: Any) -> int:
         return store.retention_days
 
+    monkeypatch.setattr(skill_evidence.runs, "existing_run_ids", existing_run_ids)
+    monkeypatch.setattr(skill_evidence.id_liveness, "live_or_merged", live_or_merged)
     monkeypatch.setattr(skill_fetches, "fetch_groups", store.fetch_groups)
     monkeypatch.setattr(skill_usage, "namespace_retention_days", retention_days)
     monkeypatch.setattr(aliases, "read_aliases", read_aliases)

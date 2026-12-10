@@ -342,10 +342,15 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # The pending count is shown, never the mined documents' addresses.
     # The fields only a source assigned to a worker subject fills stay empty.
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
+    assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only)
-    # A source that is not assigned is in neither of the list's counts.
-    assert listed.copy_counts.model_dump() == {"expired_sources_week": 0, "silent_sources": 0}
+    # A source that is not assigned is in none of the list's counts.
+    assert listed.copy_counts.model_dump() == {
+        "expired_sources_week": 0,
+        "silent_sources": 0,
+        "withheld_sources": 0,
+    }
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.documents[0].source_uri == "https://x/1"
@@ -1157,6 +1162,25 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
     with pytest.raises(ValidationError, match="which this operation does not manage") as refused:
         asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
     assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
+    assert fake.rows == before
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"mine_decisions": True}, {"mine_decisions": False}, {"include": ["pdf"]}],
+    ids=["mining-on", "mining-off", "include"],
+)
+def test_a_pause_beside_another_change_of_a_worker_source_is_refused_as_one(fake, change):
+    """Fails when `paused` beside another change of a worker source writes a row, or is
+    answered with that change's own refusal instead of the worker source's."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key], credential_mode="worker", access=domain.MIRRORED_ACCESS
+    )
+    before = dict(fake.rows)
+    body = _update(paused=True, **change)
+    assert _code(app.handle_knowledge_source_update(body)) == "SOURCE_WORKER_OWNED"
     assert fake.rows == before
 
 

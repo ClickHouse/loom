@@ -678,8 +678,15 @@ def test_reversal_by_origin_deletes_one_revisions_copies(
         "share/a",
         "share/b",
     ]
+    # The write names the rows the preview showed, each at the version it showed.
+    rows = [
+        {"memory_key": r["memory_key"], "version": r["version_text"]}
+        for r in seen["rows"]
+        if r["status"] == "would_apply"
+    ]
+    reviewed = {k: v for k, v in apply.items() if k != "limit"} | {"target": {"rows": rows}}
     done = ok(
-        control_plane_url, pair.bob, "memory.apply", {**pair.scope, **apply, "dry_run": False}
+        control_plane_url, pair.bob, "memory.apply", {**pair.scope, **reviewed, "dry_run": False}
     )
     assert sorted(r["memory_key"] for r in done["rows"] if r["status"] == "applied") == [
         "share/a",

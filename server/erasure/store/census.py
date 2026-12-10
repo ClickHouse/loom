@@ -36,6 +36,8 @@ from server.erasure.store.predicates import (
     NS_EQ,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    PROMOTED_FROM_USER,
+    PROMOTED_FROM_USER_SUMMARY,
     RECEIPT_READER_UP_TO,
     REMINDER_ACCOUNTS,
     REPORT_PERSON,
@@ -128,6 +130,20 @@ _CENSUS: tuple[Substrate, ...] = (
     # Counted in the namespace scope, where `shared.tombstone` takes every promoted row of
     # the namespace; a user erasure's `shared.tombstone` matches by provenance, uncounted.
     Substrate("loom.shared", LIVE, None, "shared.tombstone", None),
+    # Every version of a shared copy, which a read at a past record time serves from. In
+    # the user scope the count is of the rows the step deletes: the copies promoted from
+    # the user's own memories and those promoted from a summary of them. The summaries
+    # are read at census time from loom.memory's tombstoned rows, their history deleted:
+    # a summary rebuilt without the user, which only the deleted history named, is not
+    # counted, and under a purge the rows are gone and that half reads 0, as
+    # `USER_CHUNKS` does.
+    Substrate(
+        "loom.shared_versions",
+        "1",
+        f"({PROMOTED_FROM_USER} OR {PROMOTED_FROM_USER_SUMMARY})",
+        "shared_versions.delete",
+        "shared_versions.delete",
+    ),
     Substrate(
         "loom.memory_embeddings",
         LIVE,
@@ -590,13 +606,24 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.chunk_vectors", "1", UID, "chunk_vectors.drop", "chunk_vectors.drop", final=False
     ),
+    # The index table for memory search vectors: a copy of each indexed search
+    # document's vector under its identity, scope, key and version. Its step drops whole
+    # partitions, so every row of a namespace in scope leaves, and any row counts.
+    Substrate(
+        "loom.memory_vectors", "1", UID, "memory_vectors.drop", "memory_vectors.drop", final=False
+    ),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The
 # registry test holds each saga's step list to `_CENSUS` owners ∪ these, so a
 # step cannot appear without saying whether the census sees its table.
 #   entity_canonical_map.tombstone   — alias map, no memory content.
-#   agent_events.scrub               — identity scrubbed, rows kept for cost.
+#   agent_events.scrub               — identity scrubbed, rows kept for cost;
+#                                       the user's rows of the hourly spend
+#                                       rollup deleted and counted by the step
+#                                       itself. Not counted here: a namespace
+#                                       erasure keeps the rollup's namespace
+#                                       rows, as it keeps the events.
 #   subject_last_seen.delete         — an end user's newest-call row: an
 #                                       identifier, no memory content.
 #   shared_embeddings.tombstone      — in the user scope, the search rows of the
@@ -659,8 +686,14 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "authority_copy.forget": (),
     # Captures retained hash-only consent policy; this auxiliary step erases no table.
     "memory.refusals": (),
+    # Captures again what the removed deliveries landed; erases no table.
+    "memory.refusals.delivered": (),
     "entity_canonical_map.tombstone": ("loom.entity_canonical_map",),
-    "agent_events.scrub": ("loom.agent_events", "loom.agent_events_private"),
+    "agent_events.scrub": (
+        "loom.agent_events",
+        "loom.agent_events_private",
+        "loom.agent_spend_hourly",
+    ),
     "subject_last_seen.delete": ("loom.subject_last_seen",),
     "shared_embeddings.tombstone": ("loom.memory_embeddings",),
     "consolidated.tombstone": ("loom.memory", "loom.memory_embeddings", "loom.memory_code_links"),
@@ -705,6 +738,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A namespace erasure deletes its rows after the drop, a user erasure writes its
     # reset requests there; not counted. The step's census row is `loom.chunk_vectors`.
     "chunk_vectors.drop": ("loom.chunk_vector_state",),
+    # The same for the memory index (and its purge and size rows: requests and counts);
+    # its census row is `loom.memory_vectors`.
+    "memory_vectors.drop": ("loom.memory_vector_state",),
 }
 
 # Every other `loom.*` table in schemas/schema.sql, with the reason it holds
@@ -834,6 +870,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.revoked_tokens": "auth plane: revoked JWT ids.",
     "loom.machine_identities": "auth plane: registered bots and their public keys; no memory.",
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
+    "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
+    "loom.retention_restamps": (
+        "the retention ledger: org, namespace and table names with the times of the "
+        "lowerings each table's TTL recalculation covered; no memory."
+    ),
     "loom.extraction_policies": "the operator's rules for what extraction stores; no memory.",
     "loom.sso_links": (
         "auth plane: verified account links and signed issuer/domain evidence; no memory content."
@@ -867,6 +908,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_served_daily": "agent reads that returned a memory, per day; counts by memory_id.",
     "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",
     "loom.agent_cost_rollup_daily": "cost aggregates per (org, namespace, agent, day, operation).",
+    "loom.usage_meter": (
+        "the billing record: each process's running request counts and model spend per "
+        "(org, day, meter); counts keyed by org name, no namespace, user or content; "
+        "expires after 400 days."
+    ),
     "loom.namespace_finding_counts": (
         "counts of findings per (org, namespace, day): rule codes and kind names the "
         "server defines, counts, severities and rule versions; no key, value, user, "

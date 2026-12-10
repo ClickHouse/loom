@@ -271,6 +271,14 @@ curl -sX POST "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $LO
   -d '{"org":"acme","namespace":"support","query":"refund policy for annual plans"}'
 ```
 
+A document read under a token narrowed to a user or a session whose read scope does not
+resolve is listed under the run its request carries, like any read: `knowledge.search`
+and `knowledge.get` take no user and no session, so the read is served and its receipt
+names the token's subject and no end user
+([a read scope that does not resolve](../architecture/read-receipts.md#a-read-scope-that-does-not-resolve)).
+Every end user served through that token is one reader of the document. Over MCP such
+a read joins no session run and is listed under none.
+
 ### A run opened in an MCP session
 
 A run opened with `run.begin` in an MCP session names the session's run in
@@ -507,11 +515,13 @@ A retraction reaches only labels that carry a principal, never the server's own 
 events (recalls, an answer's citations); a label with no principal stamped on it is out of
 reach. It leaves:
 
-- the `evidence_count` and `recall_count` kept on the memory row, which only ever grow and
-  which the list score reads. `memory.get` shows the usage totals' evidence count instead
-  while it is above zero, so it drops as labels are retracted, and shows the row's count
-  again (the most it reached, plus one for the write) once a retraction brings the
-  totals to zero;
+- the `evidence_count` and `recall_count` kept on the memory row, the counts of its last
+  write. A read serves the greater of the row's evidence count and one more than the usage
+  totals', so the evidence count that `memory.get` serves drops as labels are retracted,
+  and the list score's at the usage fold's next pass, down to the row's. A row written
+  with folded counts keeps them as that floor: a row an older server's usage fold raised,
+  and under the Postgres authority each revision built from a head, which carries the
+  head's folded counts into its row;
 - a quarantine that negative outcomes triggered;
 - the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
 - a label still in another server process's write buffer, which lands within a second, and
@@ -721,23 +731,24 @@ so no run dated before the erasure comes back.
 
 ## Ids the server reserves
 
-Two shapes of `run_id` are the server's, and `run.begin` hands out neither:
+Three shapes of `run_id` are the server's, and `run.begin` hands out none of them:
 
-| Shape                        | The row under it                                                                                |
-| ---------------------------- | ----------------------------------------------------------------------------------------------- |
-| `mcp-` and 40 hex digits     | An MCP session's run, which the transport opens and closes ([MCP sessions](#mcp-sessions)).     |
-| `cur-` and 10 decimal digits | A curator pass, which only the server writes. The digits are the pass's start in epoch seconds. |
+| Shape                         | The row under it                                                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `mcp-` and 40 hex digits      | An MCP session's run, which the transport opens and closes ([MCP sessions](#mcp-sessions)).                                   |
+| `cur-` and 10 decimal digits  | A curator pass, which only the server writes. The digits are the pass's start in epoch seconds.                               |
+| `curq-` and 10 decimal digits | A request for the curator's opinions, which only the server writes. The digits are the second it was filed, in epoch seconds. |
 
-A `run.begin` that supplies an id of either shape opens a run under an id the server
-makes for that caller, as it does for an id another user holds. The answer carries the
-id to use, and the same begin sent again lands on the same run.
+A `run.begin` that supplies an id of one of these shapes opens a run under an id the
+server makes for that caller, as it does for an id another user holds. The answer carries
+the id to use, and the same begin sent again lands on the same run.
 
-A curator pass's id is refused whether or not a row holds it. `run.complete` and
-`run.grade` on one answer as for a run that does not exist, and a grade addressed by
-`session_id` leaves a pass's row out. `run.get` and `run.list` serve the row to whoever
-may read the namespace's runs. The row is no agent's work, so three reads leave it out:
-`run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
-manifest of a context pack.
+The id of a curator pass or of a request is refused whether or not a row holds it.
+`run.complete` and `run.grade` on one answer as for a run that does not exist, and a
+grade addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a
+pass's row to whoever may read the namespace's runs. Neither row is an agent's work, so
+three reads leave both out: `run.list(grade="ungraded")`, the run count of
+`namespace.inventory`, and the runs manifest of a context pack.
 
 ### Curator passes
 
@@ -762,6 +773,16 @@ passes: the Runs page starts its agent filter from `agent`, and then shows runs 
 memory activity as well, since a pass has none. The page's default list hides such runs,
 so it leaves passes out. A pass is drawn with its run id where another run with no memory
 activity says so, and its replay has no note about memory activity and no grade.
+
+The worker also writes one row for each
+[request for opinions](../architecture/curator.md#a-request-for-opinions) on chosen
+proposals, under a `curq-` id. That row is the worker's own record of the request and no
+run a caller reads: `run.list` leaves it out of every page and count, and `run.get` and
+`run.reliance` answer `found: false` for its id. `run.retract_credit` reads the id as
+one with no row, and a reference to a run under it, in a report, a suite's origin or a
+skill's evidence, reads as a reference to no run. The request's state is the `request`
+field of the `opinions` section of `curator.status`, which a namespace's administrators
+read.
 
 ## A link to a run
 

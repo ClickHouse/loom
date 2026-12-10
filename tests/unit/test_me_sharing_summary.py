@@ -117,3 +117,40 @@ def test_the_single_user_sees_its_quiet_namespaces(monkeypatch: pytest.MonkeyPat
     assert [n["namespace"] for n in body["namespaces"]] == ["local"]
     assert body["totals"]["namespaces"] == 1
     assert not any("test-suite" in sql for sql in ch.sql)
+
+
+def test_a_taken_up_search_counts_as_a_search_across_namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the summary's cross-namespace count compares the recorded scope with one
+    literal, so a `taken_up` search is counted as a plain recall."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.identity.app import me_callers
+    from server.identity.app.me_routes import me_router
+    from server.settings import settings
+
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _Recording(_GrantsCH):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append((sql, dict(params or {})))
+            return await super().query_all(sql, params)
+
+    ch = _Recording()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+    async def aliases(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(me_callers, "subject_aliases_of", aliases)
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr(settings, "auth_required", False)
+    app = FastAPI()
+    app.include_router(me_router)
+    assert TestClient(app).get("/v1/me/sharing-summary").status_code == 200
+    [(sql, params)] = [(s, p) for s, p in sent if "AS cross_ns" in s]
+    assert "args['namespace_scope'] IN {cross:Array(String)}" in sql
+    assert "'all_mine'" not in sql
+    assert params["cross"] == ["all_mine", "taken_up"]

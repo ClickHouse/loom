@@ -16,7 +16,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -33,6 +33,21 @@ KeyInNamespace = tuple[str, str, str, str]
 
 
 IDENTITY_COLUMNS = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+
+
+# The most ids one `live_heads` read takes: a caller with more reads in batches.
+# not a setting: the size of one statement's id list, which callers' batches are cut to
+LIVE_HEADS_IDS_MAX = 1000
+
+
+class IdHead(NamedTuple):
+    """The newest row of one key that carries a memory id (`live_heads`)."""
+
+    namespace: str
+    memory_id: str
+    tombstoned_at: datetime | None
+    status: str
+    redacted: bool
 
 
 def row_field(row: Any, name: str) -> Any:
@@ -243,9 +258,14 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             "value_truncated",
         }
     )
-    state["value"] = json.dumps(row.value, sort_keys=True, separators=(",", ":"), default=str)
+    state["value"] = compared_value(row)
     state["updated_at"] = row.updated_at or row.created_at
     return state
+
+
+def compared_value(row: MemoryRow) -> str:
+    """`row`'s value as `memory_head_state` compares it."""
+    return json.dumps(row.value, sort_keys=True, separators=(",", ":"), default=str)
 
 
 # Canonical column list for loom.memory — single source of truth for

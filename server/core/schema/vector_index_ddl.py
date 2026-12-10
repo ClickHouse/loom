@@ -1,4 +1,4 @@
-"""The vector index of `loom.chunk_vectors`, at the width a deployment stores.
+"""The vector index of each index table, at the width a deployment stores.
 
 A `vector_similarity` index fixes the vector's dimension, and ClickHouse refuses
 a whole insert that carries a vector of another width. The migration that
@@ -9,15 +9,16 @@ stores when it applies the statement, as it renders the codec width
 new width (`redeclare_statements`). The migration file stays byte-identical:
 its checksum is recorded.
 
-The index is the only one a migration declares; `tests/unit/test_schema_baseline.py`
-holds that.
+The index tables (`INDEX_TABLES`) are the only tables a migration declares a vector
+index on; `tests/unit/test_schema_baseline.py` holds that.
 """
 
 from __future__ import annotations
 
 import re
 
-INDEX_TABLE = "chunk_vectors"
+# Every table that holds a copy of a source table's vectors under the index.
+INDEX_TABLES: tuple[str, ...] = ("chunk_vectors", "memory_vectors")
 INDEX_COLUMN = "embedding"
 INDEX_NAME = "embedding_hnsw"
 
@@ -57,7 +58,8 @@ def index_type(dim: int) -> str:
 
 
 _CREATE_RE = re.compile(
-    rf"^\s*CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:`?loom`?\.)?`?{INDEX_TABLE}`?\s*\(",
+    r"^\s*CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:`?loom`?\.)?`?"
+    rf"(?:{'|'.join(INDEX_TABLES)})`?\s*\(",
     re.IGNORECASE,
 )
 # The declared index, up to its dimension and quantization.
@@ -86,7 +88,7 @@ def declared_width(type_full: str) -> int:
 
 
 def declares_index(stmt: str) -> bool:
-    """Whether `stmt` creates the index table with its index."""
+    """Whether `stmt` creates an index table with its index."""
     return bool(_CREATE_RE.match(stmt) and _DECLARED_RE.search(stmt))
 
 
@@ -100,14 +102,16 @@ def rewrite_statement(stmt: str, dim: int) -> str:
 
 def is_declared_index(table: str, line: str) -> bool:
     """Whether `line` of `table`'s DDL is the index a migration declares."""
-    return table == INDEX_TABLE and bool(_DECLARED_RE.search(line))
+    return table in INDEX_TABLES and bool(_DECLARED_RE.search(line))
 
 
-def redeclare_statements(dim: int) -> tuple[str, str]:
-    """Drop the index and add it for `dim`-wide vectors. Each statement is
-    idempotent, so a caller that lost a response sends both again."""
+def redeclare_statements(table: str, dim: int) -> tuple[str, str]:
+    """Drop the index of the index table `table` and add it for `dim`-wide vectors.
+    Each statement is idempotent, so a caller that lost a response sends both again."""
+    if table not in INDEX_TABLES:
+        raise ValueError(f"{table} holds no vector index")
     return (
-        f"ALTER TABLE loom.chunk_vectors DROP INDEX IF EXISTS {INDEX_NAME}",
-        f"ALTER TABLE loom.chunk_vectors ADD INDEX IF NOT EXISTS {INDEX_NAME} {INDEX_COLUMN} "
+        f"ALTER TABLE loom.{table} DROP INDEX IF EXISTS {INDEX_NAME}",
+        f"ALTER TABLE loom.{table} ADD INDEX IF NOT EXISTS {INDEX_NAME} {INDEX_COLUMN} "
         f"TYPE {index_type(dim)} GRANULARITY {GRANULARITY}",
     )

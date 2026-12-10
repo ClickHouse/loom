@@ -24,6 +24,8 @@ Which documents are a source's: see `SYNC_WORKER_ACTOR`.
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -34,10 +36,12 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.hashing import hash_text
 from server.core.leases import LOCK_HOLDER, LOCK_RELEASE
 from server.core.naming import not_reserved_sql
+from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
     assigned_prefix,
+    copy_source_sql,
     decode_assigned_source,
 )
 from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
@@ -304,6 +308,35 @@ async def sources_in(
         params={"org": org, "names": namespaces},
     )
     return [(str(r["namespace"]), str(r["name"])) for r in rows]
+
+
+async def collection_sources(
+    org: str, *, hidden: list[str], limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """`(namespace, name, kind)` of at most `limit` active sources of the org's collections,
+    personal ones and the `hidden` names aside, in `(namespace, name)` order. The kind is
+    the one `knowledge.source.list` answers: `mcp` for a worker row."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, kind, source_kind, credential_mode FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND startsWith(namespace, {collection:String}) "
+        "AND NOT startsWith(namespace, {personal:String}) AND active "
+        "AND namespace NOT IN {hidden:Array(String)} "
+        "ORDER BY namespace, name LIMIT {lim:UInt32}",
+        params={
+            "org": org,
+            "collection": COLLECTION_PREFIX,
+            "personal": PERSONAL_PREFIX,
+            "hidden": hidden,
+            "lim": limit,
+        },
+    )
+    out = []
+    for row in rows:
+        legacy_kind, source_kind = str(row["kind"] or ""), str(row["source_kind"] or "")
+        worker = worker_source_marker(source_kind, legacy_kind, str(row["credential_mode"] or ""))
+        kind = "mcp" if worker else source_kind or legacy_kind
+        out.append((str(row["namespace"]), str(row["name"]), kind))
+    return out
 
 
 async def connected_sources(
@@ -1362,6 +1395,52 @@ async def count_assigned_copies(
     return int((row or {}).get("n") or 0)
 
 
+# The sources one count statement names. Each is a bound parameter, which travels as a
+# form field, and ClickHouse refuses a request of more than `http_max_fields` fields,
+# 1,000 by default: half of that, for a server configured lower.
+_COUNT_SOURCES = 500  # not a setting: follows ClickHouse's default limit of form fields
+
+
+async def count_copies_by_source(
+    org: str, namespace: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """How many live copies each assigned source of `source_ids` owns
+    (`assigned_copies`), by source id, grouped by the source id each copy address
+    names. A source that owns none is absent.
+
+    Each asked source is held by its own start of the sort key, so the statement reads
+    the granules the asked sources' key ranges lie in, not the rest of the namespace's
+    copies; a comparison of the id inside the address would give no key range and read
+    every copy of the namespace.
+    Its planning grows with the sources asked, not with the copies the namespace holds.
+    One statement for up to `_COUNT_SOURCES` sources, and one more for each further
+    such list."""
+    ids = sorted(set(source_ids))
+    client = ch or _default_client()
+    counts: dict[str, int] = {}
+    for at in range(0, len(ids), _COUNT_SOURCES):
+        ranges = [assigned_prefix(source_id) for source_id in ids[at : at + _COUNT_SOURCES]]
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            # The longest start, character by character, that the asked addresses share.
+            "prefix": os.path.commonprefix(ranges),
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(ranges),
+        }
+        params.update({f"range{n}": start for n, start in enumerate(ranges)})
+        asked = " OR ".join(
+            f"startsWith(source_uri, {{range{n}:String}})" for n in range(len(ranges))
+        )
+        rows = await client.query_all(
+            f"SELECT {copy_source_sql(params)} AS copy_source, count() AS n {_ASSIGNED_COPIES} "
+            f"AND ({asked}) GROUP BY copy_source LIMIT {{limit:UInt32}}",
+            params=params,
+        )
+        counts.update({str(r["copy_source"]): int(r["n"]) for r in rows})
+    return counts
+
+
 __all__ = [
     "ASSIGNED_PAGE_SIZE",
     "AssignedRow",
@@ -1381,6 +1460,7 @@ __all__ = [
     "assigned_stored_at",
     "copies_at",
     "count_assigned_copies",
+    "count_copies_by_source",
     "count_documents",
     "directory_row",
     "document_at",

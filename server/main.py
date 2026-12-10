@@ -136,6 +136,10 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
     producers = tuple(retirement.get_gate().producers)
     if producers:
         await asyncio.gather(*producers, return_exceptions=True)
+    # After the last request and producer, before the exporter's final export.
+    from server.observability import usage_meter
+
+    await usage_meter.drain()
     _otel.shutdown()
     from server.clients import _http as _http_clients
 
@@ -181,6 +185,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.auth.keyring import weak_keys
 
     boot.require_identity_settings()
+    from server.core import ttl_cache
+
+    ttl_cache.warn_unknown_names()
     boot.require_safe_bind(
         bind_host=settings.bind_host,
         public_base_url=settings.public_base_url,
@@ -305,7 +312,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.insights.app import analysis as _analysis
 
     # Provisioned and probed in the background: the lease can wait for minutes.
-    track(_analysis.start_probe_loop())
+    if settings.ch_users_per_statement():
+        track(_analysis.start_probe_loop())
     track(boot.start_tracker_sources_refresher(ch))
     from server.code.app.index import repo_registry as _repo_registry
 
@@ -324,6 +332,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.boot_warmup_timeout_s,
         ("tracker_registry", "runtime_overrides", "frontend_assets"),
     )
+    # Each process evaluates its own ClickHouse and migrations gates before its first probe.
+    await _readiness.run_startup_gates()
     if lease.held:
         supervisor.start_all()
     else:

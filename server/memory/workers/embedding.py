@@ -34,6 +34,7 @@ from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.store import refusals
 from server.workers import pass_context
 from server.workers.holds import Held, hold_seconds
 from server.workers.status import record_pass
@@ -533,6 +534,27 @@ def _record_fill_outcomes(
         )
 
 
+async def _insert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`insert_embedding_rows` of a pass's rows, sent together. When an erasure holds one
+    of their scopes (`refusals.RefusalLocked`), they are sent again a namespace at a time:
+    the vectors already paid for land for every other namespace, and the held one's stubs
+    wait for the next pass."""
+    try:
+        return await memory_repo.insert_embedding_rows(rows)
+    except refusals.RefusalLocked:
+        log.info("embedding worker: an erasure holds a scope; one namespace at a time")
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault((str(row["org"]), str(row["namespace"])), []).append(row)
+    inserted: list[dict[str, Any]] = []
+    for (org, namespace), group in groups.items():
+        try:
+            inserted += await memory_repo.insert_embedding_rows(group)
+        except refusals.RefusalLocked:
+            log.info("embedding worker: an erasure holds %s/%s; its stubs wait", org, namespace)
+    return inserted
+
+
 async def run_pass(
     cfg: EmbeddingWorkerConfig | None = None,
 ) -> EmbeddingWorkerResult:
@@ -608,7 +630,7 @@ async def run_pass(
         heads = await _stub_heads(rows)
         rows, dropped = await _stubs_still_served(rows, heads, stub_embedding, now)
         if dropped:
-            dropped = await memory_repo.insert_embedding_rows(dropped)
+            dropped = await _insert(dropped)
         writers = await memory_writers(rows) if rows and identity.reads_writer() else {}
         if rows:
             # The texts memory.set stores and embeds for each stub's memory.
@@ -670,10 +692,10 @@ async def run_pass(
                 replacements.extend(_replacement_rows(r, vec, embedder, stub_embedding, now, fill))
             # Refresh mutable facets, then report only acknowledged publications.
             await _refresh_entities(replacements + retries)
-            replacements = await memory_repo.insert_embedding_rows(replacements)
+            replacements = await _insert(replacements)
             await memory_repo.retire_copies_under_unembedded_heads(replacements)
             await memory_repo.index_late_rows(replacements)
-            retries = await memory_repo.insert_embedding_rows(retries)
+            retries = await _insert(retries)
             _record_fill_outcomes(replacements, retries, result)
 
         rec.outcome = _outcome(

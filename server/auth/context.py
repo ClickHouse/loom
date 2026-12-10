@@ -42,6 +42,23 @@ def current_caller() -> tuple[str, str | None]:
     return auth.subject or "", auth.org
 
 
+def caller_org(auth: Any) -> str | None:
+    """The org a caller acts in by default: its token's (the self-signup org for
+    a `*` token), or the single-user org with no auth; None when no caller can
+    be identified."""
+    from server.settings import settings
+
+    if auth is not None:
+        if not auth.subject:
+            return None
+        if auth.org and auth.org != "*":
+            return str(auth.org)
+        return settings.self_signup_org
+    if settings.effective_identity_provider() == "single-user":
+        return settings.self_signup_org
+    return None
+
+
 def quota_key_for(auth: AuthInfo | None) -> str:
     """The ClickHouse quota key of a verified caller, `<org>:<subject>`; '' without one."""
     if auth is None:

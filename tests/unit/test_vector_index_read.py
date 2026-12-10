@@ -26,16 +26,19 @@ from typing import Any
 import pytest
 
 from server.core.ch import sequential_reads_var
-from server.knowledge.app import search, vector_index_read, vector_index_state
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
+from server.knowledge.app import search, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery, hybrid_search
-from server.knowledge.domain import vector_index as vi
+from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.date_range import DateRange
-from server.knowledge.store import vector_index as repo
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import degradations, provider_health
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 ORG, MODEL, WIDTH = "acme", "m", 8
+S = index_state.sql(DOCUMENT_INDEX)
 NOTE = "knowledge: vector_index_fallback ({})"
 
 
@@ -151,11 +154,11 @@ def _q(**over: Any) -> HybridSearchQuery:
 
 @pytest.fixture(autouse=True)
 def _clean() -> Any:
-    vector_index_state.reset_cache()
+    index_state.reset_cache()
     vector_index_read.reset_skips()
     degradations.begin()
     yield
-    vector_index_state.reset_cache()
+    index_state.reset_cache()
     vector_index_read.reset_skips()
     degradations.begin()
 
@@ -171,9 +174,9 @@ def _hold(*states: vi.IndexState, below_age_ms: int = 10**12, read_ago_s: float 
     """Put the org's state in the process's caches, as a read `read_ago_s` ago found it."""
     indexed = frozenset(s.namespace for s in states if s.method == vi.HNSW)
     now = vector_index_read.time.monotonic()
-    vector_index_state._cache[ORG] = (math.inf, vector_index_state._State([], indexed, WIDTH))
-    vector_index_state._fleet = (now, below_age_ms)
-    vector_index_state._verified[ORG] = vector_index_state.Verified(
+    index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, index_state._State([], indexed, WIDTH))
+    index_state._fleet[DOCUMENT_INDEX] = (now, below_age_ms)
+    index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
         {s.namespace: s for s in states}, below_age_ms, now - read_ago_s
     )
 
@@ -276,15 +279,15 @@ async def test_an_unreadable_fleet_is_a_scan_that_says_unverified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fail closed: the method is `hnsw` and the fleet cannot be read, so no index is."""
-    vector_index_state._cache[ORG] = (
+    index_state._cache[(DOCUMENT_INDEX, ORG)] = (
         math.inf,
-        vector_index_state._State([], frozenset({"docs"}), WIDTH),
+        index_state._State([], frozenset({"docs"}), WIDTH),
     )
 
     async def unreadable(*_: Any, **__: Any) -> Any:
         raise ConnectionError("no fleet")
 
-    monkeypatch.setattr(vector_index_state.instances, "read_below", unreadable)
+    monkeypatch.setattr(index_state.instances, "read_below", unreadable)
     ch = _CH(scan=[_scanned("doc://a", 0.4)])
 
     _hits, report = await _search(_q(), ch)
@@ -303,9 +306,9 @@ async def test_the_search_state_is_read_once_and_kept(
     beside."""
     orgs = (ORG, "another-org")
     for org in orgs:
-        vector_index_state._cache[org] = (
+        index_state._cache[(DOCUMENT_INDEX, org)] = (
             math.inf,
-            vector_index_state._State([], frozenset({"docs"}), WIDTH),
+            index_state._State([], frozenset({"docs"}), WIDTH),
         )
     reads: list[str] = []
 
@@ -313,7 +316,7 @@ async def test_the_search_state_is_read_once_and_kept(
         reads.append(f"below {migration}")
         return 10**12, False
 
-    async def states(org: str) -> list[vi.IndexState]:
+    async def states(spec: vi.IndexSpec, org: str) -> list[vi.IndexState]:
         # a `building` row or a reset another replica just took is in the read
         assert sequential_reads_var.get()
         reads.append(f"states {org}")
@@ -324,9 +327,9 @@ async def test_the_search_state_is_read_once_and_kept(
         _hits, report = await _search(_q(org=org), ch)
         assert report.vector_methods() == ["hnsw"]
 
-    monkeypatch.setattr(vector_index_state.instances, "read_below", below)
-    monkeypatch.setattr(vector_index_state.vector_index_repo, "org_build_states", states)
-    fleet = f"below {vi.VECTOR_INDEX_MIGRATION}"
+    monkeypatch.setattr(index_state.instances, "read_below", below)
+    monkeypatch.setattr(index_state, "org_build_states", states)
+    fleet = f"below {DOCUMENT_INDEX.migration}"
     for _ in range(2):
         for org in orgs:
             await searched(org)
@@ -504,7 +507,7 @@ async def test_spare_keys_absorb_a_deleted_chunk(clock: ManualClock) -> None:
     hits, report = await _search(_q(top_k=3), ch)
 
     assert ch.kinds() == ["candidates", "keyed"]
-    assert len(ch.of("keyed")[1]["keys"]) == 3 + vi.CANDIDATE_SPARE_KEYS
+    assert len(ch.of("keyed")[1]["keys"]) == 3 + docs.CANDIDATE_SPARE_KEYS
     assert [h.source_uri for h in hits] == ["doc://00", "doc://02", "doc://03"]
     assert report.vector_methods() == ["hnsw"] and report.vector_index_skipped() == []
 
@@ -670,12 +673,14 @@ async def test_the_fallback_note_stays_out_of_provider_health(clock: ManualClock
     """One namespace's index does not mark the deployment: the note is in `degraded`
     and no provider's failures count it."""
     _hold(_state(build_age_ms=700_000))
-    before = provider_health.status()
+    # The state is the process's: a record another test left would age between two
+    # reads, so the search starts from none.
+    provider_health.reset()
 
     await _search(_q(), _CH(scan=[_scanned("doc://a", 0.4)]))
 
     assert degradations.current() == [NOTE.format("unverified")]
-    assert provider_health.status() == before
+    assert provider_health.status() == {"degraded": False, "providers": {}}
 
 
 def test_the_answer_carries_the_methods_and_the_skipped_namespaces(
@@ -813,7 +818,7 @@ def test_the_org_state_read_is_one_row_a_namespace_of_that_org(tmp_path: Path) -
     ):
         row = {"org": org, "slot": slot, "value": value, "detail": held, "ago": ago}
         run(["USE loom"], insert, row, path=tmp_path)
-    rows = run(["USE loom"], repo.ORG_BUILD_STATES, {"org": "o"}, path=tmp_path)
+    rows = run(["USE loom"], S.org_build_states, {"org": "o"}, path=tmp_path)
     (state,) = [vi.index_state(row) for row in rows]
     assert (state.org, state.namespace, state.method, state.build) == ("o", "docs", "hnsw", "ready")
     assert 30_000 <= state.build_age_ms < 90_000

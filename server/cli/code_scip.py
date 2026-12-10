@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import connect_code_plane, connect_declared, writes
 from server.cli.code_backfill import _record_manual_pass
-from server.cli.code_run import _identity, _note, _repo_cfg
+from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
 
 if TYPE_CHECKING:
     from server.code.app.index.delta_file import DeltaFile
@@ -44,7 +44,7 @@ async def _scip_apply_only(
             file=sys.stderr,
         )
     print(f"applying {args.apply_delta} ({len(delta.paths)} files)…")
-    stats = await apply_delta(repo, org, ns, delta)
+    stats = await apply_delta(repo, org, ns, delta, tier="clang")
     # scip-full runs scip-clang only, so its delta moves the C++ watermark, also
     # where clang is an extra tier beside the entry's own.
     key = watermark_key_for("clang")
@@ -67,7 +67,8 @@ async def _scip_full(args: argparse.Namespace) -> int:
     )
     from server.core.ch import get_client
 
-    cfg = _repo_cfg(args)  # before declaring the org: an unconfigured entry records nothing
+    # Before declaring the org: an unconfigured entry records nothing.
+    cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     # scip-full runs scip-clang; an entry another compiler tier owns (Go,

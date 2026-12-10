@@ -12,6 +12,9 @@ another time can answer for; and correct what a key says about a past period.
   loom history get --guide --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history list --namespace team --known-as-of 2030-01-01T09:00:00Z --prefix deploy/
   loom history list --namespace team --as-of 2029-06-01 --all --json --fail-incomplete
+  loom history list --records service_owner --namespace team --as-of 2029-06-01 \
+      --filter tier=gold
+  loom history list --definitions --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history search "deploy window" --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history search "who owns billing" --namespace team --as-of 2029-06-01 --answer
   loom history changes --namespace team --since 2030-01-01 --kind deleted --all
@@ -56,12 +59,41 @@ arrives, so a page the server refuses leaves those before it printed and the cur
 resume from.
 `--json` prints each page's answer on one line.
 
+`loom history list --records SCHEMA` lists the typed records the schema held at
+`--known-as-of`, or with `--as-of` the record that applied then for each key, with
+`memory.record.query`: one line a record (its key, or its id when it has none, when its
+version was recorded, what happened to the record since, the start of its fields), a
+line when more records matched than `--limit`, and the coverage sentence last.
+`--filter FIELD=VALUE` keeps the records whose field holds that text and may be repeated.
+
+`loom history list --definitions` lists the definitions the namespace shared at
+`--known-as-of`, with `memory.definitions.list`, which takes an administrator: one line
+a definition (its key, its term, `governed` or `lapsed` with the reason, when it was
+promoted), the count against the ceiling, and the coverage sentence last. Definitions
+have a record time only. A definition whose text was deleted since is listed by its key
+with no term.
+
 `loom history search` searches what the namespace held then, with `memory.search`: one
 line a hit (the key, when its version was recorded, `vector` or `words` for what matched
 it, what happened to the key since, the start of its text) and the coverage sentence
 last. Only this namespace is searched, and the ranking and the vectors are today's. The
-default searches every agent's, every user's and every session's keys. `--answer` asks
-`memory.ask` instead and prints the answer, or that it abstained, above the hits.
+default searches every agent's, every user's and every session's keys, and the copies
+the namespace shared then, each marked `(shared)` after its key; `--shared` searches
+those copies alone. `--answer` asks `memory.ask` instead and prints the answer, or that
+it abstained, above the hits.
+
+`loom history search --documents` searches the passages the namespace's documents
+held at `--known-as-of`, with `knowledge.search`: one line a hit (the document, when
+its ingestion was recorded, what happened to it since, the start of the passage) and
+the coverage sentence last. Documents have a record time only.
+
+`loom history document SOURCE_URI` reads a document as it was recorded at
+`--known-as-of`, or at `--revision N`, with `knowledge.get`: its title, its marks
+(`changed since`, `deleted since`, `may have been deleted then`), its text or the
+passages an earlier ingestion wrote, and the coverage sentence last. The title and tags
+of an answer made of passages are today's. `--revisions` lists the document's
+ingestions instead, newest first, with `knowledge.inspect`: one line an ingestion (its
+revision, when it was recorded, when it was retired, its passages).
 
 `loom history changes` lists the keys that changed after `--since` and by `--until`
 (now when it is not given), with `memory.changes`: the counts by kind for the whole
@@ -128,12 +160,19 @@ GET_OP = "memory.get"
 GET_BY_ID_OP = "memory.get_by_id"
 LIST_OP = "memory.list"
 SEARCH_OP = "memory.search"
+# The agent a hit of a shared copy carries.
+_SHARED_AGENT = "_shared"
 ASK_OP = "memory.ask"
 CHANGES_OP = "memory.changes"
 VERSIONS_OP = "memory.history"
 COVERAGE_OP = "namespace.history_coverage"
 AMEND_OP = "memory.amend"
 SKILL_OP = "skill.get"
+RECORDS_OP = "memory.record.query"
+DEFINITIONS_OP = "memory.definitions.list"
+DOCUMENT_OP = "knowledge.get"
+DOCUMENT_SEARCH_OP = "knowledge.search"
+INSPECT_OP = "knowledge.inspect"
 GUIDE_OP = "namespace.guide_get"
 CHANGE_KINDS = ("added", "revised", "retired", "deleted", "restored")
 # The characters of an entry's text one line of `loom history list` shows.
@@ -203,6 +242,23 @@ def add_parser(sub: Any) -> None:
     listed.add_argument(
         "--tag", action="append", default=[], help="only entries with this tag (repeatable)"
     )
+    listed.add_argument(
+        "--records",
+        metavar="SCHEMA",
+        help="list this schema's typed records, not memory keys",
+    )
+    listed.add_argument(
+        "--filter",
+        action="append",
+        default=[],
+        metavar="FIELD=VALUE",
+        help="with --records, only records whose field holds this text (repeatable)",
+    )
+    listed.add_argument(
+        "--definitions",
+        action="store_true",
+        help="list the namespace's shared definitions, not memory keys",
+    )
     listed.add_argument("--limit", type=int, default=100, help="keys a page (default: 100)")
     listed.add_argument("--cursor", help="the next-page cursor a previous page printed")
     listed.add_argument("--all", action="store_true", help="follow the cursor to the last page")
@@ -239,6 +295,7 @@ def add_parser(sub: Any) -> None:
     _add_search(actions)
     _add_versions(actions)
     _add_coverage(actions)
+    _add_document(actions)
     _add_amend(actions)
 
 
@@ -265,7 +322,44 @@ def _add_search(actions: Any) -> None:
         action="store_true",
         help="ask memory.ask and print its answer above the hits it read",
     )
+    search.add_argument(
+        "--shared",
+        action="store_true",
+        help="search only the copies the namespace shared then (not with --answer or --documents)",
+    )
+    search.add_argument(
+        "--documents",
+        action="store_true",
+        help="search the namespace's documents with knowledge.search (needs --known-as-of)",
+    )
     _shared_options(search)
+
+
+def _add_document(actions: Any) -> None:
+    """The `document` command: a document as recorded at a time or at a revision, or
+    the list of its ingestions."""
+    document = actions.add_parser(
+        "document",
+        help="read a document as it was recorded at a time or at a revision",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    document.add_argument("source_uri", metavar="SOURCE_URI", help="the document to read")
+    document.add_argument("--namespace", required=True, help="the document's namespace")
+    document.add_argument(
+        "--known-as-of", metavar="TIME", help="record time: the document as recorded then"
+    )
+    document.add_argument("--revision", type=int, help="the document at this revision")
+    document.add_argument(
+        "--revisions", action="store_true", help="list the document's ingestions instead"
+    )
+    document.add_argument("--json", action="store_true", help="print the operation's answer")
+    document.add_argument(
+        "--fail-incomplete",
+        action="store_true",
+        help="exit 3 when the answer's coverage is not complete, or it carries none",
+    )
+    _session_options(document)
 
 
 def _add_versions(actions: Any) -> None:
@@ -524,6 +618,8 @@ def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
         body["tags"] = list(args.tag)
     if args.stated_only:
         body["stated_dates_only"] = True
+    if args.shared:
+        body["scope"] = "shared"
     return (ASK_OP if args.answer else SEARCH_OP), body
 
 
@@ -535,8 +631,11 @@ def render_hit(hit: Mapping[str, Any]) -> str:
     else:
         whole = str(hit.get("content_excerpt") or "")
         text = _line(whole[:_TEXT_CHARS]) + ("…" if len(whole) > _TEXT_CHARS else "")
-    names = ("memory_key", "recorded_at", "matched_on", "since")
-    return "  ".join((*(_line(hit.get(name) or "") for name in names), text))
+    key = _line(hit.get("memory_key") or "")
+    if hit.get("agent") == _SHARED_AGENT:
+        key += " (shared)"
+    names = ("recorded_at", "matched_on", "since")
+    return "  ".join((key, *(_line(hit.get(name) or "") for name in names), text))
 
 
 def render_search(answer: Mapping[str, Any], asked: bool) -> str:
@@ -563,8 +662,177 @@ async def _search(args: argparse.Namespace, base_url: str | None) -> dict[str, A
         return answer
 
 
+# What a document says about what happened to it since the time asked.
+_DOCUMENT_MARKS = {"changed": "changed since", "deleted": "deleted since"}
+
+
+def _document_marks(answer: Mapping[str, Any]) -> list[str]:
+    marks = [_DOCUMENT_MARKS[s] for s in (answer.get("since"),) if s in _DOCUMENT_MARKS]
+    if answer.get("restored_since"):
+        marks.append("may have been deleted then")
+    return marks
+
+
+def render_document_hit(hit: Mapping[str, Any]) -> str:
+    """One document hit on one line: the document, when its ingestion was recorded,
+    its marks and the start of the passage."""
+    whole = str(hit.get("content") or "")
+    text = _line(whole[:_TEXT_CHARS]) + ("…" if len(whole) > _TEXT_CHARS else "")
+    marks = ", ".join(_document_marks(hit)) or "current"
+    return "  ".join(
+        (_line(hit.get("source_uri") or ""), _line(hit.get("recorded_at") or ""), marks, text)
+    )
+
+
+def render_document_search(answer: Mapping[str, Any]) -> str:
+    """The answer of `loom history search --documents` as lines: the hits, the gaps and
+    the coverage sentence last."""
+    return _sentence_last(answer, [render_document_hit(hit) for hit in answer.get("results") or []])
+
+
+def render_document(answer: Mapping[str, Any]) -> str:
+    """A document as recorded at the time or revision asked: its title, its marks, its
+    text or its passages, and the coverage sentence last."""
+    block = {"coverage": answer.get("history_coverage") or {}}
+    if not answer.get("found"):
+        return _sentence_last(block, ["no document"])
+    head = f"{_line(answer.get('title') or '(no title)')}  revision {answer.get('revision')}"
+    marks = _document_marks(answer)
+    lines = [head + (f"  [{', '.join(marks)}]" if marks else ""), *_marks(answer, "recorded_at")]
+    if answer.get("as_recorded") == "identified":
+        if answer.get("title") is not None:
+            lines.append("  the title and tags are today's")
+        for passage in answer.get("passages") or []:
+            lines += [
+                "",
+                f"passage {passage.get('chunk_idx')}:",
+                _text(str(passage.get("content") or "")),
+            ]
+    else:
+        lines += ["", _text(str(answer.get("content") or ""))]
+    return _sentence_last(block, lines)
+
+
+def render_revisions(report: Mapping[str, Any]) -> str:
+    """A document's ingestions, newest first, one a line."""
+    listed = report.get("listed") or []
+    if not listed:
+        return "no document"
+    doc = listed[0]
+    if doc.get("revisions") is None:
+        return "the revisions could not be read: " + "; ".join(report.get("skipped") or [])
+    state = f"deleted {_line(doc['deleted_at'])}" if doc.get("deleted_at") else "live"
+    lines = [f"{_line(doc.get('title') or '(no title)')}  {state}"]
+    for r in doc["revisions"]:
+        retired = f"retired {_line(r['retired_at'])}" if r.get("retired_at") else "live"
+        lines.append(
+            f"  revision {r.get('revision')}  recorded {_line(r.get('recorded_at'))}  "
+            f"{retired}  {r.get('passages')} passages"
+        )
+    return "\n".join(lines)
+
+
+async def _document(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    async with _session(args, base_url) as agent:
+        body: dict[str, Any] = {
+            "org": agent.org,
+            "namespace": args.namespace,
+            "source_uri": args.source_uri,
+        }
+        if args.revisions:
+            report: dict[str, Any] = await agent.transport.post(f"/v1/{INSPECT_OP}", body)
+            return report
+        if args.known_as_of:
+            body["known_as_of"] = args.known_as_of
+        else:
+            body["revision"] = args.revision
+        answer: dict[str, Any] = await agent.transport.post(f"/v1/{DOCUMENT_OP}", body)
+        return answer
+
+
+def run_document(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom history document`."""
+    named = [bool(args.known_as_of), args.revision is not None, bool(args.revisions)]
+    if sum(named) != 1:
+        print(
+            "loom history document: name one of --known-as-of, --revision and --revisions "
+            "(`loom call knowledge.get` reads today's state)",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        answer = asyncio.run(_document(args, base_url))
+    except PastTimeNotAnswered:
+        return _not_answered("document", args.fail_incomplete)
+    if args.revisions:
+        print(json.dumps(answer, indent=2, default=str) if args.json else render_revisions(answer))
+        return 0
+    print(json.dumps(answer, indent=2, default=str) if args.json else render_document(answer))
+    coverage = answer.get("history_coverage") or {}
+    return 3 if args.fail_incomplete and not coverage.get("complete") else 0
+
+
+async def _search_documents(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    async with _session(args, base_url) as agent:
+        body = {
+            "org": agent.org,
+            "namespace": args.namespace,
+            "query": args.query,
+            "top_k": args.top_k,
+            "known_as_of": args.known_as_of,
+        }
+        if args.tag:
+            body["tags"] = list(args.tag)
+        answer: dict[str, Any] = await agent.transport.post(f"/v1/{DOCUMENT_SEARCH_OP}", body)
+        return answer
+
+
+def run_document_search(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom history search --documents`: documents are read on the record clock
+    alone, in one namespace."""
+    other = [
+        flag
+        for flag, given in (
+            ("--as-of", args.as_of),
+            ("--stated-only", args.stated_only),
+            ("--answer", args.answer),
+            ("--shared", args.shared),
+            ("--user-id", args.user_id),
+            ("--session-id", args.session_id),
+            ("--type", args.memory_type),
+        )
+        if given
+    ]
+    if other or not args.known_as_of:
+        print(
+            "loom history search --documents: send --known-as-of"
+            + (f", without {', '.join(other)}" if other else "")
+            + " (documents have a record time only)",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        answer = asyncio.run(_search_documents(args, base_url))
+    except PastTimeNotAnswered:
+        return _not_answered("search", args.fail_incomplete)
+    print(
+        json.dumps(answer, indent=2, default=str) if args.json else render_document_search(answer)
+    )
+    coverage = answer.get("coverage") or {}
+    return 3 if args.fail_incomplete and not coverage.get("complete") else 0
+
+
 def run_search(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom history search`."""
+    if args.documents:
+        return run_document_search(args, base_url)
+    if args.shared and args.answer:
+        print(
+            "loom history search: --shared searches the shared copies alone and --answer "
+            "asks memory.ask, which has no scope; send one of them",
+            file=sys.stderr,
+        )
+        return 2
     if not args.known_as_of and not args.as_of:
         print(
             "loom history search: name a time with --known-as-of or --as-of "
@@ -595,8 +863,125 @@ def _not_answered(action: str, fail_incomplete: bool) -> int:
     return 3 if fail_incomplete else 1
 
 
+def records_request(args: argparse.Namespace) -> dict[str, Any]:
+    """The arguments of `loom history list --records`."""
+    filters = dict(pair.split("=", 1) for pair in args.filter)
+    body: dict[str, Any] = {"schema_name": args.records, "limit": args.limit}
+    if filters:
+        body["filters"] = filters
+    for name in ("known_as_of", "as_of"):
+        if getattr(args, name):
+            body[name] = getattr(args, name)
+    return body
+
+
+def render_record(row: Mapping[str, Any]) -> str:
+    """One typed record on one line: its key, or its id when it has none, when its
+    version was recorded, what happened to the record since, and the start of its
+    fields."""
+    whole = json.dumps(row.get("record") or {}, default=str, sort_keys=True)
+    text = _line(whole[:_TEXT_CHARS]) + ("…" if len(whole) > _TEXT_CHARS else "")
+    parts = (
+        row.get("memory_key") or row.get("record_id"),
+        row.get("recorded_at") or "",
+        row.get("since") or "",
+    )
+    return "  ".join((*(_line(part) for part in parts), text))
+
+
+def render_records(answer: Mapping[str, Any]) -> str:
+    """The records of the answer, one a line, and the coverage sentence last."""
+    lines = [render_record(row) for row in answer.get("rows") or []]
+    if answer.get("truncated"):
+        lines.append("more records matched than --limit")
+    return _sentence_last(answer, lines)
+
+
+def render_definition(entry: Mapping[str, Any]) -> str:
+    """One shared definition on one line: its key, its term, whether it is governed, and
+    when it was promoted. An entry past the ceiling, and one whose text was deleted
+    since, has no term."""
+    if entry.get("capped"):
+        term, verdict = "(over the ceiling)", ""
+    elif entry.get("verdict") is None:
+        term, verdict = "(text withheld)", ""
+    else:
+        term = _line(entry.get("term") or "(no term)")
+        reason = entry.get("lapse_reason")
+        verdict = _line(entry["verdict"]) + (f" ({_line(reason)})" if reason else "")
+    parts = (_line(entry.get("memory_key")), term, verdict, _line(entry.get("promoted_at") or ""))
+    return "  ".join(parts)
+
+
+def render_definitions(answer: Mapping[str, Any]) -> str:
+    """The definitions of the answer, one a line, their count against the ceiling, and
+    the coverage sentence last."""
+    lines = [render_definition(entry) for entry in answer.get("definitions") or []]
+    lines.append(f"{answer.get('count', 0)} of at most {answer.get('ceiling', 0)}")
+    return _sentence_last(answer, lines)
+
+
+async def _list_kind(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    if args.records:
+        op, named = RECORDS_OP, records_request(args)
+    else:
+        op, named = DEFINITIONS_OP, {"known_as_of": args.known_as_of}
+    async with _session(args, base_url) as agent:
+        body = {"org": agent.org, "namespace": args.namespace, **named}
+        answer: dict[str, Any] = await agent.transport.post(f"/v1/{op}", body)
+        return answer
+
+
+def run_list_kind(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom history list --records SCHEMA` or `--definitions`: one page of one
+    namespace, with none of the flags that select memory keys."""
+    what = "--records" if args.records else "--definitions"
+    other = [
+        flag
+        for flag, given in (
+            ("--definitions", args.records and args.definitions),
+            ("--filter", args.definitions and args.filter),
+            ("--as-of", args.definitions and args.as_of),
+            ("--user-id", args.user_id),
+            ("--session-id", args.session_id),
+            ("--prefix", args.prefix),
+            ("--type", args.memory_type),
+            ("--tag", args.tag),
+            ("--cursor", args.cursor),
+            ("--all", args.all),
+            ("--stated-only", args.stated_only),
+        )
+        if given
+    ]
+    timed = args.known_as_of or (args.records and args.as_of)
+    unpaired = [pair for pair in args.filter if "=" not in pair]
+    if other or not timed or unpaired:
+        times = "--known-as-of or --as-of" if args.records else "--known-as-of"
+        print(
+            f"loom history list {what}: name a time with {times}"
+            + (f", without {', '.join(other)}" if other else "")
+            + (f"; --filter takes FIELD=VALUE, not {', '.join(unpaired)}" if unpaired else ""),
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        answer = asyncio.run(_list_kind(args, base_url))
+    except PastTimeNotAnswered:
+        return _not_answered("list", args.fail_incomplete)
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print(render_records(answer) if args.records else render_definitions(answer))
+    return 3 if args.fail_incomplete and not answer["coverage"].get("complete") else 0
+
+
 def run_list(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom history list`."""
+    if args.records or args.definitions:
+        return run_list_kind(args, base_url)
+    if args.filter:
+        print("loom history list: --filter selects typed records, with --records", file=sys.stderr)
+        return 2
     if not args.known_as_of and not args.as_of:
         print(
             "loom history list: name a time with --known-as-of or --as-of "
@@ -1024,6 +1409,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return run_changes(args, base_url)
     if args.action == "versions":
         return run_versions(args, base_url)
+    if args.action == "document":
+        return run_document(args, base_url)
     if args.action == "amend":
         return run_amend(args, base_url)
     if args.skill or args.guide:

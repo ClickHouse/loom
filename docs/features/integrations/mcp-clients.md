@@ -385,8 +385,10 @@ gemini extensions install https://github.com/ClickHouse/loom --ref v1.4.1
 
 The command pins a release that contains the extension manifest. An unpinned
 install follows the repository's latest release; `--ref <tag-or-branch>` selects a
-different revision. The extension also installs Loom's two agent skills, `loom` and
-`loom-code`. `gemini extensions config clickhouse-loom` changes the two values later; a
+different revision. Gemini CLI loads the skills in the repository's `skills/` folder
+(`loom`, `loom-memory`, `loom-code`, `loom-status`). The walkthrough is
+[Gemini CLI](gemini-cli.md). `gemini extensions config clickhouse-loom` changes the two
+values later; a
 scripted install passes `--skip-settings` and writes `LOOM_MCP_URL` and `LOOM_API_KEY` to
 the extension's `.env` file (`~/.gemini/extensions/clickhouse-loom/.env`).
 `gemini mcp list` shows the `loom` server as connected once the URL and token are right.

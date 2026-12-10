@@ -170,6 +170,97 @@ def test_past_time_skills_across_checks_what_each_build_answers(
     assert scenario.failures[0] == "N answers skill.get with known_as_of with a coverage block"
 
 
+@pytest.mark.parametrize(
+    ("old", "failures"),
+    [
+        # A base build with no `known_as_of` on these ops refuses the field by its code.
+        (_Refusing({"code": "PAST_TIME_UNSUPPORTED"}), 0),
+        # One that drops the field names it, and answers no block.
+        (_Build({"found": True, "ignored_args": ["known_as_of"]}), 0),
+        # A base build that reads at a time answers as N does.
+        (_Build({"history_coverage": {"complete": True}, "coverage": {"complete": True}}), 0),
+        # Today's document: its `coverage` says how much text came back, not what time.
+        (_Build({"found": True, "coverage": {"complete": True}}), 1),
+        # Today's answer with nothing that says the time was not applied, for each op.
+        (_Build({"found": True}), 2),
+        # A refusal for another reason is not the base build declining a time field.
+        (_Refusing({"code": "FORBIDDEN"}), 2),
+    ],
+)
+def test_past_time_documents_across_checks_what_each_build_answers(
+    monkeypatch: pytest.MonkeyPatch, old: _Build, failures: int
+) -> None:
+    """Fails when the gate passes a base build that serves today's document or today's
+    hits for a read at a time with no sign that it did, or when N answers either op
+    with no block."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    old.calls.clear()
+    new = _Build({"history_coverage": {"complete": True}, "coverage": {"complete": True}})
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.past_time_documents_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    for build in (old, new):
+        assert [op for op, _ in build.calls] == ["knowledge.get", "knowledge.search"]
+        assert all(body["known_as_of"] for _, body in build.calls)
+    blind = _Build({"found": True, "coverage": {"complete": True}})
+    scenario = mixed_version.Scenario(old, blind, blind, 0)  # type: ignore[arg-type]
+    scenario.past_time_documents_across()
+    assert scenario.failures[0] == (
+        "N answers knowledge.get with known_as_of with a history_coverage block"
+    )
+
+
+_RESTORED_SINCE = {
+    "found": True,
+    "restored_since": True,
+    "history_coverage": {"gaps": [{"kind": "documents", "reason": "not_recorded", "count": 1}]},
+}
+
+
+@pytest.mark.parametrize(
+    ("old", "read", "failures"),
+    [
+        # A base build whose record keeps no delete time: N marks the document.
+        (_Build({"restored": True}), _RESTORED_SINCE, 0),
+        # A base build whose record keeps it: N reads the document as deleted then.
+        (_Build({"restored": True}), {"found": False, "history_coverage": {"gaps": []}}, 0),
+        # The document served as live then, with nothing that says it may not have been.
+        (_Build({"restored": True}), {"found": True, "history_coverage": {"gaps": []}}, 1),
+        # The mark without the gap, and the gap without the mark.
+        (_Build({"restored": True}), {**_RESTORED_SINCE, "history_coverage": {"gaps": []}}, 1),
+        (_Build({"restored": True}), {**_RESTORED_SINCE, "restored_since": False}, 1),
+        # A base build that restores nothing leaves nothing to read.
+        (_Build({"restored": False, "reason": "not_restorable"}), _RESTORED_SINCE, 1),
+        (_Refusing({"code": "BACKEND_UNAVAILABLE"}), _RESTORED_SINCE, 1),
+        # A base build with no such op answers 404: no restore, no record.
+        (_Absent({"detail": "Not Found"}), _RESTORED_SINCE, 0),
+    ],
+)
+def test_a_restore_by_the_base_build_is_read_on_n_at_a_time_before_it(
+    monkeypatch: pytest.MonkeyPatch, old: _Build, read: dict, failures: int
+) -> None:
+    """Fails when the gate passes N serving, at a time between a delete and the base
+    build's restore, the document as live with no mark and no gap, or passes a base
+    build that did not restore it."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    monkeypatch.setattr(mixed_version.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(mixed_version, "LINK_WAIT_S", 0.0)
+    old.calls.clear()
+    new = _Build(read)
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.base_restore_read_at_a_time()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [op for op, _ in old.calls] == ["knowledge.restore"]
+    written, reads = new.calls[:2], new.calls[2:]
+    assert [op for op, _ in written] == ["knowledge.add", "knowledge.delete"]
+    restored = isinstance(old.reply.get("restored"), bool) and old.reply["restored"]
+    assert bool(reads) is restored
+    for op, body in reads:
+        assert op == "knowledge.get" and body["source_uri"] == old.calls[0][1]["source_uri"]
+        # The time asked lies between the delete and the restore.
+        assert body["known_as_of"] and "known_as_of" not in old.calls[0][1]
+
+
 def _time_field(body: dict) -> str:
     return "known_as_of" if "known_as_of" in body else "as_of"
 
@@ -819,3 +910,57 @@ def test_a_refusal_reads_the_status_and_the_retry_of_any_answer(
     assert sent["url"] == "http://n/v1/knowledge.schema_checks.set"
     assert sent["json"] == {"objects": []}
     assert sent["headers"] == {"Authorization": "Bearer token"}
+
+
+def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:
+    """A promote refuses a text that the builds' conflict threshold judges close to a
+    shared copy under another key, as it judges the two facts of `memories_read_across`:
+    fails when a build promotes a fact close to the copy the other build promoted."""
+    import json
+
+    from server.embedding.fake import FakeNGramEmbedder
+    from server.memory.domain.excerpt import build_excerpt
+
+    env = mixed_version.Server("base", tmp_path, 0, tmp_path).env()
+    embedder = FakeNGramEmbedder(dim=int(env["LOOM_EMBEDDING_MODEL"].rpartition("-")[2]))
+    assert embedder.model_name == env["LOOM_EMBEDDING_MODEL"]
+    reach = 1.0 - float(env["LOOM_CONFLICT_THRESHOLD"])
+    stored = {"facts/N-1": "by N-1", "facts/N": "by N"}
+    shared: dict[str, list[float]] = {}
+    writes: list[tuple[str, str]] = []
+
+    def call(build: str, op: str, body: dict[str, str]) -> dict[str, object]:
+        key = body.get("memory_key", "")
+        if op == "memory.set":
+            stored[key] = body["value"]
+        elif op == "memory.promote":
+            vector = embedder._embed_raw(build_excerpt(json.dumps(stored[key]), memory_key=key))
+            close = [
+                peer
+                for peer, held in shared.items()
+                if peer != key
+                and 1.0 - sum(a * b for a, b in zip(held, vector, strict=True)) <= reach
+            ]
+            assert not close, f"{build} memory.promote: 409 SHARED_CONFLICT {close}"
+            shared[key] = vector
+            writes.append((build, op))
+        elif op == "memory.demote":
+            writes.append((build, op))
+            return {"demoted": shared.pop(key, None) is not None}
+        return {"coverage": {"kinds": [{"kind": "shared", "retained_from": "2024-03-10"}]}}
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.builds = {"N-1": None, "N": None}  # type: ignore[dict-item]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.shared_history_across()
+    assert scenario.failures == []
+    assert writes == [
+        ("N-1", "memory.promote"),
+        ("N", "memory.promote"),
+        ("N-1", "memory.demote"),
+    ]
+    call("N-1", "memory.promote", {"memory_key": "facts/N-1"})
+    with pytest.raises(AssertionError, match="SHARED_CONFLICT"):
+        call("N", "memory.promote", {"memory_key": "facts/N"})

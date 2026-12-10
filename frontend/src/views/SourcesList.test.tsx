@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { listTimeTitle } from "../lib/format";
 import { copyCountsLine, silentLine, type KnowledgeSource, type KnowledgeSourceList } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { entry } from "../test/libraryCollections";
@@ -91,6 +92,7 @@ describe("SourcesList", () => {
     cleanup();
     vi.clearAllMocks();
     useStore.setState({ whoami: null, sessionExpired: false });
+    history.replaceState(null, "", "/");
   });
 
   it("shows a failed read's error and request id, and Retry reads the sources again", async () => {
@@ -306,6 +308,44 @@ describe("SourcesList", () => {
     expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Actions for design-docs" })).not.toBeInTheDocument();
     expect(screen.getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
+  });
+
+  it("a worker source shows its mode and interval", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["viewer"] } });
+    const registered = {
+      ...LISTED.sources[0]!,
+      kind: "mcp",
+      credential_mode: "worker",
+      access: "mirrored",
+      sync: { ...LISTED.sources[0]!.sync, status: "", last_synced_at: "" },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...registered,
+          name: "wiki",
+          worker: { mode: "selected_refresh", interval_seconds: 900, resource_count: 2 },
+          access_rule: { reader_policy: "owner_only", stores_copy: true, later_matches: false },
+        },
+        {
+          ...registered,
+          name: "handbook",
+          worker: { mode: "live", interval_seconds: null, resource_count: 1 },
+          access_rule: { reader_policy: "owner_only", stores_copy: false, later_matches: false },
+        },
+        // A registration the server could not read answers no block: the kind alone.
+        { ...registered, name: "unread", worker: null, access_rule: { reader_policy: "not_stated" } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (name: string) => screen.getByRole("button", { name }).closest("li")!;
+    await screen.findByRole("button", { name: "wiki" });
+    expect(within(row("wiki")).getByText("refreshed every 15 minutes, copy stored")).toBeInTheDocument();
+    expect(within(row("handbook")).getByText("read live")).toBeInTheDocument();
+    expect(within(row("unread")).queryByText(/refreshed|read live|snapshot/)).toBeNull();
+    // The mode is its freshness statement; its sync state stays unshown.
+    expect(screen.getAllByText("Sync state is not shown for worker sources")).toHaveLength(3);
   });
 
   it("names a worker source's kind in words", async () => {
@@ -537,6 +577,154 @@ describe("SourcesList", () => {
     expect(silentLine({ ...silent, silent: false }, "2026-03-05T12:00:00Z", now)).toBe("");
   });
 
+  const hoursFromNow = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  // An assigned source nobody verified for two days: withheld for twelve hours, deleted
+  // in five days.
+  const WITHHELD = {
+    ...ASSIGNED.sync,
+    status: "ok",
+    verified_at: "2026-03-02T09:00:00+00:00",
+    copies_withheld_at: hoursFromNow(-12),
+    copies_delete_at: hoursFromNow(120),
+    copies_withheld: 42,
+  };
+  const NO_COUNTS = { expired_sources_week: 0, silent_sources: 0 };
+
+  function section(manageable = false) {
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    render(
+      <SourcesList org="acme" namespace="docs" place={place} manageable={manageable} section="Sources" panel={panel} />,
+    );
+    return panel;
+  }
+
+  // Fails when a withheld source's row reads "Synced", says nothing of its copies, says it
+  // twice, or keeps the "Not verified for" line beside it; when a status that names its own
+  // remedy loses its badge; or when a served source or one that is not assigned says it.
+  it("the card says how many copies are withheld and when they go", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...ASSIGNED, name: "withheld-notes", sync: { ...WITHHELD, silent: true } },
+        {
+          ...ASSIGNED,
+          name: "reconnect-notes",
+          sync: { ...WITHHELD, status: "needs_reconnect", copies_withheld: 1 },
+        },
+        {
+          ...ASSIGNED,
+          name: "served-notes",
+          sync: { ...WITHHELD, copies_withheld_at: hoursFromNow(12), copies_withheld: null },
+        },
+        { ...LISTED.sources[0]!, name: "shared-docs", sync: WITHHELD },
+      ],
+      copy_counts: { ...NO_COUNTS, withheld_sources: 2 },
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (await screen.findByRole("button", { name: "withheld-notes" })).closest("li")!;
+    const until = listTimeTitle(WITHHELD.copies_delete_at);
+    expect(
+      within(row).getAllByText(
+        `42 copies withheld: not verified since Mar 2, 2026, 09:00 UTC. Deleted on ${until} unless the worker verifies them.`,
+      ),
+    ).toHaveLength(1);
+    expect(within(row).getByText("Copies withheld")).toBeInTheDocument();
+    expect(within(row).queryByText("Synced")).toBeNull();
+    expect(row).not.toHaveTextContent("Not verified for");
+    const reconnect = screen.getByRole("button", { name: "reconnect-notes" }).closest("li")!;
+    expect(within(reconnect).getByText("Needs reconnecting")).toBeInTheDocument();
+    expect(reconnect).toHaveTextContent("1 copy withheld: not verified since");
+    for (const name of ["served-notes", "shared-docs"])
+      expect(screen.getByRole("button", { name }).closest("li")).not.toHaveTextContent(/withheld/i);
+  });
+
+  // Fails when the Library's Sources button says nothing while a source's copies are
+  // withheld, or carries the mark when none is.
+  it("the toggle is marked when a source's copies are withheld", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, copy_counts: { ...NO_COUNTS, withheld_sources: 0 } });
+    let panel = section();
+    const plain = await screen.findByRole("button", { name: "Sources (1)" });
+    const icons = plain.querySelectorAll("svg").length;
+    panel.remove();
+    cleanup();
+
+    sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, copy_counts: { ...NO_COUNTS, withheld_sources: 1 } });
+    panel = section();
+    const marked = await screen.findByRole("button", { name: "Sources (1): 1 source has withheld copies" });
+    expect(marked).toHaveTextContent("Sources (1)");
+    expect(marked.querySelectorAll("svg")).toHaveLength(icons + 1);
+    await userEvent.hover(marked);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Sources (1): 1 source has withheld copies");
+    panel.remove();
+  });
+
+  // Fails when a link or a reload with `sources=open` shows the section closed, when
+  // another value opens it, or when the key shows a section its caller is not shown.
+  it("the address parameter opens the section", async () => {
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    history.replaceState(null, "", "/library?namespace=docs&sources=open");
+    let panel = section();
+    expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sources (1)" })).toHaveAttribute("aria-expanded", "true");
+    panel.remove();
+    cleanup();
+
+    history.replaceState(null, "", "/library?sources=closed");
+    panel = section();
+    expect(await screen.findByRole("button", { name: "Sources (1)" })).toHaveAttribute("aria-expanded", "false");
+    expect(panel).toBeEmptyDOMElement();
+    panel.remove();
+    cleanup();
+
+    // A failed read hides the section from a reader, whatever the address says.
+    history.replaceState(null, "", "/library?sources=open");
+    sources.listKnowledgeSources.mockRejectedValue(failure());
+    panel = section();
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
+    await act(async () => {
+      await sources.listKnowledgeSources.mock.results[2]?.value.catch(() => {});
+    });
+    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    expect(panel).toBeEmptyDOMElement();
+    panel.remove();
+  });
+
+  // Fails when the address does not follow the toggle, so a reload or a copied link shows
+  // the section in another state, or when the toggle drops a key that is not its own.
+  it("closing the section drops the address parameter", async () => {
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    history.replaceState(null, "", "/library?collection=c1");
+    const panel = section();
+    const toggle = await screen.findByRole("button", { name: "Sources (1)" });
+    await userEvent.click(toggle);
+    expect(window.location.search).toBe("?collection=c1&sources=open");
+    expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(window.location.search).toBe("?collection=c1");
+    expect(panel).toBeEmptyDOMElement();
+    panel.remove();
+  });
+
+  it("a server that sends no withheld field shows no mark and no line", async () => {
+    for (const copy_counts of [NO_COUNTS, undefined]) {
+      sources.listKnowledgeSources.mockResolvedValue({
+        enabled: true,
+        sources: [{ ...ASSIGNED, sync: { ...ASSIGNED.sync, status: "ok", verified_at: "2026-03-02T09:00:00+00:00" } }],
+        copy_counts,
+      });
+      const panel = section();
+      const toggle = await screen.findByRole("button", { name: "Sources (1)" });
+      await userEvent.click(toggle);
+      const row = (await within(panel).findByRole("button", { name: "design-docs" })).closest("li")!;
+      expect(within(row).getByText("Synced")).toBeInTheDocument();
+      expect(panel).not.toHaveTextContent(/withheld/i);
+      panel.remove();
+      cleanup();
+      history.replaceState(null, "", "/");
+    }
+  });
+
   it("offers a reader no action on an assigned source", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
     sources.listKnowledgeSources.mockResolvedValue({
@@ -730,13 +918,44 @@ describe("SourcesList", () => {
     expect(screen.queryByText(/Access checked for 0/)).toBeNull();
   });
 
-  it("shows another person's connected source as synced privately, not as never synced", async () => {
+  const CONNECTED_BY = "Connected by bob, who sees its sync state. Ask them to reconnect it if results are missing.";
+
+  it("an administrator reads who connected a source on its card", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    // The server names the owner to the place's administrators and withholds the rest.
     const hidden = { ...connectedSource("another-owner", "bob"), sync: { ...LISTED.sources[0]!.sync, status: "" } };
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [hidden] });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
-    expect(await screen.findByText("Sync state is not available to you")).toBeVisible();
+    const row = (await screen.findByRole("button", { name: "another-owner" })).closest("li");
+    expect(row).toHaveTextContent(CONNECTED_BY);
+    expect(screen.queryByText("Sync state is not available to you")).toBeNull();
+    // Synced privately, not never synced.
     expect(screen.queryByText("Never synced")).toBeNull();
+  });
+
+  it("a reader reads neither", async () => {
+    writer();
+    // The answer of a reader who is no administrator, and of an older server: no owner.
+    const hidden = {
+      ...connectedSource("another-owner", "bob"),
+      owner_subject: "",
+      sync: { ...LISTED.sources[0]!.sync, status: "" },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [hidden] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    expect(await screen.findByText("Sync state is not available to you")).toBeVisible();
+    expect(screen.queryByText(/Connected by/)).toBeNull();
+    expect(screen.queryByText("bob")).toBeNull();
+    expect(screen.queryByText("Never synced")).toBeNull();
+  });
+
+  it("keeps the worker line for a worker source whose answer names an owner", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const worker = { ...connectedSource("worker-pages", "bob"), kind: "mcp", credential_mode: "worker" };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [worker] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    expect(await screen.findByText("Sync state is not shown for worker sources")).toBeVisible();
+    expect(screen.queryByText(/Connected by/)).toBeNull();
   });
 
   it("keeps an owner's own actions when the server withholds the source's details", async () => {

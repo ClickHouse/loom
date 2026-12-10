@@ -3,7 +3,8 @@
 A schema check records which databases, tables, columns and types of a registered
 ClickHouse source a shared memory or a document depends on. A namespace admin writes the
 list; no model reads or extends it. A run compares the list with the source and stores
-what it saw. The group has four experimental operations, all absent from the dashboard:
+what it saw. The group has four experimental operations, and the dashboard calls each
+([in the dashboard](#in-the-dashboard)):
 
 | Operation                      | Role   | What it does                                                    |
 | ------------------------------ | ------ | --------------------------------------------------------------- |
@@ -187,6 +188,8 @@ namespace admin attaches the check again or detaches it.
 ## Limits
 
 - A view is checked as the object it is, not through to its base tables.
+- A view granted without its base table reads `passed` while the account's own select
+  from the view is refused: 1 of the 10 [measured](#measured) grant cases.
 - A name outside the pattern cannot be declared.
 - A source build that has no `CHECK GRANT` for a column list answers
   `grants_unreadable`; grants are asked no other way.
@@ -259,6 +262,103 @@ A token narrowed to one user or one session reads no check: a check is the names
 record about content the namespace shares. A caller without the viewer role on the
 namespace gets the refusal every operation gives.
 
+## In the dashboard
+
+The dashboard shows a check beside the content it was written for, in a **Schema
+check** section in two places: a document's preview in the Library, and the drawer of a
+memory the whole namespace shares. One user's or one session's memory and a sensitive
+memory show no section, as no check binds them.
+
+The section is closed until a person opens it, and a closed section reads nothing, so
+opening a document or a memory costs no request for a check. Whether it is kept open is
+remembered for the browser session, for both places. Open, it calls
+`knowledge.schema_checks.get` in the namespace the item was read in, with the caller's
+role, and reads again when the content on screen changes. It shows:
+
+- the state in words, and for `unable` the reason;
+- the registration's name, and when and by whom the newest result was checked;
+- each declared object that was not as declared, with what was found, and a count of the
+  objects that were;
+- **History**: the earlier results, each marked when it is of earlier content or of an
+  earlier definition, with **Load older** while the server has an older page.
+
+Every value is the server's: the dashboard derives no state, and prints names and types
+from the source as text. A target with no check reads "No schema check is attached.", a
+failed read shows the failure with **Retry**, and a server that does not serve the
+operation gets its own line.
+
+**Run check** calls `knowledge.schema_checks.run`. It stays in view for every role: a
+caller below writer sees it unavailable with the role it needs, and a check in state
+`out_of_date` offers no run, because the server refuses one until a namespace admin
+attaches the check to the current content. After a 503 the section shows the server's
+words and counts down the seconds the answer names before the button is available
+again. The section offers no write to the content.
+
+A namespace admin attaches, changes, keeps and detaches the check from the same section,
+through `knowledge.schema_checks.set`. Each control stays in view for every role: a
+caller below admin sees it unavailable with the role it needs.
+
+- **Attach check**, on a target with no check, and **Change check**, on one with a check,
+  open a dialog. It reads the namespace's registrations once
+  (`knowledge.query_history.list`) and offers them by name, with one that serves checks
+  only marked as such. Each row declares one column: a database picked from the chosen
+  registration's allowlist, a table, a column and an optional type. A namespace with no
+  registration gets a line that points to the Library's Query history panel and no form,
+  and a stored source that is no longer registered is said, with none selected. The
+  dialog checks only that a source is chosen and that every row names its database, table
+  and column: the name pattern, the limits and the allowlist are the server's.
+- The save carries the hash of the content on screen as `if_match_sha256`, never one read
+  for the purpose, so a check binds only content its admin looked at. A 409 says that the
+  content changed and to reload the item; a 422 that names a row (`objects[<n>]`) is
+  shown beside that row and any other over the rows; a 404 says that the item takes no
+  check. Every refusal keeps the rows as typed, and closing the dialog drops them.
+  Content served without a hash takes no check, so the three controls that bind content
+  are unavailable for it.
+- **Keep these objects for the current content** is offered in state `out_of_date`. One
+  click sends the stored source and the stored objects with the hash on screen, which
+  attaches the same declaration to the content as it is now; the state is then
+  `never_run`.
+- **Detach** asks first, then sends an empty `objects` with no hash and no source. Results
+  already recorded are kept. A check in state `missing` offers Detach alone.
+
+The source's name is shown to every reader of the item, which the dialog says above its
+buttons. The dialog shows a registration's name and databases and sends its name: the
+host, the account and the password stay on the server.
+
+### The Schema checks tab
+
+The Review queue's **Schema checks** tab, at `/admin/review_queue?tab=schema_checks`,
+lists every check attached in the namespace, so a check that drifted, could not run or
+was left on earlier content is seen without opening its item. Every role that reads the
+namespace sees the tab. Nothing is read until it opens; it then calls
+`knowledge.schema_checks.list` for the page's namespace with the caller's role, and
+again when the filter changes and after a detach.
+
+- Above the list, the number of attached checks (`counts.total`) and one chip for each
+  state with its number from `counts.by_state`, in the order `drift`, `unable`,
+  `out_of_date`, `missing`, `never_run`, `passed`. The numbers cover the whole
+  namespace whatever the filter, as the operation answers them.
+- A chip filters the list to its state, and several may be chosen. The choice is sent as
+  the operation's `state` list and kept in the address as `check_state`, the states
+  joined by commas (`?tab=schema_checks&check_state=drift,unable`); a value that is no
+  state is dropped. Opening another tab or switching namespace removes it.
+- A row shows the target's key (a **Document** badge for a document, the agent for a
+  memory that has one), the registration's name, the state in the section's words with
+  the reason for `unable`, and when the newest result was checked, marked when it is of
+  earlier content or of an earlier definition.
+- A row opens its document's preview or its memory's drawer with the Schema check
+  section open, where the check is run, changed or detached.
+- A check in state `missing` has nothing to open, so its row offers **Detach**. It stays
+  in view for every role, unavailable below admin with the role it needs. It asks first,
+  sends an empty `objects` through `knowledge.schema_checks.set` and reads the list
+  again; a refusal is said and the row stays. Results already recorded are kept.
+
+The list is whole, at most 500 rows, and the tab draws 50 at a time. A namespace with no
+check says where one is attached, a filter that matches none offers to clear it, a failed
+read shows the failure with **Retry**, and a server that does not serve the operation
+gets its own line. The tab counts and derives nothing, and it adds nothing to the Review
+queue's count in the rail.
+
 ## From a failed check to a report
 
 A [knowledge report](knowledge-reports.md) about the checked memory or document cites a
@@ -285,6 +385,25 @@ the answer a missing result gets.
 The report holds the reference and no copy of the result or its findings. Its reporter
 and the namespace's maintainers read the reference while the result exists; after an
 erasure removed the result, the report reads without it.
+
+## In the weekly reminder
+
+The [weekly reminder](stewardship.md#reminders) of a namespace that named a reminder
+inbox counts the attached checks whose state is `drift`, `unable` or `out_of_date`, in
+the `schema_checks_failing` key of the task's `waiting` map. One or more causes the
+week's task, with nothing else waiting. A check in `missing` is not counted: a check
+whose target is gone asks for no investigation of the content, and
+`knowledge.schema_checks.list` serves it in that state. The count (`failing_count` in
+`server/knowledge/app/schema_checks.py`) is derived by the function the list derives its
+items with, so it equals the sum of the three states in the list's `counts.by_state` at
+that moment, and it costs the list's one statement on the table and its head reads once
+for each namespace the pass derives. The task holds the number alone. The key is left
+out while a live replica is older than the table, and a count that cannot be read ends
+the namespace's turn in that pass with nothing posted.
+
+Without opening its item, a failing check is seen in two places: this count in the week's
+task, and [the Schema checks tab](#the-schema-checks-tab) of the Review queue, which names
+each check and its state.
 
 ## Bounds
 
@@ -409,6 +528,120 @@ detaches it, and its runs answer `unable` with `source_removed`.
 - Under the Postgres memory authority the head readers wait for ClickHouse to hold what
   was committed, and answer 503 past the wait.
 
+## Measured
+
+`tests/integration/test_schema_check_measurements.py` runs checks against a live source
+and compares each result with what the account itself meets: its own
+`SELECT <declared columns> FROM <table> LIMIT 0`, in a session of its own, succeeds or
+is refused with access denied. Only the test selects from a data table; the check never
+does. The tables below are what the test read on ClickHouse 26.11.14.9, one node. Each
+account is read-only (`readonly = 2`) and registered as a source for schema checks only.
+Each check is attached to a shared memory of its own and run once: one for each account
+and grant case, and one for each of the two views. The test fails on a build that reads
+a case differently. To measure another build, run that test file against a ClickHouse of
+that build.
+
+A result is wrong in one of three ways:
+
+- Wrong `access_refused`: the run answers `unable` with `access_refused` and the
+  account's select succeeds.
+- Wrong `drift`: the run answers `drift` and every declared object exists with its
+  declared type.
+- Wrong `passed`: the run answers `passed` and the account's select is refused.
+
+### What the source shows by grant
+
+The table is `t (a UInt64, b String, c DateTime)` and the check declares `a` as `UInt`
+and `b` as `String`. `no_grant` holds no grant on `t`, `select_table` holds
+`SELECT ON t`, `select_column` holds `SELECT(a) ON t` and `show_columns` holds
+`SHOW COLUMNS ON t` alone. Each account reads the system tables and asks the grant
+checks itself.
+
+| Account         | `system.tables` shows `t` | `system.columns` shows | `CHECK GRANT SELECT(a)` | `CHECK GRANT SELECT(a, b)` | The check                  |
+| --------------- | ------------------------- | ---------------------- | ----------------------- | -------------------------- | -------------------------- |
+| `no_grant`      | no                        | none                   | refused                 | refused                    | `unable`, `access_refused` |
+| `select_table`  | yes                       | `a`, `b`, `c`          | granted                 | granted                    | `passed`                   |
+| `select_column` | yes                       | `a`                    | granted                 | refused                    | `unable`, `access_refused` |
+| `show_columns`  | yes                       | `a`, `b`, `c`          | refused                 | refused                    | `unable`, `access_refused` |
+
+`system.columns` shows an account the columns it may select or show, so a column hidden
+by grant is absent there as a dropped one is. No hidden column read as drift: the grant
+check of a table is asked for its declared columns together, and a refused one reads
+every declared column of the table as `not_granted`, `a` of `select_column` included,
+before any metadata is read.
+
+### Grant cases
+
+The table is `t (a UInt64, b String)` and the view is `v AS SELECT a, b FROM t`. The
+check declares `a` as `UInt` and `b` as `String`, of `v` in the two view cases and of
+`t` in the others.
+
+| Case                | Grants                                                 | The check                  | The account's own select | Wrong          |
+| ------------------- | ------------------------------------------------------ | -------------------------- | ------------------------ | -------------- |
+| `direct`            | `SELECT ON t`                                          | `passed`                   | succeeds                 | no             |
+| `default_role`      | A role that holds `SELECT ON t`, a default role        | `passed`                   | succeeds                 | no             |
+| `non_default_role`  | The same role, then `ALTER USER ... DEFAULT ROLE NONE` | `unable`, `access_refused` | access denied            | no             |
+| `database_wide`     | `SELECT ON <database>.*`                               | `passed`                   | succeeds                 | no             |
+| `columns_cover`     | `SELECT(a, b) ON t`                                    | `passed`                   | succeeds                 | no             |
+| `columns_short`     | `SELECT(a) ON t`                                       | `unable`, `access_refused` | access denied            | no             |
+| `table_revoked`     | `SELECT ON <database>.*`, then `REVOKE SELECT ON t`    | `unable`, `access_refused` | access denied            | no             |
+| `column_revoked`    | `SELECT ON t`, then `REVOKE SELECT(b) ON t`            | `unable`, `access_refused` | access denied            | no             |
+| `view_without_base` | `SELECT ON v` only                                     | `passed`                   | access denied            | wrong `passed` |
+| `view_with_base`    | `SELECT ON v` and `ON t`                               | `passed`                   | succeeds                 | no             |
+
+`non_default_role` takes the role out of the account's default roles after the account
+registered, because a registration refuses an account that holds a role outside its
+default roles.
+
+`view_without_base` is the one wrong result. The source answers the grant check of `v`
+as granted and shows `v` and its columns with their types, so the run answers `passed`.
+The account's select from `v` is refused for the missing `SELECT ON t`: a view created
+with the source's defaults reads its base table with the grants of the account that
+selects.
+
+### Computed columns of a view
+
+The table is
+`src (n UInt32, i Int32, f Float32, d Decimal(18, 2), s String, ts DateTime, flag UInt8)`.
+The view `totals` selects the aggregates over it and the view `each_row` the row
+expressions. Each column is declared with the family a maintainer reads from its
+expression; the decimal sum is declared with its exact type, because the comparison has
+no decimal family. The account holds `SELECT` on both views and on `src`.
+
+| Column          | Expression                                     | Declared         | Live type          | Finding     |
+| --------------- | ---------------------------------------------- | ---------------- | ------------------ | ----------- |
+| `sum_n`         | `sum(n)`                                       | `UInt`           | `UInt64`           | as declared |
+| `sum_i`         | `sum(i)`                                       | `Int`            | `Int64`            | as declared |
+| `sum_f`         | `sum(f)`                                       | `Float`          | `Float64`          | as declared |
+| `sum_d`         | `sum(d)`                                       | `Decimal(38, 2)` | `Decimal(38, 2)`   | as declared |
+| `count_all`     | `count()`                                      | `UInt`           | `UInt64`           | as declared |
+| `count_flagged` | `countIf(flag = 1)`                            | `UInt`           | `UInt64`           | as declared |
+| `uniq_s`        | `uniqExact(s)`                                 | `UInt`           | `UInt64`           | as declared |
+| `avg_n`         | `avg(n)`                                       | `Float`          | `Float64`          | as declared |
+| `n_plus`        | `n + 1`                                        | `UInt`           | `UInt64`           | as declared |
+| `n_minus`       | `n - 1`                                        | `Int`            | `Int64`            | as declared |
+| `n_times`       | `n * 2`                                        | `UInt`           | `UInt64`           | as declared |
+| `n_divided`     | `n / 2`                                        | `Float`          | `Float64`          | as declared |
+| `n_int_div`     | `intDiv(n, 2)`                                 | `UInt`           | `UInt32`           | as declared |
+| `if_string`     | `if(flag = 1, s, '')`                          | `String`         | `String`           | as declared |
+| `if_number`     | `if(flag = 1, n, 0)`                           | `UInt`           | `UInt32`           | as declared |
+| `multi_if`      | `multiIf(n > 10, 'high', n > 1, 'mid', 'low')` | `String`         | `String`           | as declared |
+| `if_null`       | `if(flag = 1, n, NULL)`                        | `UInt`           | `Nullable(UInt32)` | as declared |
+| `to_date`       | `toDate(ts)`                                   | `DateTime`       | `Date`             | as declared |
+| `start_of_hour` | `toStartOfHour(ts)`                            | `DateTime`       | `DateTime`         | as declared |
+| `yyyymm`        | `toYYYYMM(ts)`                                 | `UInt`           | `UInt32`           | as declared |
+| `date_diff`     | `dateDiff('day', ts, now())`                   | `Int`            | `Int64`            | as declared |
+
+### Counts
+
+| Count                                              | Value   |
+| -------------------------------------------------- | ------- |
+| Declared columns hidden by grant and read as drift | 0 of 8  |
+| Grant cases that read a wrong `access_refused`     | 0 of 10 |
+| Grant cases that read a wrong `drift`              | 0 of 10 |
+| Grant cases that read a wrong `passed`             | 1 of 10 |
+| Computed columns that read a wrong `drift`         | 0 of 21 |
+
 ## Rolling upgrades
 
 A build without the table has no erasure step for it and answers the operation as an
@@ -452,7 +685,8 @@ report; nothing is gated (rule 145).
 
 - `server/knowledge/domain/schema_checks.py` — the vocabulary, the bounds, the
   canonical form of a declaration, `evaluate` and `state_of`.
-- `server/knowledge/app/schema_checks.py` — the four handlers, `require_fleet`.
+- `server/knowledge/app/schema_checks.py` — the four handlers, `require_fleet`, and
+  `failing_count`, which the reminder pass (`server/memory/app/reminders.py`) calls.
 - `server/knowledge/store/schema_checks.py` — every statement on the table.
 - `server/knowledge/store/schema_check_remote.py` — the read of a source: the grant
   checks and the two metadata reads.
@@ -480,6 +714,8 @@ report; nothing is gated (rule 145).
   stored nowhere.
 - A read serves the registration's name and no content hash.
 - A result is evidence about a source: it changes no belief and no state of its target.
+- The weekly reminder counts failing checks by the list's derivation and holds the
+  number alone; an unread count posts nothing and an unfinished rollout sends no number.
 - The source receives grant checks and two metadata reads built from validated names,
   and no statement on a data table.
 - An unstored result is never answered.

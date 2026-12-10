@@ -20,7 +20,10 @@ good by the next; and a user erasure that completes while posts wait leaves no r
 naming the account. The next week's task counts a proposal that has waited 15 days, an
 open report and a pending draft, and holds no word of them; and a pass over 500
 namespaces ends inside the time a pass may start a turn in, within a bound of statements
-a namespace.
+a namespace. A source assigned to a worker subject whose copies are withheld is counted
+with the time its copies are deleted at and alone posts the task; a verified one adds no
+key; stamps that cannot be read skip the namespace for that pass; and a round over 2,000
+namespaces reads each namespace's stamps once.
 
 The pass's selection names no org, and a shared store holds other tests' namespaces.
 `own_passes` reads the selection from the test's own org onward and drops every row
@@ -35,7 +38,8 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import datetime, timedelta
+from contextvars import ContextVar
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -43,11 +47,13 @@ import pytest
 
 from server.auth import revocation
 from server.core import leases
-from server.core.ch import query_tag
+from server.core.ch import get_client, query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.erasure.store import steps_ledgers
 from server.erasure.store.predicates import REMINDER_ACCOUNTS
+from server.knowledge.app import copy_freshness
+from server.knowledge.store import sources as sources_store
 from server.memory.app import reminders as reminder_pass
 from server.memory.domain import reminders as reminder_rules
 from server.observability.budget_notifications import writer_lease_name
@@ -56,17 +62,19 @@ from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDE
 from server.tasks.store import repo as task_repo
 from server.workers import pass_context
 from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration.test_worker_copy_withhold import _stamp_source
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 ERIN = "erin@example.com"
 OWNER = "owner@example.com"
-# The `waiting` counts of a namespace with no proposal, report or draft.
+# The `waiting` counts of a namespace with no proposal, report, draft or schema check.
 NOTHING_ELSE = {
     "proposals_pending": 0,
     "proposals_oldest_days": 0,
     "reports_open": 0,
     "drafts_pending": 0,
+    "schema_checks_failing": 0,
 }
 _COLUMNS = [
     "org",
@@ -385,12 +393,17 @@ _ASSIGN_COLUMNS = [
 
 @pytest.fixture
 async def own_passes(api: _Api, server_ch: Any, monkeypatch: pytest.MonkeyPatch) -> Pass:
-    """The worker's pass, run in this process over the test's own org. The selection
-    statement runs as the worker runs it, from the org's first namespace onward, and a
-    row of another org is dropped before its turn. The revocation list is read as a
-    server reads it at start: an unloaded one holds every pass."""
+    """The worker's pass, run in this process over the test's own org."""
+    return await passes_of(api.org, monkeypatch)
+
+
+async def passes_of(org: str, monkeypatch: pytest.MonkeyPatch) -> Pass:
+    """The worker's pass, run in this process over `org` alone, on the server's
+    ClickHouse client the caller connected. The selection statement runs as the worker
+    runs it, from the org's first namespace onward, and a row of another org is dropped
+    before its turn. The revocation list is read as a server reads it at start: an
+    unloaded one holds every pass."""
     await revocation.refresh()
-    org = api.org
     selection = reminder_pass.store.named_inboxes
 
     async def own_org(after: tuple[str, str], limit: int) -> list[tuple[str, str, str]]:
@@ -1030,7 +1043,7 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     now = naive_utc_now()
     week, next_week = reminder_rules.week_key(now), reminder_rules.week_key(now + timedelta(days=7))
 
-    # This week: the item under stewardship posts for `main`, with four zeros beside it.
+    # This week: the item under stewardship posts for `main`, with the zeros beside it.
     proposal_key, proposal_text = "runbook/failover", f"Fail over by hand, note {uuid.uuid4().hex}."
     filed = await api.post(
         "memory.set",
@@ -1049,7 +1062,7 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     assert first["objective"] == (
         f"Waiting in {main}: 1 item unavailable, 1 with nobody to act, 1 pending proposal."
     )
-    # `other` holds nothing: four zeros post nothing.
+    # `other` holds nothing: zeros post nothing.
     assert _reminders(ch_client, org).keys() == {main}
 
     # The proposal's row says it was created 15 days ago: the age is the store's clock.
@@ -1077,6 +1090,7 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
         "proposals_oldest_days": 15,
         "reports_open": 1,
         "drafts_pending": 1,
+        "schema_checks_failing": 0,
     }
     assert brief["objective"] == (
         f"Waiting in {main}: 1 item unavailable, 1 with nobody to act, "
@@ -1210,6 +1224,355 @@ async def test_a_pass_over_500_namespaces_stays_inside_its_budget(
                 "statements_posting": posting,
                 "statements_nothing_waits": max(quiet, quiet_again),
                 "statements_holds_the_weeks_task": settled,
+            },
+            sort_keys=True,
+        )
+    )
+
+
+# ---------------------------------------------------------------- withheld sources
+
+
+class _Rows:
+    """What a store function would insert, kept by table: the row builders of the
+    store make the rows and the test writes each table's in one insert."""
+
+    def __init__(self) -> None:
+        self.by_table: dict[str, list[dict[str, Any]]] = {}
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        self.by_table.setdefault(table, []).extend(rows)
+
+
+async def _assigned_sources(org: str, verified: dict[str, timedelta]) -> dict[str, datetime]:
+    """One source assigned to a worker subject in each namespace of `verified`, whose
+    worker last ended a turn without an error that long ago: the registry row as the
+    assign op stores it and the sync state as a turn's commit does. The states go in
+    first, so no read finds a source without its state. Answers each namespace's stamp.
+    The caller names the org to `worker_source_org`, which removes the registry rows."""
+    rows = _Rows()
+    stamps: dict[str, datetime] = {}
+    for namespace, ago in verified.items():
+        source = _stamp_source(org, namespace)
+        stamps[namespace] = (datetime.now(UTC) - ago).replace(microsecond=0)
+        at = stamps[namespace].isoformat()
+        detail = {"status": "ok", "verified_at": at, "turn_ended_at": at}
+        await sources_store.write_state(
+            org, namespace, source.name, state_value="", detail=detail, ch=rows
+        )
+        await sources_store.insert_assigned_source(source, ch=rows)
+    for table in (sources_store.STATE_TABLE, sources_store.TABLE):
+        await get_client().insert(table, rows.by_table[table])
+    return stamps
+
+
+def _due(stamp: datetime) -> int:
+    """The epoch second at which the copies of a source last verified at `stamp` are due
+    for deletion, at the bound the test's process and the server share."""
+    return int(copy_freshness.times(stamp).delete_at.timestamp())
+
+
+def _clause(stamp: datetime, sources: int = 1) -> str:
+    counted = "1 source" if sources == 1 else f"{sources} sources"
+    day = copy_freshness.times(stamp).delete_at.date().isoformat()
+    return f"{counted} with withheld copies (first deletion due {day})"
+
+
+async def test_a_withheld_source_is_counted_with_its_deletion_time_and_posts_the_task(
+    api: _Api, ch_client: Any, mint_test_token: Any, own_passes: Pass, worker_source_org: Any
+) -> None:
+    """Fails when a source two days unverified causes no task, when the task lacks the
+    count or the time its copies are deleted at, when a second pass posts again, when
+    the source's name or id reaches the task, or when a token of another organization
+    reads the task."""
+    org, ns = worker_source_org(api.org), "sources-late"
+    inbox = await _reminded(api, ns)
+    stamp = (await _assigned_sources(org, {ns: timedelta(days=2)}))[ns]
+    now = naive_utc_now()
+    assert await own_passes(now) == {
+        "namespaces": 1,
+        "posted": 1,
+        "cancelled": 0,
+        "skipped": 0,
+        "busy": 0,
+        "failed": 0,
+    }
+    listed = await api.post("task.list", namespace=ns, inbox=inbox, kinds=[REMINDER_KIND])
+    (row,) = listed["tasks"]
+    task = (await api.post("task.get", namespace=ns, task_id=row["task_id"]))["task"]
+    waiting = task["brief"]["waiting"]
+    assert waiting == {**NOTHING_ELSE, "sources_withheld": 1, "sources_delete_at": _due(stamp)}
+    # Five days ahead at the default bounds: seven days from a stamp two days old.
+    ahead = waiting["sources_delete_at"] - now.replace(tzinfo=UTC).timestamp()
+    assert timedelta(days=5, minutes=-10).total_seconds() < ahead <= 5 * 86_400, ahead
+    assert task["brief"]["objective"] == f"Waiting in {ns}: {_clause(stamp)}."
+    assert row["brief"] == task["brief"]
+
+    # A second pass of the week posts none.
+    assert (await own_passes(now + timedelta(minutes=5)))["posted"] == 0
+    assert _reminders(ch_client, org) == {ns: {row["task_id"]}}
+
+    # Numbers only: the source's name and its id are in no row version of the task.
+    (source_id,) = ch_client.query(
+        "SELECT toString(source_id) FROM loom.knowledge_sources FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org, "ns": ns},
+    ).result_rows[0]
+    for word in ("notes", source_id, "source-doc:", "sa:stamp-worker"):
+        assert _tasks(ch_client, org, "position(brief, {word:String}) > 0", word=word) == set()
+        assert _tasks(ch_client, org, "position(title, {word:String}) > 0", word=word) == set()
+
+    # A token of a second organization reads nothing of it.
+    far_org = unique_org("reminder-far")
+    stranger = mint_test_token(org=far_org, namespaces=["*"], roles=["org_admin", "admin"])
+    far = await api.send("task.get", stranger, namespace=ns, task_id=row["task_id"])
+    assert far.status_code in (200, 403), far.text
+    assert far.status_code == 403 or far.json()["found"] is False, far.text
+    assert "sources_withheld" not in far.text
+    listing = await api.send("task.list", stranger, namespace=ns, inbox=inbox)
+    assert listing.status_code in (403, 404), listing.text
+    assert "sources_withheld" not in listing.text
+
+
+async def test_no_withheld_source_adds_no_key(
+    api: _Api, ch_client: Any, own_passes: Pass, worker_source_org: Any
+) -> None:
+    """Fails when a source verified an hour ago posts a task, or when the task another
+    count causes carries a zero or a deletion time for it."""
+    org, ns = worker_source_org(api.org), "sources-fresh"
+    inbox = await _reminded(api, ns)
+    await _assigned_sources(org, {ns: timedelta(hours=1)})
+    now = naive_utc_now()
+    done = await own_passes(now)
+    assert (done["namespaces"], done["posted"], done["failed"]) == (1, 0, 0), done
+    assert _reminders(ch_client, org) == {}
+
+    problem = f"The refund policy is missing, note {uuid.uuid4().hex}."
+    report = await api.post(
+        "knowledge.reports.submit", namespace=ns, kind="missing", problem=problem
+    )
+    assert report["state"] == "open"
+    done = await own_passes(now)
+    assert (done["posted"], done["failed"]) == (1, 0), done
+    brief = await _brief_of(api, ns, inbox, reminder_rules.week_key(now))
+    assert brief["waiting"] == {**NOTHING_ELSE, "reports_open": 1}
+    assert brief["objective"] == f"Waiting in {ns}: 1 open report."
+
+
+async def test_stamps_that_cannot_be_read_skip_the_namespace_for_that_pass(
+    api: _Api,
+    ch_client: Any,
+    own_passes: Pass,
+    worker_source_org: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace whose stamps cannot be read is posted from its other
+    counts, is counted as holding no withheld source or every source, stops the
+    namespace after it, or is not posted by the next pass that reads them."""
+    org, unread, read = worker_source_org(api.org), "sources-a-unread", "sources-b-read"
+    inboxes = {ns: await _reminded(api, ns) for ns in (unread, read)}
+    stamps = await _assigned_sources(org, dict.fromkeys((unread, read), timedelta(days=2)))
+    # Another count waits in each, so a turn that dropped the sources would still post.
+    for ns in (unread, read):
+        problem = f"The refund policy is missing, note {uuid.uuid4().hex}."
+        await api.post("knowledge.reports.submit", namespace=ns, kind="missing", problem=problem)
+    now = naive_utc_now()
+
+    # The registry read fails for one namespace, in this process, where the pass runs.
+    assigned_in = sources_store.assigned_in
+
+    async def down_for_one(org_: str, namespaces: list[str], **more: Any) -> Any:
+        if unread in namespaces:
+            raise ConnectionError("the registry cannot be read")
+        return await assigned_in(org_, namespaces, **more)
+
+    monkeypatch.setattr(sources_store, "assigned_in", down_for_one)
+    done = await own_passes(now)
+    assert (done["namespaces"], done["posted"], done["failed"]) == (2, 1, 1), done
+    assert _reminders(ch_client, org).keys() == {read}
+    monkeypatch.setattr(sources_store, "assigned_in", assigned_in)
+
+    # The next pass reads the stamps and posts the namespace it skipped, once.
+    done = await own_passes(now)
+    assert (done["namespaces"], done["posted"], done["failed"]) == (2, 1, 0), done
+    assert [len(ids) for ids in _reminders(ch_client, org).values()] == [1, 1]
+    week = reminder_rules.week_key(now)
+    for ns in (unread, read):
+        brief = await _brief_of(api, ns, inboxes[ns], week)
+        withheld = {"sources_withheld": 1, "sources_delete_at": _due(stamps[ns])}
+        assert brief["waiting"] == {**NOTHING_ELSE, "reports_open": 1, **withheld}
+        assert brief["objective"] == f"Waiting in {ns}: 1 open report, {_clause(stamps[ns])}."
+
+
+_ROUND_NAMESPACES, _ROUND_WITHHELD = 2000, 200
+# Seconds a pass of the round may start turns in: far under the worker's 600, so the
+# round takes several passes and each continues after the cursor of the one before.
+_ROUND_START_SECONDS = 5
+
+
+def _stamp_reads(ch_client: Any, org: str, since: datetime) -> dict[tuple[str, str], int]:
+    """The statements of the stamp read (query tag `knowledge.copy_stamps`) that named
+    the org since `since`, counted by the table read and the namespace named."""
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    rows = ch_client.query(
+        "SELECT tables[1] AS read, extract(query, {named:String}) AS namespace, count() AS n "
+        "FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND is_initial_query "
+        "AND event_time >= {since:DateTime} "
+        "AND startsWith(log_comment, 'knowledge.copy_stamps') "
+        "AND position(query, {org:String}) > 0 GROUP BY read, namespace",
+        parameters={
+            "named": "(round-\\d{4})",
+            "org": org,
+            "since": since.replace(tzinfo=None, microsecond=0),
+        },
+    ).result_rows
+    return {(str(read), str(namespace)): int(n) for read, namespace, n in rows}
+
+
+@pytest.mark.slow
+async def test_a_round_over_2000_namespaces_reads_each_namespaces_stamps_once(
+    api: _Api,
+    ch_client: Any,
+    own_passes: Pass,
+    worker_source_org: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2,000 namespaces that named an inbox, each with one assigned source, 200 of them
+    withheld. A pass stops starting namespaces at its budget and the next continues
+    after its cursor. Fails when, over one round, a namespace is derived twice or not
+    at all, its stamps are read by more than one registry statement and one state
+    statement, or another number of tasks than 200 carries the key. Then eight passes
+    at once over the 200 namespaces, the stamp read failing for the first: fails when
+    that pass posts or cancels a task (stamps read as no withheld source cancel the
+    week's task as `nothing waits`), or a namespace ends with another number of tasks
+    of the week than one."""
+    org = worker_source_org(api.org)
+    names = [f"round-{i:04d}" for i in range(_ROUND_NAMESPACES)]
+    withheld = names[:: _ROUND_NAMESPACES // _ROUND_WITHHELD]
+    assert len(withheld) == _ROUND_WITHHELD
+    ch_client.insert(
+        "loom.namespaces",
+        [[org, name, OWNER, f"{name}-reviews"] for name in names],
+        column_names=_NAMESPACE_COLUMNS,
+    )
+    ch_client.insert(
+        "loom.task_inboxes",
+        [[org, f"{name}-reviews", "reviewer", name, 1] for name in names],
+        column_names=_INBOX_COLUMNS,
+    )
+    late, fresh = timedelta(days=2), timedelta(hours=1)
+    stamps = await _assigned_sources(
+        org, {name: late if name in set(withheld) else fresh for name in names}
+    )
+    now = naive_utc_now()
+    (since,) = ch_client.query("SELECT now()").result_rows[0]
+
+    derive = reminder_pass.stewardship.attention
+    derived: dict[str, int] = {}
+
+    async def counted(org_: str, namespace: str, at: datetime) -> Any:
+        derived[namespace] = derived.get(namespace, 0) + 1
+        return await derive(org_, namespace, at)
+
+    monkeypatch.setattr(reminder_pass.stewardship, "attention", counted)
+    monkeypatch.setattr(reminder_pass, "START_SECONDS", _ROUND_START_SECONDS)
+
+    # One round, as the supervisor runs it: each pass resumes at the cursor the pass
+    # before left, and the pass that reaches the end of the list leaves the start.
+    total = dict.fromkeys(("namespaces", "posted", "cancelled", "skipped", "busy", "failed"), 0)
+    cursor, passes, start = "", 0, json.dumps(["", ""])
+    started = time.monotonic()
+    while cursor != start:
+        ctx = pass_context.begin(reminder_pass.WORKER, resume_cursor=cursor)
+        try:
+            done = await reminder_pass.run(now)
+        finally:
+            pass_context.clear()
+        assert ctx.cursor and ctx.cursor != cursor, (passes, done)
+        cursor, passes = ctx.cursor, passes + 1
+        total = {key: total[key] + done[key] for key in total}
+    round_s = time.monotonic() - started
+    assert passes > 1
+    assert total == {
+        "namespaces": _ROUND_NAMESPACES,
+        "posted": _ROUND_WITHHELD,
+        "cancelled": 0,
+        "skipped": 0,
+        "busy": 0,
+        "failed": 0,
+    }
+    assert derived == dict.fromkeys(names, 1)
+    reads = _stamp_reads(ch_client, org, since)
+    assert reads == {
+        (table, name): 1
+        for table in (sources_store.TABLE, sources_store.STATE_TABLE)
+        for name in names
+    }, sorted(reads.items())[:5]
+    carrying = ch_client.query(
+        "SELECT namespace, JSONExtractInt(brief, 'waiting', 'sources_withheld'), "
+        "JSONExtractInt(brief, 'waiting', 'sources_delete_at') FROM loom.tasks FINAL "
+        "WHERE org = {org:String} ORDER BY namespace",
+        parameters={"org": org},
+    ).result_rows
+    assert carrying == [(name, 1, _due(stamps[name])) for name in withheld]
+
+    # Eight passes at once over the namespaces that hold a task; the first cannot read
+    # a stamp. Each pass is a task of its own, so the mark is the first pass's alone.
+    monkeypatch.setattr(reminder_pass, "START_SECONDS", 600)
+    selection = reminder_pass.store.named_inboxes
+    holding = set(withheld)
+
+    async def of_the_withheld(after: tuple[str, str], limit: int) -> list[tuple[str, str, str]]:
+        # A full page of them, so the pass does not take a short page for the list's end.
+        found: list[tuple[str, str, str]] = []
+        while len(found) < limit:
+            page = await selection(after, limit)
+            found += [row for row in page if row[1] in holding]
+            if len(page) < limit:
+                break
+            after = (page[-1][0], page[-1][1])
+        return found[:limit]
+
+    monkeypatch.setattr(reminder_pass.store, "named_inboxes", of_the_withheld)
+    unreadable: ContextVar[bool] = ContextVar("unreadable", default=False)
+    read_stamps = copy_freshness.stamps
+
+    async def unread(org_: str, namespaces: Any, **more: Any) -> Any:
+        if unreadable.get():
+            raise ConnectionError("the stamps cannot be read")
+        return await read_stamps(org_, namespaces, **more)
+
+    monkeypatch.setattr(copy_freshness, "stamps", unread)
+
+    async def first() -> dict[str, int]:
+        unreadable.set(True)
+        return await own_passes(now)
+
+    started = time.monotonic()
+    blind, *others = await asyncio.gather(first(), *(own_passes(now) for _ in range(7)))
+    eight_s = time.monotonic() - started
+    assert (blind["posted"], blind["cancelled"]) == (0, 0), blind
+    assert blind["failed"] + blind["busy"] == blind["namespaces"] == _ROUND_WITHHELD, blind
+    for done in others:
+        assert (done["posted"], done["cancelled"], done["failed"]) == (0, 0, 0), done
+    week = reminder_rules.week_key(now)
+    kept = ch_client.query(
+        "SELECT namespace, idempotency_key, status FROM loom.tasks FINAL "
+        "WHERE org = {org:String} ORDER BY namespace",
+        parameters={"org": org},
+    ).result_rows
+    assert kept == [(n, reminder_rules.idempotency_key(n, week), "blocked") for n in withheld]
+    assert [len(ids) for ids in _reminders(ch_client, org).values()] == [1] * _ROUND_WITHHELD
+    print(
+        "\nnamespace-reminder-sources-round "
+        + json.dumps(
+            {
+                "round_s": round(round_s, 1),
+                "round_passes": passes,
+                "eight_passes_s": round(eight_s, 1),
+                "blind_pass_failed": blind["failed"],
+                "blind_pass_busy": blind["busy"],
             },
             sort_keys=True,
         )

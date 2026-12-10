@@ -50,8 +50,9 @@ export function testReportOn(env = process.env) {
 }
 
 /** Whether the session is told its repository's command conventions
- *  (lib/command-flags.mjs): the test report's switch is on, the client is
- *  Claude Code, whose launcher reads the shell commands, and the host is not
+ *  (lib/command-flags.mjs) and command cost (lib/command-cost.mjs): the test
+ *  report's switch is on, the client is Claude Code, whose launcher reads
+ *  the shell commands, and the host is not
  *  Windows, where a `cd` names a folder by a path that library does not
  *  resolve. */
 export const conventionsOn = () => testReportOn() && hookClient() === "claude-code" && process.platform !== "win32";

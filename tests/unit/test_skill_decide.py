@@ -26,10 +26,15 @@ from server.identity.api.models_skills import (
     SkillDecideInput,
     SkillDecideOutput,
     SkillDeleteInput,
+    SkillEvidence,
+    SkillGetInput,
 )
 from server.identity.app import skill_decide
 from server.identity.app.skill_delete import handle_skill_delete
 from server.identity.app.skill_save import handle_skill_save, lease_name
+from server.identity.app.skills import handle_skill_get
+from server.identity.domain.skill_decide import unknown_origin_keys
+from server.operations import registry
 from tests.unit import skill_store
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
@@ -327,7 +332,7 @@ async def test_skill_decide_publish_rule(store: Skills, monkeypatch: pytest.Monk
         1,
         "a" * 64,
         contributors=["zed@example.com"],
-        origin=json.dumps({"source": {}, "evidence": {"run": "r1"}}),
+        origin=json.dumps({"source": {}, "later_key": {"run": "r1"}}),
     )
     with pytest.raises(PreconditionFailedError, match="saved by a newer build; retry"):
         await _decide(BOB, "publish", 1, "newer", approved_sha256="a" * 64)
@@ -337,6 +342,120 @@ async def test_skill_decide_publish_rule(store: Skills, monkeypatch: pytest.Monk
     # were the rule's, not the draft's.
     published = await _decide(BOB, "publish", 1, approved_sha256=sha)
     assert _answer(published) == (1, "published", "published", 1)
+
+
+JOURNAL = "journal"
+CITED_MEMORY = "0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11"
+CITED_RUN = "run-2f4d8f0c"
+# A writer who reads the namespace the cited rows live in; a reviewer need not.
+CITING = principal(
+    "writer",
+    subject="cy@example.com",
+    service_account=False,
+    namespaces=(NAMESPACE, JOURNAL),
+)
+
+
+async def _save_citing(store: Skills, auth: AuthInfo | None = CITING) -> str:
+    """Save revision 1 naming a run and a memory of `JOURNAL`, which exist; its hash."""
+    store.runs.add((JOURNAL, CITED_RUN))
+    store.memories.add((JOURNAL, CITED_MEMORY))
+    evidence = [
+        SkillEvidence(kind="run", namespace=JOURNAL, id=CITED_RUN),
+        SkillEvidence(kind="memory", namespace=JOURNAL, id=CITED_MEMORY),
+    ]
+    with acting_as(auth):
+        saved = await handle_skill_save(save_input(folder(NAME, "First."), evidence=evidence))
+    assert saved.written, saved
+    return saved.content_sha256
+
+
+async def test_refusal_names_positions_and_contributors_and_no_namespace(store: Skills) -> None:
+    """Fails if the 409 of a publish whose evidence is gone lacks `reason`, `positions`
+    or `contributors` in its detail, or if the detail or the message holds a namespace
+    or an id of an entry, or if the refusal writes a row or an audit row."""
+    sha = await _save_citing(store)
+    store.runs.clear()
+    store.memories.clear()
+    before = _written(store)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await _decide(BOB, "publish", 1, approved_sha256=sha)
+    error = refused.value
+    assert error.message == (
+        "This revision names evidence that no longer exists (entry 1, 2). Whoever saved it "
+        "could read every entry then. Ask a contributor (cy@example.com) to save the "
+        "revision again without that evidence, then publish the new revision."
+    )
+    detail = error.to_detail()
+    assert detail["reason"] == "evidence_unavailable"
+    assert detail["positions"] == [1, 2]
+    assert detail["contributors"] == ["cy@example.com"]
+    text = json.dumps(detail)
+    assert JOURNAL not in text and CITED_RUN not in text and CITED_MEMORY not in text
+    assert _written(store) == before
+    # One entry back: the refusal names the other alone.
+    store.runs.add((JOURNAL, CITED_RUN))
+    with pytest.raises(PreconditionFailedError, match=r"\(entry 2\)") as second:
+        await _decide(BOB, "publish", 1, approved_sha256=sha)
+    assert second.value.extra["positions"] == [2]
+
+
+async def test_a_refused_reviewer_learns_nothing_about_the_evidence(store: Skills) -> None:
+    """Fails if a reviewer the publish rule refuses is told of the evidence, or if an
+    evidence reader runs for them: the author of the revision gets the independence
+    refusal also when an entry is gone, and a stale hash its own 409."""
+    author = principal(
+        "admin", subject="cy@example.com", service_account=False, namespaces=(NAMESPACE, JOURNAL)
+    )
+    sha = await _save_citing(store, author)
+    store.memories.clear()
+    store.evidence_reads.clear()
+    with pytest.raises(AuthInsufficientError, match="You contributed to this revision"):
+        await _decide(author, "publish", 1, approved_sha256=sha)
+    with pytest.raises(PreconditionFailedError, match="approved_sha256") as stale:
+        await _decide(BOB, "publish", 1, approved_sha256=WRONG)
+    assert "reason" not in stale.value.extra
+    with pytest.raises(AuthInsufficientError):
+        await _decide(ROBOT, "publish", 1, approved_sha256=sha)
+    assert store.evidence_reads == []
+
+
+async def test_reject_and_archive_read_no_evidence(store: Skills) -> None:
+    """Fails if a reject, an archive or a repeat of a publish that landed reads the
+    evidence, or is refused because an entry is gone."""
+    sha = await _save_citing(store)
+    await _decide(BOB, "publish", 1, approved_sha256=sha)
+    store.runs.clear()
+    store.memories.clear()
+    store.evidence_reads.clear()
+    again = await _decide(BOB, "publish", 1, approved_sha256=sha)
+    assert _answer(again) == (1, "published", "published", 1)
+    with acting_as(CITING):
+        second = await handle_skill_save(save_input(folder(NAME, "Second."), 1))
+    assert second.written
+    await _decide(ROBOT, "reject", 2, note="Names the wrong tag.")
+    await _decide(ROBOT, "archive")
+    assert store.evidence_reads == []
+    assert [act for _, act, _ in _acts(store)] == ["save", "publish", "save", "reject", "archive"]
+
+
+async def test_older_build_refuses_to_publish_a_revision_with_evidence(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails if a build that knows no `evidence` key publishes a revision that holds
+    one: with the keys of that build the stored origin reports `evidence`, and the
+    publish is the 409 a retry on a newer replica passes."""
+    sha = await _save_citing(store)
+    origin = store.rows[-1]["origin"]
+    assert unknown_origin_keys(origin) == []
+    monkeypatch.setattr(
+        "server.identity.domain.skill_decide.ORIGIN_KEYS", frozenset({"source", "forked_from"})
+    )
+    assert unknown_origin_keys(origin) == ["evidence"]
+    before = _written(store)
+    with pytest.raises(PreconditionFailedError, match="saved by a newer build; retry"):
+        await _decide(BOB, "publish", 1, approved_sha256=sha)
+    assert _written(store) == before
 
 
 async def test_rejecting_and_archiving_need_no_person(store: Skills) -> None:
@@ -434,7 +553,7 @@ async def test_the_local_single_user_publishes_its_own_drafts(
         1,
         "a" * 64,
         contributors=[],
-        origin=json.dumps({"source": {}, "evidence": {"run": "r1"}}),
+        origin=json.dumps({"source": {}, "later_key": {"run": "r1"}}),
     )
     with from_peer():
         with pytest.raises(PreconditionFailedError):
@@ -449,6 +568,28 @@ async def test_the_local_single_user_publishes_its_own_drafts(
     assert audited["actor"] == "human:you"
     assert audited["subject"]["single_user"] is True
     assert audited["subject"]["contributors"] == []
+
+
+async def test_the_single_user_is_told_to_save_gone_evidence_again(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails if the 409 of a publish whose evidence is gone tells the one user of a
+    single-user server to ask a contributor: a revision saved without a token names
+    none, and the one user is who saves it again."""
+    serve(monkeypatch)
+    sha = await _save_citing(store, None)
+    store.runs.clear()
+    store.memories.clear()
+    before = _written(store)
+    with from_peer(), pytest.raises(PreconditionFailedError) as refused:
+        await _decide(None, "publish", 1, approved_sha256=sha)
+    assert refused.value.message == (
+        "This revision names evidence that no longer exists (entry 1, 2). Whoever saved it "
+        "could read every entry then. Save the revision again without that evidence, then "
+        "publish the new revision."
+    )
+    assert refused.value.extra["contributors"] == []
+    assert _written(store) == before
 
 
 @pytest.mark.parametrize(
@@ -487,3 +628,126 @@ async def test_a_local_reject_names_the_user_only_for_its_own_call(
     decided = [r["actor"] for r in store.rows if r["act"] != "save"]
     assert decided == ["human:bob@example.com", actor, actor]
     assert [a["actor"] for a in store.audit][1:] == [actor or "-", actor or "-"]
+
+
+# A text that names an operation this build serves, one it does not, and a tool no
+# listing holds; `folder` adds `memory.search` in the file beside it.
+NAMES_OPERATIONS = (
+    "Save with `memory.set`, then call `tracker.no_such` or the tool `loom_missing_tool`."
+)
+STORED = ["memory.set", "tracker.no_such", "loom_missing_tool", "memory.search"]
+
+
+def _verdicts(out: SkillDecideOutput) -> list[tuple[str, str, bool]]:
+    return [(op.name, op.kind, op.known) for op in out.operations]
+
+
+async def test_publish_answers_the_stored_operations(store: Skills) -> None:
+    """Fails when a publish answers no `operations` for a revision whose save stored
+    names, answers another report than a read of the revision does, or gives a stored
+    name a `path` or a `line`."""
+    sha = await _save(ADA, NAMES_OPERATIONS)
+    assert store.rows[-1]["op_names"] == STORED
+    published = await _decide(BOB, "publish", 1, approved_sha256=sha)
+    assert _verdicts(published) == [
+        ("memory.set", "op", True),
+        ("tracker.no_such", "op", False),
+        ("loom_missing_tool", "tool", False),
+        ("memory.search", "op", True),
+    ]
+    assert {(op.path, op.line) for op in published.operations} == {("", 0)}
+    known, unknown = published.operations[0], published.operations[1]
+    assert (known.required_role, known.mcp, bool(known.toolsets)) == ("WRITER", "tool", True)
+    assert (unknown.required_role, unknown.mcp, unknown.toolsets) == ("", "", [])
+    with acting_as(BOB):
+        read = await handle_skill_get(SkillGetInput(org=ORG, namespace=NAMESPACE, name=NAME))
+    assert read.operations == published.operations
+
+
+async def test_a_repeated_publish_answers_the_same_operations(store: Skills) -> None:
+    """Fails when a publish of the revision already served answers no `operations`, or
+    another list than the publish that wrote the row: the names are the save row's."""
+    sha = await _save(ADA, NAMES_OPERATIONS)
+    first = await _decide(BOB, "publish", 1, approved_sha256=sha)
+    before = _written(store)
+    for caller in (BOB, ADA, ROBOT):
+        again = await _decide(caller, "publish", 1, approved_sha256=sha)
+        assert again.operations == first.operations and again.operations
+    assert _written(store) == before
+
+
+async def test_reject_and_archive_answer_no_operations(store: Skills) -> None:
+    """Fails when a reject or an archive, written or already in its state, answers the
+    operations of the revision it names: only a publish answers the report."""
+    sha = await _save(ADA, NAMES_OPERATIONS)
+    assert (await _decide(ROBOT, "reject", 1, note="Not yet.")).operations == []
+    assert (await _decide(ROBOT, "reject", 1, note="Again.")).operations == []
+    assert (await _decide(BOB, "publish", 1, approved_sha256=sha)).operations
+    archived = await _decide(ROBOT, "archive")
+    assert (archived.revision, archived.operations) == (1, [])
+    assert (await _decide(ROBOT, "archive")).operations == []
+
+
+async def test_publish_judges_names_against_the_answering_build(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a publish repeats a verdict of the save: a name the saving build
+    served and this one does not is answered `known: false`, and a name served since
+    is answered `known: true`."""
+    held = registry.OPERATIONS_BY_NAME
+    monkeypatch.setattr(
+        registry, "OPERATIONS_BY_NAME", registry.index_by_name([held["memory.set"]])
+    )
+    sha = await _save(ADA, "Save with `memory.set`.")
+    assert store.rows[-1]["op_names"] == ["memory.set", "memory.search"]
+    monkeypatch.setattr(
+        registry, "OPERATIONS_BY_NAME", registry.index_by_name([held["memory.search"]])
+    )
+    published = await _decide(BOB, "publish", 1, approved_sha256=sha)
+    assert _verdicts(published) == [("memory.set", "op", False), ("memory.search", "op", True)]
+    assert published.operations[1].required_role == "VIEWER"
+
+
+async def test_an_unknown_operation_does_not_refuse_the_publish(store: Skills) -> None:
+    """Fails when a revision whose every stored name is unknown to this build is not
+    published, or is published without its row and its audit row."""
+    sha = await _save(ADA, "Call `tracker.no_such` first.")
+    store.rows[-1]["op_names"] = ["tracker.no_such", "loom_missing_tool"]
+    published = await _decide(BOB, "publish", 1, approved_sha256=sha)
+    assert _answer(published) == (1, "published", "published", 1)
+    assert _verdicts(published) == [
+        ("tracker.no_such", "op", False),
+        ("loom_missing_tool", "tool", False),
+    ]
+    assert _acts(store) == [(1, "save", 1), (2, "publish", 1)]
+    assert [a["subject"]["decision"] for a in store.audit] == ["publish"]
+
+
+async def test_a_publish_whose_answer_fails_is_published_once(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a publish whose answer could not be built after the insert is written
+    again by the repeat of the call, with a second `publish` row or a second audit row,
+    or when the repeat answers no `operations`."""
+    sha = await _save(ADA, NAMES_OPERATIONS)
+    store.events.clear()
+    report = skill_decide.stored_operations
+    failures = [RuntimeError("the report could not be built")]
+
+    def once_failing(names: Any) -> Any:
+        if failures:
+            raise failures.pop()
+        return report(names)
+
+    monkeypatch.setattr(skill_decide, "stored_operations", once_failing)
+    with pytest.raises(RuntimeError, match="the report could not be built"):
+        await _decide(BOB, "publish", 1, approved_sha256=sha)
+    # The failure came after the row: the publish is written, with its audit row.
+    assert store.events == ["audit", "insert"]
+    assert _acts(store) == [(1, "save", 1), (2, "publish", 1)]
+    before = _written(store)
+
+    again = await _decide(BOB, "publish", 1, approved_sha256=sha)
+    assert _answer(again) == (1, "published", "published", 1)
+    assert [op.name for op in again.operations] == STORED
+    assert _written(store) == before and store.events == ["audit", "insert"]

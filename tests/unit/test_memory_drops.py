@@ -365,6 +365,19 @@ async def test_consolidate_records_failed_merge(monkeypatch: pytest.MonkeyPatch)
     assert set(rows[0]["item"].split(",")) == {"dog_name", "dog_food"}
 
 
+@pytest.mark.asyncio
+async def test_consolidate_records_a_refused_merge_under_its_own_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A merge the guard refused as lossy is a `failed` run in the run ledger and a
+    `refused_lossy` drop here: the drop's reason is the cause."""
+    from tests.unit.test_memory_consolidate_handler import _runs, _unmerged_run
+
+    ch = await _unmerged_run(monkeypatch, lossy=True)
+    assert [r["status"] for r in _runs(ch)] == ["failed"]
+    assert _pairs() == [("consolidate.merge", "refused_lossy")]
+
+
 async def handle_consolidate(inp):
     from server.memory.app.consolidate import handle_memory_consolidate
 

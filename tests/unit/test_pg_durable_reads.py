@@ -28,7 +28,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 _NOT_READS = {
     "pg_memory": {
         "encode_row", "sparse_row", "decode_row", "encode_audit", "decode_audit", "protection",
-        "heads_unchanged", "unchanged", "policy_scopes", "policy_part", "deleted_decision",
+        "heads_unchanged", "write_recheck",
+        "unchanged", "policy_scopes", "policy_part", "deleted_decision",
         "embedded", "newer_copy", "commit_versions", "complete", "complete_each", "hand_over",
         "claim_due", "defer_audits", "release", "renew", "sweep_settled", "claim_outbox",
         "drop_outbox", "fail_outbox", "sweep_erasure_evidence", "record_failure", "redact",
@@ -42,7 +43,7 @@ _NOT_READS = {
         "hold_for_republish", "hold_heads", "release_held",
     },
     # Writes, each in its own transaction, and the ClickHouse projection; `take` commits
-    # the token it returns.
+    # the token it returns; `expire` is one autocommit delete.
     "pg_jobs": {"project", "insert", "adopt", "take", "save", "request_cancel", "expire"},
     # Writes, each in its own transaction (an upsert returns the rows it wrote, a delete
     # what it removed, `forget_published` also the snapshots later rows serve, which only
@@ -67,6 +68,10 @@ _CALLERS = {
     "writes it decides commit",
     "server/knowledge/workers/pg_delivery.py": "counts the backlog for a gauge; sends nothing",
     "server/memory/workers/pg_delivery.py": "counts the backlogs for gauges; sends nothing",
+    "server/knowledge/workers/pg_retention_sweep.py": "reads a sweep's backlog age for a "
+    "gauge; sends nothing",
+    "server/memory/workers/pg_retention_sweep.py": "reads a sweep's backlog age for a gauge; "
+    "sends nothing",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
     "queue, and the versions knowledge.inspect compares (sends nothing); a job reaches "
     "ClickHouse from `ingest_run._take`'s durable read or a save",
@@ -95,18 +100,22 @@ _CALLERS = {
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes",
+    "server/memory/app/graph_holders.py": "a fence's head only decides whether committed "
+    "rows still stand (storage-authority.md)",
     "server/memory/app/high_fence.py": "the outcome of the caller's own commit",
     "server/memory/app/key_supersession.py": "decides a write, which commits",
     "server/memory/app/namespace_rollback.py": "plans a rollback, which commits",
     "server/memory/app/period_digest.py": "decides a write, which commits",
     "server/memory/app/pg_admission.py": "the barrier and the admission; a write commits",
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
-    "durably, and the document built or settled from that read",
+    "durably, and the document built or settled from that read; the owed audit read only "
+    "holds the audit verifier back and sends nothing",
     "server/memory/app/restore_reconcile.py": "the reconcile's heads decide holds, its "
     "redactions run through a commit; a held revision reaches ClickHouse through a claim",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
+    "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
     "server/memory/app/stewardship.py": "tells a head ClickHouse trails from an absent one, "
     "which only asks the caller to retry; sends nothing",
