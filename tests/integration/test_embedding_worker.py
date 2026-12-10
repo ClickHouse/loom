@@ -703,9 +703,8 @@ async def test_a_copy_over_a_vector_of_other_text_is_repaired(
     The windowed pass queues it once its head is older than the grace and fills it in
     the same pass: the live embedding row carries the head's excerpt and hash. Inside
     the grace the head may be a write between its two inserts and is left alone, and the
-    full scan, which joins on the identity, does not return it."""
+    walk's slice, which joins on the identity, does not return it."""
     from server.memory import store as memory_repo
-    from server.memory.workers import embedding as worker
 
     tag = uuid.uuid4().hex[:6]
     source, target = f"emb-src-{tag}", f"emb-dst-{tag}"
@@ -726,14 +725,14 @@ async def test_a_copy_over_a_vector_of_other_text_is_repaired(
     assert head["content_sha256"] != earlier[0]["content_sha256"]
     assert _rows(ch_client, _VECTORS, ORG, target) == earlier
 
-    monkeypatch.setattr(worker, "_orphan_scan_window", lambda: 900)
+    _orphan_scan(monkeypatch, "window")
     assert (await run_pass(cfg)).reconciled == []  # inside the grace: perhaps in flight
     _a_grace_later(monkeypatch)
-    monkeypatch.setattr(worker, "_orphan_scan_window", lambda: None)
-    assert (await run_pass(cfg)).reconciled == []  # the full scan joins on the identity
+    _orphan_scan(monkeypatch, "walk")
+    assert (await run_pass(cfg)).reconciled == []  # the walk's slice joins on the identity
     assert _rows(ch_client, _VECTORS, ORG, target) == earlier
 
-    monkeypatch.setattr(worker, "_orphan_scan_window", lambda: 900)
+    _orphan_scan(monkeypatch, "window")
     result = await run_pass(cfg)
 
     repaired = [{"namespace": target, "memory_key": "runbook"}]
@@ -760,7 +759,6 @@ async def test_a_stale_vector_under_a_row_that_is_not_embedded_gets_no_stub(
     The memory beside them whose vector mirrors its text is not returned either."""
     from server.core.ch import get_client
     from server.memory import store as memory_repo
-    from server.memory.workers import embedding as worker
 
     ns = f"emb-unserved-{uuid.uuid4().hex[:6]}"
     cfg = EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=ns)
@@ -777,7 +775,7 @@ async def test_a_stale_vector_under_a_row_that_is_not_embedded_gets_no_stub(
     await _seed_memory_row(ns, "step", "ran the migration", memory_type="episodic")
     await _seed_memory_row(ns, "emptied", "", value="")
     _a_grace_later(monkeypatch)
-    monkeypatch.setattr(worker, "_orphan_scan_window", lambda: 900)
+    _orphan_scan(monkeypatch, "window")
 
     result = await run_pass(cfg)
 
@@ -862,6 +860,32 @@ def _a_grace_later(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sweeps, "next_version", lambda: time.time_ns() + ahead)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_walk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test's passes start a walk of their own, at the first org."""
+    from server.memory.workers import embedding, repair_walk
+
+    monkeypatch.setattr(embedding, "_walk", repair_walk.Walk("embedding_worker"))
+
+
+class _NoSlice:
+    async def next_slice(self, **_: Any) -> None:
+        return None
+
+
+def _orphan_scan(monkeypatch: pytest.MonkeyPatch, scan: str) -> None:
+    """The passes read only the window of fresh heads (`window`), or only the walk's next
+    slice (`walk`)."""
+    from server.memory.workers import embedding, repair_walk
+
+    if scan == "window":
+        monkeypatch.setattr(settings, "embedding_worker_orphan_recent_seconds", 900)
+        monkeypatch.setattr(embedding, "_walk", _NoSlice())
+    else:
+        monkeypatch.setattr(settings, "embedding_worker_orphan_recent_seconds", 0)
+        monkeypatch.setattr(embedding, "_walk", repair_walk.Walk("embedding_worker"))
+
+
 @pytest.fixture
 def judged_across_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
     """The conflict resolver on, under a policy that owes a judgement to a write whose
@@ -904,19 +928,18 @@ async def _owed(ns: str) -> list[tuple[str, str]]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("window", [None, 900])
+@pytest.mark.parametrize("scan", ["walk", "window"])
 async def test_an_orphan_older_than_the_grace_is_stubbed_and_embedded(
     ch_client: Any,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    window: int | None,
+    scan: str,
 ) -> None:
     """A write that lost its embedding insert is repaired once its head is older than the
-    grace, by the full scan and by the windowed one. The same pass leaves a head younger
+    grace, by the walk's slice and by the windowed read. The same pass leaves a head younger
     than the grace with no embedding row, also where an older version of its key is past
     the grace: its writer may be between its two inserts."""
     from server.memory import store as memory_repo
-    from server.memory.workers import embedding as worker
 
     ns = f"emb-grace-{uuid.uuid4().hex[:6]}"
     grace = settings.orphan_vector_reconcile_grace_seconds
@@ -925,7 +948,7 @@ async def test_an_orphan_older_than_the_grace_is_stubbed_and_embedded(
     await _seed_memory_row(ns, "rewritten", "the first text of the key", version=old)
     await _seed_memory_row(ns, "rewritten", "the text its writer is storing")
     await _seed_memory_row(ns, "young", "a write between its two inserts")
-    monkeypatch.setattr(worker, "_orphan_scan_window", lambda: window)
+    _orphan_scan(monkeypatch, scan)
 
     with caplog.at_level(logging.WARNING, logger="server.memory.workers.embedding"):
         result = await run_pass(EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=ns))
