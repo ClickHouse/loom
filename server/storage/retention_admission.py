@@ -93,8 +93,12 @@ async def admit_named(
     """Refuse a namespace's own values when the TTL that names each namespace would
     then render past the server's `max_query_size` on some table: the ALTER would fail,
     and that table's retention would stop following any change."""
-    value: dict[str, Any] = {"org": org, "namespace": namespace}
-    value |= {"retention_days": retention_days, "warm_days": warm_days}
+    value = {
+        "org": org,
+        "namespace": namespace,
+        "retention_days": retention_days,
+        "warm_days": warm_days,
+    }
     if past := await named_overflow(ch, [value]):
         raise PreconditionFailedError(
             f"{past.namespaces} namespaces with their own retention_days or warm_days "

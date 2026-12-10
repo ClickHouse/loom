@@ -320,8 +320,7 @@ def retention_change(
     shortened (`lowered`) or lengthened (`lengthened`) what its rows keep, both judged by
     the caller: the `retention_recalc` worker follows a lowering, and the TTL clauses hold
     a lengthening until its restamp. Carried forward when `after`, the new
-    (retention_days, warm_days), is what `existing` holds. The org-bundle import writes a
-    created namespace's through it too."""
+    (retention_days, warm_days), is what `existing` holds."""
     old = existing or {}
     before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
     changed = old.get("retention_changed_at") or EPOCH
@@ -534,10 +533,9 @@ async def _judge_retention(
 async def retention_admitted(
     row: dict[str, Any], existing: dict[str, Any] | None, lengthens: bool, ch: Any
 ) -> AsyncIterator[None]:
-    """Hold the write of `row` under the retention admission its change needs, for
-    `namespace.register` and the org-bundle import's created rows. Under the Postgres
-    authority a lengthening must fit the hold lists; on a ClickHouse-only deployment a
-    new or changed value of the namespace's own must keep every TTL under
+    """Hold the write of `row` under the retention admission its change needs. Under the
+    Postgres authority a lengthening must fit the hold lists; on a ClickHouse-only
+    deployment a new or changed value of the namespace's own must keep every TTL under
     `max_query_size`. Neither checks a change that only shrinks the clauses."""
     from server.storage import retention_admission, retention_state
 

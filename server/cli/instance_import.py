@@ -808,9 +808,9 @@ async def _insert_admitted(run: _Run, d: NsDecision, new: dict[str, Any]) -> Non
 
 
 async def _retention(run: _Run, d: NsDecision, row: Mapping[str, Any]) -> dict[str, Any]:
-    """A created namespace's own retention, with change times of the landing's own, judged
-    against the target as `namespace.register` judges them: the source's were judged
-    against its own defaults. Nothing lengthened: under the Postgres authority a
+    """A created namespace's own retention. Its change times are the landing's time,
+    judged against the target as `namespace.register` judges them: the source's were
+    judged against its own defaults. Nothing lengthened: under the Postgres authority a
     namespace's retention reaches no table the import writes, so no row needs a hold, and
     on a ClickHouse-only deployment nothing reads that time."""
     from server.identity.app.namespace import retention_change
@@ -1671,10 +1671,16 @@ def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> lis
 
 
 # The tables whose rows of a created namespace keep the source's created_at, which their
-# TTL reads: its memories land as a restore writes them. Every other row the import writes
-# carries the import's own time, which no table default (a day at least) reaches before the
-# reconcile pass.
-_SOURCE_TIMED = ("loom.memory", "loom.memory_versions")
+# TTL reads: its memories land as a restore writes them, and their search documents and
+# vectors copy the memory's created_at. Every other row the import writes carries the
+# import's own time, which no table default (a day at least) reaches before the reconcile
+# pass.
+_SOURCE_TIMED = (
+    "loom.memory",
+    "loom.memory_versions",
+    "loom.memory_embeddings",
+    "loom.memory_vectors",
+)
 _CHECK_EVERY_S = 10  # not a setting: how soon the run sees the reconcile pass, not what is kept
 _sleep = asyncio.sleep
 _clock = time.monotonic
@@ -1685,12 +1691,13 @@ async def _await_clauses(
 ) -> None:
     """On a ClickHouse-only deployment, wait until the installed TTL of each table in
     `_SOURCE_TIMED` gives each created namespace in `landed` whose retention_days lengthens
-    that table's default its own value. Its memories keep the source's created_at, and
-    until the leader's reconcile pass installs the case naming the namespace they follow
-    the default: a TTL merge could delete rows the source kept. Refused once three
-    reconcile intervals pass, with no content written; a rerun resumes. A process that
-    owns the store (`apply`) installs the clauses itself. Under the Postgres authority no
-    namespace's retention reaches these tables."""
+    that table's default its own value. Its memories, their search documents and vectors
+    keep the source's created_at, and until the leader's reconcile pass installs the case
+    naming the namespace they follow the default: a TTL merge could delete rows the source
+    kept. Refused once three reconcile intervals pass, with no content written; a rerun
+    resumes. A process that owns the store (`apply`) installs the clauses itself, and only
+    with the table defaults the server last installed (`_refuse_other_defaults`). Under
+    the Postgres authority no namespace's retention reaches these tables."""
     from server.settings import settings
     from server.storage import retention_overrides, retention_state
 
@@ -1711,6 +1718,7 @@ async def _await_clauses(
     if not waits:
         return
     if owns_store:
+        _refuse_other_defaults(states, settings)
         await retention_overrides.apply(settings, run.ch, leader=True)
     cases = {
         (table, d): await retention_overrides.retention_case(
@@ -1749,6 +1757,28 @@ async def _await_clauses(
         f"{what}; check that the server runs with retention_reconcile_enabled and its reconcile "
         "pass succeeds (loom.retention.ttl_unapplied), then run again"
     )
+
+
+def _refuse_other_defaults(states: Mapping[str, Any], settings: Any) -> None:
+    """Refuse when this process's table defaults differ from those the server last
+    installed: the pass it runs rewrites every table's TTL with them, for every namespace.
+    A shorter default deletes rows the server keeps; a longer one makes the server's next
+    start recalculate every partition."""
+    from server.storage import retention_overrides
+
+    other = sorted(
+        t.table
+        for t in retention_overrides.TARGETS
+        if (recorded := states.get(t.table)) is not None
+        and recorded.default_days
+        and recorded.default_days != (max(0, t.retention_days(settings)) or FOREVER_DAYS)
+    )
+    if other:
+        raise TransferRefused(
+            f"this run's retention defaults for {', '.join(other)} differ from the ones the "
+            "server last installed: run the import with the server's settings (for Loom "
+            "Lite, LOOM_ENV_FILE=<data directory>/loom.env)"
+        )
 
 
 class Planned(NamedTuple):

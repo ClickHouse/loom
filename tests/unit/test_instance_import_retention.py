@@ -198,7 +198,8 @@ async def test_a_value_past_max_query_size_at_the_landing_writes_no_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The plan passed, and the target took more values since: the landing refuses, under
-    the claim, and writes no row. A rerun resumes."""
+    the claim, and writes no row. A rerun resumes. The limit is one byte under the clauses
+    with the landed value: they fit without it."""
     from server.identity.app import namespace
     from tests.unit.test_retention_fixed_clause import _Directory, _overrides
 
@@ -212,7 +213,11 @@ async def test_a_value_past_max_query_size_at_the_landing_writes_no_row(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(namespace, "retention_clauses_change", claim)
     run = _land_run(monkeypatch)
-    directory = _Directory(_overrides(2_000), 10_000)
+    many = _overrides(2_000)
+    landed = {"org": "acme", "namespace": "team", "retention_days": 60, "warm_days": 0}
+    limit = _largest_alter([*many, landed]) - 1
+    assert _largest_alter(many) <= limit
+    directory = _Directory(many, limit)
     run.ch = SimpleNamespace(
         insert=run.ch.insert, query_all=directory.query_all, query_one=directory.query_one
     )
@@ -261,6 +266,13 @@ async def test_under_the_postgres_authority_a_landing_takes_no_hold(
     assert calls.names == ["org_days"]  # once for the org
 
 
+def _largest_alter(overrides: list[dict[str, Any]]) -> int:
+    return max(
+        len(retention_overrides.alter_statement(sql).encode())
+        for _, sql, _ in retention_overrides.compute_alters(settings, namespace_overrides=overrides)
+    )
+
+
 def _check_ch(directory: Any) -> Any:
     async def query_all(sql: str, *a: Any, **k: Any) -> Any:
         if "loom.namespaces FINAL" in sql:
@@ -288,13 +300,7 @@ async def test_the_plan_refuses_created_values_past_max_query_size(
     _finish(w, {"source": {"deployment_id": SOURCE}, "namespaces": {"acme": []}})
     many = _overrides(2_000)
     created = [{"org": "acme", "namespace": n, "retention_days": 400, "warm_days": 0} for n in "ab"]
-    sizes = [
-        len(retention_overrides.alter_statement(sql).encode())
-        for _, sql, _ in retention_overrides.compute_alters(
-            settings, namespace_overrides=[*many, *created]
-        )
-    ]
-    limit = max(sizes) - 1
+    limit = _largest_alter([*many, *created]) - 1
     target = TargetOrg({"held": {"kind": "memory"}}, frozenset())
 
     def plan() -> Plan:
@@ -346,13 +352,11 @@ class _Ttl:
         self.checks: list[str] = []
         self.states = 0
         self.applied = 0
+        self.recorded = imp._SOURCE_TIMED  # the tables whose default reads `recorded`
 
         async def table_states(_ch: Any) -> dict[str, Any]:
             self.states += 1
-            return {
-                t: retention_state.TableState(t, default_days=recorded)
-                for t in ("loom.memory", "loom.memory_versions")
-            }
+            return {t: retention_state.TableState(t, default_days=recorded) for t in self.recorded}
 
         async def retention_case(_ch: Any, table: str, org: str, ns: str, days: int) -> str:
             return f"{table}:{org}/{ns}:{days}"
@@ -388,6 +392,7 @@ async def test_memories_wait_for_the_ttl_that_carries_a_lengthening(
     created_at, and the default would delete those older than 30 days."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(settings, "retention_memory_days", 30)
+    monkeypatch.setattr(settings, "retention_memory_embeddings_days", 0)
     ttl = _Ttl(monkeypatch, 3)
     clock = _clock(monkeypatch)
     run: Any = SimpleNamespace(ch=None)
@@ -397,22 +402,49 @@ async def test_memories_wait_for_the_ttl_that_carries_a_lengthening(
     assert ttl.applied == 0
 
 
-@pytest.mark.parametrize("recorded", [0, 30])
+@pytest.mark.parametrize(
+    ("recorded", "tables"),
+    [
+        (0, "loom.memory, loom.memory_versions"),
+        (
+            30,
+            "loom.memory, loom.memory_embeddings, loom.memory_vectors, loom.memory_versions",
+        ),
+    ],
+)
 async def test_a_ttl_that_never_carries_it_refuses_after_three_reconcile_intervals(
-    monkeypatch: pytest.MonkeyPatch, recorded: int
+    monkeypatch: pytest.MonkeyPatch, recorded: int, tables: str
 ) -> None:
     """The leader's recorded default counts as the process's setting does: a CLI may run
     without the servers' settings."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(settings, "retention_memory_days", 0 if recorded else 30)
+    monkeypatch.setattr(settings, "retention_memory_embeddings_days", 0)
     monkeypatch.setattr(settings, "retention_reconcile_interval_seconds", 300)
     _Ttl(monkeypatch, None, recorded=recorded)
     clock = _clock(monkeypatch)
     run: Any = SimpleNamespace(ch=None)
-    said = "^the retention TTL of loom.memory, loom.memory_versions does not yet carry .* 1 created"
+    said = f"^the retention TTL of {tables} does not yet carry .* 1 created"
     with pytest.raises(TransferRefused, match=said):
         await imp._await_clauses(run, [(_create("long"), 365)], owns_store=False)
     assert sum(clock.sleeps) == 900
+
+
+async def test_search_documents_wait_where_only_their_default_is_shorter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Memories kept forever, search documents for 30 days: the documents and vectors of
+    an imported memory copy its created_at, so a namespace at 365 days waits on their
+    tables alone."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "retention_memory_days", 0)
+    monkeypatch.setattr(settings, "retention_memory_embeddings_days", 30)
+    ttl = _Ttl(monkeypatch, 2, recorded=FOREVER_DAYS)
+    clock = _clock(monkeypatch)
+    run: Any = SimpleNamespace(ch=None)
+    await imp._await_clauses(run, [(_create("long"), 365)], owns_store=False)
+    assert clock.sleeps == [imp._CHECK_EVERY_S]
+    assert ttl.checks == ["loom.memory_embeddings", "loom.memory_vectors"] * 2
 
 
 async def test_a_process_that_owns_the_store_installs_the_ttl_itself(
@@ -421,6 +453,7 @@ async def test_a_process_that_owns_the_store_installs_the_ttl_itself(
     """The CLI on chDB is the only process on the store: no reconcile pass would come."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(settings, "retention_memory_days", 30)
+    monkeypatch.setattr(settings, "retention_memory_embeddings_days", 0)
     ttl = _Ttl(monkeypatch, 1)
     clock = _clock(monkeypatch)
     run: Any = SimpleNamespace(ch=None)
@@ -430,6 +463,30 @@ async def test_a_process_that_owns_the_store_installs_the_ttl_itself(
     with pytest.raises(TransferRefused, match="the ALTER this run sent did not install it"):
         await imp._await_clauses(run, [(_create("long"), 365)], owns_store=True)
     assert (ttl.applied, clock.sleeps) == (1, [])
+
+
+@pytest.mark.parametrize("cli_days", [0, 7])
+async def test_a_process_that_owns_the_store_refuses_defaults_other_than_the_servers(
+    monkeypatch: pytest.MonkeyPatch, cli_days: int
+) -> None:
+    """Its pass rewrites the TTL of every table for every namespace: run with the
+    server's 30-day memory default unset, it would install a forever default the server
+    then lowers; run with 7 days, it would delete rows the server keeps. It sends no
+    ALTER. With the server's settings it installs the TTL."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "retention_memory_embeddings_days", 0)
+    ttl = _Ttl(monkeypatch, 1, recorded=30)
+    ttl.recorded = ("loom.memory", "loom.memory_versions")
+    clock = _clock(monkeypatch)
+    run: Any = SimpleNamespace(ch=None)
+    monkeypatch.setattr(settings, "retention_memory_days", cli_days)
+    said = "^this run's retention defaults for loom.memory, loom.memory_versions differ"
+    with pytest.raises(TransferRefused, match=said):
+        await imp._await_clauses(run, [(_create("long"), 365)], owns_store=True)
+    assert (ttl.applied, ttl.checks, clock.sleeps) == (0, [], [])
+    monkeypatch.setattr(settings, "retention_memory_days", 30)
+    await imp._await_clauses(run, [(_create("long"), 365)], owns_store=True)
+    assert ttl.applied == 1
 
 
 @pytest.mark.parametrize(

@@ -451,9 +451,12 @@ async def test_a_created_namespace_lands_its_retention_with_times_of_the_landing
     assert cleared == (0 if warm else 1)
     await retention_overrides.apply(settings, ch, leader=True)
     assert set(retention_state.readings("ttl_unapplied").values()) <= {0.0}
-    for table in ("loom.agent_events", "loom.memory"):
-        case = await retention_overrides.retention_case(ch, table, dst, "kept", 30)
-        assert retention_overrides.carries(await retention_overrides.installed_ttl(ch, table), case)
+    for target in retention_overrides.TARGETS:
+        if not retention_overrides.namespace_retention_applies(target.table):
+            continue
+        case = await retention_overrides.retention_case(ch, target.table, dst, "kept", 30)
+        installed = await retention_overrides.installed_ttl(ch, target.table)
+        assert retention_overrides.carries(installed, case), target.table
 
 
 async def test_memories_that_outlive_the_default_land_once_the_ttl_carries_their_value(
@@ -501,6 +504,7 @@ async def test_memories_that_outlive_the_default_land_once_the_ttl_carries_their
             await retention_overrides.apply(settings, ch, leader=True)
             await asyncio.sleep(1)
 
+    default = settings.retention_memory_days
     monkeypatch.setattr(settings, "retention_memory_days", 30)
     await retention_overrides.apply(settings, ch, leader=True)  # the source keeps its own
     leader = asyncio.create_task(passes())
@@ -516,5 +520,5 @@ async def test_memories_that_outlive_the_default_land_once_the_ttl_carries_their
         leader.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await leader
-        monkeypatch.setattr(settings, "retention_memory_days", 0)
+        monkeypatch.setattr(settings, "retention_memory_days", default)
         await retention_overrides.apply(settings, ch, leader=True)
