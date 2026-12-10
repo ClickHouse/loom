@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import caller_shaped, statement_ceilings, statement_timeout
+from server.core.ch_params import chunks_multi, rendered_width
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.copy_rules import MAX_SERVED_READERS
 from server.memory.domain.read_receipts import RevisionCounts, ServedPair
@@ -249,21 +250,28 @@ async def readers_by_key(
     readers the receipts name (`READER`) as served that content of the key since
     `since`, at most `MAX_SERVED_READERS + 1` of them. A receipt that recorded no
     content hash is left out, and a pair with no receipt has no entry. No pairs: no
-    statement. The statement runs under the caller-shaped ceilings."""
+    statement. The pairs go a form field a statement, each under the caller-shaped
+    ceilings: a pair is in one statement, so its readers are counted whole."""
     if not pairs:
         return {}
+    client = ch or _default_client()
+    readers: dict[tuple[str, str], frozenset[str]] = {}
     with caller_shaped(SERVED_TO_NARROW):
-        rows = await (ch or _default_client()).query_all(
-            _READERS_BY_KEY_SQL,
-            params={
-                "org": org,
-                "ns": namespace,
-                "since": since,
-                "keys": sorted({key for key, _ in pairs}),
-                "pairs": [tuple(pair) for pair in pairs],
-            },
-        )
-    return {
-        (str(r["item_key"]), str(r["content_sha256"])): frozenset(str(n) for n in r["readers"])
-        for r in rows
-    }
+        for part in chunks_multi(
+            [(str(key), str(sha)) for key, sha in pairs],
+            widths=lambda pair: (rendered_width(pair[0]), rendered_width(pair)),
+        ):
+            rows = await client.query_all(
+                _READERS_BY_KEY_SQL,
+                params={
+                    "org": org,
+                    "ns": namespace,
+                    "since": since,
+                    "keys": sorted({key for key, _ in part}),
+                    "pairs": part,
+                },
+            )
+            for r in rows:
+                pair = (str(r["item_key"]), str(r["content_sha256"]))
+                readers[pair] = frozenset(str(n) for n in r["readers"])
+    return readers

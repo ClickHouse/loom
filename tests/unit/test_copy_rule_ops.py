@@ -21,6 +21,7 @@ import pytest
 
 from server.core import instances, leases
 from server.core.ch import caller_shaped_var
+from server.core.ch_params import FIELD_BYTES, format_bind_value
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -39,6 +40,7 @@ from server.memory.api.models_copy_rules import (
 )
 from server.memory.app import copy_rules
 from server.memory.domain.copy_rules import MAX_RULES, CopyRuleConditions
+from server.memory.store import receipt_reads
 from server.memory.store.copy_rule_runs import run_row
 from server.operations.base import Role
 from server.settings import settings
@@ -888,3 +890,36 @@ async def test_a_served_to_rule_with_a_key_prefix_reads_the_receipts_under_it(
     assert "kind = 'memory' AND startsWith(item_key, {c_prefix:String})" in receipts
     [(whole, _), _] = (await _evaluated(_SERVED, monkeypatch)).seen
     assert "FROM loom.read_receipts" in whole and "c_prefix" not in whole
+
+
+async def test_the_readers_read_answers_every_pair_a_form_field_at_a_time() -> None:
+    """A bound list travels as one form field, which ClickHouse refuses past
+    `http_max_field_value_size` ("Field value too long"). The pairs of 1,000 candidates
+    with 100-byte keys are 174 KB as one list: they go out in fields of at most
+    `FIELD_BYTES`, each statement's keys those of its own pairs, and every pair is
+    answered."""
+    pairs = [(f"runbook/{i:04d}/" + "k" * 87, f"{i:064x}") for i in range(1000)]
+    sent: list[dict[str, Any]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(params)
+            return [
+                {"item_key": key, "content_sha256": sha, "readers": [f"reader-{sha[-4:]}"]}
+                for key, sha in params["pairs"]
+            ]
+
+    read = await receipt_reads.readers_by_key(
+        ORG,
+        SOURCE,
+        pairs,
+        since=naive_utc_now(),
+        ch=_CH(),  # type: ignore[arg-type]
+    )
+    assert len(sent) > 1
+    for params in sent:
+        assert len(format_bind_value(params["pairs"]).encode()) <= FIELD_BYTES
+        assert len(format_bind_value(params["keys"]).encode()) <= FIELD_BYTES
+        assert params["keys"] == sorted({key for key, _ in params["pairs"]})
+    assert [pair for params in sent for pair in params["pairs"]] == pairs
+    assert read == {pair: frozenset({f"reader-{pair[1][-4:]}"}) for pair in pairs}
