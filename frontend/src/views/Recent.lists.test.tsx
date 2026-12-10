@@ -604,6 +604,38 @@ describe("Memories list chrome", () => {
       expect(toolbar()).toHaveTextContent("1 selected");
     });
 
+    // Fails when the review is not given the version the page listed: a row written since
+    // the list was read would be deleted at a version the page never showed.
+    it("holds a reviewed delete to the version the page listed", async () => {
+      vi.mocked(applyMemories).mockResolvedValueOnce({
+        dry_run: true,
+        matched: 1,
+        applied: 0,
+        would_apply: 1,
+        refused: 0,
+        noop: 0,
+        failed: 0,
+        truncated: false,
+        rows: [{ memory_key: "d/plain", status: "would_apply", version_text: "2", detail: "" }],
+      });
+      const boxes = await show(two());
+      const user = userEvent.setup();
+      await user.click(boxes[0]!);
+      await user.click(within(toolbar()).getByRole("button", { name: "Delete…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Delete 1 memory" }, { timeout: 5000 });
+      fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "stale" } });
+      await user.click(within(dialog).getByRole("button", { name: "Preview" }));
+      expect(
+        await within(dialog).findByText(
+          "Refused: Changed since it was listed. Close the review, read it and tick it again.",
+        ),
+      ).toBeInTheDocument();
+      const write = within(dialog).getByRole("button", { name: "Delete 0 memories" });
+      expect(write).toHaveAttribute("aria-disabled", "true");
+      await user.click(write);
+      expect(applyMemories).toHaveBeenCalledTimes(1);
+    });
+
     // The server refuses `memory.apply` to a token narrowed to one user or session.
     it("shows a narrowed token Expire and Delete unavailable with why, sends nothing, and still pins", async () => {
       const claims = { read_scope: "own_user", read_user_id: "alice" };

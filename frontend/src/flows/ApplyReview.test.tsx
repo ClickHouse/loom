@@ -14,6 +14,7 @@ const WAIT = { timeout: 5000 };
 // 2^53 + 1: a version a JSON number rounds, so it travels as text.
 const VERSION = "9007199254740993";
 const ROLE = "Needs writer on team. You are a viewer.";
+const LISTED_BEFORE = "Refused: Changed since it was listed. Close the review, read it and tick it again.";
 
 const writer = (agent: string, user_id = "-", session_id = "-"): ReviewWriter => ({
   namespace: "team",
@@ -301,7 +302,55 @@ describe("ApplyReview", () => {
     expect(cellsOf(table, "notes/a").map((cells) => cells.at(-1))).toEqual(["Deleted", "Deleted"]);
     expect(cellsOf(table, "notes/b")[0].at(-1)).toBe("Refused: locked no_delete: kept");
     expect(cellsOf(table, "plans/c")[0].at(-1)).toBe("Unchanged");
-    expect(screen.getByRole("status")).toHaveTextContent("2 deleted, 0 refused, 0 unchanged, 0 failed");
+    expect(screen.getByRole("status")).toHaveTextContent("2 deleted, 1 refused, 1 unchanged, 0 failed");
+  });
+
+  // Fails when a row whose preview answers another version than the one the page listed
+  // is offered for the write: the person read the listed version.
+  it("a row written since the page listed it is refused and sent in no write", async () => {
+    open([
+      { ...pick("notes/a"), listed: VERSION },
+      { ...pick("notes/b"), listed: "41" },
+      { ...pick("plans/c", PLANNER), listed: VERSION },
+    ]);
+    const table = await preview();
+    expect(cellsOf(table, "notes/b")[0].at(-1)).toBe(LISTED_BEFORE);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "3 selected: 2 will be deleted, 1 refused, 0 unchanged, 0 not found",
+    );
+    expect(writeButton()).toHaveTextContent("Delete 2 memories");
+    await write();
+    expect(writes().map((call) => [call.body.agent, call.body.target.rows])).toEqual([
+      ["bot", [{ memory_key: "notes/a", version: VERSION }]],
+      ["planner", [{ memory_key: "plans/c", version: VERSION }]],
+    ]);
+    expect(cellsOf(table, "notes/b")[0].at(-1)).toBe(LISTED_BEFORE);
+  });
+
+  // Fails when Preview again takes a row written since the page listed it at the version
+  // it has now, or keeps a row listed as changed since the preview out of the new review.
+  it("preview again holds a row to the listed version unless the write found it changed", async () => {
+    written = {
+      "planner/plans/c": { status: "refused", detail: "PRECONDITION_FAILED: the memory changed since it was read" },
+    };
+    open([
+      { ...pick("notes/a"), listed: VERSION },
+      { ...pick("notes/b"), listed: "41" },
+      { ...pick("plans/c", PLANNER), listed: VERSION },
+    ]);
+    await preview();
+    await write();
+    // What the write found: `plans/c` holds a later version.
+    const later = "9007199254740995";
+    previewed = { "planner/plans/c": { version_text: later } };
+    written = {};
+    await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
+    await waitFor(() => expect(writeButton()).toHaveTextContent("Delete 1 memory"), WAIT);
+    const table = screen.getByRole("table", { name: "Selected memories" });
+    expect(cellsOf(table, "notes/b")[0].at(-1)).toBe(LISTED_BEFORE);
+    expect(cellsOf(table, "plans/c")[0].at(-1)).toBe("Will delete");
+    await write();
+    expect(writes().at(-1)?.body.target.rows).toEqual([{ memory_key: "plans/c", version: later }]);
   });
 
   // Fails when the expiry or the reason is not sent with the preview and the write.

@@ -597,6 +597,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
       rows.push({
         id,
         memory_key: entry.memory_key,
+        listed: entry.version_text,
         writer: writer && {
           namespace: writer.namespace,
           agent: writer.agent,

@@ -40,6 +40,7 @@ const PREVIEW_GOOD_MS = 10 * 60_000;
 const TOO_MANY = "Select rows of at most ten writers.";
 const STALE = "This preview is more than ten minutes old.";
 const NOTHING = "No selected memory would change.";
+const LISTED_BEFORE = "Changed since it was listed. Close the review, read it and tick it again.";
 /** A row refused because it was written again, or went, after the preview read it. */
 const CHANGED = /^(PRECONDITION_FAILED|NOT_FOUND)/;
 const WORDS = {
@@ -66,6 +67,8 @@ export interface ReviewRow {
   writer: ReviewWriter | null;
   /** Why the caller cannot write the row, where the role on its namespace falls short. */
   refused?: string;
+  /** The version the page listed, as text: the row is written only at that version. */
+  listed?: string;
 }
 
 interface Group {
@@ -182,14 +185,15 @@ export function ApplyReview({
       const calls: Call[] = [];
       // One key a preview; each write of it adds its place, so no two calls share a key.
       const key = randomId();
-      for (const [g, { writer, rows: of }] of groupsOf(over).entries()) {
+      for (const [g, { writer, rows: theirs }] of groupsOf(over).entries()) {
         const { namespace, ...who } = writer;
-        const idOf = new Map(of.map((r) => [r.memory_key, r.id]));
+        const idOf = new Map(theirs.map((r) => [r.memory_key, r.id]));
+        const listedOf = new Map(theirs.map((r) => [r.memory_key, r.listed]));
         const would: Array<{ memory_key: string; version: string }> = [];
         const marks = { pinned: 0, verified: 0, has_files: 0 };
         let refusal: string | null = null;
         // One call after the other: a preview is at most ten writers' reads.
-        for (const part of parts(of, KEYS_A_CALL)) {
+        for (const part of parts(theirs, KEYS_A_CALL)) {
           let answer: MemoryApplyResult;
           try {
             answer = await applyMemories(
@@ -204,6 +208,13 @@ export function ApplyReview({
           for (const row of answer.rows) {
             const rowId = idOf.get(row.memory_key);
             if (rowId === undefined) continue;
+            const listed = listedOf.get(row.memory_key);
+            // Written again since the page listed it: the person read another version, so
+            // the row is kept out of the write. A row with no version is left to NO_VERSIONS.
+            if (row.status === "would_apply" && listed && row.version_text && row.version_text !== listed) {
+              answered.set(rowId, { ...row, status: "refused", detail: LISTED_BEFORE });
+              continue;
+            }
             answered.set(rowId, row);
             if (row.status === "would_apply")
               would.push({ memory_key: row.memory_key, version: row.version_text ?? "" });
@@ -216,7 +227,7 @@ export function ApplyReview({
           // Another namespace that refuses the caller answers for its own rows only: every
           // row of the writer reads refused, in the server's words, whatever an earlier call
           // of it answered, and the other writers' previews stand.
-          for (const r of of) answered.set(r.id, { memory_key: r.memory_key, status: "refused", detail: refusal });
+          for (const r of theirs) answered.set(r.id, { memory_key: r.memory_key, status: "refused", detail: refusal });
           continue;
         }
         marked.pinned += marks.pinned;
@@ -295,17 +306,6 @@ export function ApplyReview({
     }
   };
 
-  // A new preview of the rows the write did not change, with the reason and expiry kept.
-  const again = () => {
-    const left = rows.filter((r) => outcomes.get(r.id)?.status !== "applied");
-    setRows(left);
-    setPreview(null);
-    setOutcomes(new Map());
-    setAnsweredCalls(0);
-    setWrote(false);
-    void runPreview(left);
-  };
-
   const { changed, rest } = useMemo(() => {
     const lists = { changed: [] as ApplyShown[], rest: [] as ApplyShown[] };
     if (preview === null) return lists;
@@ -329,12 +329,33 @@ export function ApplyReview({
     return lists;
   }, [rows, preview, outcomes, action, identity.namespace]);
 
+  // A new preview of the rows the write did not change, with the reason and expiry kept.
+  // A row listed as changed since the preview is reviewed at the version it has now; every
+  // other row stays held to the version the page listed.
+  const again = () => {
+    const moved = new Set(changed.map((shown) => shown.id));
+    const left = rows
+      .filter((r) => outcomes.get(r.id)?.status !== "applied")
+      .map((r) => {
+        if (!moved.has(r.id)) return r;
+        const { listed: _seen, ...unheld } = r;
+        return unheld;
+      });
+    setRows(left);
+    setPreview(null);
+    setOutcomes(new Map());
+    setAnsweredCalls(0);
+    setWrote(false);
+    void runPreview(left);
+  };
+
   const lines = (() => {
     if (tooMany) return [TOO_MANY];
     if (preview === null) return [];
     if (preview.answered.size === 0) return ["No row matches."];
     if (wrote) {
-      const n = tally(outcomes.values());
+      // What each row shows: a written row's outcome, and the preview's answer for the rest.
+      const n = tally(rows.flatMap((r) => outcomes.get(r.id) ?? preview.answered.get(r.id) ?? []));
       return [
         `${fmtInt(n.applied)} ${words.did}, ${fmtInt(n.refused)} refused, ${fmtInt(n.noop)} unchanged, ${fmtInt(n.failed)} failed`,
       ];
