@@ -3194,7 +3194,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     INDEX concepts_skip concepts TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_valid_to_minmax valid_to TYPE minmax GRANULARITY 8,
     INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
-    INDEX version_minmax version TYPE minmax GRANULARITY 1
+    INDEX version_minmax version TYPE minmax GRANULARITY 1,
+    INDEX embedding_dim_minmax embedding_dim TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)

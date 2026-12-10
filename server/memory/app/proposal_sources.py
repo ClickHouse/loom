@@ -27,7 +27,7 @@ from server.memory.domain.provenance import SourceState, classify_trace, settled
 from server.memory.store import learnings as learnings_repo
 from server.observability import degradations
 from server.tasks.app import run as runs
-from server.tasks.domain.session_runs import is_pass_run_id
+from server.tasks.domain.session_runs import is_curator_run_id
 
 log = logging.getLogger(__name__)
 
@@ -54,12 +54,13 @@ async def _learnings(org: str, namespace: str, refs: list[str], scope: ReadFilte
 
 
 async def _runs(org: str, namespace: str, refs: list[str], scope: ReadFilters) -> set[str]:
-    """The runs the namespace's ledger holds. A curator pass's own row is no proposal's
-    source. None for a narrowed token, which `run.get` refuses."""
+    """The runs the namespace's ledger holds. A row of the curator's own, a pass's or a
+    request's, is no proposal's source. None for a narrowed token, which `run.get`
+    refuses."""
     if scope.narrowed:
         return set()
     found: set[str] = set()
-    for part in ch_params.chunks([(namespace, r) for r in refs if not is_pass_run_id(r)]):
+    for part in ch_params.chunks([(namespace, r) for r in refs if not is_curator_run_id(r)]):
         found |= {run_id for _, run_id in await runs.existing_run_ids(org, set(part))}
     return found
 

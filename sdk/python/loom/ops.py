@@ -11371,6 +11371,7 @@ class CuratorOpinions(TypedDict, total=False):
     items: NotRequired[list["CuratorOpinion"]]
     withheld: NotRequired[list["CuratorWithheldOpinion"]]
     unavailable: NotRequired[str]
+    request: NotRequired[Optional["CuratorRequest"]]
 
 
 class CuratorOpinion(TypedDict, total=False):
@@ -11391,6 +11392,20 @@ class CuratorWithheldOpinion(TypedDict, total=False):
     memory_key: Required[str]
     reason: Required[str]
     title: Required[str]
+
+
+class CuratorRequest(TypedDict, total=False):
+    "The namespace's newest request for the model's opinion on chosen proposals, from"
+
+    request_id: Required[str]
+    state: Required[str]
+    filed_at: Required[str]
+    asked: NotRequired[int]
+    answered: NotRequired[int]
+    calls: NotRequired[int]
+    usd: NotRequired[Optional[float]]
+    model: NotRequired[str]
+    model_title: NotRequired[str]
 
 
 class CuratorBudget(TypedDict, total=False):

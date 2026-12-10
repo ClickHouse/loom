@@ -17,7 +17,9 @@ curator needs there with whether each is met, read through the functions the wor
 reads them by (`curator_gates`). For a namespace in `assist` mode the `opinions` section
 lists what the model answered about each pending proposal, read back from the pass rows,
 and each proposal whose stored opinion is on other text or another revision of the
-guide, with which of the two changed and no verdict (`curator_opinions`). The `budget`
+guide, with which of the two changed and no verdict (`curator_opinions`); in every mode
+it reports the namespace's newest request for opinions on chosen proposals, from that
+request's row. The `budget`
 section gives the namespace's daily cost cap and the curator's share of it. The
 `stewardship` section counts the items under stewardship by state, as
 `stewardship.list` does, and names the inbox of the weekly reminder with the newest
@@ -58,6 +60,7 @@ from server.memory.api.models_curator import (
     CuratorPrimer,
     CuratorProposals,
     CuratorQuestionCount,
+    CuratorRequest,
     CuratorSetup,
     CuratorStatusInput,
     CuratorStatusOutput,
@@ -89,7 +92,7 @@ from server.settings import settings
 from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
 from server.tasks.app.budget_notifications import inbox_owned_by
-from server.tasks.domain.session_runs import pass_started_s
+from server.tasks.domain.session_runs import pass_started_s, request_filed_s
 
 # A flagged fact is an accepted one: served, and not in a conflict, which the conflicts
 # list already holds.
@@ -182,12 +185,17 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
                 "opinion_withheld": len(opinions.withheld),
             }
         )
-    # One read for the report: the live revision of every fact its lists show.
+    # One read for the report: the live revision of every fact its lists show. Beside
+    # it, once the sections gave their connections back, the namespace's newest request
+    # for opinions.
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
-    revisions = await revisions_for(
-        org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()
+    revisions, request = await asyncio.gather(
+        revisions_for(org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()),
+        _request(org, ns) if codes.OPINIONS in wanted else _not_asked(),
     )
+    if opinions is not None:
+        opinions = opinions.model_copy(update={"request": request})
     return CuratorStatusOutput(
         mode=running.mode,
         state=running.state,
@@ -251,7 +259,7 @@ def _asked_opinions(
 ) -> CuratorOpinions | None:
     """The opinions the call asked for, served and withheld alike: those on
     `memory_ids` when it names any, else the ones on the newest proposals, `limit` of
-    each list."""
+    each list. The namespace's newest request is served with either."""
     if opinions is None:
         return None
     named = set(input.memory_ids)
@@ -260,11 +268,46 @@ def _asked_opinions(
             items=[o for o in opinions.items if o.memory_id in named],
             withheld=[w for w in opinions.withheld if w.memory_id in named],
             unavailable=opinions.unavailable,
+            request=opinions.request,
         )
     return CuratorOpinions(
         items=opinions.items[: input.limit],
         withheld=opinions.withheld[: input.limit],
         unavailable=opinions.unavailable,
+        request=opinions.request,
+    )
+
+
+async def _request(org: str, ns: str) -> CuratorRequest | None:
+    """The namespace's newest request for opinions, from its row of the run ledger,
+    read through the statement every read of a request uses; None for a namespace with
+    none. Its state is derived now, from the row's status and two times, so a row no
+    worker closed reads as one a worker closed. A metadata that is no JSON object
+    reads as empty: the request still answers, with zeros."""
+    rows = await run.request_rows(org, [ns], 0, 1)
+    if not rows:
+        return None
+    row = rows[0]
+    metadata = run.pass_metadata(row)
+    facts = codes.request_facts(metadata)
+    model, calls, spend_usd = codes.model_facts(metadata)
+    filed_s = request_filed_s(str(row["run_id"]))
+    return CuratorRequest(
+        request_id=str(row["run_id"]),
+        state=codes.request_state(
+            status=str(row["status"]),
+            outcome=facts.outcome,
+            filed_s=filed_s,
+            taken_s=facts.taken_s,
+            now_s=int(time.time()),
+        ),
+        filed_at=_at(datetime.fromtimestamp(filed_s, UTC)),
+        asked=facts.asked,
+        answered=curator_opinions.answered(metadata),
+        calls=calls,
+        usd=spend_usd if facts.priced else None,
+        model=model if model in codes.REQUEST_MODEL_TITLES else "",
+        model_title=codes.REQUEST_MODEL_TITLES.get(model, ""),
     )
 
 

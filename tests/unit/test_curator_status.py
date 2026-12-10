@@ -19,6 +19,7 @@ import ast
 import asyncio
 import inspect
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,7 +71,12 @@ from server.settings import settings
 from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
 from server.tasks.app.reminders import LastReminder
-from server.tasks.domain.session_runs import PASS_AGENT, PASS_VERSION_BASE, pass_run_id
+from server.tasks.domain.session_runs import (
+    PASS_AGENT,
+    PASS_VERSION_BASE,
+    pass_run_id,
+    request_run_id,
+)
 from server.workers import registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
@@ -401,6 +407,7 @@ def _store(
     switch: bool = True,
     fleet: bool = True,
     newest: dict[str, Any] | None = None,
+    request: dict[str, Any] | None = None,
     citing: list[dict[str, Any]] | None = None,
     heads: dict[str, HeadState] | Exception | None = None,
 ) -> None:
@@ -415,11 +422,12 @@ def _store(
     `used` as the `used` labels of a row number inside the window, `labelled` as whether
     any fact has such a label at all. `mode` is the word the registry row holds,
     `switch` the deployment's, `fleet` whether every replica has the mode's migration
-    and `newest` the namespace's newest pass row; the clock reads NOW and the cadence is
-    a day. Every other prerequisite is met but the guide, which is `guide`. `citing`
-    holds the facts that cite a document or are a definition taken from one, newest
-    write first (`_cites`, `_defined_from`), and `heads` the head of each shared
-    document by address, or the error the head read raises."""
+    and `newest` the namespace's newest pass row, `request` its newest request row; the
+    clock reads NOW and the cadence is a day. Every other prerequisite is met but the
+    guide, which is `guide`. `citing` holds the facts that cite a document or are a
+    definition taken from one, newest write first (`_cites`, `_defined_from`), and
+    `heads` the head of each shared document by address, or the error the head read
+    raises."""
     live = rows or []
     pins = pinned or []
 
@@ -431,6 +439,11 @@ def _store(
         assert (org, namespaces, lower, limit) == (ORG, [NS], 0, 1)
         return [newest] if newest else []
 
+    async def request_rows(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
+        # The newest request of any age, of this namespace alone: one statement.
+        assert (org, namespaces, lower, each) == (ORG, [NS], 0, 1)
+        return [request] if request else []
+
     async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
         # No pending proposal a model may be sent: the opinions are read in `assist`
         # mode alone (tests/unit/test_curator_opinions.py).
@@ -440,6 +453,7 @@ def _store(
     monkeypatch.setattr(store, "opinion_rows", opinion_rows)
     monkeypatch.setattr(store, "pass_mode", pass_mode)
     monkeypatch.setattr(run, "pass_rows", pass_rows)
+    monkeypatch.setattr(run, "request_rows", request_rows)
     # The fleet is read in every mode: the `setup` list says whether it is ready.
     _gates(monkeypatch, fleet=fleet, guide=guide)
     # Nothing under stewardship and no reminder inbox, until a test says otherwise.
@@ -705,7 +719,7 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
         # No pin, so nothing to lift: the namespace's usage labels are not asked about.
         "unpin": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
         # The mode is not `assist`: no pass stored an opinion, and none is read.
-        "opinions": {"items": [], "withheld": [], "unavailable": ""},
+        "opinions": {"items": [], "withheld": [], "unavailable": "", "request": None},
         # No cap and nothing spent.
         "budget": {
             "cap_usd": 0.0,
@@ -1292,6 +1306,7 @@ async def test_the_section_is_in_the_default_set_and_gathered_with_the_others(
 _READS = (
     (store, "pass_mode"),
     (run, "pass_rows"),
+    (run, "request_rows"),
     (store, "proposal_queue"),
     (store, "proposals_filed"),
     (store, "proposals_decided"),
@@ -3450,3 +3465,208 @@ async def test_an_unread_drafts_section_is_said(monkeypatch: pytest.MonkeyPatch)
     assert [note.split(" (")[0] for note in degradations.current()] == [
         "curator.status: drafts_unread"
     ]
+
+
+# ---------------------------------------------------------------- a request for opinions
+
+
+def _request(
+    age_s: int, status: str = "active", metadata: Any = None, **stored: Any
+) -> dict[str, Any]:
+    """The row of a request filed `age_s` seconds before NOW, as `request_rows` reads
+    it. `metadata` is the stored text; else the open row of three proposals with
+    `stored` over it."""
+    filed = NOW - age_s
+    chosen = [(_id(n), f"{n:016x}") for n in (1, 2, 3)]
+    held = {**codes.request_open_metadata(chosen), **stored}
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "agent": PASS_AGENT,
+        "run_id": request_run_id(filed),
+        "status": status,
+        "started_at": datetime.fromtimestamp(filed, UTC).replace(tzinfo=None),
+        "duration_ms": 0 if status == "active" else 1500,
+        "metadata": json.dumps(held) if metadata is None else metadata,
+        "version": PASS_VERSION_BASE + 1,
+    }
+
+
+def _closed(outcome: str, answered: int = 0, **stored: Any) -> dict[str, Any]:
+    """What a closed request row's metadata holds: no id list, and `answered` opinions."""
+    opinion = {"hash_prefix": "0" * 16, "verdict": "fits", "reason": "in_scope"}
+    return {
+        "asked": 3,
+        "taken_s": NOW - 100,
+        "outcome": outcome,
+        "priced": True,
+        "prompt_version": 1,
+        "model": "ok",
+        "llm_calls": answered,
+        "spend_usd": 0.002 * answered,
+        "opinions": [
+            {**opinion, "memory_id": _id(n), "guide_revision": 3} for n in range(answered)
+        ],
+        "unanswered": [],
+        **stored,
+    }
+
+
+async def _served_request(monkeypatch: pytest.MonkeyPatch, row: Any, **more: Any) -> Any:
+    _store(monkeypatch, request=row, **more)
+    out = await _status(sections=["opinions"])
+    assert out.opinions is not None
+    return out.opinions.request
+
+
+async def test_the_status_reports_the_newest_request_and_its_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a state is read from the row's status alone, when a request no worker
+    closed reads as open for good, when the spend of an unpriced model reads as 0, or
+    when a stop code has no words."""
+    # A namespace with no request answers null, not an empty object.
+    assert await _served_request(monkeypatch, None, mode="assist") is None
+    queued, taken = codes.REQUEST_QUEUED_SECONDS, codes.PASS_ABANDONED_SECONDS
+    cases: list[tuple[str, dict[str, Any]]] = [
+        ("queued", _request(queued)),
+        ("expired", _request(queued + 1)),
+        ("running", _request(5000, taken_s=NOW - taken)),
+        ("abandoned", _request(5000, taken_s=NOW - taken - 1)),
+        ("done", _request(900, "completed", json.dumps(_closed("done", 3)))),
+        ("mode_changed", _request(900, "completed", json.dumps(_closed("mode_changed")))),
+        ("expired", _request(5000, "failed", json.dumps(_closed("expired", taken_s=0)))),
+        ("abandoned", _request(900, "failed", json.dumps(_closed("abandoned")))),
+        # A closed row whose outcome is not one of the four reads by its status.
+        ("abandoned", _request(900, "failed", json.dumps(_closed("error")))),
+        ("done", _request(900, "completed", json.dumps(_closed("")))),
+    ]
+    for state, row in cases:
+        said = await _served_request(monkeypatch, row, mode="assist")
+        assert said.state == state, (state, row["metadata"])
+        assert said.request_id == row["run_id"]
+    # Every state the wire names has a case.
+    assert {state for state, _ in cases} == {
+        "queued",
+        "running",
+        "done",
+        "mode_changed",
+        "expired",
+        "abandoned",
+    }
+
+    # The whole object of a request that answered two of three and then stopped.
+    row = _request(900, "completed", json.dumps(_closed("done", 2, model="over_cap")))
+    said = await _served_request(monkeypatch, row, mode="assist")
+    assert said.model_dump() == {
+        "request_id": request_run_id(NOW - 900),
+        "state": "done",
+        "filed_at": "2027-01-15T07:45:00.000Z",
+        "asked": 3,
+        "answered": 2,
+        "calls": 2,
+        "usd": 0.004,
+        "model": "over_cap",
+        "model_title": "The curator's share of the namespace's daily cost cap is spent",
+    }
+    # An open row answers its count and nothing of the model.
+    said = await _served_request(monkeypatch, _request(10), mode="assist")
+    assert (said.asked, said.answered, said.calls, said.usd) == (3, 0, 0, 0.0)
+    assert (said.model, said.model_title) == ("", "")
+    # A call of a model without a price: the spend is not known, and not 0.
+    row = _request(900, "completed", json.dumps(_closed("done", 3, priced=False)))
+    said = await _served_request(monkeypatch, row, mode="assist")
+    assert (said.calls, said.usd) == (3, None)
+    # Each code that ends the model work early has its words; `ok` and `not_called`
+    # are no stop.
+    for code, title in codes.REQUEST_MODEL_TITLES.items():
+        row = _request(900, "completed", json.dumps(_closed("done", model=code)))
+        said = await _served_request(monkeypatch, row, mode="assist")
+        assert (said.model, said.model_title) == (code, title) and title
+    assert set(codes.REQUEST_MODEL_TITLES) == {"no_provider", "off", "over_cap", "unavailable"}
+    for code in ("ok", "not_called", "a-code-of-a-later-build"):
+        row = _request(900, "completed", json.dumps(_closed("done", model=code)))
+        said = await _served_request(monkeypatch, row, mode="assist")
+        assert (said.model, said.model_title) == ("", "")
+    # A row whose metadata cannot be read still answers, with zeros.
+    for unread in ("not json", "[1, 2]", '{"asked": "3", "taken_s": true, "priced": 1}'):
+        said = await _served_request(monkeypatch, _request(900, "completed", unread))
+        assert (said.state, said.asked, said.answered, said.calls, said.usd) == (
+            "done",
+            0,
+            0,
+            0,
+            0.0,
+        )
+
+
+async def test_the_last_pass_of_the_status_skips_a_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the scheduled state, the next due time or the last pass is read from
+    a request's row: a request filed a minute ago would read as the namespace's newest
+    pass and push its next pass a cadence out."""
+    request = _request(60, "completed", json.dumps(_closed("done", 3)))
+    _store(monkeypatch, mode="assist", newest=_pass(DAY - 600), request=request)
+    out = await _status(sections=["opinions"])
+    assert out.last_pass is not None and out.last_pass.run_id == pass_run_id(NOW - DAY + 600)
+    assert (out.state, out.next_due_at) == ("ok", "2027-01-15T08:10:00.000Z")
+    assert out.opinions is not None and out.opinions.request.request_id == request["run_id"]
+    # With no pass the namespace waits for one, whatever its requests say.
+    _store(monkeypatch, mode="assist", request=request)
+    out = await _status(sections=["opinions"])
+    assert (out.state, out.last_pass) == ("waiting", None)
+    # The request is read only with the section that serves it.
+    _store(monkeypatch, mode="assist", request=request)
+    monkeypatch.setattr(run, "request_rows", None)
+    out = await _status(sections=["proposals"])
+    assert out.opinions is None and out.proposals is not None
+
+
+async def test_the_request_is_reported_outside_assist_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the request is served only where the opinions are: a request closed
+    because the namespace left `assist` could never be read as `mode_changed`, and one
+    past the scan cap would vanish with the lists."""
+    row = _request(900, "completed", json.dumps(_closed("mode_changed")))
+    for mode in ("off", "findings"):
+        said = await _served_request(monkeypatch, row, mode=mode)
+        assert (said.state, said.asked) == ("mode_changed", 3), mode
+    # A section that answers `too_large` still reports the request.
+    _store(monkeypatch, mode="assist", request=row)
+
+    async def too_many(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
+        return [
+            {"id": _id(n), "memory_key": f"k{n}", "version": 1, "content_sha256": "0" * 64}
+            for n in range(limit)
+        ]
+
+    monkeypatch.setattr(store, "opinion_rows", too_many)
+    out = await _status(sections=["opinions"])
+    assert out.opinions is not None and out.opinions.unavailable == "too_large"
+    assert out.opinions.request is not None and out.opinions.request.state == "mode_changed"
+    # A call that names proposals gets the request with its narrowed lists.
+    out = await _status(sections=["opinions"], memory_ids=[_id(1)])
+    assert out.opinions is not None and out.opinions.request is not None
+
+
+def test_the_rolling_upgrades_page_states_the_request_rule() -> None:
+    """Fails when the rule on a request for opinions leaves the page, or stops stating
+    what a replica a release behind does with the row and what a rollback leaves."""
+    page = (
+        Path(__file__).resolve().parents[2] / "docs/architecture/rolling-upgrades.md"
+    ).read_text()
+    rule = re.search(
+        r"^\d+\. \*\*A request for the curator's opinions\*\*(.*?)(?=^\d+\. \*\*|^## )",
+        page,
+        re.S | re.M,
+    )
+    assert rule is not None
+    text = " ".join(rule.group(1).split())
+    assert "no migration" in text
+    assert "`curq-`" in text
+    assert "never reads the range as a pass" in text
+    assert "reads `expired`" in text
+    assert "below the version floor" in text
+    assert "A rollback needs no step" in text
