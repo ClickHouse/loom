@@ -608,16 +608,35 @@ async def _backfill_missing(
 
 
 def _owed_after_backfill(
-    found: int, backfilled: Any, refused: dict[str, str], kept: dict[str, str]
+    found: Any,
+    backfilled: Any,
+    refused: dict[str, str],
+    kept: dict[str, str],
+    prior: dict[str, str],
 ) -> int:
-    """The missing paths still owed: the files the backfill indexed, and the refusals
-    the cache still records, were answered. A refusal the 2,000-path cap dropped is
-    missing to the next measure of the same commit, so it stays counted."""
+    """What the next reconcile of this commit will measure as missing.
+
+    Only files the backfill indexed and refusals the cache still records were
+    answered: untried, failed, cancelled and dropped refusals stay owed, as do
+    prior-cache paths the cap evicted that are still at head, in scope and without a
+    row, as the next measure excludes paths with a row. `no_source`
+    names the `skipped_paths` producer that never reached ingest, so
+    `files - len(refused) + no_source` is the indexed count without treating
+    cancelled or failed peers as indexed.
+    """
+    tree = getattr(found, "tree", {})
+    in_scope = getattr(found, "in_scope", None) or (lambda _p: True)
+    indexed_rows: set[str] = getattr(found, "indexed", set())
+    evicted = sum(
+        1
+        for p, b in tree.items()
+        if p not in indexed_rows and in_scope(p) and prior.get(p) == b and kept.get(p) != b
+    )
     if backfilled is None:
-        return found
-    indexed = backfilled.attempted - backfilled.errors - len(refused)
+        return len(found.missing) + evicted
+    indexed = int(backfilled.files - len(refused) + backfilled.no_source)
     recorded = sum(1 for p in refused if p in kept)
-    return max(0, found - (indexed + recorded))
+    return max(0, len(found.missing) - (indexed + recorded)) + evicted
 
 
 async def _maybe_reconcile(
@@ -656,7 +675,7 @@ async def _maybe_reconcile(
         )
         from server.embedding.embedder import get_embedder
 
-        unindexable = detail.get("unindexable") or {}
+        prior = detail.get("unindexable") or {}
         owed = await read_owed(repo, cfg.org, cfg.namespace)
         found = await find_stale_paths(
             repo,
@@ -666,7 +685,7 @@ async def _maybe_reconcile(
             head,
             max_commits=settings.code_reconcile_max_commits,
             in_scope=await _scope_of(cfg, head),
-            unindexable=unindexable,
+            unindexable=prior,
         )
         drained, heal_budget = await _drain_dependents(repo, cfg, head, found, result, budget)
         healed = None
@@ -691,8 +710,8 @@ async def _maybe_reconcile(
                 )
         left = heal_budget - (healed.files if healed else 0)
         await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)])
-        backfilled, refused, unindexable = await _backfill_missing(
-            repo, cfg, head, found, unindexable, budget, left=left
+        backfilled, refused, kept = await _backfill_missing(
+            repo, cfg, head, found, prior, budget, left=left
         )
         # An indexed path the head tree no longer has can never
         # be healed (show_file returns None on every pass); tombstone it like the commit walk
@@ -735,12 +754,12 @@ async def _maybe_reconcile(
                     "symbols_moved": healed.symbols_moved if healed else 0,
                     "heal_errors": healed.errors if healed else 0,
                     # Indexed files and refusals the cache still records are answered;
-                    # untried, failed and dropped refusals stay owed.
-                    "missing": _owed_after_backfill(
-                        len(found.missing), backfilled, refused, unindexable
+                    # untried, failed, cancelled, dropped and evicted paths stay owed.
+                    "missing": _owed_after_backfill(found, backfilled, refused, kept, prior),
+                    "backfilled": (
+                        backfilled.files - len(refused) + backfilled.no_source if backfilled else 0
                     ),
-                    "backfilled": backfilled.files - len(refused) if backfilled else 0,
-                    "unindexable": unindexable,
+                    "unindexable": kept,
                     "dependents_drained": drained.files if drained else 0,
                     "dependents_pending": (
                         deps.pending_total
