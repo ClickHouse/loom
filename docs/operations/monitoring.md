@@ -460,8 +460,12 @@ org whose own rate is the cause to another cell.
 ### Integrity invariants
 
 Each of these gauges should read 0 forever, except `loom.integrity.graph_facts_unlinked`,
-which is what the last `graph_relink` pass linked and reads 0 on the pass after. They are
-computed by the process holding the workers lease every 15 minutes and cached.
+which is what the last `graph_relink` pass linked and reads 0 on the pass after. The process
+holding the workers lease computes them in a rotation: every `LOOM_OTEL_INVARIANTS_PROBE_S`
+(3600 s) one pass reads the rows of the next `LOOM_OTEL_INVARIANTS_ORGS_PER_PASS` registered
+orgs (200), and each gauge reads the sum of the last rotation that read every org: at the
+defaults, five hours for 1,000 orgs. A process that takes the lease exports them once its
+first rotation is complete, except `graph_facts_unlinked`, which every pass reads.
 
 | Metric                                                          | A non-zero value means                                                                                      | Repair                                             |
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |

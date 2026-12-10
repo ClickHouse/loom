@@ -120,9 +120,14 @@ def _probe_state() -> dict[str, Any]:
 
 # The invariant readings — a FINAL pass over memory, memory_embeddings and
 # entity_vectors — move at the speed of the tables, not of the export
-# interval. They are refreshed on their own clock (`otel_invariants_probe_s`,
-# an hour) on the lease holder and merged into every fast reading.
+# interval. The lease holder runs one pass of the census rotation per
+# `otel_invariants_probe_s` (an hour), and every fast reading merges the result.
 _INVARIANTS_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
+
+# The census rotation: the next pass reads the slice that starts at org `start`,
+# `partial` sums the slices read since the rotation began, and `full` holds the sums of
+# the last rotation that reached the last org, which the gauges export.
+_ROTATION: dict[str, Any] = {"start": "", "partial": {}, "full": None}
 
 
 def _census_reads_here() -> bool:
@@ -157,6 +162,10 @@ def _probe_invariants_cached() -> dict[str, Any]:
     from server.settings import settings
 
     if not _census_reads_here():
+        # A process that takes the lease again starts a fresh rotation rather than
+        # exporting one it finished before it lost the lease.
+        _INVARIANTS_CACHE.update(at=0.0, value=None)
+        _ROTATION.update(start="", partial={}, full=None)
         return {}
     ttl = float(settings.otel_invariants_probe_s)
     now_m = time.monotonic()
@@ -175,9 +184,26 @@ def _probe_invariants_cached() -> dict[str, Any]:
 _FINAL_SINGLE_PASS = "split_intersecting_parts_ranges_into_layers_final = 0"
 
 
-def _invariants_sql() -> str:
+# The end of a census slice: the first registered org past the `orgs` registered orgs
+# from its start. Any org name bounds a slice, so an org with no registry row is read in
+# the slice its name falls in.
+_SLICE_END_SQL = """
+SELECT org FROM loom.namespaces WHERE org >= {start:String}
+GROUP BY org ORDER BY org LIMIT 1 OFFSET {orgs:UInt32}
+"""
+
+
+def _slice_sql(bounded: bool) -> str:
+    """The orgs a census pass reads: from `{start:String}`, and before `{end:String}`
+    unless the slice runs to the last org. A prefix of every table's sort key."""
+    where = "org >= {start:String}"
+    return f"{where} AND org < {{end:String}}" if bounded else where
+
+
+def _invariants_sql(bounded: bool = False) -> str:
     """The census statement: every invariant from ONE FINAL pass over each of
-    memory, memory_embeddings and entity_vectors.
+    memory, memory_embeddings and entity_vectors, for the orgs of one slice
+    (`_slice_sql`).
 
     The rows are grouped once by the full tenancy identity (org, namespace,
     agent, user_id, session_id, memory_key), then by the entity-vector identity
@@ -185,9 +211,10 @@ def _invariants_sql() -> str:
     its join lives at — one FINAL scan per table instead of one per count. The
     per-invariant statements the CLIs run (`integrity-repair`,
     `erasure-re-verify`, the namespace census) are their own, and an
-    integration test holds this statement equal to them.
+    integration test holds the sums of a full rotation equal to them.
     """
     live_chunk_sql = state_inputs().live_chunk_sql
+    orgs = _slice_sql(bounded)
     return f"""
         SELECT
             -- `system.mutations` is materialised from the shared metadata store on Cloud
@@ -276,17 +303,18 @@ def _invariants_sql() -> str:
                                    AND sensitivity != 'high' AS embeds,
                                arraySort(entities) AS ents, 0 AS dim, 0 AS vlen
                         FROM loom.memory FINAL
+                        WHERE {orgs}
                         UNION ALL
                         SELECT org, namespace, agent, user_id, session_id, memory_key,
                                0, 1, 0, 1, '', NULL, 0, 0, arraySort(entities),
                                embedding_dim, embedding.size0
                         FROM loom.memory_embeddings FINAL
-                        WHERE tombstoned_at IS NULL
+                        WHERE {orgs} AND tombstoned_at IS NULL
                         UNION ALL
                         SELECT org, namespace, agent, user_id, '', memory_key,
                                0, 0, 1, 1, '', NULL, 0, 0, [], 0, 0
                         FROM loom.entity_vectors FINAL
-                        WHERE tombstoned_at IS NULL
+                        WHERE {orgs} AND tombstoned_at IS NULL
                     )
                     GROUP BY org, namespace, agent, user_id, session_id, memory_key
                 )
@@ -295,14 +323,16 @@ def _invariants_sql() -> str:
             GROUP BY org, namespace
         ) AS s
         FULL OUTER JOIN (
-            SELECT org, namespace, 1 AS has_graph FROM loom.entity_edges GROUP BY org, namespace
+            SELECT org, namespace, 1 AS has_graph FROM loom.entity_edges WHERE {orgs}
+            GROUP BY org, namespace
         ) AS g USING (org, namespace)
         LEFT JOIN (
-            SELECT org, namespace, 1 AS registered FROM loom.namespaces GROUP BY org, namespace
+            SELECT org, namespace, 1 AS registered FROM loom.namespaces WHERE {orgs}
+            GROUP BY org, namespace
         ) AS r USING (org, namespace)
         LEFT JOIN (
             SELECT org, namespace, 1 AS has_chunks FROM loom.chunks
-            WHERE {live_chunk_sql}
+            WHERE {orgs} AND {live_chunk_sql}
             GROUP BY org, namespace
         ) AS c USING (org, namespace)
         SETTINGS join_use_nulls = 0, {_FINAL_SINGLE_PASS}
@@ -314,43 +344,57 @@ def _invariants_parameters() -> dict[str, Any]:
     return {"unembedded": list(state_inputs().unembedded_memory_types)}
 
 
+# The census columns in statement order. The two levels are deployment-wide and read on
+# every pass; every other column is a per-org sum that a rotation adds up.
+_CENSUS_COLUMNS = (
+    "mutations_pending",
+    "embed_pending",
+    "divergent_entities",
+    "orphan_vectors",
+    "orphan_entity_vectors",
+    "orphan_graph_namespaces",
+    "live_ns_unregistered",
+    "live_rows_unregistered",
+    "dim0_with_vector",
+    "tombstone_status_drift",
+    "active_past_valid_to",
+    "high_with_embedding",
+    "graph_facts_unlinked",
+)
+_LEVELS = ("mutations_pending", "graph_facts_unlinked")
+
+
 def _probe_invariants() -> dict[str, Any]:
-    """The slow-clock half of the state probe: the mutation level, one
-    backlog and the invariants, in one statement (`_invariants_sql`)."""
+    """The slow-clock half of the state probe: one pass of the census rotation.
+
+    A pass reads one slice of orgs, so its cost follows the slice and not the
+    deployment. The per-org counts are exported once a rotation has read every org,
+    as that rotation's sums; until then this process exports none of them. The two
+    levels are this pass's reading."""
     client = _probe_client()
-    row = client.query(_invariants_sql(), parameters=_invariants_parameters()).result_rows
-    if not row:
-        return {}
-    (
-        mutations_pending,
-        embed_pending,
-        divergent_entities,
-        orphan_vectors,
-        orphan_entity_vectors,
-        orphan_graph_namespaces,
-        live_ns_unregistered,
-        live_rows_unregistered,
-        dim0_with_vector,
-        tombstone_status_drift,
-        active_past_valid_to,
-        high_with_embedding,
-        graph_facts_unlinked,
-    ) = row[0]
-    return {
-        "mutations_pending": int(mutations_pending or 0),
-        "embed_pending": int(embed_pending),
-        "divergent_entities": int(divergent_entities or 0),
-        "orphan_vectors": int(orphan_vectors or 0),
-        "orphan_entity_vectors": int(orphan_entity_vectors or 0),
-        "orphan_graph_namespaces": int(orphan_graph_namespaces or 0),
-        "live_ns_unregistered": int(live_ns_unregistered or 0),
-        "live_rows_unregistered": int(live_rows_unregistered or 0),
-        "dim0_with_vector": int(dim0_with_vector or 0),
-        "tombstone_status_drift": int(tombstone_status_drift or 0),
-        "active_past_valid_to": int(active_past_valid_to or 0),
-        "high_with_embedding": int(high_with_embedding or 0),
-        "graph_facts_unlinked": int(graph_facts_unlinked or 0),
-    }
+    rotation = _ROTATION
+    start = rotation["start"]
+    end = None
+    per_pass = settings.otel_invariants_orgs_per_pass
+    if per_pass > 0:
+        found = client.query(_SLICE_END_SQL, parameters={"start": start, "orgs": per_pass})
+        end = str(found.result_rows[0][0]) if found.result_rows else None
+    params = {**_invariants_parameters(), "start": start}
+    if end is not None:
+        params["end"] = end
+    rows = client.query(_invariants_sql(end is not None), parameters=params).result_rows
+    readings = (
+        dict(zip(_CENSUS_COLUMNS, (int(v or 0) for v in rows[0]), strict=True)) if rows else {}
+    )
+    levels = {k: readings.pop(k) for k in _LEVELS if k in readings}
+    partial = rotation["partial"]
+    for key, value in readings.items():
+        partial[key] = partial.get(key, 0) + value
+    if end is None:
+        rotation.update(start="", partial={}, full=partial)
+    else:
+        rotation["start"] = end
+    return {**(rotation["full"] or {}), **levels}
 
 
 # code_index_state keys the freshness gauges read, and the series each feeds.

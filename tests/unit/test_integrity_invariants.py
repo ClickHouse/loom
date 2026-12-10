@@ -26,7 +26,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-OTEL = ROOT / "server" / "observability" / "otel_probes.py"
 METRICS = ROOT / "server" / "observability" / "metrics_gauges.py"
 
 INVARIANT_GAUGES = {
@@ -51,13 +50,18 @@ INVARIANT_GAUGES = {
 def test_probe_returns_every_invariant_key() -> None:
     """`_probe_state` must return the keys the gauges read, or the gauges emit
     nothing at all — silently, because a missing key yields no Observation."""
-    src = OTEL.read_text()
+    from server.observability import otel_probes
+
+    columns = otel_probes._CENSUS_COLUMNS
     for key in INVARIANT_GAUGES.values():
-        assert f'"{key}": int(' in src, (
+        assert key in columns, (
             f"_probe_state does not return {key!r}; the gauge reading it will "
             "emit no observations and the dashboard will look healthy"
         )
-        assert f"AS {key}" in src, f"_probe_state SQL does not compute {key!r}"
+    # The readings are named by position: the statement computes them in this order.
+    sql = _census_sql()
+    at = [sql.index(f" AS {key}") for key in columns]
+    assert at == sorted(at)
 
 
 def test_gauges_are_registered_against_those_keys() -> None:
@@ -81,7 +85,7 @@ def test_invariant_queries_scope_to_live_rows() -> None:
     # The vector and entity-vector sides read live rows only; the memory side
     # reads every FINAL row (the drift count needs the tombstoned ones) and
     # carries liveness as a flag every join-shaped count is gated on.
-    assert sql.count("WHERE tombstoned_at IS NULL") == 2
+    assert sql.count("WHERE org >= {start:String} AND tombstoned_at IS NULL") == 2
     assert "tombstoned_at IS NULL AS live" in sql
     assert "sum(is_m AND live) AS m_live" in sql
     assert "if(m_live = 0, e_vec, 0) AS orphan_vec" in sql

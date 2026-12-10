@@ -4807,11 +4807,15 @@ class ObservabilitySettings(BaseModel):
     # Max namespaces `loom.memory.agent_labels_24h` names per probe (top N by
     # label total); the rest sum under `loom.namespace = "other"`. 0 = no cap.
     otel_agent_labels_max_namespaces: int = 20
-    # Seconds between the state probe's whole-table readings (embed backlog,
+    # Seconds between passes of the state probe's census (embed backlog,
     # integrity invariants), taken on the lease holder only. The invariants
-    # read 0 and exist to catch drift, so an hour is enough; each reading is
-    # one FINAL pass over memory, memory_embeddings and entity_vectors.
+    # read 0 and exist to catch drift, so an hour is enough; each pass is one
+    # FINAL pass over memory, memory_embeddings and entity_vectors for one
+    # slice of orgs, and the gauges read the sums of the last full rotation.
     otel_invariants_probe_s: int = 3600
+    # Registered orgs one census pass reads; an org with no registry row is read
+    # with the registered org its name sorts after. 0 = every org in each pass.
+    otel_invariants_orgs_per_pass: Annotated[int, LIVE] = Field(default=200, ge=0)
     # Seconds between retention censuses (`loom.retention.*`: per-org counts
     # over 7- and 45-day windows; one FINAL pass over loom.memory on the lease
     # holder). 0 = every export.

@@ -6464,10 +6464,16 @@
           "type": "integer",
           "description": "Write a gauge point only when its value changed or this many seconds after the last write; 0 = every export. The ClickHouse exporter only (LOOM_OTEL_EXPORTER=ch); OTLP exports every point. Off because gauge tiles fill gaps with 0 and would draw a sawtooth."
         },
+        "otel_invariants_orgs_per_pass": {
+          "default": 200,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Registered orgs one census pass reads; an org with no registry row is read with the registered org its name sorts after. 0 = every org in each pass."
+        },
         "otel_invariants_probe_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between the state probe's whole-table readings (embed backlog, integrity invariants), taken on the lease holder only. The invariants read 0 and exist to catch drift, so an hour is enough; each reading is one FINAL pass over memory, memory_embeddings and entity_vectors."
+          "description": "Seconds between passes of the state probe's census (embed backlog, integrity invariants), taken on the lease holder only. The invariants read 0 and exist to catch drift, so an hour is enough; each pass is one FINAL pass over memory, memory_embeddings and entity_vectors for one slice of orgs, and the gauges read the sums of the last full rotation."
         },
         "otel_metrics_cardinality_limit": {
           "default": 20000,
