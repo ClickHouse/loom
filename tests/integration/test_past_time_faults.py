@@ -473,13 +473,11 @@ async def test_a_delivery_that_has_not_cleared_refuses_the_read(control_plane_ur
     `PROJECTION_BEHIND` a caller retries: the history it would read lacks the revision.
     Once the delivery is parked, which no read waits for, the read answers that the
     key's history is behind its head."""
-    dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip(
-        "LOOM_PG_DSN is not set: a delivery exists under the Postgres authority alone"
-    )
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as client:
         health = (await client.get("/v1/health")).json()
     if health.get("storage_authority") != "postgres":
         pytest.skip("the server under test is not of the Postgres authority")
+    dsn = os.environ["LOOM_PG_DSN"]
     import asyncpg
 
     from server.core import pg
