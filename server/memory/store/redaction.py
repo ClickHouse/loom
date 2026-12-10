@@ -83,6 +83,7 @@ from uuid import UUID
 from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -93,7 +94,8 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
-from server.memory.store import pg_memory, vector_index
+from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store import pg_memory
 from server.memory.store.rows import IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
 
@@ -184,8 +186,8 @@ async def run_scrubs(
         if apply and n:
             await ch.execute(s.update_sql(), params=s.params)
             if s.update == _EMBEDDINGS_PURGE:
-                await vector_index.request_purge(
-                    s.params["org"], [s.params["ns"]], actor=_PURGE_ACTOR, ch=ch
+                await index_state.request_purge(
+                    MEMORY_INDEX, s.params["org"], s.params["ns"], actor=_PURGE_ACTOR, ch=ch
                 )
     return counts
 

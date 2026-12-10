@@ -5,15 +5,18 @@ A defect these fail on: a redaction or a refusal cleanup that deletes rows of
 `loom.memory_embeddings` and leaves their vectors in `loom.memory_vectors` with no
 request the build answers, a request written before the delete (a build that begins
 in between copies the row again), a state statement while the index is turned off,
-and a failed request swallowed, which answers the delete as done.
+a request kept for a namespace that has never had an index, and a failed request
+swallowed, which answers the delete as done.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import pytest
 
+from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import redaction, refusals
@@ -42,8 +45,17 @@ class _CH:
 
 
 @pytest.fixture(autouse=True)
-def _on(monkeypatch: pytest.MonkeyPatch) -> None:
+def _on(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "memory_vector_index_max_namespaces_per_org", 1)
+    index_state.reset_cache()
+    yield
+    index_state.reset_cache()
+
+
+def _cached(*rows: dict[str, Any]) -> None:
+    """The org's state as this process last read it."""
+    state = index_state._State(list(rows), frozenset(), 0)
+    index_state._cache[(MEMORY_INDEX, "o")] = (math.inf, state)
 
 
 def _scrubs() -> list[redaction.Scrub]:
@@ -102,3 +114,20 @@ async def test_an_orphan_vector_cleanup_requests_a_purge_after_its_delete() -> N
     assert [h.split()[0] for h in ch.heads()] == ["DELETE", "purge"]
     _, params = ch.calls[1]
     assert (params["org"], params["ns"], params["actor"]) == ("o", "n", "process:memory-refusals")
+
+
+@pytest.mark.parametrize("method", [vi.HNSW, vi.BRUTE_FORCE])
+async def test_a_namespace_with_a_method_row_takes_the_request(method: str) -> None:
+    _cached({"namespace": "n", "slot": vi.METHOD, "value": method})
+    ch = _CH()
+    await redaction.run_scrubs(_scrubs(), apply=True, ch=ch)  # type: ignore[arg-type]
+    assert "purge" in ch.heads()
+
+
+async def test_a_namespace_that_never_had_an_index_takes_no_request() -> None:
+    """No writer copies a row into a namespace with no `method` row, so the request
+    would only be a row no build answers or removes."""
+    _cached({"namespace": "other", "slot": vi.METHOD, "value": vi.HNSW})
+    ch = _CH()
+    await redaction.run_scrubs(_scrubs(), apply=True, ch=ch)  # type: ignore[arg-type]
+    assert ch.heads() == ["DELETE FROM loom.memory_embeddings", "DELETE FROM loom.memory_chunks"]

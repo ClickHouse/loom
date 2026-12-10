@@ -1421,7 +1421,8 @@ and a copy of its vector. Every version is its own row, so the table needs no `F
 tombstone, a status an unfiltered search serves, a type it reads, and the model and the
 width the namespace's `build` row names. A stub (no vector yet) gets none. The index
 rows of a batch are inserted before the batch itself, in blocks of at most 100
-partitions, at the three statements that insert search documents
+partitions, at the three statements that insert search documents, from the state of
+each org read before the write takes any lock
 (`tests/unit/test_memory_vector_insert_sites.py`). A failed index insert fails the
 write before any search document goes in.
 
@@ -1445,6 +1446,9 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   `purge` row. The build's next audit builds the index again when a purge row is newer
   than the build's start, so a deleted version leaves the index within one audit
   period plus the rebuild, and requests that pile up before an audit cost one rebuild.
+  A failed index, which is never audited, is built again for such a row once its build
+  is an audit period old. A namespace with no `method` row in the writer's cached
+  state takes no purge row: no writer copies a row into it.
   No search serves a deleted version meanwhile: a search takes its rows from
   `memory_embeddings`. The start, not the drop, is the line, because a write may copy a
   vector between the drop and the row that stamps it.
@@ -1457,12 +1461,16 @@ A tombstone keeps the row's version and its vector in `memory_embeddings`, so it
 no change in the index: the audit counts the copy dead.
 
 **Which namespaces get an index.** The worker `memory_vector_index` counts every
-namespace's `memory_embeddings` rows once an hour and gives the largest of each org at
-or above `memory_vector_index_min_rows` an index, up to
+namespace's `memory_embeddings` rows once an hour and gives the largest of each org by
+rows with no tombstone, at or above `memory_vector_index_min_rows` of them, an index, up
+to
 `memory_vector_index_max_namespaces_per_org` (0, the default, turns the index off and
 drops every partition). A namespace keeps its index down to half the floor, so the
-choice does not flap. The selection writes nothing while a process below the index's
-migration is live: such a process writes search documents with no index row. The
+choice does not flap. An erasure tombstones every version, so an erased namespace
+counts no row and comes back into no state. The selection writes nothing while a
+process below the index's migration is live: such a process writes search documents
+with no index row. A failed count is tried again an hour later, and the build runs
+either way. The
 partitions are bounded by the cap times the orgs times the two scopes, and the build's
 cache check sums the graphs of both index tables, which share ClickHouse's index cache.
 
@@ -1594,7 +1602,7 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one
   `ALTER TABLE loom.chunk_vectors DROP PARTITION ID` for each
-  (`server/erasure/store/steps_chunk_vectors.py`). A partition holds one
+  (`server/erasure/store/steps_index_vectors.py`). A partition holds one
   `(org, namespace, embedding_model)`, so a namespace erasure removes the namespace's rows
   and no other. A user erasure drops the partitions of every namespace that holds a row
   of the user. The other rows of those partitions are copies of `chunks` vectors that the

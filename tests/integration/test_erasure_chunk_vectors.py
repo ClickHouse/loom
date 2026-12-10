@@ -25,7 +25,7 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.app import saga_steps
 from server.erasure.store import census
-from server.erasure.store import steps_chunk_vectors as steps
+from server.erasure.store import steps_index_vectors as steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.knowledge.app import chunk_writes
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX

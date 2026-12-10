@@ -208,7 +208,8 @@ async def test_a_purge_request_rebuilds_without_the_deleted_versions() -> None:
         ns.params,
         settings={"lightweight_deletes_sync": 2},
     )
-    await repo.request_purge(ns.org, [ns.ns], actor="test")
+    index_state.forget(MEMORY_INDEX, ns.org)  # read the method row the build set
+    await index_state.request_purge(MEMORY_INDEX, ns.org, ns.ns, actor="test")
     await ns.audit_due()
     assert await ns.turn() == vi.BUILDING
     await ns.until_ready()
@@ -224,7 +225,7 @@ async def test_revisions_past_the_dead_row_bound_rebuild() -> None:
             f"SELECT * FROM loom.memory_embeddings WHERE {_SCOPE} AND version = {{v:UInt64}}",
             {**ns.params, "v": version},
         )
-        await repo.write_index_rows(rows)
+        await repo.write_index_rows(rows, await repo.read_targets(rows))
     assert len(await ns.rows(_INDEX_ROWS)) == 3 * KEYS
     await ns.audit_due()
     assert await ns.turn() == vi.BUILDING

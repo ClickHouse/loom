@@ -19,9 +19,10 @@ where it would pick an older version under a deleted head.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.core.ch import statement_timeout
@@ -201,12 +202,16 @@ ORPHANS = (
 )
 # The selection's count: every row of each namespace, the read set of a private
 # namespace-wide search's exact scan (`embeddings.namespace_vector_rows` counts the
-# same, with no width filter), and its shared rows. Namespaces under half the floor
-# can neither be chosen nor keep an index, so they are left out of the answer.
+# same, with no width filter), its shared rows, and its rows with no tombstone, which
+# the choice ranks by. An erasure and a namespace clear set `tombstoned_at` on every
+# version, so an erased namespace counts no live row; a deleted key's older versions
+# count until a merge collapses them. Namespaces under half the floor of live rows can
+# neither be chosen nor keep an index, so they are left out of the answer.
 SIZES = (
-    "SELECT org, namespace, count() AS rows, countIf(scope = 'shared') AS shared_rows "
+    "SELECT org, namespace, count() AS rows, countIf(scope = 'shared') AS shared_rows, "
+    "countIf(tombstoned_at IS NULL) AS live_rows "
     "FROM loom.memory_embeddings GROUP BY org, namespace "
-    "HAVING rows >= intDiv({min_rows:UInt64}, 2) ORDER BY org, namespace"
+    "HAVING live_rows >= intDiv({min_rows:UInt64}, 2) ORDER BY org, namespace"
 )
 SIZES_SETTINGS: dict[str, Any] = {"max_execution_time": 60}
 _HEX = re.compile(r"[0-9a-f]+")
@@ -223,42 +228,52 @@ async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None 
         await client.insert("loom.memory_vectors", block, settings=INDEX_INSERT_SETTINGS)
 
 
-async def write_index_rows(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
-    """The index rows of a batch of `loom.memory_embeddings` rows, sent before the batch
-    itself: every row that meets the row predicate, of a namespace whose cached state
-    says `hnsw` and names a build (`vector_index.index_rows`). An org whose state
-    cannot be read takes none: the build's walk copies them. With the index turned off
-    for the deployment no statement is sent."""
+# The model and width each namespace of an org takes index rows of, by org.
+Targets = dict[str, dict[str, tuple[str, int]]]
+
+
+async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
+    """The index targets of the orgs of a batch of `loom.memory_embeddings` rows, from
+    each org's cached state (`index_state.index_targets`), the orgs read concurrently.
+    An org whose state cannot be read takes none: the build's walk copies its rows.
+    With the index turned off for the deployment no statement is sent. A caller that
+    holds locks to write the batch reads these before it takes them."""
+    if index_state.disabled(MEMORY_INDEX):
+        return {}
     orgs = sorted({str(r["org"]) for r in rows})
+    found = await asyncio.gather(*(index_state.index_targets(MEMORY_INDEX, org) for org in orgs))
+    return {org: targets for org, targets in zip(orgs, found, strict=True) if targets}
+
+
+async def write_index_rows(
+    rows: Sequence[dict[str, Any]], targets: Targets, *, ch: _CHClient | None = None
+) -> None:
+    """The index rows of a batch of `loom.memory_embeddings` rows, sent before the batch
+    itself: every row that meets the row predicate, of a namespace `targets` names
+    (`read_targets`, `vector_index.index_rows`)."""
     out: list[dict[str, Any]] = []
-    for org in orgs:
-        targets = await index_state.index_targets(MEMORY_INDEX, org)
-        if targets:
-            out += index_rows((r for r in rows if r["org"] == org), targets=targets)
+    for org, of_org in targets.items():
+        out += index_rows((r for r in rows if r["org"] == org), targets=of_org)
     if out:
         await insert_index_rows(out, ch=ch)
-
-
-async def request_purge(
-    org: str, namespaces: Sequence[str], *, actor: str, ch: _CHClient | None = None
-) -> None:
-    """A `purge` request for each namespace whose search documents a writer deleted:
-    the build's next audit drops their vector copies with a rebuild. Nothing while the
-    index is turned off for the deployment."""
-    for namespace in sorted(set(namespaces)):
-        await index_state.request_purge(MEMORY_INDEX, org, namespace, actor=actor, ch=ch)
 
 
 # --- The selection ---
 
 
 async def sizes(*, min_rows: int, ch: _CHClient | None = None) -> list[Size]:
-    """Every namespace of the deployment with at least half of `min_rows` rows."""
+    """Every namespace of the deployment with at least half of `min_rows` live rows."""
     rows = await (ch or _default_client()).query_all(
         SIZES, params={"min_rows": min_rows}, settings=SIZES_SETTINGS
     )
     return [
-        Size(str(r["org"]), str(r["namespace"]), int(r["rows"]), int(r["shared_rows"]))
+        Size(
+            str(r["org"]),
+            str(r["namespace"]),
+            int(r["rows"]),
+            int(r["shared_rows"]),
+            int(r["live_rows"]),
+        )
         for r in rows
     ]
 

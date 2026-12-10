@@ -47,7 +47,7 @@ from server.core.schema import vector_index_ddl
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.erasure.store import steps_chunk_vectors
+from server.erasure.store import steps_index_vectors
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -317,7 +317,7 @@ class _CH:
             self.twice = False
             if self.after_fill:
                 self.after_fill()
-        elif sql == steps_chunk_vectors.DROP_PARTITION:
+        elif sql == steps_index_vectors.DROP_PARTITION:
             self.index[sorted(self.index)[int(p["partition_id"], 16)]] = []
         else:
             raise AssertionError(f"a statement the build should not issue: {sql}")
@@ -1529,6 +1529,31 @@ async def test_a_purge_request_newer_than_the_build_rebuilds_at_the_audit(
     assert reasons == [vi.BEGAN_PURGE, vi.BEGAN_PURGE]
 
 
+async def test_a_purge_request_on_a_failed_index_drops_its_partitions(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed index is never audited, and writers still copy rows into it: a purge
+    request newer than its build's start begins the build again once that start is an
+    audit period old, and the turn after the hold drops the partition."""
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    ch.blind_index = True
+    await _until(ch, vi.FAILED, step_s=120)
+    assert _drops(ch) == 0 and ch.index[SCOPE]  # the first drop found an empty partition
+    ch._row(SCOPE)["purge_age_ms"] = 0
+
+    await build.run_once()  # the build began under an audit period ago
+    assert ch.state().build == vi.FAILED and reasons == [vi.RESET_SET]
+
+    ch.elapse(vi.AUDIT_SECONDS)
+    await build.run_once()
+    assert ch.state().build == vi.BUILDING and reasons == [vi.RESET_SET, vi.BEGAN_PURGE]
+    ch.elapse(vi.SEARCH_HOLD_SECONDS)
+    await build.run_once()
+    assert _drops(ch) == 1
+
+
 async def test_dead_rows_over_the_bound_count_a_worn_build(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1682,9 +1707,9 @@ async def test_the_worker_issues_only_inserts_and_partition_drops_on_the_index_t
         for kind, sql, _, _ in ch.calls
         if kind == "execute" and "loom.chunk_vectors" in sql and changing.search(sql)
     }
-    assert issued == {repo.FILL, steps_chunk_vectors.DROP_PARTITION}
+    assert issued == {repo.FILL, steps_index_vectors.DROP_PARTITION}
     assert repo.FILL.startswith("INSERT INTO loom.chunk_vectors ")
-    assert "DROP PARTITION ID" in steps_chunk_vectors.DROP_PARTITION
+    assert "DROP PARTITION ID" in steps_index_vectors.DROP_PARTITION
     assert ch.index == {SCOPE: [], (ORG, "orphan"): []}
     # And no module of the build names a row delete, a mutation or a merge of the table.
     for path in (

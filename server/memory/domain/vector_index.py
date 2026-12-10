@@ -126,26 +126,29 @@ def partition(row: Mapping[str, Any]) -> tuple[Any, ...]:
 class Size(NamedTuple):
     """What the selection counted of one namespace: every `loom.memory_embeddings` row,
     the read set of a private namespace-wide search's exact scan (the count the scope
-    ceiling judges by), and the shared rows, a shared search's."""
+    ceiling judges by), the shared rows, a shared search's, and the rows with no
+    tombstone, which the choice ranks by: an erased namespace's rows stay in the
+    table as tombstones."""
 
     org: str
     namespace: str
     rows: int
     shared_rows: int
+    live_rows: int
 
 
 def select(
     sizes: Iterable[Size], *, indexed: set[tuple[str, str]], cap: int, min_rows: int
 ) -> set[tuple[str, str]]:
-    """The namespaces whose method is to be `hnsw`: in each org, the largest with at
-    least `min_rows` rows, up to `cap`. A namespace that has an index keeps it while it
-    holds at least half of `min_rows`, ahead of a larger one that has none, so the
-    choice does not flap; past a lowered cap the smallest lose it."""
+    """The namespaces whose method is to be `hnsw`: in each org, the largest by live
+    rows with at least `min_rows` of them, up to `cap`. A namespace that has an index
+    keeps it while it holds at least half of `min_rows`, ahead of a larger one that has
+    none, so the choice does not flap; past a lowered cap the smallest lose it."""
     by_org: dict[str, list[tuple[bool, int, str]]] = {}
     for s in sizes:
         held = (s.org, s.namespace) in indexed
-        if s.rows >= min_rows or (held and 2 * s.rows >= min_rows):
-            by_org.setdefault(s.org, []).append((held, s.rows, s.namespace))
+        if s.live_rows >= min_rows or (held and 2 * s.live_rows >= min_rows):
+            by_org.setdefault(s.org, []).append((held, s.live_rows, s.namespace))
     chosen: set[tuple[str, str]] = set()
     for org, candidates in by_org.items():
         candidates.sort(key=lambda c: (not c[0], -c[1], c[2]))

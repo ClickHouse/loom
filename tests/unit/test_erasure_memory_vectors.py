@@ -17,7 +17,7 @@ import pytest
 
 from server.erasure.app import saga_steps
 from server.erasure.store import census
-from server.erasure.store import steps_chunk_vectors as steps
+from server.erasure.store import steps_index_vectors as steps
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 _DELETES_DOCUMENTS = {

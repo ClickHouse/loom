@@ -5,22 +5,26 @@ embedder and the worker's pass context as its hooks.
 
 The selection is the one writer of the `method` slot. Hourly it counts every
 namespace's `loom.memory_embeddings` rows, the rows a namespace-wide exact scan reads,
-and gives the largest of each org at or above `memory_vector_index_min_rows` an index,
-up to `memory_vector_index_max_namespaces_per_org` (`vector_index.select`). It writes a
+and gives the largest of each org by rows with no tombstone, at or above
+`memory_vector_index_min_rows` of them, an index, up to
+`memory_vector_index_max_namespaces_per_org` (`vector_index.select`). It writes a
 `size` row with the counts for every namespace it indexes, which a search compares
 with the floor. It writes nothing while a process below the index's migration is live
 or the fleet cannot be read: such a process writes search documents with no index row
 and erases without the drop. Nothing is selected while the cap is 0: the build then
-drops every partition.
+drops every partition. A selection that fails is noted on the pass and tried again an
+hour later; the build runs either way.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import time
 
 from server.core import instances
 from server.core.ch import get_client, own_write_reads
+from server.core.error_summary import error_summary
 from server.core.vectors.index import build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -33,6 +37,7 @@ from server.settings import settings
 from server.workers import pass_context
 
 WORKER = MEMORY_INDEX.worker
+log = logging.getLogger(__name__)
 
 
 def _model() -> str:
@@ -103,12 +108,18 @@ async def select() -> dict[str, int]:
 
 
 async def run_once() -> dict[str, int]:
-    """One pass: the selection when an hour has passed since this process last ran it
-    and the index is turned on, then the build over every namespace that holds a state
-    row (`build.run_once`)."""
+    """One pass: the selection when an hour has passed since this process last tried
+    it and the index is turned on, then the build over every namespace that holds a
+    state row (`build.run_once`)."""
     global _selected_at
     outcome: dict[str, int] = {}
     if not index_state.disabled(MEMORY_INDEX) and _selection_due():
-        outcome = {f"selected_{k}": v for k, v in (await select()).items() if v}
+        # Paced on the attempt: a count that times out must not take every pass's time.
         _selected_at = time.monotonic()
+        try:
+            outcome = {f"selected_{k}": v for k, v in (await select()).items() if v}
+        except Exception as e:  # noqa: BLE001 — the build of the indexes chosen before must still run
+            pass_context.note_failure(e, "memory vector index selection")
+            log.warning("memory vector index selection failed: %s", error_summary(e))
+            outcome = {"selection_errors": 1}
     return {**outcome, **await build.run_once(MEMORY)}

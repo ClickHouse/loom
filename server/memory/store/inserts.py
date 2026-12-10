@@ -131,11 +131,13 @@ async def insert_embedding_rows(
     from server.memory.store import refusals, vector_index
 
     retired: list[dict[str, Any]] = []
+    # Read before the publication takes its locks, so no state read waits inside them.
+    targets = await vector_index.read_targets(rows)
     async with refusals.publication(ch, rows, embeddings=True, retired=retired) as admitted:
         if admitted:
             # The vector copies of the admitted rows first: a write whose copies cannot
             # be sent fails before its search documents are findable.
-            await vector_index.write_index_rows([dict(r) for r in admitted], ch=ch)
+            await vector_index.write_index_rows([dict(r) for r in admitted], targets, ch=ch)
             await ch.insert(
                 "loom.memory_embeddings",
                 [dict(r) for r in admitted],

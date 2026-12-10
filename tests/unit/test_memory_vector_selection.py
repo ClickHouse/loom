@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _sizes(*rows: tuple[str, str, int]) -> list[Size]:
-    return [Size(org, ns, n, 0) for org, ns, n in rows]
+    return [Size(org, ns, n, 0, n) for org, ns, n in rows]
 
 
 def test_select_takes_the_largest_of_each_org_up_to_the_cap() -> None:
@@ -54,6 +54,16 @@ def test_a_lowered_cap_drops_the_smallest_indexed_namespaces() -> None:
     indexed = {("o", "a"), ("o", "b"), ("o", "c")}
     assert select(sizes, indexed=indexed, cap=2, min_rows=600) == {("o", "a"), ("o", "b")}
     assert select(sizes, indexed=indexed, cap=0, min_rows=600) == set()
+
+
+def test_select_ranks_by_live_rows() -> None:
+    """An erased namespace's rows stay as tombstones: it neither takes nor keeps an
+    org's slot ahead of a live one."""
+    erased = Size("o", "erased", 700_000, 0, 0)
+    live = Size("o", "live", 5000, 0, 5000)
+    assert select([erased, live], indexed=set(), cap=1, min_rows=600) == {("o", "live")}
+    held = {("o", "erased")}
+    assert select([erased, live], indexed=held, cap=1, min_rows=600) == {("o", "live")}
 
 
 class _Writes:
@@ -155,6 +165,32 @@ async def test_selection_runs_once_an_hour(monkeypatch: pytest.MonkeyPatch) -> N
     assert (await app.run_once())["selected_hnsw"] == 1
     assert await app.run_once() == {}
     assert [c[0] for c in w.calls].count("sizes") == 1
+
+
+async def test_a_failed_selection_still_runs_the_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A count that times out is noted on the pass and tried again an hour after the
+    attempt; the indexes chosen before are still built and verified."""
+    _Writes(monkeypatch)
+    monkeypatch.setattr(app, "_selected_at", None)
+    attempts: list[int] = []
+
+    async def sizes(*, min_rows: int) -> list[Size]:
+        attempts.append(min_rows)
+        raise TimeoutError("the count timed out")
+
+    noted: list[str] = []
+    monkeypatch.setattr(app.repo, "sizes", sizes)
+    monkeypatch.setattr(app.pass_context, "note_failure", lambda e, what: noted.append(what))
+    built: list[Any] = []
+
+    async def build_pass(plane: Any) -> dict[str, int]:
+        built.append(plane)
+        return {"ready": 1}
+
+    monkeypatch.setattr(app.build, "run_once", build_pass)
+    assert await app.run_once() == {"selection_errors": 1, "ready": 1}
+    assert await app.run_once() == {"ready": 1}
+    assert (attempts, noted, built) == ([600], ["memory vector index selection"], [app.MEMORY] * 2)
 
 
 def test_every_index_spec_is_registered() -> None:

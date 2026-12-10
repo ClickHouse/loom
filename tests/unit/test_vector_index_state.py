@@ -57,13 +57,11 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
     },
     # the index build, which alone says what an index is
     vi.BUILD: {"write_build": {"server/core/vectors/index/build.py"}},
-    # a redaction and a refusal cleanup that deleted search documents, through the
-    # memory index's store
+    # a redaction and a refusal cleanup that deleted search documents
     vi.PURGE: {
         "request_purge": {
             "server/memory/store/redaction.py",
             "server/memory/store/refusals.py",
-            "server/memory/store/vector_index.py",
         }
     },
     # the memory index's selection

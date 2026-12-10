@@ -798,7 +798,8 @@ async def _write_canonical(
         row = _canonical_embedding_row(input, embedder, canonical_row, embedding)
         try:
             # The vector copy first, as every insert into loom.memory_embeddings sends it.
-            await memory_vector_index.write_index_rows([row], ch=ch)
+            targets = await memory_vector_index.read_targets([row])
+            await memory_vector_index.write_index_rows([row], targets, ch=ch)
             await ch.insert(
                 "loom.memory_embeddings",
                 [row],

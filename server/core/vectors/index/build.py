@@ -39,7 +39,8 @@ A namespace's turn, by its `build` row:
   the plane's bound start the build again.
 - `failed`: for the recall check, nothing, until a newer reset. For the cache, the
   build takes its checks again in a pass that has budget for them: the room other
-  indexes take can come back.
+  indexes take can come back. Either way a purge request newer than the build's
+  start begins the build again once the build is an audit period old.
 
 A reset whose partition drop is still to come belongs to an erasure: the build waits
 for the erasure's second reset.
@@ -421,6 +422,13 @@ async def advance(state: IndexState, env: Pass) -> str:
     ):
         return await turn.begin(state.reset_reason or vi.RESET_SET)
     if state.build == vi.FAILED:
+        started_ms = state.ages_ms.get(vi.STARTED_AT)
+        if state.purged_since_start() and (
+            started_ms is None or started_ms >= vi.AUDIT_SECONDS * 1000
+        ):
+            # A failed index is never audited, but writers still copy rows into it:
+            # a purge request is answered within an audit period, as a ready one's is.
+            return await turn.begin(vi.BEGAN_PURGE)
         if state.detail.get("reason") != vi.CACHE_TOO_SMALL or env.spent():
             # The index failed its own check and a reset builds it again, or the pass
             # has no budget for the cache check: the row stays as it is.

@@ -30,7 +30,6 @@ from server.erasure.store.mutations import ns_list_predicate
 from server.erasure.store.predicates import ORG_NS, ORG_UID
 
 TABLE = "loom.chunk_vectors"
-MEMORY_TABLE = "loom.memory_vectors"
 
 
 # Every namespace of the org that holds a row of the user.
@@ -56,7 +55,7 @@ MEMORY_DROP_PARTITION = (
 )
 _STATEMENTS = {
     TABLE: (USER_NAMESPACES, DROP_PARTITION),
-    MEMORY_TABLE: (MEMORY_USER_NAMESPACES, MEMORY_DROP_PARTITION),
+    "loom.memory_vectors": (MEMORY_USER_NAMESPACES, MEMORY_DROP_PARTITION),
 }
 _PARTITIONS = (
     "SELECT _partition_id AS partition_id, count() AS n FROM {table} "

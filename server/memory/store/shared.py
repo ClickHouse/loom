@@ -103,7 +103,8 @@ async def insert_shared_embedding(
 
     assert_shared_publication(row, vector=True)
     built = build_embedding_row(**row)
-    await vector_index.write_index_rows([built], ch=ch)  # the vector copy first
+    targets = await vector_index.read_targets([built])
+    await vector_index.write_index_rows([built], targets, ch=ch)  # the vector copy first
     await ch.insert(
         "loom.memory_embeddings",
         [built],

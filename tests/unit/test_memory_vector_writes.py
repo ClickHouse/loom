@@ -171,10 +171,28 @@ async def test_index_rows_of_many_partitions_are_sent_in_blocks_of_100_first(
         for i in range(51)
         for scope in ("private", "shared")
     ]
-    await repo.write_index_rows(rows, ch=ch)
+    await repo.write_index_rows(rows, await repo.read_targets(rows), ch=ch)
     blocks = ch.blocks["loom.memory_vectors"]
     assert [len({(r["org"], r["scope"]) for r in block}) for block in blocks] == [100, 2]
     assert sum(len(b) for b in blocks) == 102
+
+
+async def test_each_orgs_state_is_read_before_the_publication_takes_its_locks(
+    install: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ch = install(_CH(_state()))
+    entered: list[int] = []
+
+    @asynccontextmanager
+    async def publication(_ch: Any, rows: Any, **_: Any):
+        entered.append(len(ch.calls))
+        yield list(rows)
+
+    monkeypatch.setattr(refusals, "publication", publication)
+    await inserts.insert_embedding_rows([_row(f"k{i}", org=f"o{i}") for i in range(3)], ch=ch)
+    state_reads = [i for i, (_, sql, _) in enumerate(ch.calls) if sql == S.state]
+    assert len(state_reads) == 3 and max(state_reads) < entered[0]
+    assert len(ch.rows("loom.memory_vectors")) == 3
 
 
 async def test_a_failed_index_insert_fails_the_write_before_any_document(install: Any) -> None:

@@ -32,8 +32,8 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
-from server.erasure.store import steps_chunk_vectors as chunk_vector_steps
 from server.erasure.store import steps_graph as graph_steps
+from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
@@ -349,13 +349,6 @@ _INDEX_RESET_ACTOR = "process:erasure"
 _Sleep = Callable[[float], Awaitable[None]]
 
 
-# The index table and the state table of each index's erasure steps.
-_INDEX_TABLES = {
-    DOCUMENT_INDEX: chunk_vector_steps.TABLE,
-    MEMORY_INDEX: chunk_vector_steps.MEMORY_TABLE,
-}
-
-
 async def _wait_out_fill(
     spec: IndexSpec, org: str, namespaces: Sequence[str] | None, sleep: _Sleep
 ) -> None:
@@ -384,11 +377,11 @@ async def _drop_index_by_user(spec: IndexSpec, org: str, user_id: str, sleep: _S
     before that request may still read the index, and a dropped partition would answer
     it with none of the other users' rows. The user's own rows are retired by then, so
     no search returns one meanwhile."""
-    table = _INDEX_TABLES[spec]
+    table = spec.index_table
     await _wait_out_fill(spec, org, None, sleep)
     namespaces = sorted(
         {
-            *await chunk_vector_steps.namespaces_of_user(org, user_id, table=table),
+            *await index_vector_steps.namespaces_of_user(org, user_id, table=table),
             *await index_state.pending_drops(spec, org),
         }
     )
@@ -398,7 +391,7 @@ async def _drop_index_by_user(spec: IndexSpec, org: str, user_id: str, sleep: _S
         spec, org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
     )
     await sleep(SEARCH_HOLD_SECONDS)
-    dropped = await chunk_vector_steps.drop_partitions_by_namespace(org, namespaces, table=table)
+    dropped = await index_vector_steps.drop_partitions_by_namespace(org, namespaces, table=table)
     await index_state.request_reset(
         spec, org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
     )
@@ -409,8 +402,8 @@ async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _S
     """The namespace's whole index, after the same wait, then its index state: no
     method row is left to say the erased namespace has an index."""
     await _wait_out_fill(spec, org, namespaces_of(namespace), sleep)
-    dropped = await chunk_vector_steps.drop_partitions_by_namespace(
-        org, namespace, table=_INDEX_TABLES[spec]
+    dropped = await index_vector_steps.drop_partitions_by_namespace(
+        org, namespace, table=spec.index_table
     )
     await ledger_steps.delete_index_state_by_namespace(org, namespace, table=spec.state_table)
     return dropped
@@ -454,7 +447,7 @@ async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     so there is no wait, and no reset unless the caller finds the method turned on
     once the drop is done. The caller leaves an index the build has still to drop to
     the build (`vector_index.drop_to_come`): a search may still read that one."""
-    return await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
+    return await index_vector_steps.drop_partitions_by_namespace(org, namespace)
 
 
 async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
@@ -463,7 +456,7 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
     namespace that holds index rows and no method row. The build waits out its own
     fill statements before it calls this; the rows are copies of chunks `loom.chunks`
     still holds."""
-    return await chunk_vector_steps.drop_partitions_by_namespace(org, namespace)
+    return await index_vector_steps.drop_partitions_by_namespace(org, namespace)
 
 
 async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
@@ -476,8 +469,8 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
     """Every partition of the namespace in `loom.memory_vectors`, for the memory index
     build, as `drop_chunk_vectors_of_build` is for the document index: the rows are
     copies of vectors `loom.memory_embeddings` still holds."""
-    return await chunk_vector_steps.drop_partitions_by_namespace(
-        org, namespace, table=chunk_vector_steps.MEMORY_TABLE
+    return await index_vector_steps.drop_partitions_by_namespace(
+        org, namespace, table=MEMORY_INDEX.index_table
     )
 
 

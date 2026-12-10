@@ -692,9 +692,17 @@ async def request_purge(
 ) -> None:
     """Ask for the namespace's index to be built again at its next audit: a writer
     deleted source rows whose vector copies the index still holds. Nothing while the
-    index is turned off for the deployment: the build then drops every partition. A
+    index is turned off for the deployment: the build then drops every partition. Nor
+    for a namespace the org's state gives no `method` row: no writer copies a row into
+    it, and a method set later comes with a reset, whose build drops the partitions
+    once every writer reads that method. An unreadable state writes the request. A
     failed write raises, so the caller's delete is not answered as done."""
     if disabled(spec):
+        return
+    state = await _state(spec, org)
+    if state is not None and not any(
+        r.get("namespace") == namespace and r.get("slot") == METHOD for r in state.rows
+    ):
         return
     await (ch or _default_client()).execute(
         sql(spec).write_purge,

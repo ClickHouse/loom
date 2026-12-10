@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as _dt
 import importlib
 import inspect
+import math
 import sys
 import types
 import typing
@@ -850,7 +851,13 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import vector_index as V
 
     await V.insert_index_rows([], ch=ch)
-    await V.request_purge(ORG, [NS], actor="process:x", ch=ch)
+    # The org's state as a write read it: the namespace has an index, so it takes one.
+    S._cache[(MEMORY_INDEX, ORG)] = (
+        math.inf,
+        S._State([{"namespace": NS, "slot": "method", "value": "hnsw"}], frozenset({NS}), 8),
+    )
+    await S.request_purge(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
+    S.forget(MEMORY_INDEX, ORG)
     await S.write_size(MEMORY_INDEX, ORG, NS, detail='{"rows": 1}', actor="process:x", ch=ch)
     await S.other_graph_bytes(INDEX_SPECS, MEMORY_INDEX, ORG, NS, ch=ch)
     await V.sizes(min_rows=10, ch=ch)
