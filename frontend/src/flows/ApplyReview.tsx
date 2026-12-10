@@ -7,10 +7,17 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { applyMemories, type Identity, type MemoryApplyRow, type MemoryApplyWrite } from "../api";
+import {
+  applyMemories,
+  type Identity,
+  type MemoryApplyResult,
+  type MemoryApplyRow,
+  type MemoryApplyWrite,
+} from "../api";
 import { Alert, Unavailable } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { humanizeError } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
 import { displayAgent, fmtInt } from "../lib/format";
 import { randomId } from "../views/assistant/conversations";
 import {
@@ -181,10 +188,21 @@ export function ApplyReview({
         const would: Array<{ memory_key: string; version: string }> = [];
         // One call after the other: a preview is at most ten writers' reads.
         for (const part of parts(of, KEYS_A_CALL)) {
-          const answer = await applyMemories(
-            { org: identity.org, namespace },
-            { ...who, ...stated, target: { keys: part.map((r) => r.memory_key) }, dry_run: true },
-          );
+          let answer: MemoryApplyResult;
+          try {
+            answer = await applyMemories(
+              { org: identity.org, namespace },
+              { ...who, ...stated, target: { keys: part.map((r) => r.memory_key) }, dry_run: true },
+            );
+          } catch (e) {
+            // Another namespace that refuses the caller answers for its own rows only: they
+            // read refused, in the server's words, and the other writers' previews stand.
+            if (namespace === identity.namespace || !(e instanceof ApiError) || e.status !== 403) throw e;
+            const detail = humanizeError(e, { bare: true, read: true });
+            for (const r of of) answered.set(r.id, { memory_key: r.memory_key, status: "refused", detail });
+            would.length = 0;
+            break;
+          }
           for (const row of answer.rows) {
             const rowId = idOf.get(row.memory_key);
             if (rowId === undefined) continue;

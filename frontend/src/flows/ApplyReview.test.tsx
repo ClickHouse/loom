@@ -235,6 +235,31 @@ describe("ApplyReview", () => {
     expect(cellsOf(table, "plans/x")[0].at(-1)).toBe("Refused: Needs writer on other. You are a viewer.");
   });
 
+  // Fails when another namespace's refusal of the caller drops the previews of the other
+  // writers, or when a row of that namespace is sent in a write.
+  it("another namespace that refuses the caller answers for its own rows only", async () => {
+    const away = { ...PLANNER, namespace: "other" };
+    script[1] = () =>
+      Response.json({ detail: { code: "AUTH_INSUFFICIENT", message: "needs writer on other" } }, { status: 403 });
+    open([pick("notes/a"), pick("plans/c", away), pick("notes/a", BOT_S2)]);
+    const table = await preview();
+    expect(screen.queryByRole("alert")).toBeNull();
+    const [key, by, , result] = cellsOf(table, "plans/c")[0];
+    expect([key, by]).toEqual(["plans/c", "other · planner · user u1"]);
+    expect(result).toMatch(/^Refused: .*needs writer on other/);
+    expect(cellsOf(table, "notes/a").map((cells) => cells.at(-1))).toEqual(["Will delete", "Will delete"]);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "3 selected: 2 will be deleted, 1 refused, 0 unchanged, 0 not found",
+    );
+    expect(sent().map((call) => call.body.namespace)).toEqual(["team", "other", "team"]);
+    await write();
+    expect(writes().map((call) => [call.body.namespace, call.body.session_id])).toEqual([
+      ["team", "-"],
+      ["team", "s2"],
+    ]);
+    expect(cellsOf(table, "plans/c")[0].at(-1)).toMatch(/^Refused: .*needs writer on other/);
+  });
+
   // Fails when a version is sent as a number, when a refused or unchanged row is sent, or
   // when a limit, a filter or `keys` is.
   it("apply sends the rows it previewed with their versions as text", async () => {
