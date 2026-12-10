@@ -429,6 +429,48 @@ async def test_at_the_indexed_head_reads_no_mirror(monkeypatch) -> None:
     assert at == at_commit.AtCommit(head, head, "") and not at.past
 
 
+async def test_at_the_head_of_a_half_applied_shipment_is_not_served_from_the_index() -> None:
+    """A read at the indexed head is served from the index because the index is at that
+    commit. While the state of an entry another Loom instance indexes names a shipment
+    that is not applied to its end, rounds of that shipment are live under the head: the
+    head is read as any other commit is, and such an entry has no mirror, so the read is
+    refused as that commit is, with the reason. Applied to its end, the head is served."""
+    cfg = repo_config(namespace="n", indexer="external")
+    head = "ab" * 20
+
+    class Shipped(_State):
+        unfinished = "batch-2"
+
+        async def state_rows(self, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+            assert keys == ["index_shipment_unfinished"]
+            return {"index_shipment_unfinished": {"value": self.unfinished, "detail": "cd" * 20}}
+
+    state = Shipped(head)
+    with pytest.MonkeyPatch.context() as entry:
+        entry.setattr(at_commit, "repo_for_namespace", lambda org, ns: cfg)
+        with pytest.raises(ValidationError) as refused:
+            await at_commit.resolve(state, "o", "n", head, op="code.test_gate")
+        assert refused.value.message == (
+            "code.test_gate: `at_commit` reads the namespace's git mirror: the index is not at "
+            "its head while a shipped index is half applied; no_git_mirror: o/n is indexed "
+            "by another Loom instance"
+        )
+        # another commit is refused as it was, with the mirror's reason alone
+        with pytest.raises(ValidationError) as other:
+            await at_commit.resolve(state, "o", "n", "cd" * 20, op="code.test_gate")
+        assert other.value.message == (
+            "code.test_gate: `at_commit` reads the namespace's git mirror: no_git_mirror: o/n "
+            "is indexed by another Loom instance"
+        )
+        state.unfinished = ""  # applied to its end
+        at = await at_commit.resolve(state, "o", "n", head, op="code.test_gate")
+        assert at == at_commit.AtCommit(head, head, "") and not at.past
+        # the row is not read for an entry that is indexed here
+        entry.setattr(at_commit, "repo_for_namespace", lambda org, ns: repo_config())
+        at = await at_commit.resolve(_State(head), "o", "n", head, op="code.test_gate")
+        assert at == at_commit.AtCommit(head, head, "")
+
+
 @pytest.mark.parametrize("org", ["o", "other"])
 async def test_a_namespace_no_entry_indexes_is_refused_and_reads_no_mirror(
     mirror, monkeypatch, org

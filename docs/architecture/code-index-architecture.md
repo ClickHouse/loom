@@ -767,7 +767,9 @@ batch, so a reader that would call the index settled or caught up from those two
 the row too (`shipment_unfinished` in `server/code/domain/index/state.py`): discovery of
 code for a document's prose is deferred, and the entry's head is not caught up for
 memory guidance. The repository map, which is cached by the head, is rendered on every
-call and not kept. The row is read only for an entry another Loom instance indexes.
+call and not kept. A read at the indexed head (`at_commit`) is not served from the
+index: it is refused as a read at any other commit of such an entry is. The row is read
+only for an entry another Loom instance indexes.
 
 A batch fails, with the reason on its row and the `ingest` tier failing with kind
 `shipment`, when a line is no record, a path is outside the entry's scope, a part is

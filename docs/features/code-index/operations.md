@@ -994,7 +994,10 @@ never wrote.
 The commit must be one the indexed head contains
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the mirror
 of the namespace's repository entry; `at_commit` equal to the indexed head's full sha
-reads no mirror. A namespace no entry indexes is refused for any other commit with
+reads no mirror. For an entry another Loom instance indexes that holds only while no
+shipped index is half applied: until the shipment is applied to its end the index is
+not at its head, and the head is refused as any other commit of such an entry is. A
+namespace no entry indexes is refused for any other commit with
 `no_git_mirror: the namespace has no repository entry` and reads no mirror, the scalar
 entry's (`LOOM_CODE_*`) included. A namespace with no indexed head, a commit the mirror
 lacks or places outside the indexed head, an abbreviation that matches more than one

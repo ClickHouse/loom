@@ -17,7 +17,10 @@ source files are compared in the same batch, so a touched definition in one that
 at the head carries the flag too.
 
 The commit must be one the indexed head contains, on the mirror of the namespace's
-repository entry; the indexed head's full sha needs no mirror. A namespace with no indexed
+repository entry; the indexed head's full sha needs no mirror. The index is not at its
+head while a shipped index is half applied (`shipment_unfinished`): the head is then
+read as any other commit is, and for an entry another Loom instance indexes, which has
+no mirror on any host, it is refused as that commit is. A namespace with no indexed
 head is refused before any mirror read, and one no entry indexes is refused with
 `mirrors.NO_ENTRY_MIRROR`: it reads no mirror, the scalar entry's (`LOOM_CODE_*`) included. A
 commit the mirror lacks or places outside the head, an abbreviation that matches more than
@@ -42,8 +45,10 @@ from server.code.app.index import commit_coverage, gitrepo, mirrors
 from server.code.app.index.bootstrap import fetches_into
 from server.code.app.spans import code_span
 from server.code.app.symbol.test_links import Links
-from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY, shipment_unfinished
 from server.code.domain.index.test_gate import is_test_path
+from server.core.ch import sequential_reads
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import settings
 
@@ -54,6 +59,9 @@ CHANGED = "changed_since_at"
 # not a setting: a bound on one read's walks, not a throughput to tune
 _ANCESTRY_WALKS_AT_ONCE = 8
 _SHA40 = re.compile(r"[0-9a-f]{40}")
+# Why a read at the indexed head is not served from the index, ahead of the reason the
+# mirror gives.
+_HALF_APPLIED = "the index is not at its head while a shipped index is half applied"
 
 
 @dataclass(frozen=True)
@@ -113,6 +121,19 @@ def _refused(op: str, why: str) -> ValidationError:
     return ValidationError(f"{op}: `at_commit` reads the namespace's git mirror: {why}")
 
 
+async def _half_applied(repo: Any, org: str, ns: str, cfg: Any) -> bool:
+    """Whether the index is not at its head: another Loom instance indexes the entry,
+    and its state names a shipment that is not applied to its end
+    (`shipment_unfinished`). That shipment's rounds are live under the head, so a read
+    at the head would be served rows that are not the head's. The row is read
+    sequentially consistent: another process applies the shipment."""
+    if not externally_indexed(cfg):
+        return False
+    with sequential_reads():
+        rows = await repo.state_rows(org, ns, [SHIPMENT_UNFINISHED_KEY])
+    return shipment_unfinished(rows, external=True)
+
+
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:
     """The commit `at_commit` names, None for ''; the module docstring lists its 422s and 503s."""
     at = at.lower()
@@ -122,14 +143,16 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
         head = str(await repo.get_state(org, ns, "git_head") or "")
         if not head:
             raise ValidationError(f"{op}: at_commit {at}: the namespace has no indexed head")
-        if at == head.lower():
-            return AtCommit(sha=head, head=head, git_dir="")
         cfg = repo_for_namespace(org, ns)
+        half_applied = at == head.lower() and await _half_applied(repo, org, ns, cfg)
+        if at == head.lower() and not half_applied:
+            return AtCommit(sha=head, head=head, git_dir="")
         if cfg is None:
             raise _refused(op, mirrors.NO_ENTRY_MIRROR)
         # A gap `history_dir` closes on this host (a clone, a fetch of the head) is a retry.
         git_dir, gap = await mirrors.history_dir(cfg, op=op, head=head)
         if not git_dir:
+            gap = f"{_HALF_APPLIED}; {gap}" if half_applied else gap
             raise retry(op, gap) if mirrors.clones_here(cfg) else _refused(op, gap)
         try:
             named, ambiguous = await gitrepo.commit_ids(git_dir, (at, head))
