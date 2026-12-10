@@ -846,6 +846,10 @@ ClickHouse retrieves and ranks; Postgres says what is current
   carries the identity and version it was read at. Its precedent fast path, which would
   answer before retrieval from ClickHouse's write marks, is off; a precedent is reused
   only against the checked pool.
+- **Duplicates.** Whether a fact hit is a `duplicate`, and which canonical it names, is read
+  from its key's head before the window is cut, so a duplicate verdict is hidden from its
+  commit on. The canonical that takes the duplicate's slot is read from ClickHouse, and
+  validation judges it against its own head.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
