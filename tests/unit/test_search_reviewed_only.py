@@ -385,6 +385,31 @@ async def test_a_row_added_after_the_cut_is_not_served(
     assert [h["memory_key"] for h in parked["hits"]] == ["in-the-tail"]
 
 
+async def test_a_computed_row_takes_no_slot_of_a_filtered_page(
+    world: _World, definitions: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a computed row holds a place of the window beside a governed definition
+    until the last guard drops it: the page is then one row short while a reviewed row
+    waits in the tail."""
+    from server.memory.app.search import computed
+
+    computed_for: list[str] = []
+
+    async def _aggregate(ctx: Any) -> dict[str, Any]:
+        computed_for.append(ctx.input.query)
+        return {"op": "count", "count": 3, "value": 3, "items": []}
+
+    monkeypatch.setattr(computed, "_maybe_derived_aggregate", _aggregate)
+    for i in range(4):
+        world.row(f"row-{i}", 0.9 - i / 100)
+    out = await _search(query="what is ARR and MRR", top_k=3)
+    assert _keys(out) == ["definition/arr", "row-0", "row-1"]
+    # No computed row is served under the field, so none is computed.
+    assert out.derived_aggregate is None and computed_for == []
+    plain = await _search(query="what is ARR and MRR", top_k=3, reviewed_only=False)
+    assert _keys(plain)[0] == "derived_aggregate" and computed_for
+
+
 async def test_a_failed_review_read_drops_the_rows_and_names_the_degraded_part(
     world: _World,
 ) -> None:
