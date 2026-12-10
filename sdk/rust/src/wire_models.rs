@@ -2574,6 +2574,8 @@ pub enum GuidanceFreshnessSource {
     Changed,
     #[serde(rename = "missing")]
     Missing,
+    #[serde(rename = "not_syncing")]
+    NotSyncing,
     #[serde(rename = "not_applicable")]
     NotApplicable,
     #[serde(rename = "unknown")]

@@ -329,6 +329,52 @@ describe("LibraryPassages", () => {
     expect(onOpen).toHaveBeenCalledWith(IMPORTED.source_uri, undefined);
   });
 
+  const guided = (source: string) => ({
+    next_step: source === "not_syncing" ? "recheck_source" : "validate_lead",
+    reasons: [],
+    freshness: { source },
+  });
+  const checked3h = { ...SYNCED, synced_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString() };
+
+  // Fails when a copy whose source stopped syncing reads like one that syncs, in the
+  // visible line or in the name a screen reader announces.
+  it("says a copy's source is not syncing", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [{ ...IMPORTED, synced_from: checked3h, use_guidance: guided("not_syncing") }],
+    });
+    await openAndFind("sluice");
+    const [row] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(row).toHaveTextContent("from notes, checked 3h ago, source not syncing");
+    expect(within(row).getByRole("button")).toHaveAccessibleName(
+      "Open Tide tables, from notes, checked 3h ago, source not syncing, revision 2",
+    );
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when any other value adds words to the copy line, or a passage that is no copy
+  // gets them from its guidance.
+  it("adds nothing for a copy whose source is syncing or unknown", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [
+        { ...IMPORTED, chunk_idx: 0, synced_from: checked3h, use_guidance: guided("unchanged") },
+        { ...IMPORTED, chunk_idx: 1, synced_from: checked3h, use_guidance: guided("unknown") },
+        { ...IMPORTED, chunk_idx: 2, synced_from: checked3h, use_guidance: null },
+        { ...IMPORTED, chunk_idx: 3, synced_from: checked3h },
+        { ...HIT, use_guidance: guided("not_syncing") },
+      ],
+    });
+    await openAndFind("sluice");
+    const rows = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(5);
+    for (const row of rows.slice(0, 4)) {
+      expect(row).toHaveTextContent("from notes, checked 3h ago");
+      expect(within(row).getByRole("button")).toHaveAccessibleName(
+        "Open Tide tables, from notes, checked 3h ago, revision 2",
+      );
+    }
+    for (const row of rows) expect(row).not.toHaveTextContent("not syncing");
+  });
+
   // Fails when a title or a source name reaches the page as markup, or a stored link the
   // check refuses becomes an href.
   it("shows an imported passage's title and source as text, and no link for one that is not https", async () => {
