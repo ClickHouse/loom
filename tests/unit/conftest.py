@@ -1164,9 +1164,9 @@ def _provider_keys_left_empty() -> Iterator[None]:
     Loading a model configuration (`provider_runtime.load_active_configuration`)
     installs the keys saved with it, and `provider_key` answers from the installed
     keys before it reads the environment, so keys a test leaves installed are the
-    keys of every later test in the process. The process starts with none. Installed
-    keys are product state, so they are dropped here rather than failing the test
-    that installed them.
+    keys of every later test in the process. The process starts with none, so there
+    is nothing to save and put back. Installed keys are product state, so they are
+    dropped here rather than failing the test that installed them.
     """
     from server.core.provider_keys import install_provider_keys
 

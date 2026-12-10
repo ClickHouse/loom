@@ -1,5 +1,8 @@
 """The unit conftest finds a source module first imported while a test patched a name
-it binds at import, and drops it after that test, so no later test sees the double."""
+it binds at import, and drops it after that test, so no later test sees the double.
+
+The cases that need a fresh process for another conftest guard are here too.
+"""
 
 from __future__ import annotations
 
