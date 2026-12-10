@@ -1,7 +1,7 @@
 """The upgrade procedure's vacuum and pg_dump check, run as docs/operations/upgrades.md
 prints it in step 3, against a real Postgres in a database of its own (`_pg_database`):
-it lists a running VACUUM on a table of schema `loom` and an open pg_dump session, and
-nothing when neither runs."""
+it lists a running VACUUM and a running ANALYZE on a table of schema `loom` and an open
+pg_dump session, and nothing when none runs."""
 
 from __future__ import annotations
 
@@ -36,14 +36,36 @@ async def _poll(conn: Any, sql: str, holder: str) -> list[Any]:
     raise AssertionError(f"no {holder} row in 10 s: {rows}")
 
 
+async def _running(admin: Any, dsn: str, sql: str, statement: str, holder: str) -> Any:
+    """The check's row for `statement` on loom.it_vacuum_check while it runs."""
+    import asyncpg
+
+    conn = await asyncpg.connect(dsn)
+    try:
+        # A VACUUM and an ANALYZE sleep 100 ms on about every page: tens of seconds.
+        await conn.execute("SET vacuum_cost_limit = 1; SET vacuum_cost_delay = 100")
+        pid = await conn.fetchval("SELECT pg_backend_pid()")
+        running = asyncio.create_task(conn.execute(f"{statement} loom.it_vacuum_check"))
+        try:
+            rows = await _poll(admin, sql, holder)
+        finally:
+            await admin.execute("SELECT pg_cancel_backend($1)", pid)
+            with pytest.raises(asyncpg.QueryCanceledError):
+                await running
+    finally:
+        await conn.close()
+    [found] = [r for r in rows if r["holder"] == holder]
+    assert found["pid"] == pid
+    return found
+
+
 @pytest.mark.asyncio
-async def test_the_check_lists_a_running_vacuum_and_a_pg_dump_session() -> None:
+async def test_the_check_lists_a_running_vacuum_analyze_and_pg_dump_session() -> None:
     import asyncpg
 
     sql = _page_sql()
     async with own_database() as dsn:
         admin = await asyncpg.connect(dsn)
-        vacuum = await asyncpg.connect(dsn)
         dump = None
         try:
             assert await admin.fetch(sql) == []
@@ -57,20 +79,10 @@ async def test_the_check_lists_a_running_vacuum_and_a_pg_dump_session() -> None:
                 "INSERT INTO loom.it_vacuum_check"
                 " SELECT g, repeat('x', 500) FROM generate_series(1, 5000) AS g"
             )
-            # The vacuum sleeps 100 ms on about every page, so it runs for tens of seconds.
-            await vacuum.execute("SET vacuum_cost_limit = 1; SET vacuum_cost_delay = 100")
-            pid = await vacuum.fetchval("SELECT pg_backend_pid()")
-            running = asyncio.create_task(vacuum.execute("VACUUM loom.it_vacuum_check"))
-            try:
-                rows = await _poll(admin, sql, "manual vacuum")
-            finally:
-                await admin.execute("SELECT pg_cancel_backend($1)", pid)
-                with pytest.raises(asyncpg.QueryCanceledError):
-                    await running
-            [found] = [r for r in rows if r["holder"] == "manual vacuum"]
-            assert found["relname"] == "it_vacuum_check"
-            assert found["pid"] == pid
-            assert found["phase"]
+            for statement, holder in (("VACUUM", "manual vacuum"), ("ANALYZE", "manual analyze")):
+                found = await _running(admin, dsn, sql, statement, holder)
+                assert found["relname"] == "it_vacuum_check"
+                assert found["phase"]
 
             dump = await asyncpg.connect(dsn, server_settings={"application_name": "pg_dump"})
             tx = dump.transaction()
@@ -82,6 +94,6 @@ async def test_the_check_lists_a_running_vacuum_and_a_pg_dump_session() -> None:
             assert found["xact_start"] is not None
             await tx.rollback()
         finally:
-            for conn in (admin, vacuum, dump):
+            for conn in (admin, dump):
                 if conn is not None:
                     await conn.close()

@@ -270,15 +270,15 @@ only behind a session that holds or is waiting for its table's ACCESS EXCLUSIVE 
 as an `ALTER TABLE` queued behind a long transaction). A boot that logs
 `... waited too long for a lock` four times for one of them (the line names the file, or the
 index with `key and predicate check`) and then fails with `LockNotAvailableError` found a
-long transaction, a running `pg_dump` (`pg_stat_activity` names either) or a vacuum of the
-table (`pg_stat_progress_vacuum`): start again once it has ended. A concurrent index build
-waits without a limit, blocking no reader or writer, for a vacuum of its table and for every
-transaction that writes its table or is older than the build, whatever table that
-transaction reads; a boot that stays in a build waits for one of them. An anti-wraparound or
-manual vacuum yields to neither wait, so step 3 of the
-[upgrade procedure](upgrades.md#upgrade-procedure) checks for one, and for a `pg_dump`,
-before the deploy. A boot that finds another boot migrating waits for it, without a limit,
-and starts once its migrations are done.
+long transaction, a running `pg_dump` (`pg_stat_activity` names either) or a vacuum or
+manual `ANALYZE` of the table: start again once it has ended. A concurrent index build
+waits without a limit, blocking no reader or writer, for a vacuum or analyze of its table
+and for every transaction that writes its table or is older than the build, whatever table
+that transaction reads; a boot that stays in a build waits for one of them. An
+anti-wraparound or manual vacuum and a manual `ANALYZE` yield to neither wait, so step 3 of
+the [upgrade procedure](upgrades.md#upgrade-procedure) checks for them, and for a
+`pg_dump`, before the deploy. A boot that finds another boot migrating waits for it,
+without a limit, and starts once its migrations are done.
 
 Every Loom connection sets `synchronous_commit = on` itself, whatever the server's
 default. The boot warns when fewer standbys are attached than a commit waits for, and

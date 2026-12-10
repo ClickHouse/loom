@@ -44,19 +44,20 @@ The journal, numbering, runner directives and the rules for writing a migration 
   size ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
-  five times, about 35 s in all. Every statement a file runs on an existing table waits
-  for an anti-wraparound or manual vacuum of that table, which does not yield to it. A
-  running `pg_dump` holds every table it dumps until it ends, so an `ALTER TABLE` other
-  than a storage-parameter change (`023` to `026` change only those) waits for it too. A
-  process that boots during either fails its Postgres migrate after about 35 s, naming
-  the file, and exits; it restarts and fails the same way until the holder ends. The
-  files before it stay applied, so the next boot resumes at the one that failed, and the
-  old build keeps serving. While it waits, a `CREATE INDEX`, a `CREATE TRIGGER` or an
-  `ALTER TABLE` other than a storage-parameter change holds back the table's writers
-  too, which answer 503 after `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`. A concurrent index build
-  (`CREATE INDEX CONCURRENTLY`) does not fail: it waits for either holder without a
-  limit. Step 3 of the [upgrade procedure](#upgrade-procedure) checks for both before
-  the deploy.
+  five times, about 35 s in all. Every schema change a file makes to an existing table
+  waits for an anti-wraparound or manual vacuum, a `VACUUM FULL`, a `CLUSTER` or a
+  manual `ANALYZE` of that table, none of which yields to it. A running `pg_dump` holds
+  every table it dumps until it ends, so an `ALTER TABLE` other than a storage-parameter
+  change (`023` to `026` change only those) waits for it too. A process that boots
+  during any of them fails its Postgres migrate after about 35 s, naming the file, and
+  exits; it restarts and fails the same way until the holder ends. The files before it
+  stay applied, so the next boot resumes at the one that failed, and the old build keeps
+  serving. While it waits, a `CREATE INDEX`, a `CREATE TRIGGER` or an `ALTER TABLE`
+  other than a storage-parameter change holds back the table's writers too, which answer
+  503 after `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`, and an `ALTER TABLE` its readers as well.
+  A concurrent index build (`CREATE INDEX CONCURRENTLY`) does not fail: it waits for
+  any of these holders without a limit. Step 3 of the
+  [upgrade procedure](#upgrade-procedure) checks for them before the deploy.
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays
   whatever the ledger lacks. On an empty database that is the whole journal and takes a
   few minutes.
@@ -161,26 +162,39 @@ must not start again on the cell: `loom doctor` names such a process.
    [memory writer fence cutover](#memory-writer-fence-cutover) before starting a
    fence-aware build over writers that do not take those fences.
 
-   A deployment of the Postgres authority checks, just before the deploy, that no vacuum
-   or `pg_dump` holds a lock the new build's Postgres files wait for
+   A deployment of the Postgres authority checks, just before the deploy, that no vacuum,
+   analyze or `pg_dump` holds a lock the new build's Postgres files wait for
    ([Postgres files under a vacuum or a dump](#how-migrations-run)). The pending files
    are those of the new build's `schemas/pg_migrations/` that
    `SELECT filename FROM loom.pg_migrations` does not list; note every `loom.<table>`
-   they name, whatever the statement. Then run this query as a role with the privileges
-   of `pg_read_all_stats` (without them another role's session shows no query):
+   they name, whatever the statement. Run the check as a role with the privileges of
+   `pg_read_all_stats`, for which
+   `SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')` returns true. Without
+   them the query lists no vacuum or analyze at all: Postgres hides the table of another
+   role's progress row, and every autovacuum runs as another role:
 
    ```sql
-   SELECT a.pid,
+   WITH progress AS (
+     SELECT pid, relid, 'vacuum' AS command, phase,
+            heap_blks_scanned AS blks_done, heap_blks_total AS blks_total
+     FROM pg_stat_progress_vacuum WHERE datname = current_database()
+     UNION ALL
+     SELECT pid, relid, lower(command), phase, heap_blks_scanned, heap_blks_total
+     FROM pg_stat_progress_cluster WHERE datname = current_database()
+     UNION ALL
+     SELECT pid, relid, 'analyze', phase, sample_blks_scanned, sample_blks_total
+     FROM pg_stat_progress_analyze WHERE datname = current_database()
+   )
+   SELECT p.pid,
           CASE WHEN a.backend_type = 'autovacuum worker' THEN 'anti-wraparound vacuum'
-               ELSE 'manual vacuum' END AS holder,
-          c.relname, p.phase, p.heap_blks_scanned, p.heap_blks_total, a.xact_start
-   FROM pg_stat_progress_vacuum AS p
+               ELSE 'manual ' || p.command END AS holder,
+          c.relname, p.phase, p.blks_done, p.blks_total, a.xact_start
+   FROM progress AS p
    JOIN pg_class AS c ON c.oid = p.relid
    JOIN pg_namespace AS n ON n.oid = c.relnamespace AND n.nspname = 'loom'
    JOIN pg_stat_activity AS a ON a.pid = p.pid
-   WHERE p.datname = current_database()
-     AND (a.backend_type <> 'autovacuum worker'
-          OR a.query LIKE '%(to prevent wraparound)')
+   WHERE a.backend_type <> 'autovacuum worker'
+      OR a.query LIKE '%(to prevent wraparound)'
    UNION ALL
    SELECT pid, 'pg_dump', NULL, NULL, NULL, NULL, xact_start
    FROM pg_stat_activity
@@ -188,25 +202,27 @@ must not start again on the cell: `loom doctor` names such a process.
    ORDER BY holder, relname;
    ```
 
-   Deploy once it lists no vacuum of a noted table and no `pg_dump`. A regular
-   autovacuum yields to a migration's lock request, so the query leaves it out. Roll
-   back (`helm rollback`, or `./redeploy.sh --rollback` on the pair) and start again
-   once the holder has ended when a boot fails with `LockNotAvailableError` after its
-   five tries, or stays unready in a concurrent index build while the query lists a
-   vacuum of that index's table. The four `waited too long for a lock` lines before
-   that error are retries: a boot whose wait clears on a later try is a normal boot. A
-   concurrent build waits without a limit and logs nothing until the startup probe stops
-   the pod; the next boot drops the invalid index it left and builds it again. The old
-   pods keep serving meanwhile.
+   Deploy once it lists no holder of a noted table and no `pg_dump`. A regular
+   autovacuum or auto-analyze yields to a migration's lock request, so the query leaves
+   it out. If a boot fails with `LockNotAvailableError` after its five tries, or stays
+   unready in a concurrent index build while the query lists a holder of that index's
+   table or a `pg_dump`, take the new build out and start again once the holder has
+   ended: `helm rollback` on the chart, or on the pair
+   `docker stop -t 75 loom-<new colour> loom-<new colour>-workers`, since `redeploy.sh`
+   did not swap and the new colour's containers restart and retry until stopped. The
+   four `waited too long for a lock` lines before that error are retries: a boot whose
+   wait clears on a later try is a normal boot. A concurrent build waits without a limit
+   and logs nothing until the startup probe stops the pod; the next boot drops the
+   invalid index it left and builds it again. The old pods keep serving meanwhile.
 
    Deploy the new image. The first container to boot applies the migrations; the others
    wait for it and then find nothing pending.
 
 4. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending` before
    routing traffic to it. The [zero-downtime pair](./deployment.md#zero-downtime-pair)
-   does steps 2 to 4 for you, except unsetting the setting step 2 names and the vacuum
-   and `pg_dump` check of step 3, which you run just before `./redeploy.sh`: `redeploy.sh`
-   runs the strict dry run in its preflight and swaps only after the new colour is
+   does steps 2 to 4 for you except two things you do by hand before `./redeploy.sh`:
+   unsetting the setting step 2 names, and step 3's vacuum and `pg_dump` check. Its
+   preflight runs only the strict dry run, and it swaps only after the new colour is
    ready.
 5. Run the release's backfills, if any ([maintenance](./maintenance.md#backfills-and-repairs)).
    Where `LOOM_CH_USER` cannot manage access entities, also run
