@@ -260,6 +260,28 @@ describe("ApplyReview", () => {
     expect(cellsOf(table, "plans/c")[0].at(-1)).toMatch(/^Refused: .*needs writer on other/);
   });
 
+  // Fails when a writer refused on its second call keeps the marks or the changeable rows
+  // of its first call: its rows all read refused, so none is counted as pinned or written.
+  it("a writer refused part way keeps nothing of its earlier answer", async () => {
+    const away = { ...PLANNER, namespace: "other" };
+    const theirs = Array.from({ length: 501 }, (_, i) => pick(`plans/${i}`, away));
+    for (let i = 0; i < 500; i++) previewed[`planner/plans/${i}`] = { pinned: true };
+    script[1] = () =>
+      Response.json({ detail: { code: "AUTH_INSUFFICIENT", message: "needs writer on other" } }, { status: 403 });
+    open([...theirs, pick("notes/a")]);
+    await preview();
+    expect(sent().map((call) => [call.body.namespace, call.body.target.keys?.length])).toEqual([
+      ["other", 500],
+      ["other", 1],
+      ["team", 1],
+    ]);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "502 selected: 1 will be deleted, 501 refused, 0 unchanged, 0 not found; 0 pinned, 0 verified, 0 with file rules",
+    );
+    await write();
+    expect(writes().map((call) => [call.body.namespace, call.body.target.rows?.length])).toEqual([["team", 1]]);
+  });
+
   // Fails when a version is sent as a number, when a refused or unchanged row is sent, or
   // when a limit, a filter or `keys` is.
   it("apply sends the rows it previewed with their versions as text", async () => {

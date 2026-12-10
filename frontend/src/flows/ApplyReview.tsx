@@ -186,6 +186,8 @@ export function ApplyReview({
         const { namespace, ...who } = writer;
         const idOf = new Map(of.map((r) => [r.memory_key, r.id]));
         const would: Array<{ memory_key: string; version: string }> = [];
+        const marks = { pinned: 0, verified: 0, has_files: 0 };
+        let refusal: string | null = null;
         // One call after the other: a preview is at most ten writers' reads.
         for (const part of parts(of, KEYS_A_CALL)) {
           let answer: MemoryApplyResult;
@@ -195,12 +197,8 @@ export function ApplyReview({
               { ...who, ...stated, target: { keys: part.map((r) => r.memory_key) }, dry_run: true },
             );
           } catch (e) {
-            // Another namespace that refuses the caller answers for its own rows only: they
-            // read refused, in the server's words, and the other writers' previews stand.
             if (namespace === identity.namespace || !(e instanceof ApiError) || e.status !== 403) throw e;
-            const detail = humanizeError(e, { bare: true, read: true });
-            for (const r of of) answered.set(r.id, { memory_key: r.memory_key, status: "refused", detail });
-            would.length = 0;
+            refusal = humanizeError(e, { bare: true, read: true });
             break;
           }
           for (const row of answer.rows) {
@@ -210,10 +208,20 @@ export function ApplyReview({
             if (row.status === "would_apply")
               would.push({ memory_key: row.memory_key, version: row.version_text ?? "" });
           }
-          marked.pinned += answer.protected?.pinned ?? 0;
-          marked.verified += answer.protected?.verified ?? 0;
-          marked.has_files += answer.protected?.has_files ?? 0;
+          marks.pinned += answer.protected?.pinned ?? 0;
+          marks.verified += answer.protected?.verified ?? 0;
+          marks.has_files += answer.protected?.has_files ?? 0;
         }
+        if (refusal !== null) {
+          // Another namespace that refuses the caller answers for its own rows only: every
+          // row of the writer reads refused, in the server's words, whatever an earlier call
+          // of it answered, and the other writers' previews stand.
+          for (const r of of) answered.set(r.id, { memory_key: r.memory_key, status: "refused", detail: refusal });
+          continue;
+        }
+        marked.pinned += marks.pinned;
+        marked.verified += marks.verified;
+        marked.has_files += marks.has_files;
         for (const [c, part] of parts(would, ROWS_A_CALL).entries())
           calls.push({
             writer,
