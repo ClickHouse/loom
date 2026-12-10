@@ -56,7 +56,9 @@ class Table:
     # The cells whose current fingerprint carries that suffix, by name: only these take
     # their orgs' hosts.
     org_host_cells: dict[str, CellRoute] = field(default_factory=dict)
-    # Names that have no org host: the deployment may serve such a host itself.
+    # Names that have no org host, the built-in list and LOOM_ORG_RESERVED_NAMES: the
+    # deployment may serve such a host itself. A cell's or the shared host's first label
+    # is not one of them: neither host sits under the suffix, so that org host is the org's.
     org_host_reserved: frozenset[str] = frozenset()
 
     @property
@@ -122,9 +124,6 @@ def build(
         # routes it nowhere rather than to whichever row it read first.
         log.warning("routing: issuer %s is listed by more than one cell; refused", issuer)
         del by_issuer[issuer]
-    # The reserved names as org.create reads them (`directory.reserved_for`): an admin may
-    # create an org of one, and it has no org host.
-    labels = (h.split(".", 1)[0] for h in [*by_host, normalise_host(shared_host)] if h)
     return Table(
         frozenset(shared),
         by_host,
@@ -133,7 +132,7 @@ def build(
         passthrough,
         org_host_suffix=suffix,
         org_host_cells=org_host_cells,
-        org_host_reserved=org_names.reserved(labels) if suffix else frozenset(),
+        org_host_reserved=org_names.reserved() if suffix else frozenset(),
     )
 
 

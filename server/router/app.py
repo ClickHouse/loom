@@ -258,8 +258,10 @@ class Router:
         self._table_gen = 0
         self._table_lock = asyncio.Lock()
         self._refreshing: asyncio.Task[None] | None = None
-        # Every routable org's cell, refreshed with the table, when org hosts are on.
-        self._org_hosts = org_hosts.Placements() if settings.org_host_suffix else None
+        # Every routable org's cell, refreshed with the table when org hosts are on, and
+        # empty when they are off.
+        self._org_hosts = org_hosts.Placements()
+        self._org_hosts_on = bool(settings.org_host_suffix)
         self._http: httpx.AsyncClient | None = None
         # The first cell's row as its state route last read it, per cell name: read again
         # once LOOM_ROUTER_DIRECTORY_CACHE_S old, a failed read answering 503 for its window
@@ -570,7 +572,7 @@ class Router:
                         passthrough=settings.router_upstream_url,
                         org_host_suffix=settings.org_host_suffix,
                     )
-                if self._org_hosts is not None:
+                if self._org_hosts_on:
                     try:
                         await self._org_hosts.refresh(self._clock())
                     except directory.DirectoryUnavailable as e:
@@ -589,7 +591,7 @@ class Router:
 
     def _org_hosts_age(self) -> float | None:
         """Seconds since the placement set last read the feed's end; None before."""
-        if self._org_hosts is None or self._org_hosts.loaded_at is None:
+        if self._org_hosts.loaded_at is None:
             return None
         return round(self._clock() - self._org_hosts.loaded_at, 1)
 
@@ -616,7 +618,7 @@ class Router:
             path=request.url.path,
             authorization=request.headers.get("authorization", ""),
             revoked=revoked,
-            org_cells=self._org_hosts.cells if self._org_hosts is not None else {},
+            org_cells=self._org_hosts.cells,
         )
         if not decision.upstream:
             # A 401 says how to recover, as a cell's own does (RFC 6750 3).
@@ -1296,20 +1298,19 @@ class Router:
                     self._ready = ""
                 except directory.DirectoryUnavailable as e:
                     self._ready = e.reason
-                placed = self._org_hosts
-                if not self._ready and placed is not None and placed.loaded_at is None:
+                if not self._ready and self._org_hosts_on and self._org_hosts.loaded_at is None:
                     # Not ready until the placement set has loaded: until then every org
                     # host would answer 421. A refresh already running is waited for.
                     await self._routing_table()
                     if self._refreshing is not None:
                         await asyncio.shield(self._refreshing)
-                    if placed.loaded_at is None:
+                    if self._org_hosts.loaded_at is None:
                         self._ready = "the router has not loaded its placement set yet"
                 self._ready_at = now
             reason = self._ready
         if reason:
             return _refused(503, reason)
-        if self._org_hosts is None:
+        if not self._org_hosts_on:
             return JSONResponse({"status": "ok"})
         # The age only: /readyz answers on every host, an org host included.
         return JSONResponse({"status": "ok", "placement_set": {"age_s": self._org_hosts_age()}})

@@ -413,11 +413,13 @@ router sends it to the org's cell, under the same rules as that cell's own host,
 the cell's current fingerprint carries the same `org_host_suffix`, so each cell takes its
 orgs' hosts when its own configuration says so and no other cell waits for it. Any other
 host under the suffix answers 421 with the unknown-host reason, and a client retries a 421:
-a reserved name (the deployment may serve such a host itself, and an org a platform admin
-created under one signs in on its cell's host), an org placed nowhere, a legacy name, a
-deleted org and an org with a placement and no directory row. The `Host` header is forwarded
-as sent, and a token goes by its issuer as before: tokens do not depend on the host they
-were minted on.
+a name of the built-in list or `LOOM_ORG_RESERVED_NAMES` (the deployment may serve such a
+host itself, and an org a platform admin created under one signs in on its cell's host), an
+org placed nowhere, a legacy name, a deleted org and an org with a placement and no
+directory row. A cell host's first label keeps only new orgs from its name: no cell host
+sits under the suffix, so an org of that name placed before the cell registered keeps its
+org host. The `Host` header is forwarded as sent, and a token goes by its issuer as before:
+tokens do not depend on the host they were minted on.
 
 Each router process holds every routable org and its cell in memory, so a host names an org
 at the cost of one dictionary lookup and a request for a random label reads no directory. It

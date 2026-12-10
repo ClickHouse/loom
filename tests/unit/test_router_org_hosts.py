@@ -103,11 +103,23 @@ def test_a_reserved_name_has_no_org_host_even_for_an_org_an_admin_created(
     # org.create takes a reserved name for a platform admin, with legacy_name false, so
     # the placement set holds it; the deployment may serve such a host itself.
     monkeypatch.setattr(settings, "org_reserved_names", "billing")
-    orgs = dict.fromkeys(["www", "mcp", "billing", "eu-2", "loom", "acme"], "eu-2")
+    orgs = dict.fromkeys(["www", "mcp", "billing", "acme"], "eu-2")
     table = _table()
-    for label in ("www", "mcp", "billing", "eu-2", "loom"):  # built-in, configured, hosts'
+    for label in ("www", "mcp", "billing"):  # built-in, configured
         assert _to(table, f"{label}.orgs.example", orgs) == 421
     assert _to(table, "acme.orgs.example", orgs) == "http://eu-2.internal:7777"
+
+
+def test_a_cell_registered_after_an_org_of_its_label_leaves_the_org_host_routing() -> None:
+    # Self-service created eu-3 before any cell eu-3 existed; the cell's host label keeps
+    # new orgs from the name, not this one, and no cell host sits under the suffix.
+    orgs = {"eu-3": "eu-1", "loom": "eu-2"}  # loom: the shared host's label
+    before = _table()
+    assert _to(before, "eu-3.orgs.example", orgs) == "http://eu-1.internal:7777"
+    later = {**_cells()[1], "cell": "eu-3", "host": "eu-3.example", "issuers": []}
+    after = _table([*_cells(), later])
+    assert _to(after, "eu-3.orgs.example", orgs) == "http://eu-1.internal:7777"
+    assert _to(after, "loom.orgs.example", orgs) == "http://eu-2.internal:7777"
 
 
 def test_with_no_suffix_no_host_is_an_org_host() -> None:
