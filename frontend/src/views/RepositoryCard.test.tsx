@@ -154,10 +154,15 @@ function mount(
   repos: CodeRepoSummary[],
   sources: TrackerSource[],
   busy: string | null = null,
-  { open = true, trackerNote, delegated = false }: { open?: boolean; trackerNote?: string; delegated?: boolean } = {},
+  {
+    open = true,
+    trackerNote,
+    delegated = false,
+    claim,
+  }: { open?: boolean; trackerNote?: string; delegated?: boolean; claim?: string[] } = {},
 ) {
   const a = actions();
-  const [card] = buildCards(repos, sources, delegated);
+  const [card] = buildCards(repos, sources, delegated, claim);
   const utils = render(
     <RepositoryCard
       card={card}
@@ -710,7 +715,7 @@ describe("RepositoryCard: the branch table", () => {
       true,
       "1 branch · 31,539 files · indexed 2h ago · 1 branch requested",
     ],
-  ])("the collapsed summary tells %s who joins a repository it cannot read", (_who, overs, delegated, text) => {
+  ])("the collapsed summary's standing for %s on a repository it cannot read", (_who, overs, delegated, text) => {
     mount(overs.map(branch), [], null, { open: false, delegated });
     expect(screen.getByText(text)).toBeInTheDocument();
   });
@@ -720,6 +725,14 @@ describe("RepositoryCard: the branch table", () => {
     mount([branch(UNREAD)], [source()], null, { open: false, delegated: true });
     expect(screen.getByText("1 branch · 31,539 files · indexed 2h ago · not joined")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Request access" })).toBeInTheDocument();
+    cleanup();
+    mount([], [source()], null, { open: false, delegated: true });
+    expect(screen.getByText("22,583 issues · 65,334 PRs · not joined")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Request access" })).toBeInTheDocument();
+    cleanup();
+    // A grant of the token's own on a branch keeps its word beside the tracker's Request.
+    mount([branch({ ...UNREAD, my_status: "member" })], [source()], null, { open: false, delegated: true });
+    expect(screen.getByText("1 branch · 31,539 files · indexed 2h ago · joined, not readable")).toBeInTheDocument();
   });
 
   it("the collapsed summary tells a delegated token who joins a tracker scope it cannot read", () => {
@@ -728,6 +741,13 @@ describe("RepositoryCard: the branch table", () => {
     cleanup();
     mount([], [source({ namespaces: [ns()] })], null, { open: false });
     expect(screen.getByText("22,583 issues · 65,334 PRs · not joined")).toBeInTheDocument();
+    cleanup();
+    // Outside the token's claim no grant reaches a tracker scope: the creator's join admits nothing.
+    mount([], [source({ namespaces: [ns()] })], null, { open: false, delegated: true, claim: ["tracker-other"] });
+    expect(screen.getByText("22,583 issues · 65,334 PRs · not joined")).toBeInTheDocument();
+    cleanup();
+    mount([], [source({ namespaces: [ns()] })], null, { open: false, delegated: true, claim: ["*"] });
+    expect(screen.getByText(`22,583 issues · 65,334 PRs · ${CREATOR}`)).toBeInTheDocument();
   });
 
   it("Join all sends the branches a join reaches, not every branch", async () => {

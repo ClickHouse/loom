@@ -65,7 +65,7 @@ import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
 import { hasAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
-import { joinsThroughCreator } from "../lib/joinActions";
+import { creatorJoins } from "../lib/joinActions";
 
 // Loaded with an opened card: the Library loads it too, so it is a chunk of its own.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
@@ -283,16 +283,20 @@ const CREATOR_HINT = "Not joinable with this token — the account that created 
 /** The summary's standing where nothing is joinable and a scope waits on the creator. */
 const CREATOR_JOINS = "not joined — the account that created this token joins";
 
-/** A delegated token is told its creator joins where its own join would admit nothing. A
- *  closed rule admits no join at all, so its chip keeps the rule's own hint. */
-function creatorJoins(joinPolicy: string | undefined, classification: string | undefined, delegated: boolean): boolean {
-  return joinPolicy !== "closed" && joinsThroughCreator(delegated, classification);
+/** A branch closed to a delegated token where its creator's join admits it; the chip and the
+ *  card's summary both ask this. */
+function branchCreatorJoins(b: CodeRepoSummary, delegated: boolean): boolean {
+  return (
+    branchState(b, delegated) === "closed" &&
+    b.unreadable_reason !== "token_scope" &&
+    creatorJoins(b.join_policy, b.classification, delegated)
+  );
 }
 
 /** Why a closed branch takes no join, where its row says more than its rule. */
 function closedHint(b: CodeRepoSummary, delegated: boolean): string | undefined {
   if (b.unreadable_reason === "token_scope") return TOKEN_SCOPE_HINT;
-  return creatorJoins(b.join_policy, b.classification, delegated) ? CREATOR_HINT : undefined;
+  return branchCreatorJoins(b, delegated) ? CREATOR_HINT : undefined;
 }
 
 /** A branch chip (the repository detail's branch switcher): member → Open, open/approval
@@ -343,12 +347,10 @@ function RecordChip({
   onRequest: () => void;
   onCancel: () => void;
 }) {
-  const delegated = useStore((s) => !!s.whoami?.delegated);
   const st = r.state;
   const onClick =
     st === "member" ? onOpen : st === "open" || st === "approval" ? onRequest : st === "pending" ? onCancel : undefined;
   const name = r.scope === "private" ? `${r.label} (restricted)` : r.label;
-  const creator = st === "closed" && creatorJoins(r.ns.join_policy, r.ns.classification, delegated);
   return (
     <StandingChip
       name={name}
@@ -356,7 +358,7 @@ function RecordChip({
       disabled={busy}
       onClick={onClick}
       extraTip={r.ns.repos.join(", ")}
-      hint={creator ? CREATOR_HINT : undefined}
+      hint={r.creator ? CREATOR_HINT : undefined}
     />
   );
 }
@@ -756,16 +758,11 @@ export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
     if (c.head.indexed_at && c.head.git_head) parts.push(`indexed ${listTime(c.head.indexed_at)}`);
     if (c.joinedCount > 0) parts.push(`you read ${c.joinedCount} of ${n}`);
     else if (c.pendingCount > 0) parts.push(`${c.pendingCount} branch${c.pendingCount === 1 ? "" : "es"} requested`);
-    // Held, or the creator's join, only when nothing on the card is left to join (a tracker
-    // scope included), so the line never contradicts a Join or a Request.
-    else if (joinable) parts.push("not joined");
-    else if (c.branches.some(leavable)) parts.push(STATE_META.held.word);
-    else if (
-      c.branches.some(
-        (b) => branchState(b, c.delegated) === "closed" && creatorJoins(b.join_policy, b.classification, c.delegated),
-      )
-    )
-      parts.push(CREATOR_JOINS);
+    // Held is the token's own standing on the branches, so only a branch to join outranks it.
+    // The creator's words say the token has nothing to do: nothing on the card may be
+    // joinable, a tracker scope included.
+    else if (c.joinable.length === 0 && c.branches.some(leavable)) parts.push(STATE_META.held.word);
+    else if (!joinable && c.branches.some((b) => branchCreatorJoins(b, c.delegated))) parts.push(CREATOR_JOINS);
     else parts.push("not joined");
   } else if (card.record) {
     const r = card.record;
@@ -775,10 +772,7 @@ export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
     else if (r.pending.length > 0) parts.push("requested");
     else if (joinable) parts.push("not joined");
     else if (r.namespaces.some((n) => n.state === "held")) parts.push(STATE_META.held.word);
-    else if (
-      r.namespaces.some((n) => n.state === "closed" && creatorJoins(n.ns.join_policy, n.ns.classification, r.delegated))
-    )
-      parts.push(CREATOR_JOINS);
+    else if (r.namespaces.some((n) => n.creator)) parts.push(CREATOR_JOINS);
     else parts.push("not joined");
   }
   return parts.join(" · ");
