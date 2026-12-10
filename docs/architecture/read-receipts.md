@@ -799,11 +799,13 @@ GROUP BY rev
   run ledger's key and the statement names no other namespace, so the read takes the
   granules that hold the named namespaces' run rows. A granule is read whole, so in
   each part the granules a range of the key starts and ends in can hold rows of other
-  namespaces. For an item with 2,000 run labels and 100 named namespaces of 2,000 run
-  rows each, beside 2,000,000 run rows of other namespaces under the same labels, the
-  statement reads 204,000 rows, the named namespaces' run rows and the item's receipts
-  twice, and at most two granules more for each part it reads, where a read of the
-  labels across the organization reads more than 2,200,000
+  namespaces; named namespaces whose names sort together are one range, and each other
+  one is a range of its own. For an item with 2,000 run labels and 100 named namespaces
+  whose names sort together, of 2,000 run rows each, beside 2,000,000 run rows of other
+  namespaces under the same labels, the statement reads 204,000 rows, the named
+  namespaces' run rows and the item's receipts twice, and at most two granules more for
+  each part it reads, where a read of the labels across the organization reads more
+  than 2,200,000
   (`test_run_rows_over_a_hundred_namespaces_stay_in_the_stated_rows`). The read grows
   with the run rows of the namespaces named, so it runs under the caller-shaped
   ceilings and a refusal asks for fewer run namespaces or a shorter window.
