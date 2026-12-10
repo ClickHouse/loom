@@ -273,7 +273,9 @@ def test_an_end_user_s_upload_is_recorded_before_its_bytes() -> None:
     ch = _CH()
     sha = asyncio.run(blobs.put("o", "n", b"bytes", uploader="u-1", ch=ch))  # type: ignore[arg-type]
     assert [t for t, _ in ch.inserts] == [blobs.UPLOADS, blobs.TABLE]
-    assert ch.inserts[0][1] == [{"org": "o", "namespace": "n", "sha256": sha, "user_id": "u-1"}]
+    # The ClickHouse store: the bytes are the row, so the record locates no object.
+    record = {"org": "o", "namespace": "n", "sha256": sha, "user_id": "u-1", "location": ""}
+    assert ch.inserts[0][1] == [record]
     ch = _CH()
     asyncio.run(blobs.put("o", "n", b"bytes", uploader="-", ch=ch))  # type: ignore[arg-type]
     assert [t for t, _ in ch.inserts] == [blobs.TABLE]
