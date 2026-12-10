@@ -194,9 +194,9 @@ which the newest ClickHouse backup or the one before holds
 ([the horizon](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)).
 At a cell's write rate that keeps `loom.memory_revisions` about half the size it would
 reach with every payload. On a fresh install the first payloads go one horizon after the
-first deliveries; on an upgrade, the first pass clears every revision delivered more than a
-horizon ago. So two steps the chart cannot do come before the install, or before the first
-upgrade that carries this overlay:
+first deliveries; on an upgrade, clearing starts at the first pass, from the oldest revision
+delivered more than a horizon ago. So two steps the chart cannot do come before the install,
+or before the first upgrade that carries this overlay:
 
 - The Postgres service runs 17 or later (`SHOW server_version_num`; Managed Postgres
   creates 18), with `autovacuum_work_mem` at `1GB` as above. Each clear leaves a dead row
