@@ -16,8 +16,8 @@ MAX_CURSOR_BYTES = 2048
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
-def has_control(value: str) -> bool:
-    """Whether value holds a control character, of the C1 range included."""
+def has_cc_control(value: str) -> bool:
+    """Whether value holds a character of Unicode category Cc: C0, DEL or C1."""
     return _CONTROL.search(value) is not None
 
 

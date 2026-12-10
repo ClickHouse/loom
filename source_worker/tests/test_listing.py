@@ -721,6 +721,25 @@ async def test_a_tool_list_change_does_not_refuse_a_call_that_uses_no_tool(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", ["", "c1\u0085", "c" * 2049, "\ud800"])
+async def test_the_client_refuses_a_cursor_it_could_never_have_answered(
+    cursor: str, resources: tuple[_Worker, _Upstream]
+) -> None:
+    _, upstream = resources
+
+    async def current() -> None:
+        return None
+
+    client = mcp_client.MCPSourceClient(
+        _config(), MCPBearer(_TOKEN, _ENDPOINT), validate_access=current, _transport=upstream
+    )
+    async with client:
+        with pytest.raises(mcp_client.MCPSourceError, match="^MCP source unsupported$"):
+            await client.list_resources(cursor)
+    assert upstream.calls("resources/list") == 0
+
+
+@pytest.mark.asyncio
 async def test_only_the_listing_call_or_the_mapped_tool_is_sent(
     resources: tuple[_Worker, _Upstream], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -186,8 +186,9 @@ its default first:
   and each upstream request. A read never runs longer than
   `read_limits.timeout_seconds` or its grant.
 - `max_pages` (8, 32): `tools/list` discovery pages.
-- `max_results` (100, 1000): tools in discovery, per page and in total, and
-  content parts of a `resources/read` reply.
+- `max_results` (100, 1000): tools in discovery, per page and in total,
+  content parts of a `resources/read` reply, and the rows of one
+  [listing or search](#listing-and-search) page.
 - `max_content_bytes` (1,000,000, 4,000,000): the document text.
 - `max_wire_bytes` (4,000,000, 16,000,000): all upstream response bytes in one
   read. At the default, the 16 MiB budget above allows at most four concurrent
@@ -471,6 +472,11 @@ A profile with an invalid mapping stops the worker with
 `invalid worker configuration`. A profile's digest covers its mapping with every
 default. A profile without `search` has the digest it has under a worker version
 that knows no mapping, so its records, approvals and accounts stay as they are.
+
+**Upgrade order.** Upgrade every worker replica before adding `search` to any
+profile: a worker build that knows no mapping refuses to start on a
+configuration that holds one. Before rolling back to such a build, remove the
+mappings.
 
 The grant binds the account and carries the query and the cursor; it names no
 source, selection or resource:

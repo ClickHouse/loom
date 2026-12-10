@@ -18,7 +18,7 @@ from pydantic import (
     model_validator,
 )
 
-from ._syntax import MAX_CURSOR_BYTES, MAX_METADATA_BYTES, has_control
+from ._syntax import MAX_CURSOR_BYTES, MAX_METADATA_BYTES, has_cc_control
 
 Principal = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -81,7 +81,7 @@ class AccountBinding(Wire):
 
 
 def _plain(value: str, maximum: int) -> bool:
-    return len(value.encode("utf-8")) <= maximum and not has_control(value)
+    return len(value.encode("utf-8")) <= maximum and not has_cc_control(value)
 
 
 class AccountGrant(Wire):

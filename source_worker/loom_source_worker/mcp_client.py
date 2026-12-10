@@ -32,7 +32,7 @@ from ._syntax import (
     MAX_CURSOR_BYTES,
     MAX_METADATA_BYTES,
     MAX_TOKEN_CHARS,
-    has_control,
+    has_cc_control,
     visible_ascii,
 )
 
@@ -68,11 +68,12 @@ class MCPSourceError(Exception):
 # result, a mapped read's returned id that differs, or a reply that breaks Streamable
 # HTTP or JSON-RPC framing is `protocol`; a reply the HTTP layer cannot frame, such as
 # an interrupted one, is `unavailable`. An upstream HTTP status maps in
-# `_check_response`: the upstream's own 403 to the resource request itself (a
-# `resources/read`, or the mapped read's `tools/call`) is `forbidden`, its verdict that the
-# account cannot read that resource. A 403 to `initialize`, tool discovery, the GET
-# stream or the closing DELETE may be a network policy in front of the upstream, so it is
-# `denied`, like every refusal this worker decides.
+# `_check_response`: the upstream's own 403 to a `resources/read` or a mapped `tools/call`
+# is `forbidden`. For a read it is the verdict that the account cannot read that resource;
+# a search names none, and the listing reader answers its `forbidden` as `denied`.
+# A 403 to `initialize`, tool discovery, the GET stream or the closing DELETE may be a
+# network policy in front of the upstream, so it is `denied`, like every refusal this
+# worker decides.
 # The worker answers `schema`, `limit`, `unsupported` and `protocol` all as
 # `unsupported`. A profile refused at startup is one StartupError, whatever its code.
 def _error_code(error: BaseException) -> ErrorCode:
@@ -126,8 +127,8 @@ def _guard_state(deadline: float, failure: ErrorCode | None, *, active: bool = T
         raise MCPSourceError("timeout")
 
 
-# The JSON-RPC methods that read the selected resource; only their 403 is the upstream's
-# word on the account's access to it.
+# The JSON-RPC methods that read a resource or call a mapped tool; only their 403 is
+# `forbidden`.
 _READ_METHODS = frozenset({"resources/read", "tools/call"})
 
 
@@ -732,7 +733,7 @@ def _optional(value: Any, path: tuple[str, ...] | None) -> Any:
 def _listed_id(value: Any) -> str | None:
     """The id of a listed row, or None for one no selection could name: not a string,
     blank, over the identity bound, or holding a control character."""
-    if not isinstance(value, str) or not value.strip() or has_control(value):
+    if not isinstance(value, str) or not value.strip() or has_cc_control(value):
         return None
     try:
         size = len(value.encode())
@@ -762,7 +763,7 @@ def _next_cursor(value: Any, sent: str | None) -> str | None:
     fetch the same page again."""
     if value is None:
         return None
-    if not isinstance(value, str) or not value or has_control(value):
+    if not isinstance(value, str) or not value or has_cc_control(value):
         raise MCPSourceError("schema")
     if len(value.encode()) > MAX_CURSOR_BYTES:
         raise MCPSourceError("limit")
@@ -1339,7 +1340,8 @@ class MCPSourceClient:
         # Discovery and the mapped call share one terminal transport result.
         epoch = await self._discover(session, mapping)
         arguments = dict(mapping.fixed_arguments)
-        arguments[mapping.argument_name] = value  # checked by read() and search()
+        # read() checked an identity; a query is bounded by its grant and by _validate below.
+        arguments[mapping.argument_name] = value
         if cursor is not None:
             arguments[cursor[0]] = cursor[1]
         _validate(mapping.input_schema, arguments, 32_768, self._config.data_policy)
@@ -1443,7 +1445,7 @@ class MCPSourceClient:
                 size = len(cursor.encode())
             except UnicodeError:
                 raise MCPSourceError("unsupported") from None
-            if not cursor or has_control(cursor) or size > MAX_CURSOR_BYTES:
+            if not cursor or has_cc_control(cursor) or size > MAX_CURSOR_BYTES:
                 raise MCPSourceError("unsupported")
         page = await self._execute(action, calls_tool=calls_tool)
         self._read_completed = True

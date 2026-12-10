@@ -256,8 +256,13 @@ class _MCPReader:
         bearer = _bearer(self.record, self.profile, self.token)
         if bearer is not None and any(bearer.token in sent for sent in (query, cursor or "")):
             raise ReadFailure("denied")
-        # A listed id is the id a read takes, and a mapped read takes no resource URI.
-        if config.search is None if operation == "search" else config.read is not None:
+        # A search needs the mapping. A listed id is the id a read takes, and a mapped
+        # read takes no resource URI.
+        if operation == "search":
+            supported = config.search is not None
+        else:
+            supported = config.read is None
+        if not supported:
             raise ReadFailure("unsupported")
         try:
             async with self._client(bearer, authorize, deadline) as client:
