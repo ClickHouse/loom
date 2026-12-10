@@ -228,7 +228,7 @@ def test_the_journal_files() -> None:
         "179_read_receipts_as_of.sql",
         "180_memory_versions_by_key.sql",
         "181_oauth_signin_state_key_limit.sql",
-        "182_sql_runs_view.sql",
+        "183_sql_runs_view.sql",
     ]
 
 

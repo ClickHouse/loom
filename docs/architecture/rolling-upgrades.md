@@ -3381,7 +3381,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks that a row inserted without the column reads as a current read, and the
      mixed-version gate does not check this rule.
 
-181. **A SQL user whose grant names its views** (migration `182_sql_runs_view.sql`, the
+182. **A SQL user whose grant names its views** (migration `183_sql_runs_view.sql`, the
      view `loom.sql_v1_runs`; the settings profile `loom_sql_surface_views`). N's
      `loom sql-access grant` puts its user on the profile `loom_sql_surface_views` alone
      and gives it `SELECT` on exactly the views its grant names. N-1 tells a SQL user of
