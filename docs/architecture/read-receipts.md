@@ -40,19 +40,20 @@ Two things meet when a receipted op returns (`records_receipts` in
   search that abstains are items: `memory.search` returns them and a context pack prints
   them, so each has its receipt, although the pack does not count them as served.
 
-| Op                                                  | Items of the answer                        | Where the revision is noted                   |
-| --------------------------------------------------- | ------------------------------------------ | --------------------------------------------- |
-| `memory.search`, `memory.ask`                       | the hits returned                          | the fact leg, the term leg, a whole-body read |
-| `memory.brief`                                      | the hits its evidence is made from         | the same search                               |
-| `search.query`                                      | the memory hits and document hits it keeps | the memory search; the document search        |
-| `memory.get`, `memory.get_by_id`, `memory.bulk_get` | the rows served                            | the handler                                   |
-| `context.pack`                                      | the stored rows its text prints            | its searches, its pinned and recent row reads |
-| `memory.stack`                                      | its pinned, recent and procedure entries   | its row reads                                 |
-| `memory.for_file`                                   | the rows its block prints                  | the handler, over the rows its reads return   |
-| `procedure.match`                                   | the procedures matched                     | its row read                                  |
-| `knowledge.search`                                  | the chunks returned                        | where the search builds its hits              |
-| `knowledge.get`                                     | the document                               | the handler, for an ordinary document         |
-| `skill.get`                                         | the served revision of a namespace's skill | the handler, where it answers the served text |
+| Op                                                  | Items of the answer                                                                               | Where the revision is noted                                                            |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `memory.search`                                     | the hits returned                                                                                 | the fact leg, the term leg, a whole-body read                                          |
+| `memory.ask`                                        | the hits returned, and the document passages of the block the model was given                     | the same search; the document search                                                   |
+| `memory.brief`                                      | the hits its evidence is made from, and the passages of its ask                                   | the same searches                                                                      |
+| `search.query`                                      | the memory hits and document hits it keeps                                                        | the memory search; the document search                                                 |
+| `memory.get`, `memory.get_by_id`, `memory.bulk_get` | the rows served                                                                                   | the handler                                                                            |
+| `context.pack`                                      | the stored rows its text prints, and the document passages its knowledge and stack sections print | its searches, its pinned and recent row reads; the document search, the stack's render |
+| `memory.stack`                                      | its pinned, recent and procedure entries, and the passage of each knowledge entry                 | its row reads; its render, for a knowledge entry                                       |
+| `memory.for_file`                                   | the rows its block prints                                                                         | the handler, over the rows its reads return                                            |
+| `procedure.match`                                   | the procedures matched                                                                            | its row read                                                                           |
+| `knowledge.search`                                  | the chunks returned                                                                               | where the search builds its hits                                                       |
+| `knowledge.get`                                     | the document                                                                                      | the handler, for an ordinary document                                                  |
+| `skill.get`                                         | the served revision of a namespace's skill                                                        | the handler, where it answers the served text                                          |
 
 A search hit that is a disputed definition carries the other definitions of its name
 ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
@@ -173,6 +174,28 @@ version of that revision (`doc_version`): two writes that race can number one re
 and the stored version tells them apart. When one answer holds two stored versions of one
 revision, `doc_version` is 0: not recorded. A document receipt has no hash.
 
+A packed answer receipts the passages it shows, each under the namespace that holds its
+document:
+
+- **`context.pack`** names the chunk each line of its knowledge section was printed
+  from, and the passage of each knowledge entry its stack section prints. Two chunks
+  that share a citation print one line, and the receipt names the chunk printed. A
+  passage both sections print has one receipt: an answer's receipts are distinct by
+  item, chunk and revision.
+- **`memory.stack`** names the passage of each knowledge entry. Its hits come from its
+  own search, so the revision and the stored version are noted where the stack builds
+  the entry (`_render` in `server/memory/app/stack.py`).
+- **`memory.ask`** names the passages of the knowledge block that the generation of
+  the served answer was called with, whatever the answer says of them, and whether the
+  model ran or its response cache answered. A passage cut to
+  `memory_ask_knowledge_passage_max_chars` is one of them.
+- **`memory.brief`** names the passages of its ask, once, under its own request and
+  operation.
+
+A passage row carries the request, run, reader and consumer of the answer's memory rows
+and is sent in the same insert. A passage is never a served memory: the served-reads log
+holds no row for a document's address, also when a memory's key equals that address.
+
 ## What gets none
 
 - **A request that runs a mirror leg**, for any item of its answer, a memory row or an
@@ -188,12 +211,17 @@ revision, `doc_version` is 0: not recorded. A document receipt has no hash.
   (`ordinary_namespaces_only`), and with it every row of the insert it arrived in, so
   the check before the queue is the one that decides. A source copy served by
   `knowledge.get` is never noted.
-- **Document passages inside `memory.ask`, `memory.brief`, `context.pack` and
-  `memory.stack` answers.** The document search notes each passage's revision, but these
-  answers carry no passage with its revision and chunk: `memory.ask` returns their
-  count, `memory.brief` nothing of them, a context pack cites namespace, URI and
-  section, and a stack entry names the URI. The memory rows of the same answer get their
-  receipts. `knowledge.search`, `knowledge.get` and `search.query` receipt documents.
+- **A document passage the answer did not show.** A passage past a section's budget of
+  a context pack, or in a section the pack's own budget cut, and a hit that did not fit
+  a stack. A hit the knowledge block of `memory.ask` dropped at
+  `memory_ask_knowledge_block_max_chars`. Every passage of a `memory.ask` or
+  `memory.brief` that ended before synthesis: the memory search abstained, synthesis
+  was off or capped by the cost limit, or a record or an earlier answer answered, so no
+  model was given a passage and `knowledge_hits` is 0. The memory rows of such an
+  answer get their receipts.
+- **The documents of the whole-document route.** A question `memory.ask` hands to
+  whole-document synthesis gives the model whole documents, not the block, and writes
+  no document receipt.
 - **A hit that is no stored memory row**: a summary, a record, an observation, a derived
   or a computed row. It names no row of `loom.memory` at a version; the stored rows of
   the same answer get their receipts.
@@ -1060,6 +1088,13 @@ read has a receipt or none by the replica that answered it, and a missing receip
 "not recorded". The older build reads and erases the rows this build wrote as any
 receipt, no gate holds the rollout, and a rollback has nothing to undo.
 
+An older build writes no receipt for a document passage that a `context.pack`, a
+`memory.stack`, a `memory.ask` or a `memory.brief` shows (rule 180). It writes the
+answer's memory rows, so a run it served lists no document from those four reads, and
+nothing is written for them later. Both builds read and erase the rows this build
+writes, which have columns both know. No gate holds the rollout, and a rollback has
+nothing to undo.
+
 An older build's `run.reliance` reads the run's own id alone (rule 89). While both
 builds serve, the answer for a run that names a session's run holds the session's reads
 when this build serves the call and lacks them when an older replica does, and a
@@ -1112,7 +1147,10 @@ and the rows an older build wrote stay as they are.
 ## Source entry points
 
 - `server/memory/app/read_receipts.py` (`records_receipts`, the `note_*` helpers, the
-  per-op item extractors, the sender)
+  per-op item extractors, `document_item`, the sender)
+- `server/memory/app/context_pack.py` (`_put_knowledge`, `_put_memory_stack`),
+  `server/memory/app/stack.py` (`_render`) and `server/memory/app/ask/context_blocks.py`
+  (`knowledge_block`, `AskBlock`): where a packed answer names the passages it shows
 - `server/memory/domain/read_receipts.py` (`Item`, `Noted`, `revision_of`, `receipts`)
 - `server/memory/store/read_receipts.py`
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what

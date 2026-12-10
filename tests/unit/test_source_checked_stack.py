@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -333,3 +334,49 @@ async def test_pinned_and_recent_queries_drop_an_ended_validity_interval(
         _CH(), MemoryStackInput(org="o", namespace="ns", agent="a", seed_query="q"), fill
     )
     assert "valid_to IS NULL OR valid_to > now()" in seen[0]
+
+
+@contextmanager
+def _noting():
+    """An open set of read-receipt notes, as a receipted op holds while it runs."""
+    from server.memory.app import read_receipts as rr
+
+    notes = {}
+    token = rr._notes.set(notes)
+    try:
+        yield notes
+    finally:
+        rr._notes.reset(token)
+
+
+def test_a_knowledge_entry_carries_its_document_item_and_notes_its_revision():
+    """The stack's hits pass no document search, so the render names the passage an
+    entry is and notes its document's revision with its stored version. The item is
+    private: no dump holds it. A second render of the same hits notes the same."""
+    from server.memory.domain.read_receipts import DOCUMENT, Item, Noted
+
+    shown = ChunkHit(
+        "docs", "handbook.md", 3, "ten days carry over", [], 0.2, doc_version=11, revision=4
+    )
+    with _noting() as notes:
+        first = stack._render(stack._StackFill(budget=100), [shown])
+        again = stack._render(stack._StackFill(budget=100), [shown])
+    [entry] = first.entries
+    assert (entry.section, entry.memory_key) == ("knowledge", "handbook.md")
+    assert entry._document == Item(DOCUMENT, "docs", "handbook.md", 4, 3)
+    assert "_document" not in entry.model_dump() and "_document" not in first.model_dump_json()
+    assert notes == {(DOCUMENT, "docs", "handbook.md"): {4: Noted(4, "", 11)}}
+    assert again == first
+
+
+def test_a_hit_that_did_not_fit_carries_no_item():
+    """A hit past the stack's budget is never an entry: it has no item and no note."""
+    from server.memory.domain.read_receipts import DOCUMENT
+
+    fits = ChunkHit("docs", "short.md", 0, "x" * 40, [], 0.2, revision=2)
+    over = ChunkHit("docs", "long.md", 1, "y" * 400, [], 0.3, revision=5)
+    with _noting() as notes:
+        out = stack._render(stack._StackFill(budget=20), [fits, over])
+    assert [e.memory_key for e in out.entries] == ["short.md"] and out.truncated
+    assert [e._document.key for e in out.entries] == ["short.md"]
+    assert list(notes) == [(DOCUMENT, "docs", "short.md")]
