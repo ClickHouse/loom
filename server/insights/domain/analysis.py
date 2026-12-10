@@ -34,7 +34,7 @@ from server.core.sql_literal import sql_string
 # profile carries it, and a build writes the entities only when its version is
 # at least the stored one, so during a rolling upgrade build N-1 never puts
 # back its narrower grants over N's (`needs_rewrite`).
-ENTITY_VERSION = 7
+ENTITY_VERSION = 8
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -214,9 +214,24 @@ TABLES: tuple[Table, ...] = (
             _c("expires_at", "Nullable(DateTime)", "when it expires, NULL for never"),
             _c("valid_at", "Nullable(DateTime)", "when the fact became true"),
             _c("invalid_at", "Nullable(DateTime)", "when the fact stopped being true"),
-            _c("evidence_count", "UInt32", "how many writes supported it"),
-            _c("recall_count", "UInt32", "how many reads returned it"),
-            _c("last_recalled_at", "Nullable(DateTime)", "the last read that returned it"),
+            _c(
+                "evidence_count",
+                "UInt32",
+                "the count stored with the row; reads serve the greater of this and "
+                "1 + its memory_usage_totals sum",
+            ),
+            _c(
+                "recall_count",
+                "UInt32",
+                "the count stored with the row; reads serve the greater of this and "
+                "its memory_usage_totals sum",
+            ),
+            _c(
+                "last_recalled_at",
+                "Nullable(DateTime)",
+                "the time stored with the row; reads serve the later of this and "
+                "its memory_usage_totals max",
+            ),
             _c("reinforcement_count", "UInt32", "how many times it was reinforced"),
             _c("conflict_with", "Array(UUID)", "memory_ids it contradicts"),
             _c("tags", "Array(String)", "the writer's tags"),
@@ -274,6 +289,11 @@ TABLES: tuple[Table, ...] = (
             _c("version", "UInt64", "the version; higher is newer"),
             _c("revision", "UInt64", "the source's revision number"),
             _c("ingested_at", "DateTime", "when this version was ingested"),
+            # What a count of documents groups by. The text stays out: `metadata`,
+            # `content_preview` and the chunks are not granted.
+            _c("tags", "Array(LowCardinality(String))", "the tags; ARRAY JOIN to count per tag"),
+            _c("source_link", "String", "the link to the document at its source, '' for none"),
+            _c("dated_at", "DateTime", "the source's date; ingested_at when it gave none"),
             _c("blob_size", "UInt64", "the original's size in bytes"),
             _c("blob_content_type", "LowCardinality(String)", "the original's media type"),
             _c("format", "LowCardinality(String)", "the parsed format"),

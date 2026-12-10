@@ -2,6 +2,8 @@ package wire_test
 
 import (
 	"encoding/json"
+	"math"
+	"strconv"
 	"testing"
 
 	"github.com/ClickHouse/loom/sdk/go/wire"
@@ -87,6 +89,28 @@ func TestDecodeProjectedMemoryGet(t *testing.T) {
 	}
 }
 
+func TestDecodeKnowledgeReportsAtTheLargestTargetVersion(t *testing.T) {
+	// target_version is a ClickHouse UInt64, so the API accepts up to its maximum.
+	var got wire.KnowledgeReportsGetOutput
+	if err := json.Unmarshal([]byte(`{"found":true,"report":{"target_version":18446744073709551615}}`), &got); err != nil {
+		t.Fatal(err)
+	}
+	report, ok := got.Report.Get()
+	if !ok || report.TargetVersion == nil || *report.TargetVersion != math.MaxUint64 {
+		t.Fatal("get lost the largest target version")
+	}
+	var list wire.KnowledgeReportsListOutput
+	if err := json.Unmarshal([]byte(`{"reports":[{"target_version":18446744073709551615}]}`), &list); err != nil {
+		t.Fatal(err)
+	}
+	if list.Reports == nil || len(*list.Reports) != 1 {
+		t.Fatal("list lost its report")
+	}
+	if v := (*list.Reports)[0].TargetVersion; v == nil || *v != math.MaxUint64 {
+		t.Fatal("list lost the largest target version")
+	}
+}
+
 func TestDecodeProjectedMemoryGetDistinguishesNullAndOmitted(t *testing.T) {
 	var out wire.MemoryGetOutput
 	if err := json.Unmarshal([]byte(`{"found":true,"expires_at":null}`), &out); err != nil {
@@ -101,6 +125,27 @@ func TestDecodeProjectedMemoryGetDistinguishesNullAndOmitted(t *testing.T) {
 	fields := jsonFields(t, out)
 	if string(fields["expires_at"]) != "null" || fields["valid_to"] != nil {
 		t.Fatalf("projection changed on encode: %v", fields)
+	}
+}
+
+func TestDecodeCategoryRegisterWithoutWrittenIsNotACheckedWrite(t *testing.T) {
+	// A server that does not check if_match_sha256 answers without written.
+	var unchecked wire.NamespaceRegisterCategoryOutput
+	if err := json.Unmarshal([]byte(`{"category_id":"c","embedded":true}`), &unchecked); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := unchecked.Written.Get(); ok || unchecked.Written.IsNull() {
+		t.Fatal("an answer without written reads as one that carries it")
+	}
+	for _, wrote := range []bool{true, false} {
+		var checked wire.NamespaceRegisterCategoryOutput
+		body := `{"category_id":"c","embedded":true,"written":` + strconv.FormatBool(wrote) + `}`
+		if err := json.Unmarshal([]byte(body), &checked); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := checked.Written.Get(); !ok || got != wrote {
+			t.Fatalf("written %v decoded as %v, present %v", wrote, got, ok)
+		}
 	}
 }
 

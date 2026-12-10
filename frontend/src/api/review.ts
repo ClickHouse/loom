@@ -1,8 +1,79 @@
-// The Review queue's duplicate, proposal and revision reads and decisions.
+// The Review queue's conflict decisions, and its duplicate, proposal and revision reads and
+// decisions.
 import { LONG_CALL_MS, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
 export type Scope = Pick<Identity, "org" | "namespace">;
+
+// ===== Conflicts (the decisions, and the pairs allowed to differ) =====
+
+export type ResolveDecision = "revise" | "contract" | "allow";
+
+export interface AllowlistRow {
+  memory_key_a: string;
+  memory_key_b: string;
+  allowed_at: string;
+  allowed_by: string;
+  reason: string;
+  /** True when the exception applies only to the two texts it was allowed for. Absent
+   *  from a server that keeps every exception by key, which applies to any text. */
+  bound?: boolean;
+}
+
+export async function listAllowlist(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: { limit?: number } & RequestOpts = {},
+): Promise<{ rows: AllowlistRow[] }> {
+  return post(
+    "/v1/conflicts.allowlist_list",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      limit: opts.limit || 100,
+    },
+    opts.signal,
+  );
+}
+
+export async function removeAllowlist(
+  id: Pick<Identity, "org" | "namespace">,
+  memory_key_a: string,
+  memory_key_b: string,
+  opts: { reason?: string; removed_by?: string } = {},
+): Promise<{ removed: boolean }> {
+  return post("/v1/conflicts.allowlist_remove", {
+    org: id.org,
+    namespace: id.namespace,
+    memory_key_a,
+    memory_key_b,
+    reason: opts.reason ?? "",
+    removed_by: opts.removed_by ?? "",
+  });
+}
+
+export async function resolveConflict(
+  id: Pick<Identity, "org" | "namespace">,
+  memory_id: string,
+  decision: ResolveDecision,
+  opts: { peer_id?: string; reason?: string; resolved_by?: string } = {},
+): Promise<{
+  resolved: boolean;
+  affected_memory_ids: string[];
+  /** The namespace's conflicted count after the writes; absent from a server a release
+   *  behind, null when nothing was resolved. */
+  total?: number | null;
+}> {
+  const body: Record<string, unknown> = {
+    org: id.org,
+    namespace: id.namespace,
+    memory_id,
+    decision,
+    reason: opts.reason ?? "",
+    resolved_by: opts.resolved_by ?? "",
+  };
+  if (opts.peer_id) body["peer_id"] = opts.peer_id;
+  return post("/v1/conflicts.resolve", body);
+}
 
 // ===== Duplicate memories (the dedup worker's pairs) =====
 
@@ -80,25 +151,60 @@ export async function repairOrphanDuplicates(
   return post("/v1/memory.resolve_orphan_duplicates", { org: id.org, namespace: id.namespace, dry_run: dryRun });
 }
 
-/** How many of the agent's newest eligible memories a merge reads, and how old one must be. */
+/** How many of the agent's newest eligible memories a preview reads, and how old one must be. */
 export const CONSOLIDATE_READ = 200;
-// The Merge confirmation says "the last hour": change both together.
+// The preview's note says "the last hour": change both together.
 export const CONSOLIDATE_MIN_AGE_SECONDS = 3600;
+/** The most clusters one `memory.consolidate_apply` takes (the op's own maximum). */
+export const CONSOLIDATE_APPLY_MAX = 50;
 
-/** POST /v1/memory.consolidate: one model call per cluster of near-duplicate memories of
- *  one agent (those of no user), merged into one each. */
-export async function consolidateMemories(
-  id: Scope,
-  agent: string,
-): Promise<{
-  /** One entry per cluster merged. */
-  consolidated: unknown[];
+/** One memory of a previewed cluster (`models_admin.py::ConsolidateMember`). */
+export interface ConsolidationMember {
+  memory_key: string;
+  memory_id: string;
+  content_sha256: string;
+  /** The start of the memory's text; `value_truncated` when the server cut it. */
+  value: string;
+  value_truncated: boolean;
+}
+
+/** One previewed cluster (`models_admin.py::MemoryConsolidateResult`). */
+export interface ConsolidationCluster {
+  /** What `memory.consolidate_apply` takes to write the cluster as previewed. Absent,
+   *  with `members`, from a server a release behind. */
+  cluster_hash?: string;
+  canonical_key: string;
+  canonical_value: string;
+  merged_keys: string[];
+  cluster_size: number;
+  members?: ConsolidationMember[];
+}
+
+/** The fields of `models_admin.py::MemoryConsolidateOutput` the tab reads. */
+export interface ConsolidationPreview {
+  /** One entry per cluster the model merged. */
+  consolidated: ConsolidationCluster[];
   examined: number;
   clusters_found: number;
   clusters_failed: number;
   clusters_refused_lossy: number;
-}> {
-  // One model call per cluster runs inside the call: the long bound, so a slow merge is
+  /** Clusters left alone because a required regression suite covers one of their keys. */
+  clusters_checks_required?: number;
+}
+
+/** One cluster's answer (`models_admin.py::ConsolidateApplyResult`). */
+export interface ConsolidationApplyResult {
+  cluster_hash: string;
+  status: string;
+  reason: string;
+  canonical_key: string;
+  retired_keys: string[];
+}
+
+/** POST /v1/memory.consolidate as a dry run: one model call per cluster of near-duplicate
+ *  memories of one agent (those of no user); nothing is written. */
+export async function consolidateMemories(id: Scope, agent: string): Promise<ConsolidationPreview> {
+  // One model call per cluster runs inside the call: the long bound, so a slow preview is
   // not reported as failed while it goes on.
   return post(
     "/v1/memory.consolidate",
@@ -108,6 +214,37 @@ export async function consolidateMemories(
       agent,
       limit: CONSOLIDATE_READ,
       min_age_seconds: CONSOLIDATE_MIN_AGE_SECONDS,
+      dry_run: true,
+    },
+    AbortSignal.timeout(LONG_CALL_MS),
+  );
+}
+
+/** POST /v1/memory.consolidate_apply: writes previewed clusters as previewed, with no
+ *  model call. Each goes back with its hash, key, text and members; a member's text stays
+ *  here. */
+export async function consolidateApply(
+  id: Scope,
+  agent: string,
+  clusters: ConsolidationCluster[],
+): Promise<{ clusters: ConsolidationApplyResult[] }> {
+  // The server works on one call for most of a minute, which the default bound cuts close.
+  return post(
+    "/v1/memory.consolidate_apply",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      agent,
+      clusters: clusters.map((c) => ({
+        cluster_hash: c.cluster_hash,
+        canonical_key: c.canonical_key,
+        canonical_value: c.canonical_value,
+        members: (c.members ?? []).map((m) => ({
+          memory_key: m.memory_key,
+          memory_id: m.memory_id,
+          content_sha256: m.content_sha256,
+        })),
+      })),
     },
     AbortSignal.timeout(LONG_CALL_MS),
   );
@@ -156,6 +293,12 @@ export async function retireDocumentDuplicate(id: Scope, canonicalUri: string, d
 
 // ===== Proposals (facts on trial) =====
 
+/** One reason for a proposal's advice: the server's code, and the words every client shows. */
+export interface ProposalAdviceReason {
+  code: string;
+  title: string;
+}
+
 /** The fields of `server/memory/api/models_proposals.py::MemoryProposal` the tab reads. */
 export interface MemoryProposal {
   content_sha256: string;
@@ -173,18 +316,116 @@ export interface MemoryProposal {
   graded_fails: number;
   /** By the policy thresholds: `accept` = enough passes for a person to review, `reject` = at the fail limit. */
   ready: "" | "accept" | "reject";
+  /** `ready` with `accept` emptied by a blocker: advice, not a decision. Absent from a
+   *  server a release behind. */
+  advice?: "" | "accept" | "reject";
+  /** Why, in the server's order and words; absent from a server a release behind. */
+  advice_reasons?: ProposalAdviceReason[];
+  /** The facts it contradicted while on trial: accepted, it waits in Conflicts. */
+  conflict_with?: string[];
+  /** The state of the regression suite that covers the key, for this content. Null when no
+   *  suite covers the key or the server could not read the checks; absent from a server a
+   *  release behind. */
+  checks?: SuiteChecks | null;
+  /** The namespace a copy rule's run copied the text from; "" for a proposal no rule's run
+   *  wrote, and absent from a server a release behind. */
+  copied_from?: string;
+  /** `<rule_id>@<revision>` of the copy rule whose run wrote the text; set and empty with
+   *  `copied_from`. */
+  copy_rule?: string;
+  /** The proposal's citations as the server checked them for this caller on this read.
+   *  Null for a proposal that cites nothing; absent from a server a release behind. */
+  citation_check?: ProposalCitationCheck | null;
+  /** Where the writer said the text came from and whether this caller can read it now;
+   *  absent from a server a release behind. */
+  source?: ProposalSource | null;
+  /** Up to five other keys, in key order, under which a pending proposal this caller can
+   *  read holds the same stored text; absent from a server a release behind. */
+  same_text_keys?: string[];
+  /** How many other keys hold the same text, also past the ones listed; absent from a
+   *  server a release behind. */
+  same_text_total?: number;
 }
 
-/** How many proposals the Review queue asks for, newest first. */
+/** `server/memory/api/models_proposals.py::ProposalSource`: the source a proposal's writer
+ *  stated, which the server stores and does not verify. `refs` holds ids only for
+ *  `readable`; `unavailable` covers a source that does not exist and one the caller may
+ *  not read; "" is a state the server could not read. */
+export interface ProposalSource {
+  source_class: string;
+  kind: string;
+  refs: string[];
+  state: "readable" | "unavailable" | "none" | "not_recorded" | "";
+}
+
+/** The fields of `server/memory/api/models_proposals.py::ProposalCitationCheck` the tab
+ *  reads. A proposal no check read answers `checked: false` with no count: `reason` is
+ *  `over_budget` for one past the citations a page's check takes. */
+export interface ProposalCitationCheck {
+  checked: boolean;
+  reason?: string;
+  /** The citations by verdict: `found`, `not_in_cited_revision`, `unchecked`. */
+  verdict_counts?: Record<string, number>;
+  /** The citations by each reason that occurred. */
+  reason_counts?: Record<string, number>;
+  /** One entry per cited document the caller can read; any other is counted, not named.
+   *  `verdict` is that of the quotes checked on this read; `missed` counts the quotes not
+   *  found when the proposal was written, which are counted as not in the cited revision. */
+  documents?: {
+    namespace?: string;
+    key: string;
+    revision: number;
+    verdict: string;
+    reason?: string;
+    missed?: number;
+  }[];
+}
+
+/** `server/memory/api/models_proposals.py::ProposalChecks`: the covering suite, its current
+ *  revision, the state of the proposal's content under it, and the deciding result set's
+ *  cases by outcome. */
+export interface SuiteChecks {
+  suite: string;
+  revision: number;
+  /** `satisfied`, `failed`, `missing` or `outdated`; a later server may send another word. */
+  state: string;
+  passed: number;
+  failed: number;
+  unavailable: number;
+  /** Whether an accept needs the checks satisfied; absent from a server a release behind. */
+  required?: boolean;
+}
+
+/** One key's outcome, the fields of
+ *  `server/memory/api/models_proposals.py::MemoryProposalDecision` the tab reads. */
+export interface ProposalDecision {
+  memory_key: string;
+  decided: boolean;
+  /** The row's status after the call. */
+  status: string;
+  /** Why the key was left as it is, as the server's sentence; "" when decided. */
+  reason: string;
+  /** The same as one word of a closed set; absent from a server a release behind. */
+  code?: string;
+  /** The row decided or judged, which for a key with no pending proposal is the key's
+   *  newest row; "" when the key named none, and absent from a server a release behind. */
+  memory_id?: string;
+}
+
+/** How many proposals the Review queue asks for, from one end of the queue. */
 export const PROPOSAL_LIST_LIMIT = 100;
 
-/** POST /v1/memory.proposals: the newest pending proposals, or with `keys` only those under
- *  these keys. A server a release behind lists every proposal and names `memory_keys` in
- *  `ignored_args`. */
+/** The end of the queue a proposal list starts from. */
+export type ProposalOrder = "newest" | "oldest";
+
+/** POST /v1/memory.proposals: the newest pending proposals, with `order: "oldest"` the ones
+ *  that waited longest, or with `keys` only those under these keys. A server a release
+ *  behind lists every proposal newest first and names `memory_keys` and `order` in
+ *  `ignored_args`. `degraded` names what the server could not read for this answer. */
 export async function listProposals(
   id: Scope,
-  opts: RequestOpts & { keys?: string[] } = {},
-): Promise<{ proposals: MemoryProposal[]; total: number; ignored_args?: string[] }> {
+  opts: RequestOpts & { keys?: string[]; order?: ProposalOrder } = {},
+): Promise<{ proposals: MemoryProposal[]; total: number; ignored_args?: string[]; degraded?: string[] }> {
   return post(
     "/v1/memory.proposals",
     {
@@ -192,20 +433,23 @@ export async function listProposals(
       namespace: id.namespace,
       limit: PROPOSAL_LIST_LIMIT,
       ...(opts.keys ? { memory_keys: opts.keys } : {}),
+      // The default order is sent as no field, which every server lists the same.
+      ...(opts.order === "oldest" ? { order: opts.order } : {}),
     },
     opts.signal,
   );
 }
 
 /** POST /v1/memory.proposal_decide. `approvedSha256` names, per key, the hash served with
- *  the text the reviewer read, on either decision; `reason` is kept on a rejected fact. */
+ *  the text the reviewer read, on either decision; `reason` is kept on each rejected fact.
+ *  The answer holds one result per key. */
 export async function decideProposals(
   id: Scope,
   keys: string[],
   decision: "accept" | "reject",
   approvedSha256: Record<string, string> = {},
   reason = "",
-): Promise<{ decided: number; results: { memory_key: string; decided: boolean; status: string; reason: string }[] }> {
+): Promise<{ decided: number; results: ProposalDecision[] }> {
   return post("/v1/memory.proposal_decide", {
     org: id.org,
     namespace: id.namespace,

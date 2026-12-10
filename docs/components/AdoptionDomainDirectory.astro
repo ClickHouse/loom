@@ -47,7 +47,11 @@ const pageSize = 12;
 const query = String(state.domain_q ?? "");
 const byName = state.domain_sort === "name";
 const searched = query.toLowerCase();
-const matching = (names ?? []).filter((domain) => domain.toLowerCase().includes(searched));
+const unassignedLabel = "No domain assigned";
+const matching = (names ?? []).filter(
+  (domain) =>
+    domain.toLowerCase().includes(searched) || (domain === "-" && unassignedLabel.toLowerCase().includes(searched)),
+);
 if (byName)
   matching.sort((left, right) => Number(left === "-") - Number(right === "-") || left.localeCompare(right, "en"));
 const lastPage = Math.max(1, Math.ceil(matching.length / pageSize));
@@ -60,7 +64,7 @@ const total = names?.length ?? 0;
 const formatted = (value?: number | null) => (value == null ? "—" : number.format(value));
 const day = (value?: string | null) => (value ? date.format(Date.parse(value)) : "—");
 const databaseVersion = ([hosting, version]: DatabaseVersion) => {
-  const label = hosting === "cloud" ? "Cloud" : hosting === "oss" ? "OSS" : "";
+  const label = { cloud: "Cloud", oss: "OSS", chdb: "chDB" }[hosting] ?? "";
   return [label, version].filter(Boolean).join(" ") || "—";
 };
 const databaseVersions = (pairs?: DatabaseVersion[]) => pairs?.map(databaseVersion).join(", ") || "—";
@@ -88,7 +92,7 @@ const rows = displayed.flatMap((domain) => {
   const row = Object.hasOwn(metrics, domain) ? metrics[domain] : undefined;
   const installations = row?.installations ?? [];
   const partial = row?.active_accounts != null && row.account_reporting_installations < row.active_installations;
-  const name = domain === "-" ? "—" : domain;
+  const name = domain === "-" ? unassignedLabel : domain;
   // One installation would repeat the domain's own row.
   const breakdown = installations.length > 1 ? installations : [];
   const label =
@@ -114,7 +118,7 @@ const rows = displayed.flatMap((domain) => {
   const summary = {
     id: domain,
     items: [
-      { label, title: domain === "-" ? "Unassigned activity" : undefined, dir: "ltr" },
+      { label, dir: "ltr" },
       { label: formatted(row?.successful_requests), title: formatted(row?.successful_requests) },
       {
         label: formatted(row?.active_accounts) + (partial ? "*" : ""),
@@ -168,7 +172,7 @@ const rows = displayed.flatMap((domain) => {
     <Text size="sm" color="muted">No installations reported activity in this period.</Text>
   ) : (
     <Panel className="directory-panel" orientation="vertical" alignItems="start" padding="md" gap="md" hasBorder fillWidth>
-      <Text size="sm" color="muted">Each installation counts under one reported domain, including personal email domains. Installations with one company domain alongside personal addresses count under the company domain. Use + on a named domain with more than one installation to list each one. The — row contains unassigned activity. Activity covers the selected window through the last complete UTC day. Users are each installation's signed-up users. Until an installation reports them, its users are the distinct contact addresses at domains with requests on its latest complete day. An asterisk marks user counts from some of the active installations. Versions use each installation’s latest active day.</Text>
+      <Text size="sm" color="muted">Each installation counts under one reported domain, including personal email domains. Installations with one company domain alongside personal addresses count under the company domain. Use + on a named domain with more than one installation to list each one. Activity covers the selected window through the last complete UTC day. Users are each installation's signed-up users. Until an installation reports them, its users are the distinct contact addresses at domains with requests on its latest complete day. An asterisk marks user counts from some of the active installations. Versions use each installation’s latest active day.</Text>
       <div class="directory-controls">
         <form class="directory-search" method="post" action={action} role="search" aria-label="Reported domains">
           <AdoptionState state={state} omit={["domain_q", "domain_page"]} />
@@ -192,6 +196,7 @@ const rows = displayed.flatMap((domain) => {
           rows={rows}
         />
       ) : <Text size="sm" color="muted">No domains match your search.</Text>}
+      {displayed.includes("-") && <Text size="sm" color="muted">Installations under {unassignedLabel} reported usage and count toward the totals.</Text>}
       <div class="directory-pagination">
         {displayed.length > 0 && <Text size="sm" color="muted">{number.format(offset + 1)}–{number.format(offset + displayed.length)} of {number.format(matching.length)} rows</Text>}
         {lastPage > 1 && <form method="post" action={action} aria-label="Domain pages" class="page-links">

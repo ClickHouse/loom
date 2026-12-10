@@ -37,11 +37,14 @@ import time
 import typing
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
 import pytest
 
+from server.knowledge.api.models_suites import SuiteCaseDraft
+from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
@@ -60,12 +63,56 @@ _UNBUILDABLE = {
 
 
 # Required fields whose name other ops use for another shape: filled only when the
-# required field has this container type (a schema's fields, a policy's rule).
-_SHAPED_HINTS: dict[str, tuple[type, Any]] = {
-    "fields": (list, [{"name": "canary"}]),
-    "actions": (list, ["memory.set"]),
-    "condition": (dict, {"op": "formerly", "within": "1h", "operation": "memory.set"}),
-    "files": (list, [{"path": "SKILL.md", "text": "canary"}]),
+# required field has one of these types (a schema's fields, a policy's rule, a skill
+# folder's files, a worker source's resources, an assigned source's selection word and
+# its host ids, a copy rule's conditions, a review's content hash, a worker upload's
+# text hash and type, a report's evidence references, a change list's earlier bound,
+# a schema check's declared columns, an amended period's two ends).
+_SHAPED_HINTS: dict[str, dict[type, Any]] = {
+    "fields": {list: [{"name": "canary"}]},
+    "actions": {list: ["memory.set"]},
+    "condition": {dict: {"op": "formerly", "within": "1h", "operation": "memory.set"}},
+    "files": {list: [{"path": "SKILL.md", "text": "canary"}]},
+    "selection": {list: [{"type": "resource", "id": "doc:canary"}], str: "selected"},
+    "items": {list: [{"id": "doc:canary"}]},
+    # knowledge.suites.publish: the gate refuses it before any rule on the document.
+    "memory_key_prefixes": {list: []},
+    "cases": {list: []},
+    # knowledge.suites.submit_results and results: a content hash is 64 hex characters,
+    # and the gate refuses a result set before any rule on it.
+    "content_sha256": {str: "a" * 64},
+    # stewardship.review: the hash of the content that was read, in the same shape. The
+    # gate refuses the review before the hash is compared with any memory.
+    "if_match_sha256": {str: "a" * 64},
+    # knowledge.corrections.apply: a plan's hash in the same shape. The gate refuses the
+    # apply before the hash is compared with any plan.
+    "approved_sha256": {str: "a" * 64},
+    "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
+    "config": {dict: {"model": "canary"}},
+    # knowledge.reports.evidence takes references; knowledge.source.worker_register takes
+    # its preview's evidence, one string.
+    "evidence": {list: ["run:canary"], str: "canary"},
+    # knowledge.suites.add_draft and dismiss_drafts: a case its model accepts, and an id
+    # of the shape the server issues, so the answer is the gate's.
+    "case": {SuiteCaseDraft: {"kind": "decline", "prompt": "canary"}},
+    "case_ids": {list: ["draft-0123456789ab"]},
+    # memory.copy_rule.set: one condition that selects, so its model accepts the body
+    # and the answer is the gate's.
+    "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},
+    # knowledge.source.worker.put: a text hash is 64 hex characters and the text is one
+    # of two types, so its model accepts the body and the answer is the gate's.
+    "text_sha256": {str: "a" * 64},
+    "mime_type": {str: "text/plain"},
+    # memory.changes: a record time before every row the seed wrote, so the window
+    # holds V's keys and the answer is the scope's.
+    "since": {datetime: "2020-01-01T00:00:00+00:00"},
+    # knowledge.schema_checks.set: one declared column, so its model accepts the body and
+    # the answer is the gate's.
+    "objects": {list: [{"database": "canary", "table": "canary", "column": "canary"}]},
+    # memory.amend: its period's two ends as times, so its model accepts the body and the
+    # answer is the gate's (the period is over, which only the handler checks).
+    "valid_from": {datetime: "2020-01-01T00:00:00+00:00"},
+    "valid_to": {datetime: "2020-01-02T00:00:00+00:00"},
 }
 
 
@@ -306,8 +353,17 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "expected_generation": "0",
         "connection_id": str(uuid.uuid4()),
         "connection_generation": "1",
-        "selection": [{"type": "resource", "id": "doc:canary"}],
         "fingerprint": "a" * 64,
+        # A worker's claim: the gate refuses it before its handler runs, so no source
+        # need be assigned.
+        "readers": ["pages"],
+        "profile_digests": ["a" * 64],
+        # instance.export: the gate refuses it before the platform-admin check.
+        "orgs": [seed.org],
+        # The corrections ops: a reference to V's fact, and an id of the shape the server
+        # issues, so each model accepts the body and the answer is the gate's.
+        "inputs": [f"memory:{seed.memory_ids_v[0]}"],
+        "correction_id": "cor-0123456789abcdef0123-01",
     }
     out: dict[str, Any] = {}
     fields = model.model_fields
@@ -317,10 +373,10 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         if name in hints:
             out[name] = hints[name]
         elif f.is_required() and name in _SHAPED_HINTS:
-            shape, value = _SHAPED_HINTS[name]
-            if typing.get_origin(f.annotation) is not shape:
+            shape = typing.get_origin(f.annotation) or f.annotation
+            if shape not in _SHAPED_HINTS[name]:
                 return None
-            out[name] = value
+            out[name] = _SHAPED_HINTS[name][shape]
         elif f.is_required():
             ann = f.annotation
             if ann is str:

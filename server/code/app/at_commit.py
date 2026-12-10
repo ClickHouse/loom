@@ -1,4 +1,6 @@
-"""`at_commit` on `code.test_gate` and `code.tests_for`: the answer as of an older commit.
+"""`at_commit` on `code.test_gate`, `code.tests_for` and the `lead` block of `code.symbol`
+and `code.grep`: the answer as of an older commit. (On `code.edit_context` it places the
+names a caller read at a commit at the indexed head: `symbol.lines_at`.)
 
 The index keeps one live version of each file, definition, edge and facet row: the
 indexed head's. A test the head holds may have come after the commit a reader asks
@@ -7,7 +9,7 @@ rows and checks every test file they name against the namespace's mirror, in one
 `git cat-file --batch-check` at the commit and at the head. A file the commit does not
 hold is left out. One it holds with other content than the head's stays and carries
 `changed_since_at`: a test or a call added to it after the commit still links. A
-coverage run counts only at a commit the asked one contains.
+coverage run, or a PR's merge, counts only at a commit the asked one contains.
 
 The change a caller sends to `code.test_gate` is the caller's own and is read as sent,
 its hunks against the head's definitions: its test files are never left out, and its
@@ -31,6 +33,7 @@ back to an answer at the head.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -50,6 +53,7 @@ CHANGED = "changed_since_at"
 # This bounds the ancestry walks one read runs at once; the files' batch runs beside them.
 # not a setting: a bound on one read's walks, not a throughput to tune
 _ANCESTRY_WALKS_AT_ONCE = 8
+_SHA40 = re.compile(r"[0-9a-f]{40}")
 
 
 @dataclass(frozen=True)
@@ -93,7 +97,7 @@ class FilesAt:
         return {"sha": at.sha, "head": at.head, "dropped": self.dropped}
 
 
-def _retry(op: str, why: str) -> BackendUnavailableError:
+def retry(op: str, why: str) -> BackendUnavailableError:
     # half the wait before a failed clone or fetch is tried again: one under way, such as
     # the fetch of a missing head the refused read started, lands sooner. At most the 60 s
     # the SDKs wait for a `Retry-After`.
@@ -126,14 +130,14 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
         # A gap `history_dir` closes on this host (a clone, a fetch of the head) is a retry.
         git_dir, gap = await mirrors.history_dir(cfg, op=op, head=head)
         if not git_dir:
-            raise _retry(op, gap) if mirrors.clones_here(cfg) else _refused(op, gap)
+            raise retry(op, gap) if mirrors.clones_here(cfg) else _refused(op, gap)
         try:
             named, ambiguous = await gitrepo.commit_ids(git_dir, (at, head))
         except gitrepo.GitError as e:
-            raise _retry(op, "git did not answer") from e
+            raise retry(op, "git did not answer") from e
         if head not in named:
             why = f"it does not hold the indexed head {head[:12]}"
-            raise _retry(op, f"{why} yet") if fetches_into(cfg) else _refused(op, why)
+            raise retry(op, f"{why} yet") if fetches_into(cfg) else _refused(op, why)
         if at in ambiguous:
             raise ValidationError(
                 f"{op}: at_commit {at} is ambiguous on the mirror; give more characters"
@@ -150,7 +154,7 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
             )
         placed = await commit_coverage.covered(git_dir, sha, head)
         if placed is None:  # the mirror holds both: the ancestry walk failed
-            raise _retry(op, "git did not answer")
+            raise retry(op, "git did not answer")
         if not placed:
             raise outside
         return AtCommit(sha=sha, head=head, git_dir=git_dir)
@@ -169,19 +173,20 @@ async def files_at(
     try:
         ids = await gitrepo.blob_ids_at(at.git_dir, (at.sha, at.head), compared)
     except gitrepo.GitError as e:
-        raise _retry(op, f"git did not read the files at {at.sha[:12]}") from e
+        raise retry(op, f"git did not read the files at {at.sha[:12]}") from e
     then, now = ids[at.sha], ids[at.head]
     absent = {p for p in wanted if p not in then}
     return FilesAt(absent, {p for p in compared - absent if then.get(p) != now.get(p)})
 
 
-async def _runs_at(at: AtCommit, commits: Iterable[str], *, op: str) -> set[str]:
-    """The coverage-run commits among `commits` that `at` contains: one ancestry question
-    per distinct commit, remembered per pair (`commit_coverage.covered`). A commit the
-    mirror lacks is not one, since the mirror holds all of `at`'s history: a run at a
-    parsing commit a force push left off the head (an unchanged file keeps its parsing
-    commit). An unanswered question about a commit the mirror holds is a retry. At most
-    `_ANCESTRY_WALKS_AT_ONCE` of the walks run at once."""
+async def held(at: AtCommit, commits: Iterable[str], *, op: str) -> set[str]:
+    """The commits among `commits` (coverage runs, PR merges) that `at` contains: one
+    ancestry question per distinct commit, remembered per pair (`commit_coverage.covered`).
+    A commit the mirror lacks is not one, since the mirror holds all of `at`'s history: a
+    run at a parsing commit a force push left off the head (an unchanged file keeps its
+    parsing commit), or a merge a history rewrite dropped. An unanswered question about a
+    commit the mirror holds is a retry. At most `_ANCESTRY_WALKS_AT_ONCE` of the walks run
+    at once."""
     wanted = list(dict.fromkeys(c for c in commits if c))
     gate = asyncio.Semaphore(_ANCESTRY_WALKS_AT_ONCE)
 
@@ -192,12 +197,38 @@ async def _runs_at(at: AtCommit, commits: Iterable[str], *, op: str) -> set[str]
     placed = await asyncio.gather(*map(walk, wanted))
     unknown = [c for c, ok in zip(wanted, placed, strict=True) if ok is None]
     try:
-        held = (await gitrepo.commit_ids(at.git_dir, unknown))[0] if unknown else {}
+        on_mirror = (await gitrepo.commit_ids(at.git_dir, unknown))[0] if unknown else {}
     except gitrepo.GitError as e:
-        raise _retry(op, "git did not answer") from e
-    if held:
-        raise _retry(op, "git did not answer")
+        raise retry(op, "git did not answer") from e
+    if on_mirror:
+        raise retry(op, "git did not answer")
     return {c for c, ok in zip(wanted, placed, strict=True) if ok}
+
+
+async def merges_held(at: AtCommit, merges: Iterable[str], *, op: str) -> set[str]:
+    """The PR merge commits among `merges` (newest first) that `at` contains: those on its
+    first-parent line down to the oldest of them (the whole line when the mirror lacks that
+    one), read in one `git rev-list`, and the rest by the ancestry walk of `held` (a merge
+    after `at`, one off the line, or all of them when the line cannot be read). The bound
+    only saves the walk: a merge the line read misses is still walked."""
+    wanted = [m for m in dict.fromkeys(merges) if _SHA40.fullmatch(m)]
+    if not wanted:
+        return set()
+    try:
+        out = await gitrepo.run(
+            at.git_dir,
+            "rev-list",
+            "--first-parent",
+            "--ignore-missing",
+            at.sha,
+            f"^{wanted[-1]}",
+            "--",
+        )
+    except gitrepo.GitError:
+        out = ""
+    line = set(out.split())
+    on_line = {m for m in wanted if m in line}
+    return on_line | await held(at, (m for m in wanted if m not in on_line), op=op)
 
 
 async def gate_inputs(
@@ -224,7 +255,7 @@ async def gate_inputs(
             op=op,
             compare_only=(p for p in paths if p not in sent),
         ),
-        _runs_at(at, (str(m.get("commit") or "") for m in measured.values()), op=op),
+        held(at, (str(m.get("commit") or "") for m in measured.values()), op=op),
     )
     kept = {sid: m for sid, m in measured.items() if str(m.get("commit") or "") in runs}
     executed = {sid for sid, m in kept.items() if m.get("executed")}

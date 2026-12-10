@@ -20,7 +20,7 @@ import pydantic
 import pytest
 
 from server.auth.jwt import AuthInfo
-from server.core import leases, rmt_carry
+from server.core import leases, request_work, rmt_carry
 from server.core.errors import ErasureRunningError, OverloadedError, ValidationError
 from server.erasure.store import ledger
 from server.identity.domain.read_scope import NARROW_REFUSED_OPS
@@ -184,6 +184,9 @@ class _Setup:
         self.approval_scopes: list[str] = []
         self.free = AsyncMock()
         self.inserted: list[dict[str, Any]] = []
+        # Each source name's sync state row by its key, and the table of every write in order.
+        self.states: dict[str, dict[str, Any]] = {}
+        self.writes: list[str] = []
         self.knowledge = _SharedLock()
         self.idle: list[float] = []
         self.locked_reads: list[str] = []
@@ -258,6 +261,11 @@ class _Setup:
         return bool(found)
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+        self.writes.append(table)
+        if table == source_store.STATE_TABLE:
+            # The sync state of a source name: the last write is the one read.
+            self.states.update({row["state_key"]: row for row in rows})
+            return
         assert table == source_store.TABLE
         self.inserted.extend(rows)
 
@@ -316,6 +324,31 @@ async def test_a_registration_writes_the_previewed_source_and_answers_its_id(set
 
 
 @pytest.mark.asyncio
+async def test_a_registration_starts_on_no_state_a_removed_source_of_its_name_left(setup) -> None:
+    """Fails when a registration under a removed source's name keeps that source's sync
+    state: the list would answer its status, last sync time and waiting request as the
+    registration's, for good when the registration is `live` and takes no turn."""
+    key = source_store.state_key("handbook")
+    left = {"status": "error", "last_synced_at": "2000-01-02T03:04:05+00:00"}
+    left["requested_at"] = "2000-01-02T03:04:06.000000+00:00"
+    setup.states[key] = {"state_key": key, "state_value": "cursor", "detail": json.dumps(left)}
+    assert (await setup.register(await setup.preview())).status == "ok"
+    # Reset before the row goes active, as an add does.
+    assert setup.writes == [source_store.STATE_TABLE, source_store.TABLE]
+    state = setup.states[key]
+    assert (state["org"], state["namespace"]) == ("org", "team")
+    assert (state["state_value"], state["detail"]) == ("", "{}")
+    admin = SimpleNamespace(owner=AsyncMock(return_value=False), admin=AsyncMock(return_value=True))
+    request_work.begin()
+    shown = await source_ops._worker_registration(
+        source_store._source(setup.inserted[0]), admin, {"detail": state["detail"]}
+    )
+    worker = shown.worker
+    assert worker is not None and worker.worker_id == _WORKER
+    assert (worker.status, worker.last_synced_at, worker.requested_at) == ("", "", "")
+
+
+@pytest.mark.asyncio
 async def test_the_registered_row_serves_the_owners_live_read(setup) -> None:
     result = await setup.register(await setup.preview())
     stored = source_store._source(setup.inserted[0])
@@ -340,6 +373,7 @@ async def test_the_registered_row_serves_the_owners_live_read(setup) -> None:
         connection,
         AsyncMock(return_value=None),
         approval,
+        AsyncMock(side_effect=AssertionError("an owner's read needs no owner check")),
     )
     scope = await read.resolve()
     assert scope.source_id == result.source_id and scope.resource_id == "doc:two"
@@ -409,6 +443,62 @@ async def test_with_worker_copies_an_owner_only_stored_source_registers(
     assert config.interval_seconds == fields.get("interval_seconds")
     # Team access stays unserved.
     assert (await setup.preview(team_access=True, **fields)).status == "unavailable"
+
+
+_REALM = "c" * 64
+
+
+def _team_ready(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Team reads served, approved and provisioned, on an account that attests a realm."""
+    monkeypatch.setattr(settings, "knowledge_source_worker_team_reads_enabled", True)
+    setup.routes.permits.side_effect = lambda worker, org, digest, mode, team: True
+    setup.approval = WorkerApproval(7, LIVE, True, True)
+    setup.account = AccountState(9, True, _REALM)
+
+
+@pytest.mark.asyncio
+async def test_a_live_source_shared_with_the_team_registers_where_everything_allows_it(
+    setup, monkeypatch
+) -> None:
+    _team_ready(setup, monkeypatch)
+    previewed = await setup.preview(team_access=True)
+    assert previewed.status == "ok"
+    assert (previewed.reader_policy, previewed.stores_copy) == ("current_team_access", False)
+    assert "their own linked account" in previewed.disclosure
+    assert (await setup.register(previewed, team_access=True)).status == "ok"
+    config, _ = decode_worker_source(source_store._source(setup.inserted[0]))
+    assert (config.mode, config.reader_policy) == ("live", "current_team_access")
+    # The same owner-only preview stays owner-only, and carries no team sentence.
+    owner_only = await setup.preview()
+    assert owner_only.reader_policy == "owner_only"
+    assert "their own linked account" not in owner_only.disclosure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gap", ["setting", "approval", "provision", "realm", "stored_mode"])
+async def test_a_team_source_is_unavailable_without_each_thing_it_needs(
+    setup, monkeypatch, gap
+) -> None:
+    _team_ready(setup, monkeypatch)
+    previewed = await setup.preview(team_access=True)
+    assert previewed.status == "ok"
+    fields: dict[str, Any] = {"team_access": True}
+    if gap == "setting":
+        monkeypatch.setattr(settings, "knowledge_source_worker_team_reads_enabled", False)
+    elif gap == "approval":
+        setup.approval = WorkerApproval(7, LIVE, False, True)
+    elif gap == "provision":
+        setup.routes.permits.side_effect = lambda worker, org, digest, mode, team: not team
+    elif gap == "realm":
+        setup.account = AccountState(9, True, None)
+    else:
+        # A team source keeps no copy, even where the deployment keeps worker copies.
+        monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
+        setup.approval = WorkerApproval(7, LIVE | SNAPSHOT, True, True)
+        fields["mode"] = "snapshot"
+    assert (await setup.preview(**fields)).status == "unavailable"
+    assert (await setup.register(previewed, **fields)).status == "unavailable"
+    assert not setup.inserted
 
 
 @pytest.mark.parametrize(
@@ -748,9 +838,10 @@ async def test_an_owner_erasure_during_the_registration_waits_for_the_row_and_fi
     write = setup.insert
 
     async def insert(table, rows):
-        # The erasure starts while the registration holds its locks, and gets every
-        # chance to run before the row lands.
-        erasures.append(asyncio.create_task(setup.erase_owner()))
+        # The erasure starts at the registration's first write, while it holds its locks,
+        # and gets every chance to run before the row lands.
+        if not erasures:
+            erasures.append(asyncio.create_task(setup.erase_owner()))
         for _ in range(10):
             await asyncio.sleep(0)
         assert not erasures[0].done() and setup.account is not None

@@ -63,28 +63,34 @@ def _run(argv: list[str]) -> int:
     return int(args.func(args))
 
 
-def test_profiles_sends_the_page_size_and_cursor(posted: Server) -> None:
+PAGES = ["worker-profiles", "worker-accounts"]
+
+
+@pytest.mark.parametrize("command", PAGES)
+def test_a_page_sends_the_page_size_and_cursor(posted: Server, command: str) -> None:
     after = {"worker_id": WORKER, "profile_digest": DIGEST}
-    argv = ["worker-profiles", *COMMON, "--limit", "5", "--after-json", json.dumps(after)]
+    argv = [command, *COMMON, "--limit", "5", "--after-json", json.dumps(after)]
     assert _run(argv) == 0
     assert posted == [
         {
-            "op": "knowledge.source.worker_profiles",
+            "op": "knowledge.source." + command.replace("-", "_"),
             "body": {"org": "acme", "namespace": "docs", "limit": 5, "after": after},
             "timeout": None,
         }
     ]
 
 
-def test_profiles_sends_neither_page_field_by_default(posted: Server) -> None:
-    assert _run(["worker-profiles", *COMMON]) == 0
+@pytest.mark.parametrize("command", PAGES)
+def test_a_page_sends_neither_page_field_by_default(posted: Server, command: str) -> None:
+    assert _run([command, *COMMON]) == 0
     assert posted[0]["body"] == {"org": "acme", "namespace": "docs"}
 
 
-def test_profiles_refuses_a_cursor_that_is_not_an_object(
-    posted: Server, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("command", PAGES)
+def test_a_page_refuses_a_cursor_that_is_not_an_object(
+    posted: Server, capsys: pytest.CaptureFixture[str], command: str
 ) -> None:
-    assert _run(["worker-profiles", *COMMON, "--after-json", "[1]"]) == 2 and posted == []
+    assert _run([command, *COMMON, "--after-json", "[1]"]) == 2 and posted == []
     assert "--after-json: not a JSON object" in capsys.readouterr().err
 
 
@@ -139,6 +145,46 @@ def test_enroll_sends_the_account_and_its_generation(posted: Server) -> None:
         "connection_id": CONNECTION,
         "connection_generation": "12",
     }
+
+
+def test_link_sends_the_source_and_the_callers_account(posted: Server) -> None:
+    argv = ["worker-link", *COMMON, "--name", "wiki", "--connection-id", CONNECTION]
+    assert _run(argv) == 0
+    assert posted == [
+        {
+            "op": "knowledge.source.worker_link",
+            "body": {
+                "org": "acme",
+                "namespace": "docs",
+                "name": "wiki",
+                "connection_id": CONNECTION,
+            },
+            "timeout": None,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("flags", "reader"),
+    [([], {}), (["--reader", "Erin@Corp.Example"], {"reader": "Erin@Corp.Example"})],
+    ids=["self", "named"],
+)
+def test_unlink_sends_the_reader_only_when_named(
+    posted: Server, flags: list[str], reader: dict[str, str]
+) -> None:
+    assert _run(["worker-unlink", *COMMON, "--name", "wiki", *flags]) == 0
+    assert posted[0]["op"] == "knowledge.source.worker_unlink"
+    assert posted[0]["body"] == {"org": "acme", "namespace": "docs", "name": "wiki", **reader}
+
+
+@pytest.mark.parametrize(
+    ("command", "flags"),
+    [("worker-link", ["--connection-id", CONNECTION]), ("worker-unlink", ["--reader", "erin"])],
+    ids=["link", "unlink"],
+)
+def test_a_refused_link_or_unlink_exits_1(posted: Server, command: str, flags: list[str]) -> None:
+    posted.answer = {"status": "denied"}
+    assert _run([command, *COMMON, "--name", "wiki", *flags]) == 1
 
 
 def _source_argv(command: str, selection: str) -> list[str]:
@@ -238,7 +284,15 @@ def test_a_selection_file_that_is_not_utf8_is_named(
 
 @pytest.mark.parametrize(
     "name",
-    ["worker-profiles", "worker-approve", "worker-enroll", "worker-preview", "worker-register"],
+    [
+        "worker-profiles",
+        "worker-approve",
+        "worker-enroll",
+        "worker-preview",
+        "worker-register",
+        "worker-link",
+        "worker-unlink",
+    ],
 )
 def test_each_worker_command_says_in_its_own_help_that_it_is_refused(
     name: str, capsys: pytest.CaptureFixture[str]
@@ -311,6 +365,14 @@ def test_a_refusal_prints_the_answer_and_exits_1(
     out = capsys.readouterr()
     assert json.loads(out.out) == {"status": status}
     assert out.err.strip() == f"knowledge.source.worker_profiles → {status}"
+
+
+def test_a_refused_account_list_exits_1(posted: Server, capsys: pytest.CaptureFixture[str]) -> None:
+    posted.answer = {"status": "denied", "profiles": []}
+    assert _run(["worker-accounts", *COMMON]) == 1
+    out = capsys.readouterr()
+    assert json.loads(out.out) == posted.answer
+    assert out.err.strip() == "knowledge.source.worker_accounts → denied"
 
 
 def test_an_ok_answer_prints_the_answer_and_exits_0(

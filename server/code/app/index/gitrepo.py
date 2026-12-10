@@ -20,7 +20,7 @@ import signal
 import struct
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -34,11 +34,13 @@ _SHA40 = re.compile(r"[0-9a-f]{40}")
 
 
 class GitError(RuntimeError):
-    """A git call that failed; `returncode` is git's exit status when git exited."""
+    """A git call that failed; `returncode` is git's exit status when git exited, and
+    `stderr` what it printed there."""
 
-    def __init__(self, message: str, returncode: int | None = None) -> None:
+    def __init__(self, message: str, returncode: int | None = None, stderr: str = "") -> None:
         super().__init__(message)
         self.returncode = returncode
+        self.stderr = stderr
 
 
 class ArgumentsTooLong(GitError):
@@ -50,7 +52,8 @@ class PathsTooLong(ArgumentsTooLong):
 
 
 class GitTimedOut(GitError):
-    """A git command that ran past its time."""
+    """A git call that ran past its time limit; whether that is a limit or a failed read
+    is the caller's to say."""
 
 
 class GrepTimedOut(GitTimedOut):
@@ -113,11 +116,12 @@ def is_local_remote(remote: str) -> bool:
 
 def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, str]:
     """The environment every repository-job git runs with. It inherits nothing
-    from the server but PATH, HOME, LANG and TMPDIR; no system or global git
-    config is read; only the https and ssh transports are allowed (plus local
-    paths when `remote` itself is one), so `ext::`, `file://` and the rest are
-    refused for submodules and redirects too. GIT_TERMINAL_PROMPT=0 makes a
-    missing credential a failure, not a hang.
+    from the server but PATH, HOME, LANG and TMPDIR; git's messages are English
+    (LC_MESSAGES=C), since callers match their text; no system or global git config
+    is read; only the https and ssh transports are allowed (plus local paths when
+    `remote` itself is one), so `ext::`, `file://` and the rest are refused for
+    submodules and redirects too. GIT_TERMINAL_PROMPT=0 makes a missing credential a
+    failure, not a hang.
 
     `token` rides an `http.<url>.extraheader` keyed to the remote's owner
     (`https://host/owner/`; the whole host for a remote with no owner path), so
@@ -127,6 +131,7 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     Git matches the prefix byte for byte, so an owner spelled in another case
     gets none either."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
+    env["LC_MESSAGES"] = "C"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
@@ -299,11 +304,8 @@ async def _git(
             raise GitTimedOut(f"git {label} timed out after {timeout_s}s") from None
         returncode = proc.returncode
     if returncode != 0:
-        raise GitError(
-            f"git {' '.join(args[:3])} rc={returncode}: "
-            f"{_redact(err.decode('utf-8', 'replace'), token)[:500]}",
-            returncode,
-        )
+        stderr = _redact(err.decode("utf-8", "replace"), token)[:500]
+        raise GitError(f"git {' '.join(args[:3])} rc={returncode}: {stderr}", returncode, stderr)
     return out.decode("utf-8", "replace")
 
 
@@ -348,17 +350,16 @@ async def run(git_dir: str, *args: str, timeout_s: float | None = None) -> str:
     return await _git(git_dir, *args, timeout_s=timeout_s)
 
 
-async def run_bounded(
+async def _read_until(
     git_dir: str,
-    *args: str,
-    max_bytes: int,
+    args: tuple[str, ...],
+    take: Callable[[bytes], bool],
+    *,
     timeout_s: float | None = None,
-    check: bool = False,
-) -> tuple[str, bool]:
-    """A read-only git command whose stdout is read up to `max_bytes` and then cut:
-    (text, truncated). A diff of a huge merge must not hold the request or the process's
-    memory hostage. A non-zero exit with nothing read is a GitError; with `check`, so is
-    one after output (what was read may be partial). A cut stream is not."""
+) -> tuple[bool, int | None, bytes]:
+    """Run a read-only git command and hand each piece of its stdout to `take`, which
+    says whether to stop: (stopped, the exit code, stderr). A stopped command is killed;
+    either way it is reaped. A timeout is a GitTimedOut."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,
@@ -370,38 +371,56 @@ async def run_bounded(
         env=auth_env(),
     )
     assert proc.stdout is not None
-    chunks: list[bytes] = []
-    got = 0
-    truncated = False
+    stopped = False
     try:
         async with asyncio.timeout(settings.code_git_timeout_s if timeout_s is None else timeout_s):
-            while True:
-                piece = await proc.stdout.read(65536)
-                if not piece:
-                    break
-                chunks.append(piece)
-                got += len(piece)
-                if got > max_bytes:
-                    truncated = True
-                    break
+            while not stopped and (piece := await proc.stdout.read(65536)):
+                stopped = take(piece)
     except TimeoutError:
         await _kill(proc)
-        raise GitError(f"git {args[0] if args else ''} timed out") from None
+        raise GitTimedOut(f"git {args[0] if args else ''} timed out") from None
     except BaseException:
         await _kill(proc)
         raise
-    if truncated:
-        proc.kill()
+    if stopped:
+        proc.kill()  # the reap below drains what git still wrote
     err = b""
     try:
         _out, err = await communicate_or_kill(proc, timeout_s=10.0)
     except TimeoutError:
         pass  # killed and reaped; what was read stands
-    if not truncated and proc.returncode not in (0, None) and (got == 0 or check):
-        msg = err.decode("utf-8", "replace").strip()[:500]
-        raise GitError(msg or f"git exited {proc.returncode}")
-    text = b"".join(chunks)[:max_bytes].decode("utf-8", "replace")
-    return text, truncated
+    return stopped, proc.returncode, err
+
+
+def _git_error(returncode: int | None, err: bytes) -> GitError:
+    msg = err.decode("utf-8", "replace").strip()[:500]
+    return GitError(msg or f"git exited {returncode}", returncode, msg)
+
+
+async def run_bounded(
+    git_dir: str,
+    *args: str,
+    max_bytes: int,
+    timeout_s: float | None = None,
+    check: bool = False,
+) -> tuple[str, bool]:
+    """A read-only git command whose stdout is read up to `max_bytes` and then cut:
+    (text, truncated). A diff of a huge merge must not hold the request or the process's
+    memory hostage. A non-zero exit with nothing read is a GitError; with `check`, so is
+    one after output (what was read may be partial). A cut stream is not."""
+    chunks: list[bytes] = []
+    got = 0
+
+    def take(piece: bytes) -> bool:
+        nonlocal got
+        chunks.append(piece)
+        got += len(piece)
+        return got > max_bytes
+
+    truncated, returncode, err = await _read_until(git_dir, args, take, timeout_s=timeout_s)
+    if not truncated and returncode not in (0, None) and (got == 0 or check):
+        raise _git_error(returncode, err)
+    return b"".join(chunks)[:max_bytes].decode("utf-8", "replace"), truncated
 
 
 async def grep_paths(
@@ -491,7 +510,7 @@ async def is_ancestor(
     try:
         await communicate_or_kill(proc, timeout_s=timeout_s)
     except TimeoutError:
-        raise GitError("git merge-base --is-ancestor timed out") from None
+        raise GitTimedOut("git merge-base --is-ancestor timed out") from None
     if proc.returncode == 0:
         return True
     if proc.returncode == 1:
@@ -820,11 +839,9 @@ async def fetch_pull_heads(
 
 async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     """Full ref name -> tip sha of the clone's `refs` (`refs/heads/<branch>`,
-    `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent."""
-    try:
-        out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
-    except GitError:
-        return {}
+    `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent. A
+    failed read raises GitError: for-each-ref exits 0 for a missing ref."""
+    out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
     tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
     return {ref: tips[ref] for ref in refs if ref in tips}
 
@@ -874,21 +891,21 @@ async def tree_blobs_at(
 
 
 async def merge_base(git_dir: str, a: str, b: str, *, timeout_s: float | None = None) -> str:
-    """`git merge-base a b`, '' when unrelated or unknown. A caller that sets `timeout_s`
-    gets the GitTimedOut of a read that ran out of it, so it can tell a timeout from no
-    merge-base."""
+    """`git merge-base a b`; '' when the histories are unrelated (a quiet exit 1) or a value
+    is no revision. A failed read raises GitError, an exit that names a commit git could not
+    read included (exit 1 with stderr on older git), and so does a read that ran past the
+    `timeout_s` a caller set: a failure is never read as no merge-base, and a caller that
+    set a bound tells a timeout from a failure by type."""
+    if not (_is_rev(a) and _is_rev(b)):
+        return ""
     try:
         return (
-            await _git(
-                git_dir, "merge-base", "--end-of-options", _rev(a), _rev(b), timeout_s=timeout_s
-            )
+            await _git(git_dir, "merge-base", "--end-of-options", a, b, timeout_s=timeout_s)
         ).strip()
-    except GitTimedOut:
-        if timeout_s is not None:
-            raise
-        return ""
-    except GitError:
-        return ""
+    except GitError as e:
+        if e.returncode == 1 and not e.stderr.strip():
+            return ""
+        raise
 
 
 async def ahead_behind(
@@ -968,7 +985,16 @@ async def commits_outside(
     return set(present) & set(listed.split())
 
 
+async def branch_tip(git_dir: str, branch: str) -> str:
+    """The tip of `refs/heads/<branch>`; '' when the mirror lacks the branch. A failed read
+    raises GitError."""
+    ref = f"refs/heads/{branch}"
+    return (await ref_tips(git_dir, ref)).get(ref, "")
+
+
 async def head_sha(git_dir: str, branch: str) -> str:
+    """The tip of `refs/heads/<branch>`; a missing branch raises GitError (`branch_tip`
+    answers '' for it)."""
     return (await _git(git_dir, "rev-parse", f"refs/heads/{branch}")).strip()
 
 
@@ -1029,9 +1055,9 @@ async def commit_count_between(git_dir: str, since_sha: str, until_sha: str) -> 
 
 
 async def holds_commit(git_dir: str, sha: str, *, timeout_s: float | None = None) -> bool:
-    """Whether the mirror holds commit `sha`. False when git read the mirror and found no
-    such commit (exit 1), a miss; GitError when git cannot read the mirror (exit 128) or
-    `sha` is no object id."""
+    """Whether the mirror holds commit `sha`. False on exit 1, where git found no commit
+    by that id: none at all, another kind of object, or one it could not read; GitError
+    when git cannot read the mirror (exit 128) or `sha` is no object id."""
     try:
         await _git(
             git_dir,
@@ -1102,9 +1128,17 @@ _RENAME_LIMIT = 2000
 
 async def diff_paths_renamed(git_dir: str, base_sha: str, head_sha: str) -> dict[str, str]:
     """old path -> path at `head_sha` for every path the range changed: itself when
-    added or modified, the new path when renamed (`-M`), '' when deleted. Past
-    `_RENAME_LIMIT` files on a side git looks for exact renames only, so a range that
-    moves a whole tree stays bounded."""
+    added or modified, the new path when renamed (`-M`), '' when deleted."""
+    records = await name_status_renamed(git_dir, base_sha, head_sha)
+    return {old: "" if status == "D" else new for status, old, new in records}
+
+
+async def name_status_renamed(
+    git_dir: str, base_sha: str, head_sha: str
+) -> list[tuple[str, str, str]]:
+    """(status letter, old path, new path) of every path the range changed, renames
+    found (`-M`). Past `_RENAME_LIMIT` files on a side git looks for exact renames only,
+    so a range that moves a whole tree stays bounded."""
     out = await _git(
         git_dir,
         "diff",
@@ -1116,7 +1150,63 @@ async def diff_paths_renamed(git_dir: str, base_sha: str, head_sha: str) -> dict
         _rev(base_sha),
         _rev(head_sha),
     )
-    return {old: "" if status == "D" else new for status, old, new in name_status_z(out)}
+    return name_status_z(out)
+
+
+# A line kept while it may be a hunk header: `@@ -start,len +start,len @@` fits.
+_HUNK_HEADER_BYTES = 96
+
+
+def hunk_header_lines(line_start: bytes, piece: bytes) -> tuple[list[str], bytes]:
+    """(the `@@ ... @@` headers of the lines `piece` ends, the start of the line it leaves
+    open): `line_start` is the open line of the piece before. A line is kept only up to
+    `_HUNK_HEADER_BYTES` and a header only up to its closing `@@`, so a long line or
+    git's function context after the header costs nothing."""
+    headers: list[str] = []
+    *ended, rest = piece.split(b"\n")
+    for part in ended:
+        line = (line_start + part)[:_HUNK_HEADER_BYTES]
+        line_start = b""
+        close = line.find(b" @@", 2)
+        if line.startswith(b"@@ ") and close > 0:
+            headers.append(line[: close + 3].decode("ascii", "replace"))
+    return headers, (line_start + rest)[:_HUNK_HEADER_BYTES]
+
+
+async def file_hunk_headers(
+    git_dir: str, base_sha: str, path: str, head_sha: str, head_path: str, *, max_headers: int
+) -> tuple[list[str], bool]:
+    """(the `@@ ... @@` hunk headers of the `-U0` diff of `path` at `base_sha` against
+    `head_path` at `head_sha`, whether they were cut at `max_headers`): one file's change
+    between two commits, renamed or not, as text (`--text`: a file git would call binary
+    still gets its hunks), without a diff driver or text conversion. Only the headers are
+    kept, so a large rewrite holds no more than its headers."""
+    headers: list[str] = []
+    line_start = b""
+
+    def take(piece: bytes) -> bool:
+        nonlocal line_start
+        found, line_start = hunk_header_lines(line_start, piece)
+        headers.extend(found)
+        return len(headers) > max_headers
+
+    args = (
+        "diff",
+        "-U0",
+        "--text",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--end-of-options",
+        f"{_rev(base_sha)}:{path}",
+        f"{_rev(head_sha)}:{head_path}",
+    )
+    cut, returncode, err = await _read_until(git_dir, args, take)
+    if cut:
+        return headers[:max_headers], True
+    if returncode != 0:
+        raise _git_error(returncode, err)
+    return headers, False
 
 
 async def edits_of(
@@ -1302,7 +1392,7 @@ async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> by
     try:
         out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
     except TimeoutError:
-        raise GitError(f"git cat-file {path} timed out") from None
+        raise GitTimedOut(f"git cat-file {path} timed out") from None
     if proc.returncode != 0:
         return None
     return out
@@ -1325,7 +1415,7 @@ async def _rev_parse(git_dir: str, spec: str, env: dict[str, str]) -> str | None
     try:
         out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
     except TimeoutError:
-        raise GitError("git rev-parse timed out") from None
+        raise GitTimedOut("git rev-parse timed out") from None
     return out.decode("utf-8", "replace").strip() if proc.returncode == 0 else None
 
 
@@ -1334,6 +1424,8 @@ async def _capped_blob(
 ) -> bytes | None:
     """`show_file` under a cap: one `git cat-file --batch` names the object's type and
     size before its bytes, and the read stops at the cap's verdict."""
+    if path.startswith(("./", "../")):  # git's relative syntax, refused in a bare mirror
+        return None
     env = auth_env() if env is None else env
     spec = f"{sha}:{path}"
     if "\n" in spec or spec.endswith("\r"):  # --batch reads lines, a CR before LF dropped
@@ -1364,6 +1456,8 @@ async def _capped_blob(
                 parts = (await proc.stdout.readline()).split()
             except ValueError:  # a line past the stream limit echoes a long missing spec
                 return None
+            if not parts:  # git died before it answered: no answer of absence
+                raise GitError(f"git cat-file {path}: no reply")
             if len(parts) != 3 or parts[1] != b"blob" or not parts[2].isdigit():
                 # a missing reply is the whole output; a directory's tree, however
                 # large, is left unread with the process killed
@@ -1377,7 +1471,7 @@ async def _capped_blob(
             whole = True
             return data
     except TimeoutError:
-        raise GitError(f"git cat-file {path} timed out") from None
+        raise GitTimedOut(f"git cat-file {path} timed out") from None
     except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError) as e:
         raise GitError(f"git cat-file {path} failed: {type(e).__name__}") from None
     finally:
@@ -1416,50 +1510,59 @@ def blob_sha(data: bytes) -> str:
     return h.hexdigest()
 
 
-async def ls_tree_blobs(git_dir: str, sha: str) -> dict[str, str]:
-    """path -> blob sha for every blob at a commit: one `git ls-tree -r`,
-    metadata only (no blob is read). ~30k paths in well under a second on
-    the ClickHouse mirror."""
-    out = await _git(
-        git_dir,
-        "ls-tree",
-        "-r",
-        "-z",
-        "--end-of-options",
-        _rev(sha),
-        timeout_s=settings.code_git_fetch_timeout_s,
-    )
-    # `<mode> <type> <object>\t<path>`: the default record, whose path -z leaves
-    # verbatim (a --format %(path) is still quoted)
+def _tree_blobs(out: str) -> dict[str, str]:
+    """path -> object id for the blob records of a `-z` `ls-tree -r`: `<mode> <type>
+    <object>\t<path>`, whose path `-z` leaves verbatim. A record of another type is
+    left out: a gitlink is a submodule's pointer, not a file any read here can read,
+    and `blob_ids_at` leaves the same path out of its map."""
     blobs: dict[str, str] = {}
     for record in nul_fields(out):
         meta, _, path = record.partition("\t")
         fields = meta.split()
-        if len(fields) == 3 and path:
+        if len(fields) == 3 and fields[1] == "blob" and path:
             blobs[path] = fields[2]
     return blobs
 
 
-async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> list[str]:
-    """All blob paths at a commit, optionally filtered to path prefixes."""
+async def ls_tree_blobs(git_dir: str, sha: str) -> dict[str, str]:
+    """path -> blob sha for every blob at a commit: one `git ls-tree -r`,
+    metadata only (no blob is read). ~30k paths in well under a second on
+    the ClickHouse mirror. A path holding a gitlink is not a blob and is absent."""
     out = await _git(
         git_dir,
         "ls-tree",
         "-r",
         "-z",
-        "--name-only",
         "--end-of-options",
         _rev(sha),
         timeout_s=settings.code_git_fetch_timeout_s,
     )
-    paths = nul_fields(out)
+    return _tree_blobs(out)
+
+
+async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> list[str]:
+    """The blob paths at a commit, optionally filtered to path prefixes. A path holding a
+    gitlink is not a file at that commit and is left out, the answer `blob_ids_at` gives
+    it: a name alone cannot tell a submodule's pointer from a source file."""
+    out = await _git(
+        git_dir,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--end-of-options",
+        _rev(sha),
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
+    paths = list(_tree_blobs(out))
     if prefixes:
         paths = [p for p in paths if p.startswith(prefixes)]
     return paths
 
 
 async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
-    """Exact blob paths present at a pinned revision, with no blob reads."""
+    """Exact blob paths present at a pinned revision, with no blob reads. A reply short
+    of the request raises GitError: a caller that treats a missing path as proof the
+    file is gone must never read a failed read as one."""
     return set((await blob_ids_at(git_dir, (sha,), paths))[sha])
 
 

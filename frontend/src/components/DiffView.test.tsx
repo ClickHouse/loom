@@ -42,4 +42,13 @@ describe("DiffView", () => {
     expect(lines(removed.container).filter((l) => l.startsWith("−"))).toEqual(["−one", "−two"]);
     expect(screen.getByText("+ empty")).toBeTruthy();
   });
+
+  // Fails if the tall diff, which scrolls inside its own box and holds no control, takes
+  // no keyboard focus: the keys would not scroll it.
+  it("lets the keyboard scroll a tall diff, named by its two versions", () => {
+    render(<DiffView prev="old" next="new" prevLabel="SKILL.md, revision 2" nextLabel="SKILL.md, revision 3" tall />);
+    const box = screen.getByRole("group", { name: "Changes from SKILL.md, revision 2 to SKILL.md, revision 3" });
+    expect(box).toHaveAttribute("tabindex", "0");
+    expect(box.textContent).toBe("−old+new");
+  });
 });

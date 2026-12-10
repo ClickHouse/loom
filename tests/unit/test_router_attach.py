@@ -41,7 +41,7 @@ FIELDS = {
 }
 CURRENT = cell.as_value(FIELDS)
 NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
-_COLUMNS = [c.strip() for c in directory._CELL_COLUMNS.split(",")]
+_COLUMNS = [c.strip() for c in directory.CELL_COLUMNS.split(",")]
 
 
 def _cell_row(**over: Any) -> dict[str, Any]:
@@ -109,6 +109,8 @@ class _Conn:
         cells = self.s.cells
         if sql.startswith(("SELECT pg_advisory_xact_lock", "SELECT pg_logical_emit_message")):
             return ""
+        if "pg_advisory_xact_lock($1, key)" in sql:  # the name locks
+            return ""
         if "SET attach_started_at" in sql:
             row = cells[a[0]]
             row["attach_started_at"] = row["attach_started_at"] or NOW
@@ -163,6 +165,11 @@ class _Conn:
         if "SET placed = placed + $2" in sql:
             self.s.cells[a[0]]["placed"] += a[1]
             return self.s.cells[a[0]]["placed"]
+        if "WHERE lower(org) = lower($1::text" in sql:  # the case-variant read
+            return next(
+                (o for o in sorted(self.s.placements) if o.lower() == a[0].lower() and o != a[0]),
+                None,
+            )
         if sql.startswith("INSERT INTO loom_router.placements"):
             if a[0] in self.s.placements:
                 return None
@@ -826,7 +833,7 @@ def test_serving_writes_nothing_when_the_probe_fails(
 
 
 def test_an_issuer_list_is_read_from_both_fingerprints() -> None:
-    row = directory._cell(
+    row = directory.cell_of(
         {
             k: v
             for k, v in _cell_row(
@@ -1324,7 +1331,7 @@ def test_a_rotation_drops_this_replicas_cached_state(
 
     async def _rotate(name: str, step: str, sha: str, **_kw: Any) -> directory.Cell:
         store.cells[name]["credential_next_sha256"] = sha
-        return directory._cell(_Conn(store)._row(name, ""))
+        return directory.cell_of(_Conn(store)._row(name, ""))
 
     monkeypatch.setattr(directory, "rotate_credential", _rotate)
     r = _call(client, "POST", "credential", {"step": "next", "sha256": "d" * 64})
@@ -1365,7 +1372,7 @@ def _blocked_state_read(
 def test_a_state_read_begun_before_a_change_is_not_cached(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The read answers what it read, but a change made while it ran (`_forget_credentials`)
+    """The read answers what it read, but a change made while it ran (`forget_credentials`)
     keeps its row out of the cache, so the next read reads again."""
     router = router_app.Router()
     started, go = _blocked_state_read(store, monkeypatch)
@@ -1373,7 +1380,7 @@ def test_a_state_read_begun_before_a_change_is_not_cached(
     async def _run() -> None:
         read = asyncio.create_task(router._state_row("eu-1"))
         await started.wait()
-        router._forget_credentials()
+        router.forget_credentials()
         go.set()
         assert (await read).row is not None
         assert "eu-1" not in router._states

@@ -391,7 +391,8 @@ export function readContextPayload(files) {
  * own org, other than the caller's own namespace. THE seam for "where do team
  * rules go" — the hook's read and the session primer both ask it; who may
  * write there is the server's (`server/code/app/member_writes.py`: every
- * member of the code namespace, their own rules only).
+ * member of the code namespace, their own rules only, and never past the
+ * claim of a scoped or delegated token or any token's write claim).
  */
 export function teamRulesNamespace(entry, scope) {
   if (!entry || !entry.indexed) return "";

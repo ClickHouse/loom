@@ -1,5 +1,5 @@
-"""SIGTERM to a `loom code` subcommand unwinds it: its `finally` blocks run and it
-exits 143 instead of dying on the spot."""
+"""SIGTERM to a `loom code` subcommand or to `loom instance export` unwinds it: its
+`finally` blocks run and it exits 143 instead of dying on the spot."""
 
 from __future__ import annotations
 
@@ -60,6 +60,56 @@ def test_sigterm_unwinds_a_code_subcommand_and_exits_143(tmp_path: Path) -> None
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=20) == TERMINATED_EXIT
         assert marker.exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+def test_sigterm_ends_an_export_and_removes_what_it_wrote(tmp_path: Path) -> None:
+    """A bundle written part way holds password hashes: SIGTERM unwinds `loom instance
+    export`, its writer removes what it wrote, and the exit code says why."""
+    started = tmp_path / "started"
+    out = tmp_path / "bundle"
+    script = textwrap.dedent(
+        f"""
+        import argparse
+        import asyncio
+        from pathlib import Path
+        from unittest import mock
+
+        from server.cli import _ch, instance, instance_export
+        from server.cli._proc import run_interruptible
+        from server.cli.instance_bundle import BundleWriter
+
+        async def export(ch, *, orgs, namespaces, out):
+            async with BundleWriter(out) as w:
+                with w.section("namespaces") as sink:
+                    sink.write({{"password_hash": "$argon2id$x"}})
+                open("{started}", "w").write("1")
+                await asyncio.sleep(60)
+
+        def connected(run, **_):
+            return run_interruptible(run(None))
+
+        args = argparse.Namespace(orgs=["a"], namespaces=None, out=Path("{out}"))
+        with mock.patch.object(_ch, "run_connected", connected), mock.patch.object(
+            instance_export, "export", export
+        ):
+            instance._cmd_export(args)
+        """
+    )
+    env = {**os.environ, "OTEL_SDK_DISABLED": "true"}
+    proc = subprocess.Popen([sys.executable, "-c", script], cwd=ROOT, env=env)
+    try:
+        deadline = time.monotonic() + 20
+        while not started.exists():
+            assert proc.poll() is None, "the export exited before it started"
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert (out / "namespaces.jsonl.gz").exists()
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=20) == TERMINATED_EXIT
+        assert list(out.iterdir()) == []
     finally:
         if proc.poll() is None:
             proc.kill()

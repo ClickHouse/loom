@@ -13,6 +13,7 @@ import pytest
 from server.code.app.index import review_brief as rb
 from server.memory.api.models_for_file import MemoryForFileOutput, _MemoryForFileHit
 from server.memory.app import code_plane_reads
+from server.observability import degradations
 
 DECISION = (
     "Decided spill into sorted runs because a set on disk costs a seek per row. "
@@ -558,17 +559,16 @@ async def test_pr_diff_reads_the_posted_diff_else_the_mirror(
 
     runs: list[tuple[str, ...]] = []
 
-    async def _dir(cfg: Any) -> str:
-        return "/m.git" if cfg is not None else ""
+    async def _dir(cfg: Any, **kw: Any) -> tuple[str, str]:
+        assert kw == {"clone": False}  # a brief read never starts a clone
+        return ("/m.git", "") if cfg is not None else ("", "no_entry_mirror")
 
     async def _run(git_dir: str, *args: str, max_bytes: int, **kw: Any) -> tuple[str, bool]:
         assert kw.get("check") is True  # a diff git failed part way is not read as whole
         runs.append((git_dir, *args))
         return DIFF, False
 
-    from server.code.app.index import mirrors
-
-    monkeypatch.setattr(mirrors, "present_dir", _dir)
+    monkeypatch.setattr(h, "history_dir", _dir)
     monkeypatch.setattr(gitrepo, "run_bounded", _run)
     import server.code.domain.index.repos as repos_mod
 
@@ -594,10 +594,20 @@ async def test_pr_diff_reads_the_posted_diff_else_the_mirror(
         assert await h._pr_diff("o", "n", opened, pr_number=7, is_open=True) == ("+ab", True)
     finally:
         po._POSTED.reset(token)
+    # posted files without a diff: nothing to read, and the response says so
+    token = po._POSTED.set(po.PostImage(pr_number=7, files={"a.cpp": "x"}, diff=""))
+    try:
+        degradations.begin()
+        assert await h._pr_diff("o", "n", opened, pr_number=7, is_open=True) == (None, False)
+        assert degradations.current() == ["code.review_brief: diff_unread (no pr_diff posted)"]
+    finally:
+        po._POSTED.reset(token)
     assert len(runs) == 2
-    # no repository here: nothing to read
+    # no mirror here: not read, and the response says why
     monkeypatch.setattr(repos_mod, "repo_for_namespace", lambda o, n: None)
+    degradations.begin()
     assert await h._pr_diff("o", "n", merged, pr_number=7, is_open=False) == (None, False)
+    assert degradations.current() == ["git_mirror: diff_unread (no_entry_mirror)"]
 
     # a lookup that fails is a diff that cannot be read
     def _boom(o: str, n: str) -> Any:
@@ -764,15 +774,20 @@ async def test_run_bounded_with_check_refuses_output_from_a_failed_git(
         assert await gitrepo.run_bounded("/m.git", "diff", max_bytes=100) == ("+partial", False)
 
 
-def test_the_impact_seed_count_is_code_impacts_own_file_cap() -> None:
+def test_the_seed_and_gate_caps_are_code_impacts_and_code_test_gates_own() -> None:
+    """The brief cuts what it sends to the reads' own input caps: past one, the read is
+    refused and the brief loses what it would have named."""
     from server.code.api.models_symbol import CodeImpactInput
+    from server.code.api.models_testing import CodeTestGateInput
 
-    caps = [
-        m.max_length
-        for m in CodeImpactInput.model_fields["files"].metadata
-        if hasattr(m, "max_length")
-    ]
-    assert caps == [rb.IMPACT_SEED_FILES]
+    def bound(model: Any, field: str, attr: str) -> list[Any]:
+        return [getattr(m, attr) for m in model.model_fields[field].metadata if hasattr(m, attr)]
+
+    assert bound(CodeImpactInput, "files", "max_length") == [rb.SEED_FILES]
+    assert bound(CodeImpactInput, "diff", "max_length") == [rb.MAX_DIFF_CHARS]
+    assert bound(CodeTestGateInput, "files", "max_length") == [rb.SEED_FILES]
+    assert bound(CodeTestGateInput, "diff", "max_length") == [rb.MAX_DIFF_CHARS]
+    assert bound(CodeTestGateInput, "limit", "le") == [rb.GATE_ROWS]
 
 
 @pytest.mark.asyncio

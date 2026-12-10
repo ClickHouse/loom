@@ -39,6 +39,7 @@ on:
         "tests/unit/test_scip_checkout_fetch_ref.py",
         "install.sh",
         "pyproject.toml",
+        "hatch_build.py",
         "uv.lock",
         "dev/clickhouse-ci/log_queries_readonly.xml",
         "dev/clickhouse-ci/custom_settings_prefixes.xml",
@@ -82,6 +83,7 @@ on:
         "tests/unit/test_scip_checkout_fetch_ref.py",
         "install.sh",
         "pyproject.toml",
+        "hatch_build.py",
         "uv.lock",
         "dev/clickhouse-ci/log_queries_readonly.xml",
         "dev/clickhouse-ci/custom_settings_prefixes.xml",
@@ -168,7 +170,8 @@ jobs:
           no-cache: ${{ needs.clickhouse.outputs.gates_release == 'true' }}
           platforms: linux/${{ matrix.arch }}
           cache-from: type=gha,scope=docker-smoke-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=docker-smoke-${{ matrix.arch }}
+          # Two pushes to main can write one scope at once; a failed export leaves the built image usable.
+          cache-to: type=gha,mode=max,scope=docker-smoke-${{ matrix.arch }},ignore-error=true
       - name: Build the extractor image
         id: extractor
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -181,7 +184,7 @@ jobs:
           no-cache: ${{ needs.clickhouse.outputs.gates_release == 'true' }}
           platforms: linux/${{ matrix.arch }}
           cache-from: type=gha,scope=docker-smoke-extractor-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=docker-smoke-extractor-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-smoke-extractor-${{ matrix.arch }},ignore-error=true
       - name: Install the locked MCP client
         timeout-minutes: 5
         working-directory: .github/mcp-inspector

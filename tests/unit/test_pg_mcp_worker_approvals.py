@@ -113,6 +113,42 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
                     )
             fetch.assert_not_awaited()
 
+    async def test_a_member_page_reads_after_the_cursor_with_the_callers_account(
+        self,
+    ) -> None:
+        keys = ((UUID(int=2), "a" * 64), (UUID(int=3), "b" * 64))
+        linked = {"worker_id": UUID(int=2), "profile_digest": "a" * 64, "modes": approvals.LIVE}
+        linked |= {"team_access": True, "connection_id": UUID(int=9)}
+        linked |= {"connection_generation": 2**53 + 1, "account_active": True}
+        bare = linked | {"worker_id": UUID(int=3), "profile_digest": "b" * 64}
+        bare |= {"connection_id": None, "connection_generation": None, "account_active": None}
+        after = (UUID(int=1), "f" * 64)
+        with patch.object(approvals.pg, "fetch", AsyncMock(return_value=[linked, bare])) as fetch:
+            found = await approvals.member_page("org", "team", "alice", after=after, limit=3)
+        account = approvals.MemberAccount(UUID(int=9), 2**53 + 1, True)
+        self.assertEqual(
+            found,
+            {
+                keys[0]: approvals.MemberApproval(approvals.LIVE, True, account),
+                keys[1]: approvals.MemberApproval(approvals.LIVE, True, None),
+            },
+        )
+        _, *args = fetch.await_args.args
+        self.assertEqual(args, ["org", "team", "alice", *after, 3])
+        with patch.object(approvals.pg, "fetch", AsyncMock(return_value=[])) as fetch:
+            self.assertEqual(
+                await approvals.member_page("org", "team", "alice", after=None, limit=50), {}
+            )
+        _, *args = fetch.await_args.args
+        self.assertEqual(args, ["org", "team", "alice", None, None, 50])
+
+    async def test_a_member_page_is_bounded(self) -> None:
+        with patch.object(approvals.pg, "fetch", AsyncMock()) as fetch:
+            for limit in (0, 51):
+                with self.assertRaises(ValueError):
+                    await approvals.member_page("org", "team", "alice", after=None, limit=limit)
+            fetch.assert_not_awaited()
+
 
 def test_every_worker_mode_has_its_own_approval_bit() -> None:
     bits = approvals.MODE_BITS

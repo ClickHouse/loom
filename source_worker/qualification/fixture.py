@@ -143,6 +143,8 @@ def prepare(root: Path) -> None:
         MCPSourceConfig(f"{PRIVATE_MCP}/mcp", bearer_audience=PRIVATE_MCP), (ORG,)
     )
     profile_config = asdict(profile)
+    # A profile without a block has no key: the worker refuses a null.
+    del profile_config["authorization"]
     settings = {
         "transport": "tls_proxy_unix",
         "worker_id": worker_id,

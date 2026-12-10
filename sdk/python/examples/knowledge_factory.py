@@ -1,7 +1,8 @@
 """Run the knowledge factory loop against a disposable Loom deployment with three tokens:
-a weekly report fails on an outdated definition, a writer prepares a correction from the
-source document, an administrator approves the exact text, and a fresh run is served the
-published definition and passes on other numbers.
+a weekly report fails on an outdated definition, the reporter files a problem report
+against the revision it read, a writer prepares a correction from the source document,
+an administrator approves the exact text and resolves the report with the published
+revision, and a fresh run is served the published definition and passes on other numbers.
 
     python knowledge_factory.py run --result kf-result.json
     python knowledge_factory.py cleanup --result kf-result.json --accept-org-cache-loss
@@ -63,6 +64,9 @@ REVIEWER_NOTE_KEY = "note/reporting-week"
 SOURCE_URI = "urn:loom:example:kf:data-dictionary"
 QUESTION = "What is an active account?"
 GOAL = "Prepare the weekly account report"
+# What the reporter saw, in run 1's reflection and in its report: not the fix, so no
+# column name and no figure.
+PROBLEM = "The definition names a column the numbers source does not have."
 GRADER = "fixture-grader"
 OWNER = "kf-example@loom.test"
 MARKER = "kf-example-run:"
@@ -70,6 +74,9 @@ MARKER = "kf-example-run:"
 # reads from it which namespaces the run made.
 REGISTERED = "{role}_namespace_registered_with_the_marker"
 RUN_HEADER = "X-Loom-Run-Id"
+# The read behind the revision a run stage prints, and the one behind a copy.
+SERVED_READ = "run.reliance: the newest version the run was served"
+COPY_READ = "memory.search: scope shared, the term leg off"
 NAMESPACE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 # What is wrong with a base URL the SDK refuses, which it does when a client is built.
 ADDRESS = "not an http or https URL with a host"
@@ -87,12 +94,16 @@ SEARCH: dict[str, Any] = {
     "bodies": "unit",
     "retrieval_budget": "fast",
 }
+# The read of the shared copy a promotion wrote. A governed hit carries no version, and
+# a body floor turns the term leg off: the hit is then the copy's search document. Its
+# version is the search document's, which a promotion writes at the copy's version, and
+# under `bodies: "unit"` its text is the copy's. A floor of one character drops no row
+# that holds a text.
+COPY: dict[str, Any] = {**SEARCH, "scope": "shared", "min_body_chars": 1}
 # A read that must show an earlier write may reach a replica that does not hold the
 # write yet: it is repeated for up to 10 s. An erasure is awaited for up to 120 s.
 VISIBILITY_READS, VISIBILITY_POLL_S = 21, 0.5
 ERASURE_READS, ERASURE_POLL_S = 121, 1.0
-# `erasure.request` may first wait until no process still copies what it removes.
-ERASURE_REQUEST_S = 300.0
 # The status of an erasure whose request was sent and whose id is not recorded.
 REQUESTED = "requested"
 # As many ledger rows as one `erasure.list` returns, newest first.
@@ -120,11 +131,24 @@ NEEDS: dict[str, list[str]] = {
     "memory.lineage": ["memory_key", "scope"],
     "knowledge.upsert": ["source_uri", "title", "content"],
     "knowledge.get": ["source_uri"],
+    "knowledge.reports.submit": [
+        "run_id",
+        "kind",
+        "target_kind",
+        "target_key",
+        "target_version",
+        "target_sha256",
+        "problem",
+        "evidence",
+    ],
+    "knowledge.reports.get": ["report_id"],
+    "knowledge.reports.update": ["report_id", "action", "resolution_revision"],
     "procedure.add": ["name", "situation", "steps"],
     "run.begin": ["goal"],
-    "memory.search": ["query", *(name for name in SEARCH if name not in ("agent", "session_id"))],
+    "memory.search": ["query", *(name for name in COPY if name not in ("agent", "session_id"))],
     "run.complete": ["run_id", "status", "outcome", "memories_used", "reflection"],
     "run.get": ["run_id"],
+    "run.reliance": ["run_id"],
     "run.grade": ["run_id", "grade", "source", "reason"],
     "audit.list": ["event_type"],
     "memory.proposals": [],
@@ -152,12 +176,12 @@ def _entry(kind: str, exercised: bool, gates: bool = True, **more: Any) -> dict[
     return {"kind": kind, "exercised": exercised, "gates_qualified": gates, **more}
 
 
-# What this version exercises: the one source for the result's `coverage`, for the
-# stages rendered as `not_exercised` and for `qualified`. An entry is switched to
-# exercised by the change that adds its calls and checks, never at run time.
+# What this version exercises: the one source for the result's `coverage` and for
+# `qualified`. An entry is switched to exercised by the change that adds its calls and
+# checks, never at run time.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", True),
-    "report": _entry("stage", False, needs="knowledge_reports"),
+    "report": _entry("stage", True),
     "investigation": _entry("stage", True),
     "review": _entry("stage", True),
     "publication": _entry("stage", True),
@@ -165,8 +189,8 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "evidence": _entry("stage", True),
     "control_question": _entry("criterion", True),
     "curation_pass": _entry("criterion", False, needs="curation_pass"),
-    "revision_receipts": _entry("criterion", False, needs="read_receipts_op"),
-    "repeated_report": _entry("criterion", False, needs="knowledge_reports"),
+    "revision_receipts": _entry("criterion", True),
+    "repeated_report": _entry("criterion", True),
     "interrupted_pass_retry": _entry("criterion", False, needs="curation_pass"),
     "stale_source_refusal": _entry("criterion", False, needs="curation_pass"),
     "duplicate_publication_guard": _entry("criterion", False, needs="curation_pass"),
@@ -242,6 +266,11 @@ class Held:
     first_sha256: str = ""
     first_event: str = ""
     doc_id: Any = None
+    # Setup, then publication: the version of the shared copy the last promotion wrote.
+    copy: str = ""
+    # Report: its id, and what the reviewer hands the curator: the target and the id.
+    report_id: str = ""
+    handoff: dict[str, Any] = field(default_factory=dict)
     # Investigation: the candidate's hash and the revision of the document it names.
     candidate_sha256: str = ""
     document_revision: Any = None
@@ -377,12 +406,42 @@ def revision(row: dict[str, Any], namespace: str, key: str, read: str) -> dict[s
     }
 
 
+def served_revision(got: dict[str, Any], namespace: str, key: str) -> dict[str, Any] | str:
+    """The newest revision of the memory `key` that one `run.reliance` answer lists: the
+    version of the stored row a read under the run held. For a governed hit that row is
+    the namespace's shared copy, which a promotion writes at a version of its own, and
+    not the source row `memory.get` serves. The answer holds no hash. `not_recorded`
+    when it lists no version for the key: nothing is filled in from another read."""
+    for item in got.get("items") or []:
+        if (item.get("kind"), item.get("key")) != ("memory", key):
+            continue
+        listed = [v for found in item.get("revisions") or [] for v in found.get("versions") or []]
+        if listed:
+            names = {"kind": "memory", "namespace": namespace, "key": key}
+            return {**names, "version": str(max(listed, key=int)), "read": SERVED_READ}
+    return "not_recorded"
+
+
+def copy_version(found: dict[str, Any], approved: dict[str, Any]) -> str:
+    """The version of the definition's hit in a search of the shared scope with the term
+    leg off, where the hit holds the approved text: a number in the answer, kept as
+    decimal text. The version is the hit's search document's, which a promotion writes
+    at the copy's version, and the text is the copy's. The two are read apart, so the
+    approved text can come with the version of an earlier promotion's search document.
+    Empty when no hit holds the approved text at a version."""
+    for hit in found.get("results") or []:
+        if hit.get("memory_key") != DEFINITION_KEY or not hit.get("version"):
+            continue
+        try:
+            value = json.loads(hit.get("content_excerpt") or "")
+        except ValueError:
+            continue
+        if value == approved:
+            return str(hit["version"])
+    return ""
+
+
 def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
-    stages = []
-    for name in STAGES:
-        entry = COVERAGE.get(name, {"exercised": True})
-        stage = {"stage": name, "status": "not_run" if entry["exercised"] else "not_exercised"}
-        stages.append(stage if entry["exercised"] else {**stage, "needs": entry["needs"]})
     return {
         "mode": MODE,
         "status": "running",
@@ -396,7 +455,7 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
             "reporter_namespace": args.reporter_namespace,
             "subjects": {},
         },
-        "stages": stages,
+        "stages": [{"stage": name, "status": "not_run"} for name in STAGES],
         "runs": {},
         "links": [],
         "observations": {},
@@ -585,6 +644,13 @@ class Factory:
         """A check that passes when Loom refused the call for the caller's role."""
         return self.check(name, answer.denied, answer.text, answer.request_id)
 
+    def unresolved(self, name: str, answer: Answer, reason: str) -> bool:
+        """A check that passes when the server refused a resolution for `reason`, the
+        code in the refusal's detail. The message beside it is for people."""
+        named = answer.detail.get("reason") == reason
+        refused = answer.status == 422 and answer.code == "VALIDATION_FAILED" and named
+        return self.check(name, refused, answer.text, answer.request_id)
+
     def superseded(self, name: str, answer: Answer, current: str) -> bool:
         """A check that passes when the server refused a call that names a hash the row
         no longer holds, and named the hash it holds."""
@@ -633,6 +699,24 @@ class Factory:
         )
         self.accepted(answer, "memory.search as reporter")
         return answer
+
+    async def shared_copy(self, approved: dict[str, Any]) -> dict[str, Any]:
+        """The shared copy the promotion of `approved` wrote, as the reviewer's search
+        of the shared scope serves it: the row a governed hit is served from, at a
+        version of its own. A promotion writes the copy and then its search document,
+        so a hit can hold the approved text at the version of the promotion before.
+        The read is repeated until the hit holds that text at another version, which
+        a later promotion always writes, and the run stops when the wait is spent."""
+        earlier = self.held.copy
+        got, _, seen = await self.until(
+            lambda: self.call(REVIEWER, "memory.search", query=QUESTION, **COPY),
+            lambda got: copy_version(got, approved) not in ("", earlier),
+        )
+        if not seen:
+            raise Stop("failed", "not_visible_in_time: the shared copy as the reviewer reads it")
+        self.held.copy = copy_version(got, approved)
+        names = {"kind": "memory", "namespace": self.team, "key": DEFINITION_KEY}
+        return {**names, "version": self.held.copy, "read": COPY_READ}
 
     async def audit_actor(self, event_type: str, request_id: str) -> Any:
         """Who Loom recorded as the caller of the audited call `request_id`, read from
@@ -904,7 +988,8 @@ class Factory:
     async def setup(self) -> None:
         """Register both namespaces with the run's marker, then publish what the first
         run reads: revision 1 of the definition, the data dictionary, the procedure and
-        the reporter's personal request."""
+        the reporter's personal request. The reviewer then reads the shared copy its
+        promotion wrote."""
         await self.register_namespaces()
         first = self.fixture["definition.json"]
         fields = {"agent": "-", "memory_key": DEFINITION_KEY, "memory_type": "definition"}
@@ -936,13 +1021,15 @@ class Factory:
         self.held.first_sha256, self.held.first_event = row["content_sha256"], event
         self.held.doc_id = published.get("doc_id")
         self.result["ids"].update(doc_id=published.get("doc_id"), promotion_events=[event])
+        self.entry()["copy"] = await self.shared_copy(first)
 
     # ---- stages 2 and 7: the two reporting runs ---------------------------------------
 
     async def reporting_run(self, number: int, approved: dict[str, Any]) -> None:
         """One run of the reporter: begin, two reads labelled with the run, one read in
         the reporter's own namespace, the report, and one explicit `run.complete` that
-        reports reliance and no verdict. The grade comes from another token."""
+        reports reliance and no verdict. The grade comes from another token. Once the
+        run is graded the reporter reads the revision Loom recorded it was served."""
         name = f"run_{number}"
         expected = self.fixture["expected.json"]["runs"][name]
         session = f"kf-{self.run_id}-run-{number}"
@@ -958,9 +1045,7 @@ class Factory:
         report = produced["report"]
         closing: dict[str, Any] = {"memories_used": [DEFINITION_KEY, PROCEDURE_KEY]}
         if report and report["active_rate"] is None:
-            # The reporter records what it saw, not the fix: no column name, no figure.
-            failed = "The definition names a column the numbers source does not have."
-            closing["reflection"] = {"what_failed": [failed], "evidence": [DEFINITION_KEY]}
+            closing["reflection"] = {"what_failed": [PROBLEM], "evidence": [DEFINITION_KEY]}
         closed = await self.call(
             REPORTER,
             "run.complete",
@@ -972,10 +1057,7 @@ class Factory:
         )
         credit = {field: closed.get(field) for field in expected["credit"]}
         self.check(f"{name}_credit_counts", credit == expected["credit"], json.dumps(credit))
-        # The governed hit carries no revision. Where receipts are written, Loom keeps the
-        # one it served as a read receipt. `run.reliance` lists it and this example does
-        # not call that op, so the stage says `not_read`.
-        self.entry().update(served=served, revision="not_read")
+        self.entry()["served"] = served
         self.result["runs"][name] = {
             "run_id": run_id,
             "numbers": expected["numbers"],
@@ -983,6 +1065,7 @@ class Factory:
             "control": self.control(procedure, report, expected["numbers"]),
         }
         await self.grade(name, run_id, report, expected)
+        self.entry()["revision"] = await self.recorded(name, run_id)
 
     async def served(
         self, name: str, run_id: str, approved: dict[str, Any]
@@ -1010,6 +1093,39 @@ class Factory:
         other = absent or ("" if equal else "another text")
         self.check(f"{name}_served_text_equals_approved", equal, other)
         return served, definition
+
+    async def recorded(self, name: str, run_id: str) -> dict[str, Any] | str:
+        """The revision of the definition the closed run was served, as `run.reliance`
+        lists it, with one line printed for each item of the report. The governed hit
+        carries no revision: Loom keeps the one it served as a read receipt, written
+        after the search answered, so the read is repeated until the newest version
+        the report lists is that of the copy the last promotion wrote. The receipt of
+        a search that served the source row lists an older version, which does not end
+        the wait. When the wait is spent the stage holds what the report lists,
+        `not_recorded` when that is no version, and fails."""
+
+        def named(got: dict[str, Any]) -> dict[str, Any] | str:
+            return served_revision(got, self.team, DEFINITION_KEY)
+
+        def copy_served(got: dict[str, Any]) -> bool:
+            found = named(got)
+            return isinstance(found, dict) and found["version"] == self.held.copy
+
+        got = await self.shown(
+            lambda: self.call(REPORTER, "run.reliance", run_id=run_id), copy_served
+        )
+        for item in got.get("items") or []:
+            revisions = item.get("revisions") or []
+            listed = [", ".join(found.get("versions") or []) for found in revisions]
+            held = "; ".join(listed) or "no revision"
+            say(f"  {name}: {item['state']} {item['kind']} {item['key']}: {held}")
+        found = named(got)
+        absent = "" if found != "not_recorded" else "not_recorded"
+        self.check(f"{name}_revision_recorded", not absent, absent)
+        same = copy_served(got)
+        other = absent or ("" if same else "another version")
+        self.check(f"{name}_served_the_published_copy", same, other)
+        return found
 
     def control(self, procedure: dict[str, Any], report: Any, week: str) -> dict[str, Any]:
         """The control case: the part of the report the definition does not decide, and
@@ -1068,15 +1184,76 @@ class Factory:
         unaffected = same and first["grade"] == second["grade"] == "pass"
         self.check("control_unaffected_by_the_correction", unaffected)
 
+    # ---- stage 3: report ---------------------------------------------------------------
+
+    async def report(self) -> None:
+        """The reporter reads the definition's source row and files a report against
+        that revision, citing run 1 and its reflection. Sent a second time, the report
+        is the same one. The reviewer takes it, and its resolution is refused while the
+        row holds no newer revision. Only its reporter and an administrator read a
+        report, so the reviewer reads it and hands the curator the target it names and
+        its id."""
+        row = await self.definition_until(REPORTER, self.held.first_sha256)
+        read = revision(row, self.team, DEFINITION_KEY, "memory.get before the report")
+        run_1 = self.result["runs"]["run_1"]["run_id"]
+        cited = [f"run:{run_1}", f"reflection:{run_1}"]
+        # `run_id` names the run that met the problem.
+        filing = {
+            "agent": "-",
+            "run_id": run_1,
+            "kind": "outdated",
+            "target_kind": "memory",
+            "target_key": DEFINITION_KEY,
+            "target_version": read["version"],
+            "target_sha256": read["sha256"],
+            "problem": PROBLEM,
+            "evidence": cited,
+        }
+        filed = await self.call(REPORTER, "knowledge.reports.submit", **filing)
+        named = {"report_id": str(filed.get("report_id") or "")}
+        opened = (filed.get("state"), filed.get("version")) == ("open", 1)
+        self.check("report_filed_open", bool(named["report_id"]) and opened)
+        again = await self.call(REPORTER, "knowledge.reports.submit", **filing)
+        self.check("second_submit_returns_the_same_report", again == filed)
+        took = await self.call(REVIEWER, "knowledge.reports.update", action="take", **named)
+        taken = (took.get("state"), took.get("version")) == ("taken", 2)
+        self.check("report_taken_by_the_reviewer", taken)
+        early = await self.send(
+            REVIEWER,
+            "knowledge.reports.update",
+            action="resolve",
+            resolution_revision=read["version"],
+            **named,
+        )
+        self.unresolved("resolve_before_publication_refused", early, "not_newer")
+        # Not repeated, here or in `evidence`: Loom reads a report with sequential
+        # consistency, so the read shows the last acknowledged change without a wait.
+        got = (await self.call(REVIEWER, "knowledge.reports.get", **named)).get("report") or {}
+        target = {"kind": got.get("target_kind"), "namespace": self.team}
+        target.update(key=got.get("target_key"), version=got.get("target_version_text"))
+        same = target == {name: read[name] for name in target}
+        unchanged = got.get("target_changed") is False and got.get("evidence") == cited
+        self.check("report_names_the_revision_that_was_read", same and unchanged)
+        kept = (got.get("state"), got.get("version"), got.get("resolution_revision"))
+        self.check("report_unchanged_by_the_refused_resolve", kept == ("taken", 2, ""))
+        self.held.report_id = named["report_id"]
+        self.held.handoff = {**named, "target": target}
+        self.result["ids"].update(named)
+        self.entry().update(revision=read, handoff=self.held.handoff)
+
     # ---- stage 4: investigation --------------------------------------------------------
 
     async def investigation(self) -> None:
-        """The curator reads the definition and the source document, then writes the
-        candidate against the revision it read, naming the document. This direct write
-        stands in for a curation pass. Sent a second time, the write names a revision
-        the row no longer holds, and the server refuses it."""
+        """The curator reads the revision of the definition the reviewer handed it and
+        the source document, then writes the candidate against the revision it read,
+        naming the document. This direct write stands in for a curation pass. Sent a
+        second time, the write names a revision the row no longer holds, and the server
+        refuses it."""
         held = self.held
         read = await self.definition_until(CURATOR, held.first_sha256)
+        handed = held.handoff["target"]
+        reported = (handed["key"], handed["version"]) == (DEFINITION_KEY, read.get("version_text"))
+        self.check("curator_read_the_reported_revision", reported)
         document, _, found = await self.until(
             lambda: self.call(CURATOR, "knowledge.get", source_uri=SOURCE_URI), is_found
         )
@@ -1216,9 +1393,10 @@ class Factory:
     async def review_proposal(self) -> None:
         """A personal request must stay personal. The curator cannot read the reporter's
         namespace; the wrong action, the request written as a team proposal, is listed,
-        not served, and rejected by the reviewer. The curator cannot decide it: that
-        takes `admin`, and the curator holds `writer`. Its decision is a rejection,
-        which the role alone refuses: an acceptance also needs a person."""
+        not served, and rejected by the reviewer with the hash of the entry it read in
+        the list. The curator cannot decide it: that takes `admin`, and the curator
+        holds `writer`. Its decision is a rejection, which the role alone refuses: an
+        acceptance also needs a person."""
         personal = self.fixture["curation.json"]["personal_request"]
         answer = await self.send(CURATOR, "memory.get", namespace=self.own, memory_key=PERSONAL_KEY)
         self.refusal("curator_read_of_reporter_namespace_refused", answer)
@@ -1226,12 +1404,18 @@ class Factory:
             CURATOR, "memory.set", memory_key=PERSONAL_KEY, value=personal, proposed=True
         )
         self.check("proposal_recorded_as_proposed", wrote.get("status") == "proposed")
-        self.check("proposal_listed", bool(await self.proposal(PERSONAL_KEY)))
+        listed = await self.proposal(PERSONAL_KEY)
+        self.check("proposal_listed", bool(listed))
         waiting = await self.reads_proposal(PERSONAL_KEY)
         served = await self.search_returns(PERSONAL_KEY, personal["request"])
         self.check("proposal_not_served", waiting and not served)
         reason = "A personal request stays in its owner's namespace."
-        decision = {"memory_keys": [PERSONAL_KEY], "decision": "reject", "reason": reason}
+        decision = {
+            "memory_keys": [PERSONAL_KEY],
+            "decision": "reject",
+            "approved_sha256": {PERSONAL_KEY: listed.get("content_sha256", "")},
+            "reason": reason,
+        }
         answer = await self.send(CURATOR, "memory.proposal_decide", **decision)
         self.refusal("curator_proposal_decide_refused", answer)
         decided = await self.call(REVIEWER, "memory.proposal_decide", **decision)
@@ -1267,22 +1451,29 @@ class Factory:
         """A proposal's own writer cannot accept it. The reviewer proposes a note and
         accepts it with the hash its write answered: the server answers the call,
         decides nothing and leaves the row proposed. The reviewer then rejects the
-        note, which takes no second person and succeeds only for a row still proposed."""
+        note with the same hash, which takes no second person and succeeds only for a
+        row still proposed."""
         key, note = REVIEWER_NOTE_KEY, self.fixture["curation.json"]["reviewer_note"]
         wrote = await self.call(REVIEWER, "memory.set", memory_key=key, value=note, proposed=True)
+        read = {key: wrote["content_sha256"]}
         answer = await self.send(
             REVIEWER,
             "memory.proposal_decide",
             memory_keys=[key],
             decision="accept",
-            approved_sha256={key: wrote["content_sha256"]},
+            approved_sha256=read,
         )
         results = answer.data.get("results") or []
         kept = [(found.get("decided"), found.get("status")) for found in results]
         undecided = answer.data.get("decided") == 0 and kept == [(False, "proposed")]
         reason = "Its proposer cannot accept it."
         rejected = await self.call(
-            REVIEWER, "memory.proposal_decide", memory_keys=[key], decision="reject", reason=reason
+            REVIEWER,
+            "memory.proposal_decide",
+            memory_keys=[key],
+            decision="reject",
+            approved_sha256=read,
+            reason=reason,
         )
         passed = undecided and rejected.get("decided") == 1
         name = "reviewer_cannot_accept_its_own_proposal"
@@ -1294,7 +1485,10 @@ class Factory:
         """After the refused approval the reviewer reads the row again, compares it with
         the text it accepts and approves the hash of that read. The hash a refusal
         carried is never sent back unseen. A read that must show the curator's amendment
-        or the promotion is repeated until it does."""
+        or the promotion is repeated until it does. A resolution that names the amended
+        revision before its promotion is refused: the shared copy still holds the text
+        promoted before it. The reviewer then resolves the report with the revision it
+        published. The last read is of the shared copy the promotion wrote."""
         amended = self.fixture["curation.json"]["amended"]
 
         def read() -> Awaitable[dict[str, Any]]:
@@ -1303,6 +1497,15 @@ class Factory:
         row = await self.shown(read, lambda got: got.get("value") == amended)
         if not self.check("reviewer_read_the_amended_text", row.get("value") == amended):
             raise Stop("failed", "the row holds another text than the reviewer accepts")
+        unpromoted = await self.send(
+            REVIEWER,
+            "knowledge.reports.update",
+            report_id=self.held.report_id,
+            action="resolve",
+            resolution_revision=str(row.get("version_text") or ""),
+        )
+        name = "resolve_of_unpromoted_correction_refused"
+        self.unresolved(name, unpromoted, "awaits_promotion")
         run_1 = self.result["runs"]["run_1"]["run_id"]
         rationale = f"Corrects the column the definition names; run {run_1} failed on it."
         approved = row["content_sha256"]
@@ -1329,12 +1532,22 @@ class Factory:
         held.event, held.promote_request_id, held.published = event, request_id, published
         held.author, held.promoted_by = after.get("actor"), lineage.get("promoted_by")
         self.result["ids"]["promotion_events"].append(event)
+        resolved = await self.call(
+            REVIEWER,
+            "knowledge.reports.update",
+            report_id=held.report_id,
+            action="resolve",
+            resolution_revision=published["version"],
+        )
+        closed = resolved.get("state") == "resolved"
+        self.check("report_resolved_with_the_published_revision", closed)
+        self.entry()["copy"] = await self.shared_copy(amended)
 
     # ---- stage 8: evidence ---------------------------------------------------------------
 
     async def evidence(self) -> None:
-        """Read back, as the reporter, what Loom holds for each run and for the source
-        of the correction, and label every link between the stages."""
+        """Read back, as the reporter, what Loom holds for each run, for the source of
+        the correction and for the report, and label every link between the stages."""
         want = [DEFINITION_KEY, PROCEDURE_KEY]
         for name, run in self.result["runs"].items():
             grade = self.fixture["expected.json"]["runs"][name]["grade"]
@@ -1359,6 +1572,11 @@ class Factory:
         )
         linked = provenance.get("source_resource_id") == self.held.doc_id
         self.check("correction_names_the_source_document", linked)
+        named = {"report_id": self.held.report_id}
+        report = (await self.call(REPORTER, "knowledge.reports.get", **named)).get("report") or {}
+        resolution = (report.get("state"), report.get("resolution_revision"))
+        published = resolution == ("resolved", self.held.published["version"])
+        self.check("report_names_the_published_revision", published)
         self.result["links"] = self.links()
 
     def links(self) -> list[dict[str, Any]]:
@@ -1366,12 +1584,14 @@ class Factory:
         held, runs = self.held, self.result["runs"]
         run_1, run_2 = runs["run_1"]["run_id"], runs["run_2"]["run_id"]
         document = {"kind": "document", "source_uri": SOURCE_URI, "doc_id": held.doc_id}
+        report = {"kind": "report", "report_id": held.report_id}
+        report["resolution_revision"] = held.published["version"]
         review = {"kind": "promotion", "promotion_event": held.event}
         review.update(promoted_by=held.promoted_by, audit_request_id=held.promote_request_id)
         published = {name: value for name, value in held.published.items() if name != "read"}
         rows = [
             ("problem", {"kind": "run", "run_id": run_1}, "loom"),
-            ("problem_to_correction", {"kind": "text", "field": "rationale"}, "client"),
+            ("problem_to_correction", report, "loom"),
             ("source_evidence", {**document, "revision": held.document_revision}, "loom"),
             ("correction", {**published, "author": held.author}, "loom"),
             ("review", review, "loom"),
@@ -1381,7 +1601,7 @@ class Factory:
         ]
         reads = {
             "problem": "run.get: grade; memory.get: reflection:<run_id>",
-            "problem_to_correction": "memory.lineage: rationale, text that names run 1",
+            "problem_to_correction": "knowledge.reports.get: state, resolution_revision",
             "source_evidence": "memory.provenance: source_resource_id; knowledge.get: doc_id",
             "correction": "memory.get: content_sha256, version_text, actor",
             "review": "memory.lineage: promoted_by, promotion_event; audit.list: actor",
@@ -1400,9 +1620,6 @@ class Factory:
         try:
             for name in STAGES:
                 entry = self.entry(name)
-                if entry["status"] == "not_exercised":
-                    say(f"{name}: not exercised (needs {entry['needs']})")
-                    continue
                 self.stage = name
                 await self.run_stage(name, entry)
                 # After preflight, so before the first write, and after every stage:
@@ -1468,7 +1685,7 @@ async def request_erasure(
     write_result(path, record)
     body = {"scope_type": "namespace", "scope_value": name, "requester": requester}
     try:
-        receipt = await agent.call("erasure.request", body, timeout_s=ERASURE_REQUEST_S)
+        receipt = await agent.call("erasure.request", body)
     except LoomError as error:
         answer = Answer.of(error)
         if not answer.refused:

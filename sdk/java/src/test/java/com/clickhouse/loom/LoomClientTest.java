@@ -23,6 +23,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -149,6 +150,42 @@ class LoomClientTest {
     GetResult missing = client(null).get("nope");
     assertFalse(missing.found());
     assertNull(missing.version());
+  }
+
+  @Test
+  void clientRaisesWhenCoverageMissing() {
+    // An older build serves today's row and names the field in ignored_args.
+    answer(200, "{\"found\":true,\"value\":\"today's text\",\"ignored_args\":[\"known_as_of\"]}");
+    Instant at = Instant.parse("2030-01-01T00:00:00Z");
+    LoomException e =
+        assertThrows(LoomException.class, () -> client(null).get("seat_pref", at, null));
+    assertEquals(LoomClient.PAST_TIME_NOT_ANSWERED, e.code());
+    assertEquals("dependency", e.category());
+    assertTrue(e.retryable());
+    assertTrue(e.getMessage().contains("known_as_of"));
+    assertEquals("2030-01-01T00:00:00Z", seen.get(0).body().get("known_as_of").asText());
+    assertFalse(seen.get(0).body().has("as_of"));
+
+    answer(200, "{\"found\":false,\"verdict\":\"no_recorded_assertion\","
+        + "\"coverage\":{\"complete\":true}}");
+    GetResult r = client(null).get("seat_pref", null, at);
+    assertFalse(r.found());
+    assertEquals("no_recorded_assertion", r.raw().get("verdict").asText());
+    assertEquals("2030-01-01T00:00:00Z", seen.get(1).body().get("as_of").asText());
+  }
+
+  @Test
+  void opWithoutCoverageDoesNotRaise() {
+    answer(200, "{\"found\":true}");
+    assertTrue(client(null).get("seat_pref").found());
+    // An op whose answer has no coverage block keeps its as_of, through the generic call.
+    answer(200, "{\"results\":[]}");
+    JsonNode listed =
+        client(null)
+            .call("memory.search_trace", Map.of("query", "q", "as_of", "2030-01-01T00:00:00Z"));
+    assertEquals(0, listed.get("results").size());
+    assertEquals("/v1/memory.search_trace", seen.get(1).path());
+    assertEquals("dev", seen.get(1).body().get("org").asText());
   }
 
   @Test
@@ -413,5 +450,58 @@ class LoomClientTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> LoomClient.builder().baseUrl(url()).org("o").namespace("n").agent(" ").build());
+  }
+
+  private static final String RUN_HEADER = "X-Loom-Run-Id";
+
+  private Seen last() {
+    return seen.get(seen.size() - 1);
+  }
+
+  @Test
+  void withRunSendsTheRunHeader() {
+    answer(200, "{\"results\":[]}");
+    Map<String, String> labels =
+        Map.of(" run-1 ", "run-1", "\trun-1\r\n", "run-1", "run 1 ~ {a=b}", "run 1 ~ {a=b}");
+    labels.forEach(
+        (id, label) -> {
+          client(null).withRun(id).search("which seat?", 5);
+          assertEquals(label, last().header(RUN_HEADER), "id <" + id + ">");
+          // The label is a header only: a body run_id would filter the search.
+          assertTrue(last().body().path("run_id").isMissingNode());
+          assertEquals("which seat?", last().body().get("query").asText());
+        });
+    assertEquals(labels.size(), seen.size());
+  }
+
+  @Test
+  void withRunLeavesTheParentUnlabelled() {
+    answer(200, "{\"found\":false}");
+    LoomClient parent = client("tok");
+    LoomClient bound = parent.withRun("run-1");
+
+    bound.get("k");
+    assertEquals("run-1", last().header(RUN_HEADER));
+    // The bound client keeps the parent's server, token and identity.
+    assertEquals("Bearer tok", last().header("Authorization"));
+    assertEquals("java-test", last().body().get("agent").asText());
+
+    parent.get("k");
+    assertNull(last().header(RUN_HEADER));
+    assertEquals(2, seen.size());
+  }
+
+  @Test
+  void anUnsendableRunIdSendsNoHeader() {
+    answer(200, "{\"found\":false}");
+    List<String> ids = new ArrayList<>(List.of("", "   ", "rün", "a\nb", "a\tb", "a\u007fb"));
+    ids.add(null);
+    for (String id : ids) {
+      // From a labelled client: the id given replaces its label.
+      GetResult r = client(null).withRun("run-1").withRun(id).get("k");
+      assertFalse(r.found());
+      assertNull(last().header(RUN_HEADER), "id <" + id + ">");
+    }
+    assertEquals(ids.size(), seen.size());
   }
 }

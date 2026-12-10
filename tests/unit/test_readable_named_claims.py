@@ -1,8 +1,8 @@
-"""The namespaces the MCP transport tells a token to name are exactly the
-named claims the gate lets it read: `readable_named_claims` and
-`authz.check_authorized(VIEWER, ns)` agree for every kind of token. And the
-default an unaddressed call lands in is one the gate lets it write, whenever
-it may write any of its claims."""
+"""`readable_named_claims` lists exactly the named claims the whole gate lets a
+token read: it and `authz.check_authorized(VIEWER, ns)` agree for every kind of
+token here. And the default an unaddressed call lands in is one the gate lets it
+write, whenever it may write any of its claims. A platform admin's default and the
+names it is told leave platform reach out (`test_mcp_default_namespace.py`)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from server.auth import authz
 from server.auth.context import readable_named_claims
 from server.auth.jwt import AuthInfo
 from server.operations.base import Role
+from tests.unit.principals import acting_as
 
 ORG = "o"
 RESTRICTED = frozenset({"secret"})
@@ -149,7 +150,8 @@ def test_the_named_claims_are_the_ones_the_gate_lets_the_token_read(kind: str) -
 
 @pytest.mark.parametrize("kind", list(TOKENS))
 def test_the_default_is_one_the_gate_lets_the_token_write(_default_inputs, kind: str) -> None:
-    from server.identity.app.caller_home import caller_org, default_and_readable
+    from server.auth.context import caller_org
+    from server.identity.app.caller_home import default_and_readable
 
     token = TOKENS[kind]
     org = caller_org(token) or ORG
@@ -256,3 +258,49 @@ def test_a_flat_service_account_reads_its_claims_through_its_creator(
     token = _token("sa:inherits", ("team", "solo", "left"), is_service_account=True)
     assert asyncio.run(readable_named_claims(token, ORG)) == ["team"]
     assert set(calls) == {"sa:inherits"}
+
+
+def test_a_platform_admins_claims_name_no_namespace_of_another_org(monkeypatch) -> None:
+    """Platform authority reaches another org's `team`; the claim's `team` is a namespace
+    of the admin's own org, so neither the named claims nor an `all_mine` fan-out there
+    takes it as the caller's. A grant held there under the admin's name counts, as it
+    does at the gate."""
+    from server.auth import context
+
+    async def _granted(org: str, subjects: list[str]) -> set[str]:
+        return {"docs"} if org == ORG else set()
+
+    async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(context, "_granted_namespaces", _granted)
+    monkeypatch.setattr("server.auth.aliases.subject_aliases", _aliases)
+    admin = _token("alice", ("team", "home"), org="other", roles=(Role.PLATFORM_ADMIN,))
+    assert asyncio.run(_gate_reads(admin, "team"))
+    assert asyncio.run(readable_named_claims(admin, ORG)) == []
+    assert asyncio.run(readable_named_claims(admin, "other")) == ["team", "home"]
+    with acting_as(admin):
+        assert asyncio.run(context.resolve_my_namespaces(ORG)) == ["docs"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"session_id": "s", "first_party": False},  # a third-party client's session
+        {"ns_roles": (("board", "admin"), ("home", "admin"))},  # a scoped token
+    ],
+    ids=["third-party session", "scoped"],
+)
+def test_a_role_only_platform_admin_reads_nothing_in_another_org(
+    extra: dict[str, Any],
+) -> None:
+    """A token holding `platform_admin` it does not wield counts it as writer: the org-wide
+    rollup reads none of another org, as the gate admits none of its namespaces by the
+    names its claim shares with them."""
+    from server.auth import context
+
+    admin = _token("alice", ("board", "home"), org="other", roles=(Role.PLATFORM_ADMIN,), **extra)
+    assert not context.reads_every_namespace(admin, ORG)
+    assert not asyncio.run(_gate_reads(admin, "board"))
+    with acting_as(admin):
+        assert not asyncio.run(context.resolve_org_scope(ORG)).accessible

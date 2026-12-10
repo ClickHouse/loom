@@ -17,7 +17,7 @@ import pytest
 from server.core import provider_process as pp
 from server.insights.app import provider_barrier as barrier
 
-pytestmark = pytest.mark.skipif(not pp.host_proof(), reason="needs /proc")
+pytestmark = pytest.mark.skipif(not pp.host_proof(), reason="this host gives no process identity")
 
 
 _KEYS = ("host", "boot", "container", "pidns", "pid", "start", "namespace", "pod")
@@ -112,7 +112,18 @@ def test_the_container_id_is_read_from_the_mounts(
         assert pp._container() == want
 
 
-@pytest.mark.parametrize("part", [{"host": "elsewhere"}, {"boot": "another-boot"}])
+@pytest.mark.parametrize(
+    "part",
+    [
+        pytest.param(
+            {"host": "elsewhere"},
+            marks=pytest.mark.skipif(
+                sys.platform == "darwin", reason="a Mac's boot session id alone names its boot"
+            ),
+        ),
+        {"boot": "another-boot"},
+    ],
+)
 def test_another_host_or_boot_proves_nothing(part: dict[str, str]) -> None:
     assert not pp.proves_stopped(_with(pid=_dead_pid(), **part))
 
@@ -158,7 +169,7 @@ async def test_this_host_retires_its_dead_participants_once_their_queries_ended(
         _row(dead, gone),
         _row(busy, gone),
         _row(paused, _with(pid=str(os.getppid()), start=pp._start_ticks(os.getppid()))),
-        _row(remote, _with(host="elsewhere", pid=_dead_pid())),
+        _row(remote, _with(host="elsewhere", boot="another-boot", pid=_dead_pid())),
     ]
     monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
     monkeypatch.setattr(

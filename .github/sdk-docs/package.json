@@ -9,7 +9,7 @@
   },
   "pnpm": {
     "overrides": {
-      "minimatch@>=7 <11.0.1": "11.0.9"
+      "minimatch@>=7 <11.0.10": "11.0.10"
     },
     "patchedDependencies": {
       "typedoc@0.28.20": "patches/typedoc@0.28.20.patch"

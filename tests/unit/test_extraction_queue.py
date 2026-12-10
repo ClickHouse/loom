@@ -829,8 +829,13 @@ def test_the_supervisor_pass_reads_its_config_from_settings(
     monkeypatch.setattr(settings, "extraction_queue_lease_seconds", 120)
     monkeypatch.setattr(settings, "extraction_queue_max_attempts", 2)
     monkeypatch.setattr(settings, "extraction_queue_namespace_concurrency", 1)
+    monkeypatch.setattr(settings, "extraction_queue_prompt_cache_ttl", "5m")
     assert worker._config_from_settings() == worker.ExtractionQueueConfig(
-        max_batches_per_pass=5, lease_seconds=120, max_attempts=2, namespace_concurrency=1
+        max_batches_per_pass=5,
+        lease_seconds=120,
+        max_attempts=2,
+        namespace_concurrency=1,
+        prompt_cache_ttl="5m",
     )
 
 
@@ -950,7 +955,8 @@ async def test_a_replays_stored_row_is_spend_of_its_namespace_and_its_user(
     _spending(monkeypatch, [_session_row("org-a", "one", "s1")], {"s1": (1000, 100)})
     await worker.run_pass(worker.ExtractionQueueConfig())
 
-    ch = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"), ddl("namespaces"))
+    tables = ("agent_events", "agent_events_private", "agent_spend_hourly", "namespaces")
+    ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
     (row,) = (event.to_row() for event in emitted)
     del row["args"]  # empty, the column's default: the local insert cannot type an empty map
     await ch.insert("loom.agent_events", [row])
@@ -971,6 +977,78 @@ async def test_a_replay_that_made_no_model_call_writes_no_ledger_row(
     _replaying(monkeypatch, ModelCallRefused("refused", hold_s=600.0, gateway_status=429))
     res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
     assert (res.skipped, emitted) == (1, [])
+
+
+# ---------------------------------------------------------------- prompt cache lifetime
+
+
+class _Messages:
+    """Stands in for the shared HTTP client: records each Messages API request body."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def post(self, url: str, *, json: dict[str, Any], **_kw: Any) -> httpx.Response:
+        self.sent.append(json)
+        reply = {
+            "content": [{"type": "text", "text": "{}"}],
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        return httpx.Response(200, json=reply, request=httpx.Request("POST", url))
+
+
+async def _replayed_and_inline_cache_controls(
+    monkeypatch: pytest.MonkeyPatch, cfg: worker.ExtractionQueueConfig
+) -> list[dict[str, str]]:
+    """The cache breakpoint of a model call one replay of a pass under `cfg` makes, then
+    of the same call made outside the worker."""
+    from server.llm import anthropic as anthropic_mod
+    from server.llm import traits
+    from server.memory.app.extract import handler as extract_handler_mod
+
+    traits.reset_for_tests()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    http = _Messages()
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: http)
+    _ledger(monkeypatch)
+    ch = StubCH()
+    ch.query_all_returns = [[_session_row("org-a", "one", "s1")]]
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    client = anthropic_mod.AnthropicLLMClient(model="claude-sonnet-5-5")
+
+    async def _extracts(inp: Any, **_kw: Any) -> Any:
+        await client.complete("extraction instructions", "one session")
+        return SimpleNamespace(written=[1])
+
+    monkeypatch.setattr(extract_handler_mod, "handle_memory_set_from_messages", _extracts)
+    assert (await worker.run_pass(cfg)).done_count == 1
+    await client.complete("extraction instructions", "an inline call")
+    return [body["system"][0]["cache_control"] for body in http.sent]
+
+
+@pytest.mark.asyncio
+async def test_a_replays_model_call_asks_for_the_one_hour_cache_and_a_call_outside_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replay that starts more than five minutes after the last one with the same prompt
+    prefix would write it again on the provider's five-minute default; every other caller
+    keeps that default."""
+    cfg = worker.ExtractionQueueConfig()
+    assert await _replayed_and_inline_cache_controls(monkeypatch, cfg) == [
+        {"type": "ephemeral", "ttl": "1h"},
+        {"type": "ephemeral"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_configured_for_five_minutes_sends_no_lifetime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = worker.ExtractionQueueConfig(prompt_cache_ttl="5m")
+    assert await _replayed_and_inline_cache_controls(monkeypatch, cfg) == [
+        {"type": "ephemeral"},
+        {"type": "ephemeral"},
+    ]
 
 
 # ---------------------------------------------------------------- held, backoff, TTL
@@ -1506,3 +1584,354 @@ def test_the_lease_is_raised_above_the_pass_deadline_whatever_it_is_set_to(
     monkeypatch.setattr(settings, "extraction_queue_interval_seconds", 60)
     monkeypatch.setattr(settings, "extraction_queue_lease_seconds", 120)
     assert worker._config_from_settings().lease_seconds == 300
+
+
+# ------------------------------------------------ rows written after the run closed
+
+RUN = "cc-s1"
+CLOSED_AT = datetime(2026, 9, 12, 9, 0)
+REPLAYED_AT = datetime(2026, 9, 12, 9, 5)
+OWN_USER = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+
+
+def _memory_id(n: int) -> str:
+    return f"00000000-0000-0000-0000-{n:012d}"
+
+
+def _run(status: str, **metadata: Any) -> dict[str, Any]:
+    """The ledger row of RUN: `active`, or closed with the metadata its close stored."""
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u1",
+        "session_id": "-",
+        "run_id": RUN,
+        "goal": "a session",
+        "user_request": "",
+        "expected_outcome": "",
+        "environment": "",
+        "model": "",
+        "consumer": "",
+        "status": status,
+        "started_at": CLOSED_AT - timedelta(hours=1),
+        "completed_at": None if status == "active" else CLOSED_AT,
+        "duration_ms": 0,
+        "final_response": "",
+        "confidence": 0.0,
+        "memories_used": [],
+        "memories_written": [],
+        "metadata": json.dumps(metadata),
+    }
+
+
+class _RunWorld:
+    """What a replay and a close read and write for RUN: its ledger row, the live heads
+    under it, the ids each version write named, each key's embeddings re-emit, and the
+    parameters of each retention read."""
+
+    def __init__(self, run: dict[str, Any] | None) -> None:
+        self.run = run
+        self.heads: dict[str, Any] = {}
+        self.revised: list[list[str]] = []
+        self.reemitted: dict[str, list[dict[str, Any]]] = {}
+        self.retention_reads: list[dict[str, Any]] = []
+
+    def write(self, n: int, **cols: Any) -> str:
+        """A head `k<n>` under RUN at confidence 0.8, as a write lands it; its id."""
+        from tests.unit.memory_rows import memory_head
+
+        self.heads[_memory_id(n)] = memory_head(
+            org="o",
+            namespace="n",
+            agent="a",
+            user_id="u1",
+            memory_id=_memory_id(n),
+            memory_key=f"k{n}",
+            run_id=RUN,
+            **{"confidence": 0.8, **cols},
+        )
+        return _memory_id(n)
+
+    def confidence(self) -> dict[str, float]:
+        return {h.memory_key: h.confidence for h in self.heads.values()}
+
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+        return self.run if "loom.agent_runs" in sql else None
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if "AS locked" not in sql:  # every read but the retention's finds nothing
+            return []
+        self.retention_reads.append(dict(params))
+        ids = params.get("ids")
+        return [
+            {
+                "memory_id": mid,
+                "memory_key": h.memory_key,
+                "memory_type": h.memory_type,
+                "pinned": int(h.pinned),
+                "verified_at": h.verified_at,
+                "status": h.status,
+                "locked": 0,
+            }
+            for mid, h in self.heads.items()
+            if ids is None or mid in ids
+        ]
+
+    async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
+        if table == "loom.agent_runs":
+            self.run = dict(rows[0])
+
+    async def execute(self, sql: str, params: Any = None) -> None:
+        return None
+
+    async def write_versions_by_ids(
+        self, org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+    ) -> int:
+        self.revised.append(list(ids))
+        for mid in ids:
+            changed = dict(update(self.heads[mid]))
+            assert isinstance(changed.pop("version"), int)
+            self.heads[mid] = self.heads[mid].model_copy(update=changed)
+        return len(ids)
+
+    async def reemit_embedding_rows_for_key(self, *identity: str, **overrides: Any) -> int:
+        self.reemitted.setdefault(identity[-1], []).append(overrides)
+        return 1
+
+
+@pytest.fixture
+def run_world(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`_RunWorld` under the run ledger and the memory store, with the retention's
+    settings fixed: half the confidence, never below 0.05, a 7-day expiry."""
+    from server.memory import store as memory_repo
+    from server.settings import settings
+    from server.tasks.app import run as run_handlers
+
+    def world_of(run: dict[str, Any] | None) -> _RunWorld:
+        world = _RunWorld(run)
+        monkeypatch.setattr(run_handlers, "get_client", lambda: world)
+        monkeypatch.setattr(run_handlers, "_now", lambda: REPLAYED_AT)
+        monkeypatch.setattr(memory_repo, "write_versions_by_ids", world.write_versions_by_ids)
+        monkeypatch.setattr(
+            memory_repo, "reemit_embedding_rows_for_key", world.reemit_embedding_rows_for_key
+        )
+        return world
+
+    monkeypatch.setattr(settings, "memory_expiry_demote_factor", 0.5)
+    monkeypatch.setattr(settings, "memory_expiry_demote_floor", 0.05)
+    monkeypatch.setattr(settings, "memory_run_complete_expire_days", 7)
+    return world_of
+
+
+async def _replay(monkeypatch: pytest.MonkeyPatch, handler: Any, *, run_id: str = RUN) -> int:
+    """One replay of a request that named `run_id`, queued by a token narrowed to u1,
+    whose handler is `handler()`: it lands its rows and answers its results."""
+    import server.memory.app.extract.handler as mx
+    from server.memory.api.models_bulk import MemorySetFromMessagesOutput
+
+    async def stub(input: Any, *, rule_agent: str) -> MemorySetFromMessagesOutput:
+        assert input.run_id == run_id
+        return MemorySetFromMessagesOutput(written=await handler())
+
+    monkeypatch.setattr(mx, "handle_memory_set_from_messages", stub)
+    payload, _, _ = q.payload_for(_input(run_id=run_id), scope=OWN_USER)
+    return await queue.replay_row(
+        {"org": "o", "namespace": "n", "user_id": "u1", "payload": payload}
+    )
+
+
+def _wrote(world: _RunWorld, n: int, **cols: Any) -> Any:
+    """The handler's result for a row `k<n>` it inserted under RUN."""
+    from server.memory.api.models_bulk import _BulkSetResult
+
+    return _BulkSetResult(memory_key=f"k{n}", version=7, memory_id=world.write(n, **cols))
+
+
+def _restated(n: int) -> Any:
+    """The handler's result for a fact that repeats row `k<n>`: no row inserted."""
+    from server.memory.api.models_bulk import _BulkSetResult
+
+    return _BulkSetResult(memory_key=f"k{n}", version=0)
+
+
+async def test_rows_replayed_after_a_demoting_close_are_demoted_once(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when a row extracted after `run.complete(retain="demote")` keeps full
+    confidence on its memory row or on its embeddings row, or when a row the close
+    already demoted, which the extraction restates, is demoted again."""
+    world = run_world(_run("completed", retain="demote"))
+    world.write(1, confidence=0.4)  # written before the close, which demoted it
+
+    async def handler() -> list[Any]:
+        return [_wrote(world, 2), _restated(1)]
+
+    assert await _replay(monkeypatch, handler) == 2
+    assert world.confidence() == {"k1": 0.4, "k2": 0.4}
+    assert world.reemitted == {"k2": [{"confidence": 0.4}]}
+    # The retention read names the run and the one row this replay inserted, inside
+    # the enqueuer's read scope.
+    (read,) = world.retention_reads
+    assert (read["rid"], read["ids"]) == (RUN, [_memory_id(2)])
+    assert "u1" in read.values()
+
+
+async def test_rows_replayed_after_an_expiring_close_take_the_expiry(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when a row extracted after `run.complete(retain="expire")` gets no expiry
+    on its memory row or on its embeddings row, or a row the close reached gets a
+    later one."""
+    world = run_world(_run("completed", retain="expire"))
+    closes_expiry = CLOSED_AT + timedelta(days=7)
+    world.write(1, expires_at=closes_expiry, on_expire="demote")
+
+    async def handler() -> list[Any]:
+        return [_wrote(world, 2)]
+
+    assert await _replay(monkeypatch, handler) == 1
+    expiry = REPLAYED_AT + timedelta(days=7)
+    late = world.heads[_memory_id(2)]
+    assert (late.expires_at, late.on_expire, late.confidence) == (expiry, "demote", 0.8)
+    assert late.expire_reason == f"run {RUN} completed (retain=expire)"
+    assert world.heads[_memory_id(1)].expires_at == closes_expiry
+    assert world.reemitted == {"k2": [{"expires_at": expiry}]}
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        _run("active", retain="demote"),  # the key is a client's until a close writes it
+        _run("completed", retain="keep"),
+        _run("completed", closed_by="idle", retain="keep"),
+        _run("completed"),  # closed by a build that records no mode
+        None,
+    ],
+    ids=["active", "kept", "idle close", "no mode recorded", "no such run"],
+)
+async def test_a_replay_for_an_active_or_kept_run_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any, run: dict[str, Any] | None
+) -> None:
+    """Fails when a replay revises its rows under a run that nobody closed with `demote`
+    or `expire`: a run still active gets its mode from its own close."""
+    world = run_world(run)
+
+    async def handler() -> list[Any]:
+        return [_wrote(world, 2)]
+
+    assert await _replay(monkeypatch, handler) == 1
+    assert world.confidence() == {"k2": 0.8}  # the handler's row landed, as written
+    assert (world.revised, world.reemitted, world.retention_reads) == ([], {}, [])
+
+
+async def test_a_replay_that_names_no_run_reads_none(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when a request with no run id costs a ledger read, or takes the mode of a
+    run stored under the sentinel."""
+    world = run_world(_run("completed", retain="demote"))
+    ledger_reads: list[str] = []
+    point_read = world.query_one
+
+    async def counted(sql: str, params: Any = None) -> Any:
+        ledger_reads.append(sql)
+        return await point_read(sql, params)
+
+    monkeypatch.setattr(world, "query_one", counted)
+
+    async def handler() -> list[Any]:
+        return [_wrote(world, 2)]
+
+    assert await _replay(monkeypatch, handler, run_id="-") == 1
+    assert world.confidence() == {"k2": 0.8}
+    assert (ledger_reads, world.revised) == ([], [])
+
+
+async def test_a_replay_keeps_a_pinned_late_row(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when the late retention revises a row the close would have retained: a
+    pinned or verified row, an observation or a reflection."""
+    world = run_world(_run("completed", retain="demote"))
+
+    async def handler() -> list[Any]:
+        return [
+            _wrote(world, 2, pinned=True),
+            _wrote(world, 3, verified_at=CLOSED_AT),
+            _wrote(world, 4, memory_type="episodic"),
+            _wrote(world, 5, memory_type="reflection"),
+            _wrote(world, 6),
+        ]
+
+    assert await _replay(monkeypatch, handler) == 5
+    assert world.confidence() == {"k2": 0.8, "k3": 0.8, "k4": 0.8, "k5": 0.8, "k6": 0.4}
+    assert world.revised == [[_memory_id(6)]]
+    assert world.reemitted == {"k6": [{"confidence": 0.4}]}
+
+
+async def test_a_replay_whose_run_closes_mid_handler_demotes_once(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when the run is read after the handler: a `run.complete(retain="demote")`
+    that lands while the handler runs demotes the row the handler has written, and the
+    replay would then demote it a second time."""
+    from server.memory import store as memory_repo
+    from server.tasks.api.models_run import RunCompleteInput
+    from server.tasks.app import run as run_handlers
+
+    async def no_event(**_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(memory_repo, "record_usage_event", no_event)
+    world = run_world(_run("active"))
+
+    async def handler() -> list[Any]:
+        written = [_wrote(world, 2)]
+        closed = await run_handlers.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id=RUN,
+                status="completed",
+                outcome="none",
+                retain="demote",
+            )
+        )
+        assert (closed.retain, closed.demoted) == ("demote", 1)
+        return written
+
+    assert await _replay(monkeypatch, handler) == 1
+    assert world.run is not None
+    assert (world.run["status"], json.loads(world.run["metadata"])) == (
+        "completed",
+        {"retain": "demote"},
+    )
+    assert world.confidence() == {"k2": 0.4}
+    assert world.revised == [[_memory_id(2)]]  # the close's write, and no second one
+    assert world.reemitted == {"k2": [{"confidence": 0.4}]}
+
+
+async def test_a_late_retention_that_fails_keeps_the_replays_count(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when an error of the late retention fails the replay: its rows are
+    written, and a retry would restate them and reach none."""
+    from server.memory import store as memory_repo
+
+    world = run_world(_run("completed", retain="demote"))
+
+    async def refused(*_: Any, **__: Any) -> int:
+        raise RuntimeError("the insert was refused")
+
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", refused)
+
+    async def handler() -> list[Any]:
+        return [_wrote(world, 2)]
+
+    with caplog.at_level("WARNING", logger="server.memory.app.run_retention"):
+        assert await _replay(monkeypatch, handler) == 1
+    assert world.confidence() == {"k2": 0.8}
+    assert [r.getMessage() for r in caplog.records if r.name.endswith("run_retention")] == [
+        f"run retention failed (non-fatal) for run {RUN}: the insert was refused"
+    ]

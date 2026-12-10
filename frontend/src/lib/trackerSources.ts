@@ -1,5 +1,6 @@
-import { ApiError } from "./errors";
+import type { WhoAmI } from "../api";
 import { joinState, type JoinPolicy, type JoinState } from "./joinActions";
+import { wieldedRoles } from "./role";
 
 /**
  * tracker sources on the Repositories page.
@@ -28,8 +29,15 @@ export interface TrackerSourceNamespace {
   /** False until the leader wrote the directory row; `join_policy` is then
    *  the rule the map will give it, and nothing can be joined yet. */
   registered: boolean;
+  /** The caller's own grant and request, which Leave and Withdraw end. */
   member_role: TrackerMemberRole;
   pending_role: TrackerPendingRole;
+  /** The role the caller holds the namespace with: its own grant's, else an inheriting
+   *  service account's creator's off a restricted namespace; a delegated token's, as its
+   *  gate admits it, its creator's within the token's claim (on a restricted namespace,
+   *  also at most its own grant, and none without one; `authz.delegated_role`).
+   *  Absent from a server that predates it, which reads as `member_role`. */
+  held_role?: TrackerMemberRole;
 }
 
 export interface TrackerContract {
@@ -83,17 +91,27 @@ export function freshnessOf(s: Pick<TrackerSource, "freshness">): TrackerFreshne
   return typeof issues === "number" && typeof prs === "number" ? { issues, prs, last_refresh_at } : null;
 }
 
+/** The role the caller reads a namespace with (`held_role`). */
+export function heldRole(ns: Pick<TrackerSourceNamespace, "member_role" | "held_role">): TrackerMemberRole {
+  return ns.held_role ?? ns.member_role;
+}
+
 /** A namespace the leader has not registered yet cannot be joined; every
- *  other standing is the BranchChip rule with `member_role` /
+ *  other standing is the BranchChip rule with the held role (`heldRole`) /
  *  `pending_role` in place of `my_status`. */
 export type TrackerNamespaceState = JoinState | "registering";
 
 export function namespaceState(
   ns: Pick<TrackerSourceNamespace, "member_role" | "pending_role" | "join_policy"> &
-    Partial<Pick<TrackerSourceNamespace, "registered">>,
+    Partial<Pick<TrackerSourceNamespace, "registered" | "held_role">>,
 ): TrackerNamespaceState {
   if (ns.registered === false) return "registering";
-  return joinState({ member: ns.member_role !== "", pending: ns.pending_role !== "", join_policy: ns.join_policy });
+  return joinState({
+    member: heldRole(ns) !== "",
+    pending: ns.pending_role !== "",
+    held: ns.member_role !== "",
+    join_policy: ns.join_policy,
+  });
 }
 
 /** Sources you read first, then the ones you can join at once, then by name
@@ -102,14 +120,6 @@ export function sortSources(sources: readonly TrackerSource[]): TrackerSource[] 
   const reads = (s: TrackerSource) => (s.namespaces.some((n) => namespaceState(n) === "member") ? 1 : 0);
   const instant = (s: TrackerSource) => (s.namespaces.some((n) => namespaceState(n) === "open") ? 1 : 0);
   return [...sources].sort((a, b) => reads(b) - reads(a) || instant(b) - instant(a) || a.name.localeCompare(b.name));
-}
-
-/** An absent op is a stated result, never an error banner. The transport answers an op
- *  this deployment does not serve with 404, or with an unknown-op code. */
-export function isOpAbsent(err: unknown): boolean {
-  if (!(err instanceof ApiError)) return false;
-  if (err.status === 404 || err.status === 405) return true;
-  return /^(UNKNOWN_OP|OP_NOT_FOUND|NOT_FOUND|UNKNOWN_OPERATION)$/.test(err.code);
 }
 
 /** The words a person knows a namespace by: its name, and its repos when
@@ -129,11 +139,11 @@ export function operatorOwned(source: Pick<TrackerSource, "origin">): boolean {
  *  maintains, once the deployment's tracker listing reports self-service on. Which of them
  *  it may use is `trackerVerbs`. */
 export function canAdminister(source: Pick<TrackerSource, "namespaces" | "origin">, opsPresent: boolean): boolean {
-  return opsPresent && source.origin === "registry" && source.namespaces.some((n) => n.member_role === "admin");
+  return opsPresent && source.origin === "registry" && source.namespaces.some((n) => heldRole(n) === "admin");
 }
 
-/** The token claims a tracker source's verbs read: its org and flat roles. */
-export type TrackerToken = { org?: string; roles?: string[] } | null;
+/** The token claims a tracker source's verbs read: its org and the flat roles the server counts. */
+export type TrackerToken = Pick<WhoAmI, "org" | "roles" | "wielded_roles"> | null;
 
 export interface TrackerVerbs {
   /** `tracker.source.set_mapping`, `rotate` and `remove`: each changes what every
@@ -147,25 +157,25 @@ const ADMIN_ROLES = new Set(["admin", "org_admin", "platform_admin"]);
 
 /** The tracker source verbs the caller may use, by the rule `server/tracker/app/sources.py`
  *  (`_authority`) applies: admin on every namespace of the source. A public namespace
- *  counts when the caller holds admin there (`member_role`). A private (restricted) one
+ *  counts when the caller holds admin there (`heldRole`). A private (restricted) one
  *  also needs a token of its org whose own role is admin, as the restricted gate caps
  *  every op at the token's role: a writer dashboard session cannot manage a private
- *  tracker; an admin-role token can. The server stays the authority (a scoped or
- *  delegated token's limits are not here). */
+ *  tracker; an admin-role token can. A delegated token's limits ride `held_role`; a
+ *  scoped token's are not here. The server stays the authority. */
 export function trackerVerbs(
   source: Pick<TrackerSource, "namespaces">,
   org: string,
   token: TrackerToken,
 ): TrackerVerbs {
-  const adminToken = !!token && token.org === org && (token.roles ?? []).some((r) => ADMIN_ROLES.has(r.toLowerCase()));
+  const adminToken = !!token && token.org === org && wieldedRoles(token).some((r) => ADMIN_ROLES.has(r.toLowerCase()));
   const administers = (n: TrackerSourceNamespace) =>
-    n.member_role === "admin" && (n.classification !== "restricted" || adminToken);
+    heldRole(n) === "admin" && (n.classification !== "restricted" || adminToken);
   const manage = source.namespaces.length > 0 && source.namespaces.every(administers);
   if (manage) return { manage, reason: "" };
   // The token is the reason only when the session administers every namespace.
   const blockedPrivate =
     !adminToken &&
-    source.namespaces.every((n) => n.member_role === "admin") &&
+    source.namespaces.every((n) => heldRole(n) === "admin") &&
     source.namespaces.some((n) => n.classification === "restricted");
   return {
     manage,
@@ -385,7 +395,7 @@ export function bindableRecords(sources: readonly TrackerSource[], repo: string)
         restricted: ns.classification === "restricted",
         covers: ns.repos.includes(repo),
         repos: [...ns.repos],
-        admin: ns.member_role === "admin",
+        admin: heldRole(ns) === "admin",
       });
     }
   }

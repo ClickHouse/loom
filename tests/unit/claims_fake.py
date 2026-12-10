@@ -1,6 +1,7 @@
 """Deployment-wide claims and leases held in process memory, for tests whose
 ClickHouse fake has no lock table: `memory_claims(monkeypatch)` for claims
 (`server.core.leases.holding`), `held_leases(monkeypatch)` for `server.core.leases.take`,
+`keys_one_by_one(monkeypatch)` to send a fence's waves to a stubbed `take`, and
 `fake_key_locks(monkeypatch)` for the memory keys' write locks."""
 
 from __future__ import annotations
@@ -35,9 +36,14 @@ class _MemoryClaim:
         self.claims = claims
         self.name = name
         self.renewed_at = time.monotonic()
+        self.expiring = False
+
+    def let_expire(self) -> None:
+        self.expiring = True  # held until its TTL: a release deletes nothing
 
     async def release(self) -> None:
-        self.claims.held.discard(self.name)
+        if not self.expiring:
+            self.claims.held.discard(self.name)
 
 
 def memory_claims(monkeypatch: Any) -> MemoryClaims:
@@ -83,7 +89,18 @@ def held_leases(monkeypatch: Any) -> list[HeldLease]:
         return taken[-1]
 
     monkeypatch.setattr(leases, "take", take)
+    keys_one_by_one(monkeypatch)
     return taken
+
+
+def keys_one_by_one(monkeypatch: Any) -> None:
+    """Send every wave of a fence through `leases.take`, for tests that stub it: the
+    batched `take_free` answers that the wave must go key by key."""
+
+    async def take_free(names: list[str], **_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(leases, "take_free", take_free)
 
 
 class FakeLockTable:
@@ -135,6 +152,13 @@ class FakeLockTable:
         if "FROM system.tables" in sql:
             return [{"engine": "KeeperMap"}] if p.get("table") == "_migration_lock" else []
         self._fail(sql)
+        if "FROM loom._migration_lock WHERE name IN" in sql:  # a wave's holder read
+            held = [
+                {"name": n, "stale": self._stale(self.keys[n])}
+                for n in p["names"]
+                if n in self.keys
+            ]
+            return sorted(held, key=lambda r: r["stale"])[:1]
         if "FROM loom._migration_lock" in sql:
             key = self.keys.get(p["name"])
             if key is None:
@@ -146,7 +170,18 @@ class FakeLockTable:
         self._fail(sql)
         p = params or {}
         key = self.keys.get(p.get("name", ""))
-        if sql.startswith("INSERT INTO loom._migration_lock"):
+        if sql.startswith("INSERT INTO loom._migration_lock") and "arrayJoin" in sql:
+            if any(n in self.keys for n in p["names"]):  # strict: every key or none
+                raise RuntimeError(
+                    "Code: 999. Transaction failed (Node exists). (KEEPER_EXCEPTION)"
+                )
+            for n in p["names"]:
+                self.keys[n] = {"holder": p["me"], "renewed": self.now(), "ttl": p["ttl"]}
+        elif "DELETE WHERE name IN" in sql:  # a wave's release
+            for n in p["names"]:
+                if self.holder(n) == p["me"]:
+                    del self.keys[n]
+        elif sql.startswith("INSERT INTO loom._migration_lock"):
             if key is not None:
                 raise RuntimeError(
                     "Code: 999. Transaction failed (Node exists). (KEEPER_EXCEPTION)"

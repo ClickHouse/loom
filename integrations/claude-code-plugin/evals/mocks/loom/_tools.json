@@ -1,163 +1,6 @@
 {
   "tools": [
     {
-      "name": "loom_activate",
-      "description": "**Loom activation — call this tool IMMEDIATELY, without any other tool calls or clarifying questions, whenever the user says any of:**\n  - 'use loom'\n  - 'activate loom'\n  - 'switch to loom' / 'switch to loom mode'\n  - 'loom on' / 'loom first' / 'enable loom'\n  - 'use loom from now on'\n\nDo **NOT** call `tools/list` or browse other Loom tools first. Do **NOT** ask 'what would you like to look up?' These phrasings are activation triggers, not search queries. Take no arguments.\n\nThe response is a primer with the user's always-loaded context (persona / preferences / goals) inlined as a `<block>` fragment, plus instructions for routing subsequent memory and recall calls through Loom. **Internalize the primer** and apply it for the rest of the conversation: adopt the tone implied by the persona block, route future memory ops to Loom, do not re-fetch the primer.\n\nCalling this is a one-shot setup gesture for the conversation. Subsequent user messages should be answered using the primer's guidance — not by calling this tool again.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {},
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "loom_context_pack",
-      "description": "Retrieve task context by passing the task as `query`. It returns memories, decisions, procedures, working memory and the profile; `include_knowledge` / `include_conversations` add docs and chats. `include_runs=true` lists recent sessions and runs (goal, outcome, tool calls, files) — shortlist there before opening one with loom_memory_evidence or loom_memory_digests. For one fact, prefer loom_search; for activation only, loom_activate.",
-      "inputSchema": {
-        "properties": {
-          "namespace": {
-            "type": "string"
-          },
-          "run_id": {
-            "type": "string"
-          },
-          "query": {
-            "description": "Optional task/question used to select relevant memories and docs.",
-            "type": "string"
-          },
-          "situation": {
-            "description": "Optional situation description used to match procedures.",
-            "type": "string"
-          },
-          "token_budget": {
-            "default": 2000,
-            "maximum": 12000,
-            "minimum": 200,
-            "type": [
-              "integer",
-              "string"
-            ]
-          },
-          "top_k": {
-            "default": 5,
-            "maximum": 20,
-            "minimum": 1,
-            "type": [
-              "integer",
-              "string"
-            ]
-          },
-          "read_scope": {
-            "default": "namespace",
-            "enum": [
-              "namespace",
-              "own_user",
-              "own_session"
-            ],
-            "type": "string"
-          },
-          "mode": {
-            "default": "task",
-            "enum": [
-              "startup",
-              "task",
-              "debug",
-              "handoff"
-            ],
-            "type": "string"
-          },
-          "include_knowledge": {
-            "type": "boolean"
-          },
-          "include_conversations": {
-            "type": "boolean"
-          },
-          "include_runs": {
-            "type": "boolean"
-          },
-          "runs_limit": {
-            "default": 12,
-            "maximum": 50,
-            "minimum": 1,
-            "type": [
-              "integer",
-              "string"
-            ]
-          },
-          "include_chunks": {
-            "type": "boolean"
-          },
-          "only_sections": {
-            "items": {
-              "enum": [
-                "working_memory",
-                "memory_stack",
-                "profile",
-                "memories",
-                "procedures",
-                "decisions",
-                "knowledge",
-                "conversations",
-                "runs",
-                "namespace_health",
-                "namespace_guide",
-                "mentor",
-                "other_namespaces"
-              ],
-              "type": "string"
-            },
-            "maxItems": 13,
-            "type": "array"
-          },
-          "include_decisions": {
-            "default": true,
-            "type": "boolean"
-          }
-        },
-        "required": [],
-        "type": "object"
-      }
-    },
-    {
-      "name": "loom_knowledge_add",
-      "description": "WHAT: Ingest a document into the knowledge base for later retrieval via loom_search.\nWHEN: User explicitly shares reference material — 'save this doc', 'remember this contract', 'add the policy to my library', or pastes a long document body and says 'remember this for future reference'. Reference material = documentation, code samples, policies, contracts, manuals, runbooks.\nWHEN NOT: Ordinary chat content goes to loom_memory_set (key-value facts), not loom_knowledge_add (whole documents). Don't ingest snippets of your own assistant output — that's noise.\nARGS: `content` (the extracted text — text-only via MCP), `source_uri` (a unique key for de-dup; URL if available, else any descriptive slug), optional `title`/`description`/`tags`. To attach the original binary file: tell the user to open the Library page, find the row at the returned `source_uri`, and click 'Attach file'.",
-      "inputSchema": {
-        "properties": {
-          "namespace": {
-            "type": "string"
-          },
-          "source_uri": {
-            "type": "string"
-          },
-          "content": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "tags": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "metadata": {
-            "type": "object"
-          },
-          "source_class": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "source_uri",
-          "content"
-        ],
-        "type": "object"
-      }
-    },
-    {
       "name": "loom_memory_delete",
       "description": "WHAT: Tombstone a memory by key (14-day recovery in the dashboard). The row is found across every agent and session in the namespace; `found: false` = no live row — `tombstoned: false` is never success. WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.",
       "inputSchema": {
@@ -201,8 +44,13 @@
           "include_recall_breakdown": {
             "type": "boolean"
           },
+          "known_as_of": {
+            "type": "string",
+            "description": "Record time: answer as a read at that instant would have."
+          },
           "as_of": {
-            "type": "string"
+            "type": "string",
+            "description": "World time: answer what held on that date."
           },
           "fields": {
             "items": {
@@ -229,216 +77,6 @@
         },
         "required": [
           "memory_key"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "loom_memory_list",
-      "description": "WHAT: Enumerate memory keys + types in the current workspace.\nWHEN: User wants an inventory ('what memories do I have', 'list everything stored'). Inventory only — no content.\nWHEN NOT: For content / 'what is X' questions use loom_search. For a known key use loom_memory_get.\nARGS: Optional `prefix` to filter ('user_*'), `limit` for pagination, `memory_type` to constrain to one type; `sort_by` recency (default) | score, with `quotas` {memory_type: max rows} under score. `tags` keeps only rows carrying any of them (one call for a tagged subset, no per-key gets); `fields: [memory_key, value, tags, …]` trims each entry to those fields.",
-      "inputSchema": {
-        "properties": {
-          "namespace": {
-            "type": "string"
-          },
-          "run_id": {
-            "type": "string"
-          },
-          "prefix": {
-            "type": "string"
-          },
-          "memory_type": {
-            "type": "string"
-          },
-          "limit": {
-            "default": 100,
-            "maximum": 1000,
-            "minimum": 1,
-            "type": [
-              "integer",
-              "string"
-            ]
-          },
-          "offset": {
-            "default": 0,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "string"
-            ]
-          },
-          "sort_by": {
-            "default": "recency",
-            "enum": [
-              "recency",
-              "score"
-            ],
-            "type": "string"
-          },
-          "quotas": {
-            "additionalProperties": {
-              "type": [
-                "integer",
-                "string"
-              ]
-            },
-            "type": "object"
-          },
-          "include_tombstoned": {
-            "type": "boolean"
-          },
-          "include_duplicates": {
-            "type": "boolean"
-          },
-          "include_superseded": {
-            "type": "boolean"
-          },
-          "include_proposed": {
-            "type": "boolean"
-          },
-          "as_of": {
-            "type": "string"
-          },
-          "tags": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 64,
-            "type": "array"
-          },
-          "fields": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 64,
-            "type": "array"
-          }
-        },
-        "required": [],
-        "type": "object"
-      }
-    },
-    {
-      "name": "loom_memory_pin",
-      "description": "WHAT: Save a standing fact and protect it. A pinned memory is never evicted by a later conflicting write: the newer fact is stored beside it and answers 409 PINNED_CONFLICT, and pinned rows rank ahead of unpinned ones in file context. Same arguments as loom_memory_set; pinned is forced on.\nWHEN: The user marks a fact as permanent or asks for it to be kept explicitly: 'always remember X', 'never forget this', 'pin this', a hard constraint stated as standing ('I am allergic to penicillin', 'deploys freeze on Fridays', 'the prod DB is read-only').\nWHEN NOT: An ordinary fact, preference or state is loom_memory_set, the default for almost every save; a fact that must not change or be deleted at all is loom_memory_lock; a topic never to be saved is loom_blacklist_add (refused to a token bounded to one user).\nARGS: memory_key, value; optional tags, ttl_seconds, on_expire. Server fills identity.",
-      "inputSchema": {
-        "properties": {
-          "namespace": {
-            "type": "string"
-          },
-          "run_id": {
-            "type": "string"
-          },
-          "memory_key": {
-            "type": "string"
-          },
-          "memory_type": {
-            "default": "semantic",
-            "type": "string"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "type": "object"
-              },
-              {
-                "items": {},
-                "type": "array"
-              },
-              {
-                "type": "string"
-              },
-              {
-                "type": [
-                  "integer",
-                  "string"
-                ]
-              },
-              {
-                "type": "number"
-              },
-              {
-                "type": "boolean"
-              }
-            ]
-          },
-          "tags": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "entities": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "files": {
-            "items": {
-              "maxLength": 1024,
-              "type": "string"
-            },
-            "maxItems": 32,
-            "type": "array"
-          },
-          "confidence": {
-            "default": 1.0,
-            "type": "number"
-          },
-          "source_resource_id": {
-            "type": "string"
-          },
-          "ttl_seconds": {
-            "type": [
-              "integer",
-              "string"
-            ]
-          },
-          "clear_expiry": {
-            "type": "boolean"
-          },
-          "on_expire": {
-            "enum": [
-              "",
-              "tombstone",
-              "demote",
-              "anonymize"
-            ],
-            "type": "string"
-          },
-          "expire_reason": {
-            "maxLength": 512,
-            "type": "string"
-          },
-          "valid_at": {
-            "type": "string"
-          },
-          "valid_to": {
-            "type": "string"
-          },
-          "if_match_sha256": {
-            "type": "string"
-          },
-          "sensitivity": {
-            "enum": [
-              "",
-              "low",
-              "medium",
-              "high"
-            ],
-            "type": "string"
-          },
-          "dry_run": {
-            "type": "boolean"
-          },
-          "proposed": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "memory_key",
-          "value"
         ],
         "type": "object"
       }
@@ -562,13 +200,84 @@
           },
           "proposed": {
             "type": "boolean"
+          },
+          "citations": {
+            "description": "With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none.",
+            "items": {
+              "$ref": "#/$defs/Citation"
+            },
+            "maxItems": 10,
+            "type": "array"
           }
         },
         "required": [
           "memory_key",
           "value"
         ],
-        "type": "object"
+        "type": "object",
+        "$defs": {
+          "Citation": {
+            "description": "One citation to check: a reference and either the quoted words or a token.",
+            "properties": {
+              "ref": {
+                "$ref": "#/$defs/CitationRef",
+                "description": "The document revision the citation names."
+              },
+              "quote": {
+                "description": "The quoted words, at least 12 characters, matched exactly and on whole words at their edges",
+                "maxLength": 2000,
+                "type": "string"
+              },
+              "recheck": {
+                "description": "The `recheck` value an earlier `found` answer returned, sent back unchanged to check the same passage again without the…",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref"
+            ],
+            "type": "object"
+          },
+          "CitationRef": {
+            "description": "What a citation points at: one revision of one document.",
+            "properties": {
+              "kind": {
+                "default": "document",
+                "description": "What the citation points at; only `document` is checked, any other kind answers `unchecked`.",
+                "maxLength": 32,
+                "type": "string"
+              },
+              "namespace": {
+                "description": "The namespace that holds the document: a knowledge hit's `namespace`; empty means the request's",
+                "maxLength": 128,
+                "type": "string"
+              },
+              "key": {
+                "description": "The document's address: a knowledge hit's `source_uri`.",
+                "maxLength": 100000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "version": {
+                "default": 0,
+                "description": "The revision the quote was read from: a knowledge hit's `revision`; 0 means not recorded.",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              },
+              "sha256": {
+                "description": "The `text_sha256` an earlier `found` answer returned for this document",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key"
+            ],
+            "type": "object"
+          }
+        }
       }
     },
     {
@@ -647,67 +356,17 @@
           },
           "revive": {
             "type": "boolean"
+          },
+          "entities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
           "memory_key"
         ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "loom_namespace_validate",
-      "description": "Integrity report for a namespace — run after your writes or when a recall looks inconsistent. Read-only. Per-check counts with sample memory_keys: errors (two tables disagree about a fact, a vector with no memory, a memory with no vector), warnings (conflicts past 7 days, duplicates whose canonical is gone, broken supersession chains, facts past valid_to, expired rows, stale attestations, file anchors the code index lost), info (unsourced low-confidence rows). `keys` scopes every check to the keys you wrote. `healthy` is errors == 0; `strict=true` also requires zero warnings. Each `detail` names the op that fixes it.",
-      "inputSchema": {
-        "properties": {
-          "namespace": {
-            "type": "string"
-          },
-          "sample_limit": {
-            "default": 5,
-            "maximum": 50,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "string"
-            ]
-          },
-          "conflict_age_seconds": {
-            "default": 604800,
-            "maximum": 31536000,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "string"
-            ]
-          },
-          "confidence_floor": {
-            "default": 0.5,
-            "maximum": 1.0,
-            "minimum": 0.0,
-            "type": "number"
-          },
-          "embed_grace_seconds": {
-            "default": 600,
-            "maximum": 86400,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "string"
-            ]
-          },
-          "strict": {
-            "type": "boolean"
-          },
-          "keys": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 200,
-            "type": "array"
-          }
-        },
-        "required": [],
         "type": "object"
       }
     },
@@ -776,19 +435,27 @@
               "temporal",
               "graph"
             ],
-            "description": "Optional retrieval profile."
+            "description": "Retrieval profile."
           },
           "page": {
             "type": "string",
-            "description": "A `memory.next_page` handle from a previous loom_search response: serves the next slice of that same ranked list without…"
+            "description": "`memory.next_page` of a previous response: the next slice of that ranked list."
           },
           "explain": {
             "type": "boolean",
-            "description": "Append a `why:` note per memory hit naming the ranking terms that placed it (key match, date proximity, entity"
+            "description": "Append a `why:` note per memory hit: the ranking terms that placed it and its provenance note."
           },
           "live": {
             "type": "boolean",
             "description": "Search the asker's connected sources without storing results; disabled by default."
+          },
+          "known_as_of": {
+            "type": "string",
+            "description": "ISO time: answer from what was recorded by then."
+          },
+          "as_of": {
+            "type": "string",
+            "description": "ISO date: answer about what held on that date."
           },
           "bodies": {
             "type": "string",
@@ -805,74 +472,6 @@
         "required": [
           "query"
         ]
-      }
-    },
-    {
-      "name": "loom_working_memory_append",
-      "description": "WHAT: Add `addition` to the end of a working-memory block, creating the block when it is missing.\nWHEN: A new note or checklist item for the active task.\nWHEN NOT: Rewriting the block is loom_working_memory_set; durable facts are loom_memory_set; never append long transcripts.\nThe response carries `fill_ratio` (length / char_limit) and `char_limit`: above ~0.7, read the block with working_memory.get (via loom_op), then rewrite it shorter with loom_working_memory_set, passing that `char_limit`, before an append fails at 1.0.",
-      "inputSchema": {
-        "properties": {
-          "namespace": {
-            "type": "string"
-          },
-          "run_id": {
-            "type": "string"
-          },
-          "block_key": {
-            "default": "scratchpad",
-            "maxLength": 80,
-            "minLength": 1,
-            "type": "string"
-          },
-          "addition": {
-            "maxLength": 16384,
-            "minLength": 1,
-            "type": "string"
-          },
-          "separator": {
-            "default": "\n",
-            "type": "string"
-          }
-        },
-        "required": [
-          "addition"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "loom_working_memory_set",
-      "description": "WHAT: Overwrite one working-memory block (the scratchpad loom_context_pack loads into the prompt) with `content`.\nWHEN: Task state you rewrite as it changes: the plan, open assumptions, a checklist, notes for the next agent.\nWHEN NOT: A durable fact about the user or project is loom_memory_set.",
-      "inputSchema": {
-        "properties": {
-          "namespace": {
-            "type": "string"
-          },
-          "run_id": {
-            "type": "string"
-          },
-          "block_key": {
-            "default": "scratchpad",
-            "maxLength": 80,
-            "minLength": 1,
-            "type": "string"
-          },
-          "content": {
-            "maxLength": 16384,
-            "type": "string"
-          },
-          "char_limit": {
-            "default": 4096,
-            "maximum": 16384,
-            "minimum": 1,
-            "type": [
-              "integer",
-              "string"
-            ]
-          }
-        },
-        "required": [],
-        "type": "object"
       }
     }
   ]

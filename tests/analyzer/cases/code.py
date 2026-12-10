@@ -216,6 +216,8 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.prs_by_number(ORG, NS, [1, 2])
     await repo.prs_linking_issue(ORG, NS, [1, 2])
     await repo.pr_history_for(ORG, NS, paths=["src/a.py"] if c["before"] else None)
+    # code.symbol_history's read of the record as it stood at `before`
+    await repo.pr_history_for(ORG, NS, paths=["src/a.py"], before=before)
     # code.pr_check reads the whole ledger: the same four reads without the head bound
     await repo.pr_history_search(ORG, NS, ["quota", "key"], [1.2, 0.4], pool=30, within_head=False)
     await repo.pr_corpus_stats(ORG, NS, ["quota", "key"], within_head=False)
@@ -284,7 +286,12 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.reviewers_by_pr(ORG, NS, [1, 2])
     await repo.top_reviewers(ORG, NS)
     await repo.review_comments_for(
-        ORG, NS, ["src/a.py"], exclude_pr=3 if c["before"] else 0, humans_only=tf
+        ORG,
+        NS,
+        ["src/a.py"],
+        exclude_pr=3 if c["before"] else 0,
+        humans_only=tf,
+        before=before,
     )
     # The review comments on history / blame PR rows, one read
     await repo.review_comments_on_prs(
@@ -304,6 +311,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     tests_flag = c["variant"]
     await repo.get_state(ORG, NS, "k")
     await repo.all_state(ORG, NS)
+    await repo.is_registered_repository(ORG, NS)
+    await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
     await repo.live_chunk_index_for_path(ORG, NS, "src/a.py", MODEL)
     # A SQL test's live facet rows, the ingest key-diff's read;

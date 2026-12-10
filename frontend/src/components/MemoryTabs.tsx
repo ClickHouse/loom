@@ -4,29 +4,32 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { navigationHref, useStore } from "../lib/state";
 
 /**
- * Memories and Recall are one section with two tabs, not two rail destinations. Recall is
- * the "why did this rank here" tool over the same namespace's memories — a mode of reading
- * them, so it sits under the Memories heading. Each page renders this strip under its
- * title; both are routes (`/memories`, `/recall`), so deep links, Back and the route budget
- * hold. What the namespace's usage says as a whole is the assistant's starters (the
- * Memories header's Insights button).
+ * Memories, Recall and Copy rules are one section with three tabs, not three rail
+ * destinations. Recall is the "why did this rank here" tool over the same namespace's
+ * memories, a mode of reading them, and Copy rules are what feeds the namespace from
+ * another, so both sit under the Memories heading. Each page renders this strip under its
+ * title; each is a route (`/memories`, `/recall`, `/copy-rules`), so deep links, Back and
+ * the route budget hold. What the namespace's usage says as a whole is the assistant's
+ * starters (the Memories header's Insights button).
  */
-export type MemoryTab = "memories" | "recall";
+export type MemoryTab = "memories" | "recall" | "copy-rules";
 
 const MEMORY_TABS: Array<{ id: MemoryTab; label: string; icon: IconName }> = [
   { id: "memories", label: "Memories", icon: "clock" },
   { id: "recall", label: "Recall", icon: "flask" },
+  { id: "copy-rules", label: "Copy rules", icon: "copy" },
 ];
 
 const modified = (e: MouseEvent) => e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0;
 
+// A tab's id is its view's.
 function tabHref(tab: MemoryTab): string {
-  return navigationHref(tab === "recall" ? "recall" : "memories", {});
+  return navigationHref(tab, {});
 }
 
 function go(tab: MemoryTab) {
   const { navigate, setView } = useStore.getState();
-  // Recall carries no query of its own.
+  // Recall and Copy rules carry no query of their own.
   if (tab === "memories") navigate("memories", { query: {} });
   else setView(tab);
 }

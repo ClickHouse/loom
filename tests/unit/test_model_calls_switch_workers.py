@@ -691,6 +691,7 @@ def test_a_switch_gone_stale_mid_reembed_stops_the_page_before_its_write() -> No
         model_name, dim = "m", 2
 
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            await customer.require()  # as every sender does first
             raise AssertionError("no model call on a stale switch")
 
     class _CH:

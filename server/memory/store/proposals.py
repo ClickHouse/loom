@@ -6,13 +6,20 @@ scans, not for the page it keeps (181.5 MB for a page of 50 in a namespace of 60
 rows of 8,000 bytes). The listing locates the rows under FINAL with no value, then reads
 a preview by (memory_id, version) without FINAL for the rows it returns (13.4 MB for
 the same page).
+
+The locate statement does read the columns of a proposal's origin,
+`cross_promoted_from_namespace`, `source_trace` and `source_class`: a `high` row has an
+origin too, and the preview read names no `high` row. With a 49-byte trace on every row
+of such a namespace the lineage and the trace add at most 0.7 MB to the 2.3 MB the
+statement reads, and a 1,023-byte trace on every row adds up to 12.4 MB.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
-from server.core.repo_base import _CHClient
+from server.core.hashing import hash_text
+from server.core.repo_base import _CHClient, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 
 
@@ -81,23 +88,39 @@ async def locate_pending(
     keys: list[str],
     scope: ReadFilters,
     cap: int,
+    oldest_first: bool = False,
 ) -> list[dict[str, Any]]:
-    """The newest `cap` pending proposals that match, each without its text: the key, the
-    id (`mid`), the version, the stored hash, agent, actor, type, sensitivity, tags,
-    `created` and `conflict_with`."""
+    """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
+    the oldest `cap`, oldest first. `created_at` holds whole seconds, so the version, the
+    nanosecond of a row's last write (entity extraction rewrites a batch at one version), orders
+    those of one second in the same direction, and the id, in one order for both, those
+    of one version. Each comes without its text: the key, the id (`mid`), the version, the
+    stored hash, agent, actor, type, sensitivity, tags, `created`, `conflict_with`, the
+    namespace in its lineage (`copied_from`), `source_trace` and `source_class`."""
     where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
     params["cap"] = int(cap)
+    direction = "ASC" if oldest_first else "DESC"
     return await ch.query_all(
         f"""
         SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, actor,
-               memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with
+               memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with,
+               cross_promoted_from_namespace AS copied_from, source_trace, source_class
         FROM loom.memory FINAL
         WHERE {where}
-        ORDER BY created_at DESC
+        ORDER BY created_at {direction}, version {direction}, memory_id
         LIMIT {{cap:UInt32}}
         """,
         params=params,
     )
+
+
+class Preview(NamedTuple):
+    """What the listing reads of a returned row: the first 400 bytes of its value, and
+    its `grounding` and `evidence` columns, which hold a citing proposal's references."""
+
+    text: str
+    grounding: str
+    evidence: str
 
 
 async def fetch_previews(
@@ -106,16 +129,19 @@ async def fetch_previews(
     namespace: str,
     pairs: list[tuple[str, int]],
     scope: ReadFilters,
-) -> dict[tuple[str, int], str]:
-    """The first 400 bytes of the value of each located (memory_id, version) in `pairs`,
-    read without FINAL. No pair, no statement. A `high` row answers nothing even when it
-    is named: its value is readable by key only, so the caller leaves it out."""
+) -> dict[tuple[str, int], Preview]:
+    """The `Preview` of each located (memory_id, version) in `pairs`, read without
+    FINAL. No pair, no statement. A `high` row answers nothing even when it is named:
+    its value is readable by key only, so the caller leaves it out. Neither does a pair
+    whose row was written again and merged since the locate, which keeps the newer
+    version alone: the caller serves that row as not read."""
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "ns": namespace, "pairs": pairs}
     rows = await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS mid, version, substring(value_preview, 1, 400) AS preview
+        SELECT toString(memory_id) AS mid, version, substring(value_preview, 1, 400) AS preview,
+               grounding, evidence
         FROM loom.memory
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -125,4 +151,43 @@ async def fetch_previews(
         """,
         params=params,
     )
-    return {(str(r["mid"]), int(r["version"])): str(r.get("preview") or "") for r in rows}
+    return {
+        (str(r["mid"]), int(r["version"])): Preview(
+            str(r.get("preview") or ""), str(r.get("grounding") or ""), str(r.get("evidence") or "")
+        )
+        for r in rows
+    }
+
+
+async def same_text(
+    ch: _CHClient, org: str, namespace: str, hashes: list[str], scope: ReadFilters
+) -> dict[str, tuple[int, list[str]]]:
+    """For each content hash of `hashes` that more than one key holds among the pending
+    proposals inside `scope`: how many keys hold it, and the first six of them in key
+    order. Equal text is an equal stored hash: no value is read. The prefix, tags and
+    keys a listing was narrowed by do not narrow it. A `high` row is neither counted
+    nor named, and two pending rows of one key are one key. The hashes are bound a slice
+    at a time, each hash in one slice, which answers its whole group; none, no statement."""
+    where, params = _pending(org, namespace, prefix="", tags=[], keys=[], scope=scope)
+    params["hashes"] = list(hashes)
+    rows = await query_all_sliced(
+        ch,
+        f"""
+        SELECT hash, count() AS n, groupArraySorted(6)(memory_key) AS first_keys
+        FROM (
+            SELECT content_sha256 AS hash, memory_key
+            FROM loom.memory FINAL
+            WHERE {where}
+              AND sensitivity != 'high'
+              AND content_sha256 IN {{hashes:Array(String)}}
+            GROUP BY hash, memory_key
+        )
+        GROUP BY hash
+        HAVING n > 1
+        """,
+        params,
+        "hashes",
+    )
+    return {
+        hash_text(r["hash"]): (int(r["n"]), [str(key) for key in r["first_keys"]]) for r in rows
+    }

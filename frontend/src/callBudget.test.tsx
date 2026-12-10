@@ -190,6 +190,8 @@ const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Rec
       "/v1/conflicts.list": 1,
       // Fifty retirement records: whether the Review queue's Auto-resolved tab has anything.
       "/v1/memory.auto_retirements": 1,
+      // The Review queue badge's count of the skill drafts that wait: a number, no rows.
+      "/v1/skill.list": 1,
       "/v1/cost.budget_status": 1,
       "/v1/agents.connected": 1,
       "/v1/grants.pending_for_me": 1,

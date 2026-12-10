@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
 from server.memory.api.models_crud import (
+    MemoryAmendInput,
+    MemoryAmendOutput,
     MemoryAutoRetirementsInput,
     MemoryAutoRetirementsOutput,
     MemoryClearInput,
@@ -41,7 +43,9 @@ from server.memory.api.models_crud import (
     MemoryVerifyInput,
     MemoryVerifyOutput,
 )
+from server.memory.app.amend import amend_audit_subject, handle_memory_amend
 from server.memory.app.apply_ops import (
+    apply_audit_subject,
     handle_memory_apply,
     handle_memory_sweep_expired,
 )
@@ -194,11 +198,15 @@ memory_apply = Operation(
     input_model=MemoryApplyInput,
     output_model=MemoryApplyOutput,
     handler=handle_memory_apply,
-    idempotent=False,
+    # An enforcing call names each row at the version its preview showed, so a repeat
+    # finds every row moved, gone or already as asked and writes nothing; with the same
+    # idempotency key it answers the stored result.
+    idempotent=True,
     required_role=Role.WRITER,
-    # A wide write is exactly what an audit wants to see: the keys it named and its
-    # reason's hash.
+    # A wide write is exactly what an audit wants to see: the keys or rows it named
+    # and its reason's hash.
     audit=True,
+    audit_subject=apply_audit_subject,
 )
 
 
@@ -243,6 +251,20 @@ memory_update = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=False,  # The handler writes the hash-only row
+)
+
+memory_amend = Operation(
+    name="memory.amend",
+    maturity="experimental",
+    input_model=MemoryAmendInput,
+    output_model=MemoryAmendOutput,
+    handler=handle_memory_amend,
+    # A repeat writes a second pair of versions.
+    idempotent=False,
+    required_role=Role.WRITER,
+    audit=True,
+    # The key, the span, the reason, both versions and the hash: never the text.
+    audit_subject=amend_audit_subject,
 )
 
 memory_redact = Operation(

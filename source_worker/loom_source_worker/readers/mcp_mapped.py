@@ -64,6 +64,37 @@ def _optional(value: Any, path: tuple[str, ...] | None) -> str:
     return found
 
 
+def _tags(value: Any, path: tuple[str, ...] | None) -> tuple[str, ...]:
+    """The tags at an optional path: none when the path is unmapped or absent, or its
+    value is not a list of strings that are UTF-8 text. No value there refuses the
+    document."""
+    for key in path or ():
+        value = value.get(key) if isinstance(value, dict) else None
+    if path is None or not isinstance(value, list):
+        return ()
+    try:
+        for tag in value:
+            if not isinstance(tag, str):
+                return ()
+            _size(tag)
+    except ReaderError:
+        return ()
+    return tuple(value)
+
+
+def _cursor(value: Any, path: tuple[str, ...] | None) -> str:
+    """The next page's cursor: as `_optional`, and empty too when a member above the
+    last key is absent or null. A server may leave out the whole member that holds
+    its cursor on a listing's last page."""
+    for key in (path or ())[:-1]:
+        if not isinstance(value, dict):
+            raise ReaderError("protocol")
+        value = value.get(key)
+        if value is None:
+            return ""
+    return _optional(value, path and path[-1:])
+
+
 def _size(text: str) -> int:
     """The text's bytes; a string that is not UTF-8 text is refused."""
     try:
@@ -266,6 +297,8 @@ class MappedReader:
             since = None
         if cursor is None:
             newest = None
+        # A call that goes on from a cursor names only the rest of its listing.
+        resumed = cursor is not None
         # A listing that resumes keeps the time it began at.
         if cursor is not None and started is not None:
             began = _time(started)
@@ -295,16 +328,18 @@ class MappedReader:
                         link=self._link(_optional(item, listing.link_path)),
                     )
                 )
-            following = _optional(value, listing.next_cursor_path) or None
+            following = _cursor(value, listing.next_cursor_path) or None
             if following is not None and following == cursor:
                 raise ReaderError("protocol")
             self._listed.update((item.id, item) for item in items)
             cursor = following
             if cursor is not None:
-                yield Page(items, [], _encode(since, cursor, newest, _stamp(began)), False)
+                checkpoint = _encode(since, cursor, newest, _stamp(began))
+                yield Page(items, [], checkpoint, False, more=True)
                 continue
-            # A listing filtered by time names only what changed, so it is never complete.
-            complete = listing.complete and since is None
+            # A listing filtered by time names only what changed, and one that resumed
+            # only its last pages: neither is complete.
+            complete = listing.complete and since is None and not resumed
             if listing.changed_since and newest is not None:
                 try:
                     since = _stamp(min(_time(newest), began) - _SINCE_MARGIN)
@@ -329,6 +364,7 @@ class MappedReader:
                 raise ReaderError("too_large")
         value = self._value(result, fetch.result)
         title = link = revision = ""
+        tags: tuple[str, ...] = ()
         if fetch.result == "text":
             text = _framed(value, fetch.text_frame)
             if fetch.title_regex is not None:
@@ -345,6 +381,7 @@ class MappedReader:
             title = _optional(value, fetch.title_path)
             link = self._link(_optional(value, fetch.link_path))
             revision = _optional(value, fetch.revision_path)
+            tags = _tags(value, fetch.tags_path)
         if _size(text) > self._mapping.limits.max_text_bytes:
             raise ReaderError("too_large")
         if not link and listed is not None:
@@ -360,6 +397,7 @@ class MappedReader:
             or (listed.revision if listed else "")
             or hashlib.sha256(text.encode()).hexdigest(),
             modified_at=listed.modified_at if listed else "",
+            tags=tags,
         )
 
     async def _fetch(self, document_id: str, deadline: float) -> ToolResult:

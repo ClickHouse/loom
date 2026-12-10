@@ -45,6 +45,7 @@ is a quality knob, not a correctness gate.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -152,11 +153,13 @@ async def rerank(
     query: str,
     candidates: list[RerankCandidate],
     excerpt_chars: int = 300,
+    timeout_s: float | None = None,
 ) -> list[RerankCandidate]:
     """Call the operator's reranker. Fail-open on every error path.
 
     Returns the candidates re-ordered by the reranker's response; entries
-    missing from the response are appended in input order.
+    missing from the response are appended in input order. `timeout_s` bounds the
+    provider call; past it the call fails like any other.
     """
     if not endpoint or endpoint == "none" or not candidates:
         return candidates
@@ -169,10 +172,11 @@ async def rerank(
             query,
             candidates,
             excerpt_chars=excerpt_chars,
+            timeout_s=timeout_s,
         )
 
     if endpoint.startswith(BUILTIN_COHERE):
-        return await _rerank_with_builtin_cohere(endpoint, query, candidates)
+        return await _rerank_with_builtin_cohere(endpoint, query, candidates, timeout_s)
 
     url = settings.rerank_endpoint_map().get(endpoint)
     if not url:
@@ -202,7 +206,8 @@ async def rerank(
     headers = customer.headers(await customer.require())
     try:
         with traced("rerank.http", candidates=len(candidates), endpoint_host=_host_of(url)):
-            resp = await _post(url, body, headers)
+            async with asyncio.timeout(timeout_s):
+                resp = await _post(url, body, headers)
             resp.raise_for_status()
             payload = resp.json()
     except customer.HOLDS:
@@ -244,6 +249,7 @@ async def _rerank_with_builtin_cohere(
     endpoint: str,
     query: str,
     candidates: list[RerankCandidate],
+    timeout_s: float | None = None,
 ) -> list[RerankCandidate]:
     """Cohere rerank via their hosted API, with COHERE_API_KEY.
 
@@ -278,7 +284,8 @@ async def _rerank_with_builtin_cohere(
     }
     try:
         with traced("rerank.cohere", model=model, candidates=len(candidates)):
-            resp = await _post(_COHERE_API_URL, body, headers)
+            async with asyncio.timeout(timeout_s):
+                resp = await _post(_COHERE_API_URL, body, headers)
             resp.raise_for_status()
             payload = resp.json()
     except customer.HOLDS:
@@ -318,6 +325,7 @@ async def _rerank_with_builtin_openai(
     candidates: list[RerankCandidate],
     *,
     excerpt_chars: int = 300,
+    timeout_s: float | None = None,
 ) -> list[RerankCandidate]:
     """Built-in LLM reranker via Loom's existing LLM client.
 
@@ -330,9 +338,7 @@ async def _rerank_with_builtin_openai(
     from server.llm.fake import FakeLLMClient
 
     # Optional model override: builtin:openai:gpt-4o-mini
-    model_override = ""
-    if endpoint.count(":") >= 2:
-        model_override = endpoint.split(":", 2)[2]
+    model_override = endpoint.split(":", 2)[2] if endpoint.count(":") >= 2 else ""
 
     candidate_lines = "\n".join(
         f"  [{i}] {c.content_excerpt[:excerpt_chars]}" for i, c in enumerate(candidates)
@@ -359,16 +365,21 @@ async def _rerank_with_builtin_openai(
         if model_override:
             client = get_llm_client_for_model(model_override)
         with llm_stage("inline_rerank"):
-            result = await client.complete(
-                system=_RERANK_SYSTEM_PROMPT,
-                user=user_prompt,
-                max_tokens=rerank_max_tokens,
-            )
+            # Outside the deadline: the client's own check then finds the switch
+            # and identity cached.
+            await customer.require()
+            async with asyncio.timeout(timeout_s):
+                result = await client.complete(
+                    system=_RERANK_SYSTEM_PROMPT,
+                    user=user_prompt,
+                    max_tokens=rerank_max_tokens,
+                )
     except customer.HOLDS:
         raise  # a refusal or an unread switch: never "kept the input order"
     except Exception as e:  # noqa: BLE001 — a failed LLM rerank keeps the input order
         log.warning("builtin:openai rerank failed (%s); fallback", e)
-        _degradations.partial("rerank:openai", "input_order_kept", e)  # the LLM client counts it
+        # Health off, since nothing records a success under rerank:openai.
+        _degradations.partial("rerank:openai", "input_order_kept", e)
         return candidates
 
     try:

@@ -22,7 +22,6 @@ SOURCES_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": ["col-board"]}
 async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
     from server.identity.store import namespace_census as nc
-    from server.insights.app.ops import _read_schema_sql
     from server.insights.store.admin import budget_violations_sql
     from server.llm.cache import read_sql
     from server.memory.app import chunk_links as cl
@@ -40,7 +39,6 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     bounds = ((), sweep_sql.SORT_KEY, sweep_sql.AGENT_KEY)
     for sql in (
         read_sql(),
-        _read_schema_sql(),
         ir.integrity_counts_sql(),
         ir.DIM0_WITH_VECTOR_SQL,
         ir.TOMBSTONE_STATUS_DRIFT_SQL,
@@ -48,7 +46,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ir.HIGH_WITH_EMBEDDING_SQL,
         nc.UNREGISTERED_LIVE_SQL,
         nc.BENCH_GC_CANDIDATES_SQL,
-        budget_violations_sql("AND org = {org:String}" if scoped else ""),
+        budget_violations_sql("AND org IN {orgs:Array(String)}" if scoped else ""),
         cl.KEYS_SQL,
         *(
             build(
@@ -129,13 +127,15 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await ir.integrity_counts(ch=ch)
     await admin_repo.list_loom_tables(ch=ch)
-    await admin_repo.budget_violations(3600, 50, org=org, ch=ch)
+    await admin_repo.budget_violations(3600, 50, orgs=[org] if org else None, ch=ch)
     # The worker_status reads the admin handler and the
     # supervisor make (latest row per key, the resume cursor).
     from server.workers import status_store
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
+    # What one worker's passes of 28 days counted: its own range of the sort key.
+    await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store
@@ -153,25 +153,10 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.observability import budget
 
     await budget.namespaces_over_cap([(ORG, NS), (ORG, "n2")], ch=ch)
-    # The usage fold's lightweight UPDATE of loom.memory's counters.
+    # The usage fold's batch: the totals page, the identity read, the reinforcement rows.
     from server.memory.workers import usage_fold as uf
 
     now = datetime(2026, 1, 1, tzinfo=UTC)
-    target = uf._Target(
-        memory_id="00000000-0000-0000-0000-000000000001",
-        org=ORG,
-        namespace=NS,
-        agent="a",
-        user_id="-",
-        memory_key="k1",
-        evidence=1,
-        recall=1,
-        last_recalled=now,
-        reinforcement=None,
-        last_activity=now,
-    )
-    await uf._fold_memory_rows(ch, [target], 10)
-    await uf._derive_watermark(ch, now)
     await uf._fold_batch(ch, uf.UsageFoldConfig(), uf.UsageFoldResult(), (now, ORG, NS, "m1"))
 
 
@@ -194,6 +179,8 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
             if p.default is not inspect.Parameter.empty:
                 if pname in ("org", "namespace") and org is not None:
                     kwargs[pname] = org if pname == "org" else NS
+                elif pname == "orgs" and org is not None:
+                    kwargs[pname] = [org]
                 continue
             value: Any
             if pname == "group_by":
@@ -407,6 +394,41 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_publish.held_documents(ORG, NS, [("a", "-", "-", "k1", 7)], ch=ch)
 
 
+async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The relink pass's reads: the namespaces holding key links, a page of key links
+    with the rows that lack a link (the first page, one after a key link and one inside
+    a key link), the rest of what a page's rows lack, the rows linking a fact at another
+    value (every row, and those written since a time), the rows retired behind another,
+    the links and values of a page's rows, and the write path's judgement of the pairs a
+    row holds by its key's link."""
+    from datetime import datetime
+
+    from server.memory.app import projections
+    from server.memory.store import graph_relink as store
+
+    scope = {"org": ORG, "namespace": NS}
+    row = "7f4d7a5e-3a0e-4c53-9c0c-1f6d2b9d2a11"
+    since = datetime(2031, 5, 1)
+    await store.namespaces_from(ch, org="", namespace="", limit=10)
+    for tables, key in (
+        (store.TRIPLES, ("alice", "know", "bob", "k1")),
+        (store.PAIRS, ("alice", "bob", "k1")),
+    ):
+        await store.unlinked_page(ch, tables, **scope, after=(), limit=10)
+        await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10)
+        await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10)
+        await store.rows_linking_another_value(ch, tables, **scope, after="", limit=10, since=None)
+        await store.rows_linking_another_value(
+            ch, tables, **scope, after=row, limit=10, since=since
+        )
+    await store.unlinked_of_rows(ch, store.PAIRS, **scope, rows=[row])
+    await store.retired_page(ch, **scope, after=(), limit=10, since=None)
+    await store.retired_page(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)
+    await store.triple_links_of(ch, **scope, rows=[row])
+    await store.values_of(ch, **scope, rows=[row])
+    await projections.pairs_held_by_key(ch, **scope, pairs=[("alice", "bob")], rows=[row])
+
+
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The keyed reads of a key's live vectors before an unembedded row retires them: the
     whole rows a copy needs, or only the sort key a bare tombstone keeps."""
@@ -456,6 +478,49 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue.pending(item, ch=ch)
     await queue.write(item, pending=True, ch=ch)
     await queue.write(item, pending=False, ch=ch)
+    # An assigned source's copies, by the key range its id names: one page of addresses,
+    # and how many are still live.
+    from server.knowledge.store import sources
+
+    await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
+    await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The source list's count of withheld copies: several sources' copies in one
+    # statement, grouped by the source id each address names.
+    await sources.count_copies_by_source(
+        ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
+    # The copies of the documents a turn names: at most 500 addresses, each a point of
+    # the documents' sort key inside (org, namespace) and a granule of the chunks',
+    # which sort by embedding model before address.
+    await sources.assigned_stored_at(
+        ORG, NS, item.source_id, [f"source-doc:{item.source_id}:" + "a" * 64], ch=ch
+    )
+    # The copy age scan: every org's active assigned sources, from the start and from a
+    # cursor.
+    await sources.assigned_sources_page(("", "", ""), ch=ch)
+    await sources.assigned_sources_page(("AB" * 32, NS, "decks"), ch=ch)
+    # A worker subject with no home of its own: the sources that name it in every
+    # namespace of its org, then the sync state of each in one read.
+    await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
+    await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    # The stamp read of the withhold bound: the active assigned sources of a request's
+    # namespaces.
+    await sources.assigned_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
+    # Whether a namespace was made as an agent's home, by its directory tag.
+    await sources.trust_made(
+        ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch
+    )
+
+
+async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.store import source_requests as markers
+
+    # The scan of every org's pending markers, from the start and from a cursor.
+    await markers.page(("", "", ""), ch=ch)
+    await markers.page((ORG, NS, "decks"), ch=ch)
+    await markers.read(ORG, NS, "decks", ch=ch)
+    await markers.write(ORG, NS, "decks", pending=True, ch=ch)
+    await markers.write(ORG, NS, "decks", pending=False, ch=ch)
 
 
 def _refusal_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -536,6 +601,12 @@ def cases() -> list[Case]:
             {},
         ),
         Case(
+            "workers.source_requests",
+            "server.knowledge.store.source_requests",
+            _source_requests,
+            {},
+        ),
+        Case(
             "workers.decision_records",
             "server.memory.store.records",
             _decision_records,
@@ -543,6 +614,7 @@ def cases() -> list[Case]:
         ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),
+        Case("workers.graph_relink", "server.memory.store.graph_relink", _graph_relink, {}),
         Case(
             "workers.vector_retirement",
             "server.memory.store.embeddings",

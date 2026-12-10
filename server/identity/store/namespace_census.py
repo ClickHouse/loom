@@ -1,24 +1,18 @@
 """Namespace registry census — who holds live memory without an owner row,
 whether a name is in use with or without one, and which registered bench
 namespaces have gone idle.
-
-The SQL lives here so the two gauges, the `namespaces-gc` worker and the
-`namespaces-adopt` CLI read the same statements; a gauge that reads one shape
-while the operator's command reads another cannot agree on zero. The in-use
-lookup for a name registered as new lives here beside them.
 """
 
 from __future__ import annotations
-
-from typing import Any
 
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespace
 
-# Every (org, namespace) holding a live memory row and no loom.namespaces row
-# of any version. The registry is small (about a thousand rows); the memory
-# side is one GROUP BY over the live rows (0.1 s at 830k rows).
+# Every (org, namespace) holding a live memory row and no loom.namespaces row of any
+# version: a FINAL scan of every tenant's memory, run by hand from `loom namespaces-adopt`.
+# Over a full rotation, the invariants census in server/observability/otel_probes.py must
+# count the same names (tests/integration/test_state_census_one_pass.py).
 UNREGISTERED_LIVE_SQL = """
 SELECT m.org AS org, m.namespace AS namespace, count() AS live_rows,
        max(m.created_at) AS last_write
@@ -29,31 +23,30 @@ WHERE m.tombstoned_at IS NULL
 GROUP BY m.org, m.namespace
 """
 
-# Registered `kind = 'bench'` namespaces that still hold live memory and have
-# not been written to for {idle:UInt32} hours. The write mark
-# is the primary clock; a namespace with no mark falls
-# back to its newest memory row. The registry row itself must be older than
-# the idle window too, so a namespace registered ahead of its first write is
-# never a candidate.
+# A candidate is a registered bench namespace that still holds live memory and whose
+# registry row is older than the idle window, so a name registered or re-registered as
+# bench over old memory waits out the window first. Its newest write mark and newest live
+# memory row must be older than the window too. `bench` is inlined at both references, so
+# a pass reads the registry twice and the write marks once.
 BENCH_GC_CANDIDATES_SQL = """
-SELECT n.org AS org, n.namespace AS namespace, n.owner_email AS owner_email,
-       live.live_rows AS live_rows,
-       greatest(ifNull(w.last_write, toDateTime64(0, 3)),
-                toDateTime64(live.last_created, 3)) AS last_write
-FROM (SELECT org, namespace, owner_email, created_at
-      FROM loom.namespaces FINAL
-      WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR) AS n
-INNER JOIN (SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
-            FROM loom.memory FINAL
-            WHERE tombstoned_at IS NULL
-            GROUP BY org, namespace) AS live
-  ON n.org = live.org AND n.namespace = live.namespace
-LEFT JOIN (SELECT org, namespace, max(last_write) AS last_write
-           FROM loom.namespace_write_marks
-           GROUP BY org, namespace) AS w
-  ON n.org = w.org AND n.namespace = w.namespace
-WHERE greatest(ifNull(w.last_write, toDateTime64(0, 3)),
-               toDateTime64(live.last_created, 3)) < now64(3) - INTERVAL {idle:UInt32} HOUR
+WITH bench AS (
+    SELECT org, namespace FROM loom.namespaces FINAL
+    WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR
+      AND ({org:String} = '' OR org = {org:String})
+      AND (empty({nss:Array(String)}) OR has({nss:Array(String)}, namespace))
+)
+SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
+FROM loom.memory FINAL
+WHERE (org, namespace) IN bench
+  AND (org, namespace) NOT IN (
+      SELECT org, namespace FROM loom.namespace_write_marks
+      WHERE (org, namespace) IN bench
+        AND last_write >= now64(3) - INTERVAL {idle:UInt32} HOUR)
+  AND tombstoned_at IS NULL
+GROUP BY org, namespace
+HAVING last_created < now() - INTERVAL {idle:UInt32} HOUR
+ORDER BY last_created, org, namespace
+LIMIT {lim:UInt32}
 """
 
 
@@ -143,31 +136,16 @@ async def in_use(
 async def bench_gc_candidates(
     *,
     idle_hours: int,
+    limit: int,
     org: str | None = None,
     namespaces: tuple[str, ...] = (),
-    limit: int = 0,
     ch: _CHClient | None = None,
 ) -> list[BenchGcCandidate]:
-    """Registered bench namespaces idle past `idle_hours` that still hold
-    live memory, oldest write first. `org` / `namespaces` narrow the scan
-    (the CLI's one-off run); `limit` bounds a pass."""
+    """The rows of `BENCH_GC_CANDIDATES_SQL`. `org` / `namespaces` narrow the scan (the
+    CLI's one-off run); `limit` bounds a pass."""
     ch = ch or _default_client()
-    preds: list[str] = []
-    params: dict[str, Any] = {"idle": int(idle_hours)}
-    if org:
-        preds.append("org = {org:String}")
-        params["org"] = org
-    if namespaces:
-        preds.append("namespace IN {nss:Array(String)}")
-        params["nss"] = list(namespaces)
-    where = f"WHERE {' AND '.join(preds)}" if preds else ""
-    lim = ""
-    if limit and limit > 0:
-        lim = "LIMIT {lim:UInt32}"
-        params["lim"] = int(limit)
     rows = await ch.query_all(
-        f"SELECT org, namespace, owner_email, live_rows, last_write "
-        f"FROM ({BENCH_GC_CANDIDATES_SQL}) {where} ORDER BY last_write ASC, namespace {lim}",
-        params,
+        BENCH_GC_CANDIDATES_SQL,
+        {"idle": idle_hours, "org": org or "", "nss": list(namespaces), "lim": limit},
     )
     return [BenchGcCandidate.from_row(r) for r in rows]

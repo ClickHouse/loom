@@ -27,6 +27,7 @@ import {
   storedToken,
 } from "../api";
 import { hasAutoResolved } from "../api/audit";
+import { countSkillDrafts } from "../api/skillDrafts";
 import { isRecord } from "./guards";
 
 const cache = new Map<string, { at: number; p: Promise<unknown> }>();
@@ -112,4 +113,14 @@ export function sharedHasAutoResolved(id: Pick<Identity, "org" | "namespace">): 
   return shared(`auto_resolved:${id.org}/${id.namespace}`, 25_000, () =>
     hasAutoResolved({ org: id.org, namespace: id.namespace }),
   );
+}
+
+/** How many skill drafts wait in the namespace (null when the server answers no count),
+ *  once per 25 s for every asker: the sidebar's Review queue badge and the Review queue
+ *  page's first tab ask for the same number. `fresh` drops the answer held, for the read
+ *  after a decision. A static import, as `sharedHasAutoResolved`'s is. */
+export function sharedSkillDraftCount(id: Pick<Identity, "org" | "namespace">, fresh = false): Promise<number | null> {
+  const key = `skill_drafts:${id.org}/${id.namespace}`;
+  if (fresh) invalidateShared(key);
+  return shared(key, 25_000, () => countSkillDrafts({ org: id.org, namespace: id.namespace }));
 }

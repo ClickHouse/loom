@@ -1,21 +1,48 @@
 #!/usr/bin/env node
-// Loom session memory — SessionEnd hands the session's real turns to
-// memory.set_from_messages(defer=true), once. The server extracts the facts,
-// writes the session summary, judges the outcome, distils reflections and keeps
-// the turns as the facts' source evidence; the hook itself runs no model (see
-// lib/session-memory.mjs).
+// Loom session memory — hands the session's real turns to
+// memory.set_from_messages(defer=true) in windows, each the turns after this
+// session's cursor:
 //
-// The same hand-off carries what the session's test runs cost, whether or
-// not its turns are sent: one memory.set of the repository's test cost row,
-// where the session's runs of a test file say something the row its prompts
-// read last does not, in that row's checkout (lib/test-cost.mjs;
-// LOOM_TEST_REPORT=off stops it).
-// The session's cost state is removed here, whatever is handed off.
+//   PreCompact  → the turns the compaction is about to fold away
+//   Stop        → the turns since the last window, once there are enough of
+//                 them or the last window is old enough (`stopHandsOff`)
+//   SessionEnd  → the rest
 //
-// Off-switch: LOOM_SESSION_MEMORY=off. Needs a writer token; fire-and-forget
-// through the detached flusher so the agent never waits on the request.
+// The server extracts the facts, writes the session summary, judges the
+// outcome, distils reflections and keeps the turns as the facts' source
+// evidence; the hook itself runs no model (see lib/session-memory.mjs). A
+// session that is never ended, or whose host is killed, has had its turns
+// extracted up to its last window.
+//
+// The cursor moves before the post goes to the detached flusher, which puts it
+// back when the post fails; a hook that reads the cursor after another moved
+// it sends nothing for those turns. No lock is taken: a flusher killed between
+// a failed post and its restore loses that window, and two hooks of one
+// session that overlap between the read and the move send one window twice,
+// which the write path's duplicate handling absorbs.
+//
+// The hand-off at SessionEnd also says what the session changed in its
+// checkout, which is not known before it ends, and carries what the session's
+// test runs cost, whether or not its turns are sent: one memory.set of the
+// repository's test cost row, where the session's runs of a test file say
+// something the row its prompts read last does not, in that row's checkout
+// (lib/test-cost.mjs; LOOM_TEST_REPORT=off stops it).
+// The session's cost state is removed there, whatever is handed off. So it is
+// with the repository's command conventions row: one memory.set of the counts
+// of the flags the session added to commands it had already run
+// (lib/command-flags.mjs), and with its command cost row: one memory.set of
+// what the session's slow shell calls took (lib/command-cost.mjs), both
+// under the same switches.
+//
+// Off-switch: LOOM_SESSION_MEMORY=off. LOOM_SESSION_MEMORY_EVERY_TURNS (40)
+// and LOOM_SESSION_MEMORY_IDLE_MINUTES (30) set when a Stop hands off; 0 turns
+// that rule off. Needs a writer token; fire-and-forget through the detached
+// flusher so the agent never waits on the request.
+
+import fs from "node:fs";
 
 import {
+  envNumber,
   envSwitch,
   planeEnabled,
   readStdinJson,
@@ -24,66 +51,158 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { commandsPost, endCommands } from "../lib/command-cost.mjs";
+import { endFlags, flagsPost } from "../lib/command-flags.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
 import {
   changeCommit,
   changedFiles,
+  readsAsTranscript,
   sessionMemoryBody,
   sessionToolEchoes,
+  stopHandsOff,
   transcriptTurns,
 } from "../lib/session-memory.mjs";
 import { costPost, endCost } from "../lib/test-cost.mjs";
 import { sessionStart } from "../lib/test-gate.mjs";
 import { testReportOn } from "../lib/test-report.mjs";
 import { editedFiles } from "../lib/working-memory.mjs";
-import { readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
-import { fileSize, parseLines, readTail } from "../lib/transcript.mjs";
-import { removeFile } from "../lib/tmp-state.mjs";
-import { journalTurns, readJournal } from "../lib/turn-journal.mjs";
+import { recalledStashPath } from "../lib/run-hook.mjs";
+import { completeLines, fileSize, parseLines, readRange, readTail } from "../lib/transcript.mjs";
+import { readCursor, removeFile, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
+import { journalTurns, readJournal, rowsSince } from "../lib/turn-journal.mjs";
 
+const EVENTS = ["PreCompact", "Stop", "SessionEnd"];
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024; // read the tail of a huge transcript only
+const EVERY_TURNS = envNumber("LOOM_SESSION_MEMORY_EVERY_TURNS", 40, { min: 0 });
+const IDLE_MINUTES = envNumber("LOOM_SESSION_MEMORY_IDLE_MINUTES", 30, { min: 0 });
+
+/** When `file` was last written (epoch ms); null when there is none. */
+function writtenAt(file) {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/** The session after the cursor `from`: `turns`, the real turns that follow
+ *  it; `next`, where the cursor goes once they are sent; and `session()`,
+ *  read only for a window that is sent: `before`, the turns ahead of the
+ *  cursor, and `objs`, the transcript rows the session's tool calls and edits
+ *  are read from. A transcript's cursor is a byte offset, and only the last
+ *  MAX_TRANSCRIPT_BYTES of the file are read. A client whose transcript holds
+ *  no row this script reads (it names none, or one in a shape of its own) is
+ *  read from the turn journal, whose cursor is a row index. */
+function windowSince(transcript, sessionId, from) {
+  const size = transcript ? fileSize(transcript) : 0;
+  const floor = Math.max(0, size - MAX_TRANSCRIPT_BYTES);
+  const start = from <= size ? from : 0;
+  // A read from the floor begins inside a line; one from the cursor does not.
+  const rows = (lo, hi, partialHead) => completeLines(readRange(transcript, lo, hi - lo), lo, { partialHead });
+  const parsed = (lines) => parseLines(lines.map((l) => l.text).join("\n"));
+  const fresh = size ? rows(Math.max(start, floor), size, floor > start) : [];
+  const objs = parsed(fresh);
+  if (readsAsTranscript(objs)) {
+    return {
+      turns: transcriptTurns(objs),
+      next: fresh[fresh.length - 1].end,
+      session: () => {
+        const prior = start > floor ? parsed(rows(floor, start, floor > 0)) : [];
+        return { before: transcriptTurns(prior), objs: [...prior, ...objs] };
+      },
+    };
+  }
+  const journal = readJournal(sessionId);
+  const after = rowsSince(journal, from);
+  return {
+    turns: journalTurns(after),
+    next: after.length ? after[after.length - 1].i + 1 : from,
+    session: () => ({
+      before: journalTurns(journal.filter((r) => r.i < from)),
+      objs: size ? parseLines(readTail(transcript, MAX_TRANSCRIPT_BYTES)) : [],
+    }),
+  };
+}
+
+/** Move the cursor past a window, then hand its post to the flusher, which
+ *  puts the cursor back when the post fails; so does this when no flusher
+ *  could be started. */
+function dispatch(post, cursorFile, advanceTo, rollbackTo) {
+  writeCursor(cursorFile, advanceTo);
+  if (!dispatchFlush({ posts: [post], cursorPath: cursorFile, advanceTo, rollbackTo })) {
+    writeCursor(cursorFile, rollbackTo);
+  }
+}
 
 async function main() {
   const event = process.argv[2] || "";
-  if (event !== "SessionEnd") return scheduleExit(0);
+  if (!EVENTS.includes(event)) return scheduleExit(0);
   const payload = await readStdinJson();
   const sid = payload.session_id || "";
-  // Only this hook reads the capture hook's recalled stash, so it removes it. The turn
-  // journal stays: the other SessionEnd hooks run alongside this one and read it too;
-  // SessionStart sweeps stale journals.
-  const recalledKeys = readRecalledStash(sid);
-  const journal = readJournal(sid);
-  removeFile(recalledStashPath(sid));
+  const ends = event === "SessionEnd";
+  // This hook removes the capture hook's recalled stash and its own cursor when
+  // the session ends. The turn journal stays: the other
+  // SessionEnd hooks run alongside this one and read it too; SessionStart sweeps
+  // stale journals.
+  const cursorFile = sessionStatePath("memory", sid, { ext: ".offset" });
+  const from = readCursor(cursorFile);
+  const handedOffAt = writtenAt(cursorFile);
+  if (ends) {
+    removeFile(recalledStashPath(sid));
+    removeFile(cursorFile);
+  }
   const stores = planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken();
   // Read for a session that stores, and removed for every session.
-  const cost = stores && testReportOn() ? costPost(sid, payload.cwd) : null;
-  endCost(sid);
+  const cost = ends && stores && testReportOn() ? costPost(sid, payload.cwd) : null;
+  const flags = ends && stores && testReportOn() ? flagsPost(sid) : null;
+  const commands = ends && stores && testReportOn() ? commandsPost(sid) : null;
+  if (ends) endCost(sid);
+  if (ends) endFlags(sid);
+  if (ends) endCommands(sid);
   if (stores) {
-    const posts = [await handOff(payload, journal, recalledKeys), cost].filter(Boolean);
-    // Spawn failure: nothing is lost that the next session cannot say again.
-    if (posts.length) dispatchFlush({ posts });
+    const window = await handOff(event, payload, from, handedOffAt);
+    if (ends) {
+      const posts = [window && window.post, cost, flags, commands].filter(Boolean);
+      // Spawn failure: nothing is lost that the next session cannot say again.
+      if (posts.length) dispatchFlush({ posts });
+    } else if (window) {
+      dispatch(window.post, cursorFile, window.next, from);
+    }
   }
   scheduleExit(0);
 }
 
-/** The flusher's post of the session's turns, or none for a session with
- *  nothing to extract. */
-async function handOff(payload, journal, recalledKeys) {
+/** The flusher's post of the turns after the cursor and where the cursor goes
+ *  once they are sent, `{ post, next }`; or none, and the cursor stays, so the
+ *  turns join the next window: no turn follows the cursor, a Stop's window is
+ *  not due, or the window has too little to extract. */
+async function handOff(event, payload, from, handedOffAt) {
+  // With both rules off no Stop hands off: the transcript is not read for it.
+  if (event === "Stop" && !EVERY_TURNS && !IDLE_MINUTES) return;
   const transcript = payload.transcript_path || "";
-  // The transcript's turns when the client names one this script can read;
-  // the turn journal's otherwise.
-  const objs = transcript ? parseLines(readTail(transcript, MAX_TRANSCRIPT_BYTES)) : [];
-  let turns = objs.length ? transcriptTurns(objs) : [];
+  const window = windowSince(transcript, payload.session_id, from);
+  if (!window.turns.length) return;
+  if (event === "Stop") {
+    // The last hand-off is the cursor's last write, or the session's first
+    // turn for a session that has no cursor yet.
+    const since = handedOffAt ?? Date.parse(window.turns[0].timestamp);
+    if (!stopHandsOff(window.turns, { everyTurns: EVERY_TURNS, idleMinutes: IDLE_MINUTES, since })) return;
+  }
+  const { before, objs } = window.session();
   const echoes = sessionToolEchoes(objs);
-  if (!turns.length) turns = journalTurns(journal);
-  if (!turns.length) return;
-  // Hand the extractor the keys this session recalled (the capture hook's stash).
-  const body = sessionMemoryBody(resolveScope(payload.cwd), payload, turns, { recalledKeys, echoes });
+  const opts = { echoes, before };
+  const body = sessionMemoryBody(resolveScope(payload.cwd), payload, window.turns, opts);
   if (!body) return;
-  // What the session changed in its checkout, for its fix record: asked of git
-  // only for a session that is sent, and left out when it is not known. A
-  // transcript read from its tail shows neither when the session began nor
-  // every edit-tool call, so its session's change is not known.
+  if (event === "SessionEnd") await addChange(body, payload, transcript, objs);
+  return { post: { op: "memory.set_from_messages", body }, next: window.next };
+}
+
+/** What the session changed in its checkout, for its fix record: asked of git
+ *  only for a session that is sent, and left out when it is not known. A
+ *  transcript read from its tail shows neither when the session began nor
+ *  every edit-tool call, so its session's change is not known. */
+async function addChange(body, payload, transcript, objs) {
   const whole = fileSize(transcript) <= MAX_TRANSCRIPT_BYTES;
   const began = sessionStart(objs);
   const edited = editedFiles(objs);
@@ -93,7 +212,6 @@ async function handOff(payload, journal, recalledKeys) {
   // session's own that touches every file its edit tool wrote.
   const commit = changed && changed.length ? await changeCommit(payload.cwd || process.cwd(), began, edited) : "";
   if (commit) body.extra_tags.push(`change:${commit}`);
-  return { op: "memory.set_from_messages", body };
 }
 
 runHookMain(main);

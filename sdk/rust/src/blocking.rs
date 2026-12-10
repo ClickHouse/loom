@@ -8,6 +8,10 @@ use std::{fmt, future::Future, pin::Pin, sync::Arc, thread, time::Duration};
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::sync::mpsc;
 
+#[path = "blocking_assistant.rs"]
+mod assistant;
+pub use assistant::{Assistant, AssistantStream};
+
 use crate::{
     CallFailure, CallOptions, CallResult, Capabilities, Error, RetryPolicy, RouteRequest,
     RouteResponse, TokenClaims,
@@ -63,6 +67,123 @@ macro_rules! typed_call {
 }
 
 impl Client {
+    /// See [`crate::Client::knowledge_upload`].
+    pub fn knowledge_upload(
+        &self,
+        data: Vec<u8>,
+        filename: impl Into<String>,
+    ) -> Result<crate::KnowledgeUploadOutput, Error> {
+        self.knowledge_upload_with_options(data, filename, crate::KnowledgeUploadOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn knowledge_upload_with_options(
+        &self,
+        data: Vec<u8>,
+        filename: impl Into<String>,
+        options: crate::KnowledgeUploadOptions,
+    ) -> Result<CallResult<crate::KnowledgeUploadOutput>, CallFailure> {
+        let filename = filename.into();
+        self.submit(move |client| async move {
+            client
+                .knowledge_upload_with_options(data, filename, options)
+                .await
+        })
+    }
+
+    /// See [`crate::Client::knowledge_download`].
+    pub fn knowledge_download(&self, source_uri: &str) -> Result<Vec<u8>, Error> {
+        self.knowledge_download_with_options(source_uri, CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn knowledge_download_with_options(
+        &self,
+        source_uri: &str,
+        options: CallOptions,
+    ) -> Result<CallResult<Vec<u8>>, CallFailure> {
+        let source_uri = source_uri.to_owned();
+        self.submit(move |client| async move {
+            client
+                .knowledge_download_with_options(&source_uri, options)
+                .await
+        })
+    }
+
+    /// See [`crate::Client::knowledge_ingest_file`].
+    pub fn knowledge_ingest_file(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<crate::KnowledgeIngestStatusOutput, Error> {
+        self.knowledge_ingest_file_with_options(path, crate::FileIngestOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn knowledge_ingest_file_with_options(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        options: crate::FileIngestOptions,
+    ) -> Result<CallResult<crate::KnowledgeIngestStatusOutput>, CallFailure> {
+        let path = path.as_ref().to_owned();
+        self.submit(move |client| async move {
+            client
+                .knowledge_ingest_file_with_options(path, options)
+                .await
+        })
+    }
+
+    /// See [`crate::Client::knowledge_start_file_ingest`].
+    pub fn knowledge_start_file_ingest(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<crate::KnowledgeIngestOutput, Error> {
+        self.knowledge_start_file_ingest_with_options(path, crate::FileIngestOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn knowledge_start_file_ingest_with_options(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        options: crate::FileIngestOptions,
+    ) -> Result<CallResult<crate::KnowledgeIngestOutput>, CallFailure> {
+        let path = path.as_ref().to_owned();
+        self.submit(move |client| async move {
+            client
+                .knowledge_start_file_ingest_with_options(path, options)
+                .await
+        })
+    }
+
+    /// See [`crate::Client::knowledge_wait_for_ingest`].
+    pub fn knowledge_wait_for_ingest(
+        &self,
+        ingestion_id: &str,
+    ) -> Result<crate::KnowledgeIngestStatusOutput, Error> {
+        self.knowledge_wait_for_ingest_with_options(
+            ingestion_id,
+            crate::IngestWaitOptions::default(),
+        )
+        .map(|result| result.data)
+        .map_err(|failure| failure.error)
+    }
+
+    pub fn knowledge_wait_for_ingest_with_options(
+        &self,
+        ingestion_id: &str,
+        options: crate::IngestWaitOptions,
+    ) -> Result<CallResult<crate::KnowledgeIngestStatusOutput>, CallFailure> {
+        let ingestion_id = ingestion_id.to_owned();
+        self.submit(move |client| async move {
+            client
+                .knowledge_wait_for_ingest_with_options(&ingestion_id, options)
+                .await
+        })
+    }
+
     pub fn builder(
         org: impl Into<String>,
         namespace: impl Into<String>,
@@ -271,9 +392,18 @@ impl Client {
     {
         outside_runtime()?;
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let retry = self.retry.clone();
         let job: Job = Box::new(move |client| {
             Box::pin(async move {
-                let _ = sender.send(job(client).await);
+                let result = async move {
+                    let client = match retry {
+                        Some(retry) => client.with_retry(retry)?,
+                        None => client,
+                    };
+                    job(client).await
+                }
+                .await;
+                let _ = sender.send(result);
             })
         });
         self.worker
@@ -290,15 +420,8 @@ impl Client {
         F: FnOnce(crate::Client) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, Error>> + Send + 'static,
     {
-        let retry = self.retry.clone();
-        self.submit(move |client| async move {
-            let client = match retry {
-                Some(retry) => client.with_retry(retry)?,
-                None => client,
-            };
-            Ok(job(client).await?)
-        })
-        .map_err(|failure| failure.error)
+        self.submit(move |client| async move { Ok(job(client).await?) })
+            .map_err(|failure| failure.error)
     }
 }
 

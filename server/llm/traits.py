@@ -8,8 +8,9 @@ are learned from provider responses, once per model:
   not take it: the call is re-sent without it, and later calls leave it out.
   That covers `temperature` on models that only sample at their default, the
   reasoning effort (`reasoning_effort`, the Responses API's `reasoning`) on
-  models without reasoning, and an output-cap field the endpoint calls by its
-  other name.
+  models without reasoning, an output-cap field the endpoint calls by its
+  other name, and a prompt-cache lifetime (`cache_control.ttl`) a model or
+  gateway does not take.
 * **Lowest effort.** A 400 that refuses a reasoning effort and lists the
   supported values sets the model's effort to the lowest of them.
 * **Hidden reasoning.** Reasoning and thinking tokens come out of the same
@@ -183,6 +184,13 @@ def refused_key(body: Any, payload: dict[str, Any], name: str) -> str | None:
         if re.search(rf"\b{re.escape(path)}\b|[`'\"]{re.escape(key)}[`'\"]", message):
             return path
     return None
+
+
+def names(body: Any, word: str) -> bool:
+    """Whether a 400's `param` or message names `word`, in either case: prose
+    writes a field name in capitals ("cache TTL")."""
+    message, param = _error_text(body)
+    return re.search(rf"\b{re.escape(word)}\b", f"{param} {message}", re.IGNORECASE) is not None
 
 
 def names_inside(body: Any, path: str) -> bool:

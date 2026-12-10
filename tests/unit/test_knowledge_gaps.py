@@ -4,11 +4,15 @@ read), each search op's miss rule, and the worker's build with its erasure fence
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core import request_work
+from server.core.diagnostics import private_work
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.domain.gaps import Group, gap_id, merge_groups, normalize_query, ranked
 from server.knowledge.store import gaps as gaps_store
@@ -186,7 +190,7 @@ async def test_a_service_accounts_token_without_the_claim_counts_as_its_creator(
         }
         return ties.get(subject, subject.lower())
 
-    monkeypatch.setattr("server.auth.service_accounts.sa_creator", creator)
+    monkeypatch.setattr("server.auth.service_accounts.read_sa_creator", creator)
     monkeypatch.setattr("server.auth.aliases.login_handle", canonical)
     for asker in (
         "sa:bot",
@@ -317,6 +321,58 @@ def test_nothing_is_recorded_while_an_older_replica_serves(
     monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: False)
     _record()
     assert scheduled == []
+
+
+@contextmanager
+def _joined_mirror(kind: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """One way a request stands once it joined a per-reader mirror."""
+    if kind == "marked":
+        with request_work.bind(request_work.RequestWork()):
+            assert request_work.mark_mirrored()
+            yield
+    elif kind == "private_work":
+        with private_work():
+            yield
+    elif kind == "http_owner":
+        # The mark sits on the HTTP owner; the call runs under a later bag of its own.
+        with request_work.http_owner({"type": "http"}):
+            with request_work.bind(request_work.RequestWork()):
+                assert request_work.mark_mirrored()
+            with request_work.bind(request_work.RequestWork()):
+                yield
+    else:
+
+        def unreadable(scope: Any = None) -> bool:
+            raise RuntimeError("the mark cannot be read")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(request_work, "http_mirror_marked", unreadable)
+            yield
+
+
+@pytest.mark.parametrize("kind", ["marked", "private_work", "http_owner", "unreadable"])
+def test_a_request_that_joined_a_mirror_records_no_miss(
+    scheduled: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    held: list[str] = []
+
+    def hold(coro: Any, *, name: str, scope: Any = None) -> object:
+        coro.close()  # the insert never runs, so a slot it took stays taken
+        held.append(name)
+        return object()
+
+    bound = settings.knowledge_gaps_max_in_flight
+    with _joined_mirror(kind, monkeypatch), monkeypatch.context() as patch:
+        patch.setattr("server.memory.app.after_write.schedule", hold)
+        patch.setattr(settings, "knowledge_gaps_max_in_flight", 0)
+        _record()
+        assert gaps_app.recordings.dropped == 0  # refused ahead of the in-flight bound
+        patch.setattr(settings, "knowledge_gaps_max_in_flight", bound)
+        _record()
+        assert held == [] and gaps_app.recordings.in_flight == 0
+    # The same call outside the request records its miss.
+    _record()
+    assert [r["normalized"] for r in scheduled] == ["what is arr"]
 
 
 def _cap(name: str) -> int:
@@ -591,6 +647,24 @@ def test_loom_search_records_no_miss_under_a_narrowed_token_or_while_disabled(
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
     handler._record_gap_miss(q, _EMPTY, "")
     assert misses == []
+
+
+def test_a_loom_search_that_joined_a_mirror_records_no_miss(
+    scheduled: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import handler
+
+    monkeypatch.setattr(gaps_app, "current_operation", lambda: "search.query")
+    monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
+    q = SearchInput(org="o", namespace="ns", query="what is arr")
+    with request_work.bind(request_work.RequestWork()):
+        assert request_work.mark_mirrored()
+        with private_work():
+            handler._record_gap_miss(q, dict(_EMPTY), "")
+    assert scheduled == []
+    handler._record_gap_miss(q, dict(_EMPTY), "")
+    assert [r["normalized"] for r in scheduled] == ["what is arr"]
 
 
 def test_knowledge_search_misses_only_with_no_close_keyed_or_lexical_hit(
@@ -1201,3 +1275,83 @@ async def test_the_fence_counts_an_unreadable_directory_as_reaching(
     monkeypatch.setattr("server.auth.aliases.spellings", broken)
     monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", open_erasure)
     assert await gaps_app.erasure_since("o", "ns", 0, {"alice"}) is True
+
+
+@pytest.mark.parametrize(
+    ("closed", "walk_code"),
+    [
+        ("switch", "gap_ineligible"),
+        ("floor", "gap_ineligible"),
+        ("capture", "gap_ineligible"),
+        ("erasure", "erasure"),
+        ("left_the_build", "gap_ineligible"),
+        ("under_the_floor", "gap_ineligible"),
+        ("", ""),
+    ],
+)
+async def test_both_callers_share_one_eligibility_function(
+    monkeypatch: pytest.MonkeyPatch, closed: str, walk_code: str
+) -> None:
+    """`knowledge.gaps.draft` and the curator's question walk decide whether a gap may
+    be drafted from through one function: a rule that held for one caller alone would
+    let the other draft from questions an erasure reached, or from a gap too few people
+    still ask."""
+    from fastapi import HTTPException
+
+    from server.knowledge.api.models_gaps import KnowledgeGapsDraftInput
+    from server.knowledge.app import gap_drafts
+    from server.memory.app import curator_questions
+
+    question = "what is the refund window"
+
+    async def level(org: str, namespace: str) -> str:
+        return "off" if closed == "capture" else "query"
+
+    async def erasure_since(org: str, namespace: str, since_s: int, until: Any) -> bool:
+        return closed == "erasure"
+
+    async def gap_for_draft(org: str, namespace: str, gid: str) -> dict[str, Any] | None:
+        return None if closed == "left_the_build" else {"head": question, "samples": []}
+
+    async def draft_queries(org: str, namespace: str, queries: list[str], minimum: int) -> Any:
+        return [] if closed == "under_the_floor" else queries
+
+    drafted: list[dict[str, Any]] = []
+
+    async def draft(org: str, namespace: str, **kw: Any) -> str:
+        drafted.append(kw["evidence"])
+        return "c1"
+
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", closed != "switch")
+    monkeypatch.setattr(settings, "knowledge_gaps_min_askers", 3)
+    monkeypatch.setattr(gap_drafts.capture_consent, "level_uncached", level)
+    monkeypatch.setattr(gap_drafts.gaps, "erasure_since", erasure_since)
+    monkeypatch.setattr(gap_drafts.repo, "gap_for_draft", gap_for_draft)
+    monkeypatch.setattr(gap_drafts.repo, "draft_queries", draft_queries)
+    monkeypatch.setattr(gap_drafts, "draft", draft)
+    shared = gap_drafts.eligibility
+    asked: list[tuple[str, int]] = []
+
+    async def eligibility(org: str, namespace: str, gid: str, since_s: int, minimum: int) -> Any:
+        # A floor that changed between the caller's read and the check.
+        asked.append((gid, minimum))
+        return await shared(org, namespace, gid, since_s, minimum + (closed == "floor"))
+
+    monkeypatch.setattr(gap_drafts, "eligibility", eligibility)
+
+    gid = gap_id("o", "ns", question)
+    request = KnowledgeGapsDraftInput(org="o", namespace="ns", gap_id=gid)
+    if closed:
+        with pytest.raises(HTTPException) as refused:
+            await gap_drafts.handle_gap_draft(request)
+        assert refused.value.status_code == 404 and not drafted
+    else:
+        assert (await gap_drafts.handle_gap_draft(request)).candidate_id == "c1"
+        assert drafted == [{"queries": [question]}]
+    gap = gap_drafts.BuiltGap(gid, question, ())
+    assert await curator_questions.eligibility("o", "ns", gap, 100) == walk_code
+    # Each caller asked the one function, with the floor it read.
+    assert asked == [(gid, 3), (gid, 3)]
+    # The walk holds no read of the rules beside it.
+    for name in ("capture_consent", "gaps", "repo"):
+        assert not hasattr(curator_questions, name), name

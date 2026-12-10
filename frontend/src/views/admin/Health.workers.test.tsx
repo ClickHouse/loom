@@ -16,8 +16,11 @@ function respond(body: unknown) {
 
 const recent = new Date(Date.now() - 20_000).toISOString();
 
+const NEEDS_PLATFORM_ADMIN =
+  "Needs platform admin: the workers serve every org on this Loom. An operator of it can grant that.";
+
 describe("WorkersPanel", () => {
-  // workers.status is claim-gated: auth off is the operator, so the panel reads it.
+  // workers.status admits a platform admin alone: auth off is the operator, so the panel reads it.
   beforeEach(() => {
     useStore.setState({ whoami: { authenticated: false } });
   });
@@ -26,12 +29,14 @@ describe("WorkersPanel", () => {
     useStore.setState({ whoami: null });
   });
 
-  it("makes no request without an admin claim and reads 'no workers reporting'", async () => {
+  it("makes no request without a platform admin claim and says what it needs", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "v@example.com", org: "dev", roles: ["VIEWER"] } });
     respond({ workers: {} });
     render(<WorkersPanel />);
-    await waitFor(() => expect(screen.getByText("No workers reporting")).toBeInTheDocument());
+    expect(await screen.findByText(NEEDS_PLATFORM_ADMIN)).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
     expect(fetch).not.toHaveBeenCalled();
+    expect(screen.queryByText("No workers reporting")).toBeNull();
   });
 
   it("renders registry and store rows with their pass verdict, duration and colour", async () => {
@@ -249,6 +254,72 @@ describe("WorkersPanel", () => {
     expect(within(indexing).getAllByRole("cell")[3]).toHaveTextContent("back to back");
   });
 
+  it("does not read a worker inside one long pass as stalled", async () => {
+    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    const worker = {
+      enabled: true,
+      effective: true,
+      last_duration_ms: 420,
+      consecutive_failures: 0,
+      last_pass_status: "ok",
+    };
+    // Each row has the interval and the pass bound its worker runs with.
+    respond({
+      workers: {
+        // 300 s since its last report: past 3 × 60 s, inside one wait and one 600 s pass.
+        knowledge_source_requests: {
+          ...worker,
+          interval_seconds: 60,
+          max_pass_seconds: 600,
+          last_run_at: ago(300),
+        },
+        // The rule is every worker's: 240 s is past 3 × 60 s, inside 60 s and one 240 s pass.
+        erasure_recovery: { ...worker, interval_seconds: 60, max_pass_seconds: 240, last_run_at: ago(240) },
+        // Past one wait and one whole pass, 15 s and 900 s.
+        knowledge_ingest: {
+          ...worker,
+          interval_seconds: 0,
+          idle_interval_seconds: 15,
+          max_pass_seconds: 900,
+          last_run_at: ago(1000),
+        },
+        // A pass bound under twice the interval changes nothing: 3 × 3,600 s still decides.
+        audit_verifier: { ...worker, interval_seconds: 3600, max_pass_seconds: 900, last_run_at: ago(11_000) },
+      },
+    });
+    render(<WorkersPanel />);
+    const status = (label: string) =>
+      within(screen.getByText(label).closest("tr") as HTMLElement).getAllByRole("cell")[1];
+    await waitFor(() => expect(screen.getByText("Sync requests")).toBeInTheDocument());
+    expect(screen.getByText("Starts a source's sync when someone asks for it.")).toBeInTheDocument();
+    expect(status("Sync requests")).toHaveTextContent("Healthy");
+    expect(status("Erasure retry")).toHaveTextContent("Healthy");
+    expect(status("knowledge ingest")).toHaveTextContent("Stalled");
+    expect(status("Audit integrity")).toHaveTextContent("Stalled");
+  });
+
+  it("names the copy rule schedules worker", async () => {
+    respond({
+      workers: {
+        copy_rule_runs: {
+          enabled: true,
+          effective: true,
+          interval_seconds: 900,
+          last_run_at: recent,
+          last_duration_ms: 40,
+          consecutive_failures: 0,
+          last_pass_status: "idle",
+          reporting_from: "this process",
+          source: "registry",
+        },
+      },
+    });
+    render(<WorkersPanel />);
+    expect(await screen.findByText("Copy rule schedules")).toBeInTheDocument();
+    expect(screen.getByText("Runs each scheduled copy rule when it is due.")).toBeInTheDocument();
+    expect(screen.queryByText("copy rule runs")).toBeNull();
+  });
+
   it("draws the first read as the table's header over a skeleton, marked busy", async () => {
     vi.stubGlobal(
       "fetch",
@@ -309,6 +380,54 @@ describe("WorkersPanel", () => {
     expect(screen.queryByText(/consecutive failure/)).not.toBeInTheDocument();
   });
 
+  it("the retirement worker's row shows its counts and the 28-day reading", async () => {
+    const worker = { effective: true, interval_seconds: 900, last_run_at: recent, last_pass_status: "ok" };
+    respond({
+      workers: {
+        knowledge_source_retire: {
+          ...worker,
+          counts: { expired_silent: 2, expired_waiting: 1, silent_over_day: 4 },
+          counts_28d: {
+            silent_over_day_max: 6,
+            expired_silent: 9,
+            expired_waiting: 3,
+            passes: 2688,
+            days: 28,
+            first_pass_at: new Date(Date.now() - 27 * 86_400_000).toISOString(),
+          },
+        },
+        // Another worker's row shows no counts, whatever its entry carries.
+        embedding_worker: { ...worker, counts: { expired_silent: 7, expired_waiting: 7, silent_over_day: 7 } },
+      },
+    });
+    render(<WorkersPanel />);
+    const row = (await screen.findByText("Source copy retirement")).closest("tr")!;
+    expect(row).toHaveTextContent("Removes the copies of removed sources and of sources nobody verified.");
+    expect(row).toHaveTextContent(
+      "Last pass: 2 expired (worker stopped), 1 expired (waiting for a person), 4 not verified for over a day",
+    );
+    expect(row).toHaveTextContent(
+      /Last 28 days: at most 6 not verified for over a day in one pass; 9 and 3 expired; 2,688 passes since /,
+    );
+    expect(row).not.toHaveTextContent("No counts recorded");
+    const other = screen.getByText("Memory indexing").closest("tr")!;
+    expect(other).not.toHaveTextContent("Last pass:");
+    expect(other).not.toHaveTextContent("No counts recorded");
+  });
+
+  it("a row without counts says none were recorded", async () => {
+    const worker = { effective: true, interval_seconds: 900, last_run_at: recent, last_pass_status: "ok" };
+    // Neither key, and keys of the wrong type, which read as absent.
+    for (const extra of [{}, { counts: "2", counts_28d: [1] }]) {
+      respond({ workers: { knowledge_source_retire: { ...worker, ...extra } } });
+      render(<WorkersPanel />);
+      const row = (await screen.findByText("Source copy retirement")).closest("tr")!;
+      expect(row).toHaveTextContent("No counts recorded");
+      expect(row).not.toHaveTextContent("Last pass:");
+      cleanup();
+    }
+  });
+
   it("reads the colour off a deployment label", () => {
     expect(colourOf("deploy:workers:green")).toBe("green");
     expect(colourOf("deploy:web:blue")).toBe("blue");
@@ -321,7 +440,8 @@ describe("WorkersPanel", () => {
 
 describe("Health tabs", () => {
   // Each operator tab follows its endpoint's gate: Workers reads /v1/admin/workers.status
-  // (an ADMIN claim), Operation mix reads ops.health (ORG_ADMIN).
+  // (PLATFORM_ADMIN), Operation mix reads ops.health (ORG_ADMIN). A tab for the org or the
+  // platform is hidden from a role that cannot read it.
   const as = (roles: string[]) =>
     useStore.setState({
       identity: { org: "dev", namespace: "team-a", agent: "loom-ui" },
@@ -358,18 +478,44 @@ describe("Health tabs", () => {
     useStore.setState({ myNamespaces: null });
   });
 
-  it("an ADMIN claim sees Workers but not Operation mix", () => {
+  it("an ADMIN claim sees neither Workers nor Operation mix", () => {
     as(["ADMIN"]);
     render(<Health />);
-    expect(screen.getByRole("tab", { name: /Workers/ })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Workers/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /Operation mix/ })).not.toBeInTheDocument();
   });
 
-  it("an ORG_ADMIN claim sees both", () => {
+  it("an ORG_ADMIN claim sees Operation mix but not Workers", () => {
     as(["ORG_ADMIN"]);
     render(<Health />);
-    expect(screen.getByRole("tab", { name: /Workers/ })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Workers/ })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Operation mix/ })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["an org admin", "ORG_ADMIN"],
+    ["a flat admin token", "ADMIN"],
+  ])("%s opens on Extraction quality and never reads workers.status", async (_, role) => {
+    as([role]);
+    render(<Health />);
+    expect(screen.getByRole("tab", { name: /Extraction quality/ })).toHaveAttribute("aria-selected", "true");
+    await new Promise((r) => setTimeout(r, 20));
+    const paths = vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
+    expect(paths.some((u) => u.includes("workers.status"))).toBe(false);
+  });
+
+  it("a platform admin opens on Workers and reads them", async () => {
+    as(["PLATFORM_ADMIN"]);
+    respond({
+      rows: [],
+      workers: { embedding_worker: { enabled: true, effective: true, interval_seconds: 30, last_run_at: recent } },
+    });
+    render(<Health />);
+    expect(screen.getByRole("tab", { name: /Workers/ })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("Memory indexing")).toBeInTheDocument();
+    const paths = vi.mocked(fetch).mock.calls.map((c) => String(c[0]));
+    expect(paths.some((u) => u.endsWith("/v1/admin/workers.status"))).toBe(true);
+    expect(screen.queryByText(NEEDS_PLATFORM_ADMIN)).toBeNull();
   });
 
   it("keeps the open Repairs tab across a switch to a namespace the role cannot repair, each repair unavailable", async () => {
@@ -411,6 +557,39 @@ describe("Health tabs", () => {
         ),
       ),
     ).toBe(false);
+    useStore.setState({ myNamespaces: null });
+  });
+
+  it("the keys a rollback of one namespace holds leave the Repairs tab when the namespace is switched", async () => {
+    as(["VIEWER"]);
+    useStore.setState({
+      myNamespaces: [
+        { namespace: "team-a", role: "admin", visibility: "private", description: "", joined_at: "", is_new: false },
+        { namespace: "team-b", role: "admin", visibility: "private", description: "", joined_at: "", is_new: false },
+      ],
+    });
+    const plan = {
+      reinstate: 1,
+      remove: 0,
+      truncated: false,
+      held: [{ memory_key: "metric/net_revenue/definition", suite: "finance", revision: 3 }],
+      held_total: 1,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) => ({
+        ok: true,
+        json: async () => (String(url).includes("namespace.rollback") ? plan : { rows: [], workers: {} }),
+      })),
+    );
+    render(<Health />);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Repairs/ }));
+    fireEvent.change(screen.getByLabelText("As of"), { target: { value: "2000-01-02T03:04" } });
+    fireEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("holds 1 of these memories");
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "team-b", agent: "loom-ui" } }));
+    expect(screen.getByRole("tab", { name: /Repairs/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     useStore.setState({ myNamespaces: null });
   });
 });

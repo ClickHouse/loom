@@ -54,6 +54,11 @@ _DISCLOSURES = {
         " confirms the account still reads it."
     ),
 }
+# Added for a source the collection's members read too.
+_TEAM_DISCLOSURE = (
+    " Another member reads it only through their own linked account, in the same resource"
+    " realm, and only the resources the owner selected."
+)
 _PROOF_STATUS: dict[WorkerFailure, WorkerPreviewStatus] = {
     "denied": "denied",
     # The account must be linked again, or the worker cannot read a resource.
@@ -120,7 +125,8 @@ async def handle_worker_preview(input: WorkerPreviewInput) -> WorkerPreviewOutpu
         status="ok",
         reader_policy=preview.reader_policy,
         stores_copy=preview.stores_copy,
-        disclosure=_DISCLOSURES[plan.config.mode],
+        disclosure=_DISCLOSURES[plan.config.mode]
+        + (_TEAM_DISCLOSURE if preview.reader_policy == "current_team_access" else ""),
         selected=len(plan.selection),
         fingerprint=plan.fingerprint,
         evidence=seal_evidence(input.name, grant),

@@ -10,6 +10,7 @@ way.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
@@ -20,6 +21,8 @@ from typing import Any
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.event_args import redact_args
 from server.observability.events import AgentEvent, get_emitter
+
+log = logging.getLogger(__name__)
 
 # The mentor hint the current response carries (`out_hint_code`); the
 # transports set it per call, '' when none.
@@ -128,7 +131,9 @@ def _attribution_fields(
 
 
 def _dispatch_event(event: AgentEvent) -> bool:
-    # Deliver the captured row through required, policy-witness or queued work.
+    # Deliver the captured row through required, policy-witness or queued work. The usage
+    # meter counts it once, where it is delivered: a second marked event of one request is
+    # not, and EventEmitter.emit drops some rows (private namespaces) that still bill.
     from server.observability.events import for_this_cell
 
     event = for_this_cell(event)
@@ -152,7 +157,17 @@ def _dispatch_event(event: AgentEvent) -> bool:
             raise
     elif _event_hold is None or not _event_hold(event):
         get_emitter().emit(event)
+    _meter(event)
     return True
+
+
+def _meter(event: AgentEvent) -> None:
+    from server.observability import usage_meter
+
+    try:
+        usage_meter.count_request(event)
+    except Exception:  # metering never fails the request
+        log.exception("usage_meter: a request row was not counted")
 
 
 def _private_status(result: Any) -> str:
@@ -175,6 +190,7 @@ def emit_agent_event(
     kind: str = "request",
     result: Any = None,
     error: BaseException | str | None = None,
+    answered: BaseException | None = None,
     consumer: str | None = None,
     traffic_class: str | None = None,
     subject: str | None = None,
@@ -198,6 +214,9 @@ def emit_agent_event(
     class name and a bounded, quote-redacted first line ride the row as
     `args.error_class` / `args.error`, so an INTERNAL_ERROR is attributable
     from the ledger without a trace lookup. Ignored on success.
+    `answered`: the exception the caller was answered with, when `error` is a shortened
+    copy of it (HTTP's note for a handler's HTTPException). The request metrics read
+    its code; None reads `error`.
 
     `transport`, `slo_class`, `budget_ms`: the SLI columns a transport fills
     (`server.observability.sli`); the row's `status_class` is derived here.
@@ -312,13 +331,32 @@ def emit_agent_event(
         mirror_marked=mirror_marked(),
     )
     if _dispatch_event(event):
-        _record_cost_metrics(op_name, identity["namespace"], acc, success, error_code)
+        if sli.counts_toward_sli(event):
+            _record_request(event, error if answered is None else answered)
+        _record_cost_metrics(op_name, acc, success)
+
+
+def _record_request(event: AgentEvent, error: BaseException | str | None) -> None:
+    """Tick the request metrics for a row `sli_minute` counts, so the two agree. The
+    error code is the one MCP answers the failure under (`errors.wire_code`)."""
+    from server.core.errors import wire_code
+    from server.observability import otel
+
+    otel.record_op(
+        event.operation,
+        transport=event.transport,
+        slo_class=event.slo_class,
+        status_class=event.status_class,
+        duration_ms=event.latency_ms,
+        error_code="" if event.success else wire_code(error, event.error_code),
+    )
 
 
 def _add_request_work(args: dict[str, str]) -> None:
     """The request's own work bag — ClickHouse rows and bytes from every statement's
-    response summary, identifier injection counts, legs skipped under schema skew, and
-    observed ask or code stages when the result carries no partition of its own."""
+    response summary, identifier injection counts, legs skipped under schema skew, the
+    pooled Postgres statements and wait, and observed ask or code stages when the
+    result carries no partition of its own."""
     try:
         from server.core import request_work as _request_work
         from server.observability.event_args import (
@@ -335,9 +373,7 @@ def _add_request_work(args: dict[str, str]) -> None:
         pass
 
 
-def _record_cost_metrics(
-    op_name: str, namespace: str, acc: Any, success: bool, error_code: str
-) -> None:
+def _record_cost_metrics(op_name: str, acc: Any, success: bool) -> None:
     """Same numbers as OTel counters, so spend trends live beside latency and retrieval
     quality instead of only in agent_events. Both transports reach here, so this covers
     HTTP and MCP in one place. Never raises."""
@@ -345,10 +381,9 @@ def _record_cost_metrics(
         from server.observability import metrics as _metrics
 
         if not success and acc is not None and acc.cost_usd > 0:
-            _metrics.record_paid_error(op_name, namespace=namespace, error_code=error_code)
+            _metrics.record_paid_error(op_name)
         _metrics.record_cost(
             op_name,
-            namespace=namespace,
             cost_usd=(acc.cost_usd if acc else 0.0),
             embed_tokens=(acc.embed_tokens if acc else 0),
             llm_input_tokens=(acc.llm_input_tokens if acc else 0),

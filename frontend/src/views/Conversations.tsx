@@ -11,7 +11,8 @@ import {
   type ConversationHit,
   type ConversationThreadSummary,
 } from "../api";
-import { setViewParam, useStore, useIdentity } from "../lib/state";
+import { useStore, useIdentity } from "../lib/state";
+import { closeEntryThread, openEntryThread } from "./conversationsEntry";
 import { callReason } from "../lib/callReason";
 import { canWrite, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { RowSkeleton, Skeleton } from "../components/Skeleton";
@@ -295,10 +296,11 @@ export function Conversations() {
   // The toolbar's status region says the count; this one says a search is under way.
   const searchStatus = busy ? "Searching…" : "";
 
-  // The open thread is the page's URL (`?thread=`): a reload or Back reopens it.
+  // The open thread is the page's URL (`?thread=`, with the namespace a hit of another was
+  // read in): a reload or Back reopens it there.
   const openThreadDialog = useCallback(
     (thread_id: string, opts: { namespace?: string; hit?: ConversationHit; knownTitle?: string } = {}) => {
-      setViewParam("thread", thread_id);
+      openEntryThread(thread_id, opts.namespace);
       setOpenThread({
         thread_id,
         namespace: opts.namespace || identity.namespace,
@@ -311,13 +313,13 @@ export function Conversations() {
 
   const closeThreadDialog = () => {
     setOpenThread(null);
-    setViewParam("thread", null);
+    closeEntryThread();
   };
 
   // Deep-link from a memory's "View source conversation" → open that thread.
   useEffect(() => {
     if (!pendingConversationThread) return;
-    void openThreadDialog(pendingConversationThread.threadId);
+    void openThreadDialog(pendingConversationThread.threadId, { namespace: pendingConversationThread.namespace });
     clearPendingConversationThread();
   }, [pendingConversationThread, openThreadDialog, clearPendingConversationThread]);
 

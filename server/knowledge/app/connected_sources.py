@@ -251,7 +251,7 @@ async def update(
             await source_store.insert_source(change.source)
             state = await source_ops._read_state(change.source)
             await source_ops._update_state(
-                change.source, state, {"requested_at": source_ops._now_iso(), "full": True}
+                change.source, state, {"requested_at": source_ops._request_stamp(), "full": True}
             )
         return KnowledgeSourceUpdateOutput(
             name=source.name,

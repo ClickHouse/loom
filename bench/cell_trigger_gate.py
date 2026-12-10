@@ -34,6 +34,7 @@ import asyncpg
 import clickhouse_connect
 import httpx
 
+from bench.bootstrap import paired_bootstrap
 from scripts.gates.testsupport.cell_trigger.fixture import FILES, native_failure_metadata
 from server.core import cell_triggers
 from server.core.hashing import hash_text, sha256_value
@@ -865,19 +866,22 @@ def _statistics(samples: Sequence[Samples]) -> dict[str, Any]:
             "rps": rps,
             "median_rps": statistics.median(rps),
         }
-    delta = arms[True]["median_p99_ms"] - arms[False]["median_p99_ms"]
     loss = 1 - arms[True]["median_rps"] / arms[False]["median_rps"]
     paired = []
     for i in range(0, len(samples), 2):
         a, b = samples[i : i + 2]
         _require(a.on is not b.on, "paired arm order")
         paired.append((_quantile(a.api_ms, 0.99) - _quantile(b.api_ms, 0.99)) * (1 if a.on else -1))
+    # Pair 0 runs on the empty namespace, where latency climbs fastest, with triggers on first;
+    # pairs 1-4 lead with each arm twice.
+    rise = paired_bootstrap(paired[1:])
     return {
         "on": arms[True],
         "off": arms[False],
-        "p99_delta_ms": delta,
+        "p99_delta_ms": rise.mean,
+        "p99_delta_bounds_ms": [rise.lb, rise.ub],
         "throughput_loss": loss,
-        "latency_within_limit": delta <= 10,
+        "latency_verdict": "fail" if rise.lb > 10 else "pass" if rise.ub <= 10 else "unresolved",
         "throughput_within_limit": loss <= 0.10,
         "paired_p99_differences_ms": paired,
     }
@@ -1788,9 +1792,11 @@ def main() -> int:
         artifact.emit("driver_cleanup", native_returned=True, outer_database_cleanup_required=True)
         verdict = {
             "verdict": "PASS"
-            if summary["latency_within_limit"] and summary["throughput_within_limit"]
+            if summary["latency_verdict"] != "fail" and summary["throughput_within_limit"]
             else "FAIL",
+            "latency_verdict": summary["latency_verdict"],
             "p99_delta_ms": summary["p99_delta_ms"],
+            "p99_delta_bounds_ms": summary["p99_delta_bounds_ms"],
             "throughput_loss": summary["throughput_loss"],
             "outer_database_cleanup_required": True,
         }

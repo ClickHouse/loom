@@ -260,6 +260,9 @@ export interface ProposalPolicy {
   reject_after_fails: number;
 }
 
+/** The curator modes `namespace.register` takes. */
+export type CuratorMode = "off" | "findings" | "assist";
+
 export interface NamespaceInfo {
   namespace: string;
   owner_email: string;
@@ -275,9 +278,15 @@ export interface NamespaceInfo {
   coverage_sweep?: boolean | null;
   /** The defaults (manual, 2 passed, 0 failed, never rejects) when none is stored. */
   proposal_policy?: ProposalPolicy;
+  /** Whether the curator's scheduled pass reads the namespace: `off` when never set, else
+   *  the stored word, which can be a mode a newer server stored. */
+  curator_mode?: string | null;
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
+  /** The task inbox the weekly reminder is posted to; "" when none is named. A server that
+   *  does not serve the setting sends no field. */
+  reminder_inbox?: string;
   consolidation_enabled: boolean;
   conflict_threshold: number | null;
   visibility?: "private" | "public";
@@ -327,6 +336,8 @@ export interface NamespaceRegisterFields {
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
+  /** Omit to keep the stored inbox; "" turns the weekly reminder off. */
+  reminder_inbox?: string;
   consolidation_enabled?: boolean;
   conflict_threshold?: number | null;
   requires_approval?: boolean;
@@ -337,6 +348,8 @@ export interface NamespaceRegisterFields {
   coverage_sweep?: boolean | null;
   /** Omit to keep the stored policy; it is written whole. */
   proposal_policy?: ProposalPolicy;
+  /** Omit to keep the stored mode. */
+  curator_mode?: CuratorMode;
 }
 
 type RegisterResult = { registered: boolean; namespace: string; updated_at: string; visibility?: string };
@@ -365,6 +378,9 @@ export async function registerNamespace(
   if (opts.budget_alert_inbox !== undefined) {
     body["budget_alert_inbox"] = opts.budget_alert_inbox;
   }
+  if (opts.reminder_inbox !== undefined) {
+    body["reminder_inbox"] = opts.reminder_inbox;
+  }
   if (opts.conflict_threshold !== undefined) {
     body["conflict_threshold"] = opts.conflict_threshold;
   }
@@ -379,6 +395,9 @@ export async function registerNamespace(
   }
   if (opts.proposal_policy !== undefined) {
     body["proposal_policy"] = opts.proposal_policy;
+  }
+  if (opts.curator_mode !== undefined) {
+    body["curator_mode"] = opts.curator_mode;
   }
   return post("/v1/namespace.register", body);
 }
@@ -493,6 +512,10 @@ export interface AdminUsersResult {
   total_pending_elevations: number;
   total_active_last_7d: number;
   platform_admins_configured: string[];
+  /** Pass as `cursor` for the next page; null on the last. */
+  next_cursor?: string | null;
+  /** Inputs this server does not know (a release behind), named rather than refused. */
+  ignored_args?: string[];
 }
 
 /** Org-wide user list (platform admin only; the op refuses non-admin
@@ -503,6 +526,7 @@ export async function adminListUsers(
     namespace?: string;
     include_service_accounts?: boolean;
     limit?: number;
+    cursor?: string;
   },
   opts: RequestOpts = {},
 ): Promise<AdminUsersResult> {
@@ -513,6 +537,7 @@ export async function adminListUsers(
       namespace: id.namespace,
       include_service_accounts: id.include_service_accounts ?? false,
       limit: id.limit ?? 200,
+      cursor: id.cursor,
     },
     opts.signal,
   );
@@ -602,6 +627,21 @@ export interface ErasureStatus {
   residue_count: number;
   residue: Record<string, number>;
   verified_at: string | null;
+  /** For a user erasure: the organization's sources in collections no one can read now
+   *  (its present state, no part of the receipt). `null` could not be read; absent from a
+   *  server a release behind. */
+  sources_without_reader?: SourceWithoutReader[] | null;
+  /** The list above is cut: more sources exist than it names. */
+  sources_without_reader_truncated?: boolean;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::SourceWithoutReader`. */
+export interface SourceWithoutReader {
+  /** The collection that holds the source. */
+  namespace: string;
+  name: string;
+  /** As `knowledge.source.list` answers it. */
+  kind: string;
 }
 
 export async function getErasureStatus(erasureId: string, opts: RequestOpts = {}): Promise<ErasureStatus> {
@@ -1039,15 +1079,37 @@ export interface MemoryHistoryEntry {
   lock_mode?: string;
   lock_reason?: string;
   lock_until?: string | null;
+  // Who wrote the version, and its source.
+  actor?: string;
+  source_class?: string;
+  redaction_reason?: string;
+  /** `refused`: the text matches a deletion and is not returned. */
+  withheld?: string | null;
+  /** The record-time period the version stood for; `end` is null for the newest. */
+  held_for?: { start: string; end: string | null } | null;
+  /** When the retirement the version records took effect. */
+  retired_at?: string | null;
 }
 
-/** Version-by-version timeline for a single memory key. */
+/** Version-by-version timeline for a single memory key, newest first. `since` and `until`
+ *  are record times that keep the versions recorded after the one and by the other, and
+ *  `cursor` is the `next_cursor` of the page before, sent with the same period. A server
+ *  that does not read one of the three names it in `ignored_args` and answers the newest
+ *  versions: that is a failed read, not the period asked. */
 export async function memoryHistory(
   id: Identity,
   memoryKey: string,
   limit: number = 10,
-): Promise<{ rows: MemoryHistoryEntry[] }> {
-  return post("/v1/memory.history", { ...id, memory_key: memoryKey, limit });
+  period: { since?: string; until?: string; cursor?: string } = {},
+): Promise<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null }> {
+  const sent = Object.fromEntries(Object.entries(period).filter(([, value]) => value));
+  const out = await post<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null; ignored_args?: string[] }>(
+    "/v1/memory.history",
+    { ...id, memory_key: memoryKey, limit, ...sent },
+  );
+  const ignored = (out.ignored_args ?? []).filter((name) => name in sent);
+  if (ignored.length) throw new Error(`This server does not read ${ignored.join(", ")} on memory.history.`);
+  return out;
 }
 
 export interface RelatedMemoryRow {

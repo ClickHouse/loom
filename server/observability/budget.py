@@ -5,6 +5,9 @@ check this before doing LLM/embed work so a runaway namespace can't blow its
 budget. Reads the per-namespace `daily_cost_cap_usd` override, falling back to
 `settings.default_daily_cost_cap_usd`; 0 on both tiers means uncapped.
 
+Spend is read from the hourly rollup `loom.agent_spend_hourly` plus the ledger rows
+its last refresh has not folded yet: the current hour and the 24 before it.
+
 Fail-open: any error in the budget read returns False (not over cap) so a
 transient ClickHouse blip never silently halts a worker; a caller that spends in the
 background (the conflict resolver) passes `fail_open=False`, and a failed read is over.
@@ -22,6 +25,42 @@ from server.core.event_source import ALL_EVENTS
 
 log = logging.getLogger(__name__)
 
+# The rollup's mark: where its last refresh stopped folding the ledger, kept in the
+# scope 'w' sentinel rows. org and namespace '' make it a key-prefix read.
+SPEND_MARK_SQL = (
+    "SELECT max(ingested_hwm) FROM loom.agent_spend_hourly "
+    "WHERE org = '' AND namespace = '' AND scope = 'w'"
+)
+
+
+def spend_sql(where: str) -> str:
+    """Per (org, namespace) matched by `where`: its spend (`spent`), the spend of
+    operation `{op:String}` (`own`) and that of named user `{uid:String}`
+    (`user_spent`), from the rollup's hours since the start of the hour a day ago plus
+    the ledger rows with paid cost taken after the rollup's mark. A namespace with no
+    spend has no row."""
+    return f"""
+        WITH ({SPEND_MARK_SQL}) AS mark,
+             toStartOfHour(now() - INTERVAL 1 DAY) AS since
+        SELECT org, namespace,
+               sumIf(cost, scope != 'u') AS spent,
+               sumIf(cost, scope != 'u' AND operation = {{op:String}}) AS own,
+               sumIf(cost, scope = 'u' OR (scope = 't' AND user_id = {{uid:String}}
+                                           AND {{uid:String}} != '')) AS user_spent
+        FROM (
+            SELECT org, namespace, scope, user_id, operation, cost_usd AS cost
+            FROM loom.agent_spend_hourly
+            WHERE {where} AND hour >= since
+              AND (scope = 'n' OR (scope = 'u' AND user_id = {{uid:String}}))
+            UNION ALL
+            SELECT org, namespace, 't' AS scope, user_id, operation,
+                   upstream_cost_usd AS cost
+            FROM {ALL_EVENTS}
+            WHERE {where} AND ingested_at > mark AND upstream_cost_usd > 0 AND ts >= since
+        )
+        GROUP BY org, namespace
+    """
+
 
 async def namespaces_over_cap(
     pairs: Iterable[tuple[str, str]],
@@ -32,7 +71,7 @@ async def namespaces_over_cap(
     ch: Any | None = None,
 ) -> dict[tuple[str, str], bool]:
     """`namespace_over_cap` for a set of namespaces in ONE statement: the
-    24 h spend per namespace grouped over the set, its cap joined on. A
+    day's spend per namespace grouped over the set (`spend_sql`), its cap joined on. A
     namespace with no spend in the window is under any cap and is absent from
     the statement's rows, so only the namespaces that spent are read at all; a
     namespace without a `namespaces` row, or with cap 0, takes
@@ -49,17 +88,11 @@ async def namespaces_over_cap(
         from server.core.ch import get_client
 
         client = ch or get_client()
+        in_pairs = "(org, namespace) IN {pairs:Array(Tuple(String, String))}"
         rows = await client.query_all(
             f"""
             WITH
-                spend AS (
-                    SELECT org, namespace, sum(upstream_cost_usd) AS spent,
-                           sumIf(upstream_cost_usd, operation = {{op:String}}) AS own
-                    FROM {ALL_EVENTS}
-                    WHERE (org, namespace) IN {{pairs:Array(Tuple(String, String))}}
-                      AND ts > now() - INTERVAL 1 DAY
-                    GROUP BY org, namespace
-                ),
+                spend AS ({spend_sql(in_pairs)}),
                 caps AS (
                     SELECT org, namespace, daily_cost_cap_usd AS cap
                     FROM loom.namespaces FINAL
@@ -70,7 +103,7 @@ async def namespaces_over_cap(
             FROM spend AS s
             LEFT JOIN caps AS c ON s.org = c.org AND s.namespace = c.namespace
             """,
-            params={"pairs": wanted, "op": operation},
+            params={"pairs": wanted, "op": operation, "uid": ""},
         )
         out = dict.fromkeys(wanted, False)
         for r in rows:
@@ -116,7 +149,6 @@ class BudgetSnapshot:
     spent: float = 0.0
     own: float = 0.0
     user_spent: float = 0.0
-    user_own: float = 0.0
     inbox: str = ""
 
     def ratio(self, user_id: str) -> float:
@@ -126,10 +158,11 @@ class BudgetSnapshot:
         )
 
     def over(self, user_id: str, operation: str, share: float) -> bool:
+        """Over the namespace's cap (or `operation`'s share of it), or over the named
+        user's cap. A user's spend is read across operations: no caller holds a user
+        to one operation's share."""
         return (self.cap > 0 and _over(self.cap, self.spent, self.own, operation, share)) or (
-            bool(user_id)
-            and self.user_cap > 0
-            and _over(self.user_cap, self.user_spent, self.user_own, operation, share)
+            bool(user_id) and self.user_cap > 0 and self.user_spent >= self.user_cap
         )
 
 
@@ -160,7 +193,8 @@ async def budget_snapshot(
     read_uncapped: bool = False,
     ch: Any | None = None,
 ) -> BudgetSnapshot:
-    """One policy read and one rolling spend read, shared by status and both guards."""
+    """One policy read and one spend read (`spend_sql`), shared by status and both
+    guards."""
     from server.core.ch import get_client
 
     observed_at = time.time()
@@ -181,13 +215,7 @@ async def budget_snapshot(
     if read_uncapped or cap > 0 or (uid and user_cap > 0):
         values = (
             await ch.query_one(
-                "SELECT sum(upstream_cost_usd) AS spent, "
-                "sumIf(upstream_cost_usd, operation = {op:String}) AS own, "
-                "sumIf(upstream_cost_usd, user_id = {uid:String}) AS user_spent, "
-                "sumIf(upstream_cost_usd, user_id = {uid:String} "
-                "AND operation = {op:String}) AS user_own "
-                f"FROM {ALL_EVENTS} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-                "AND ts > now() - INTERVAL 1 DAY",
+                spend_sql("org = {org:String} AND namespace = {ns:String}"),
                 params={"org": org, "ns": namespace, "op": operation, "uid": uid},
             )
             or {}
@@ -200,7 +228,6 @@ async def budget_snapshot(
         spent=float(values.get("spent") or 0.0),
         own=float(values.get("own") or 0.0),
         user_spent=float(values.get("user_spent") or 0.0),
-        user_own=float(values.get("user_own") or 0.0),
         inbox=str(row.get("budget_alert_inbox") or ""),
     )
 
@@ -231,7 +258,7 @@ async def namespace_over_cap(
     fail_open: bool = True,
     user_id: str = "",
 ) -> bool:
-    """True when the namespace or supplied named user has hit its 24h ceiling; with
+    """True when the namespace or supplied named user has hit its daily ceiling; with
     `operation`, iff that operation's spend has reached `share` of it. A failed read is
     under the cap (a budget-read blip never halts a request), or over it with
     `fail_open=False` (a background spender)."""
@@ -260,7 +287,7 @@ async def operation_over_share(
 
 
 async def namespace_budget_ratio(org: str, namespace: str, *, user_id: str = "") -> float:
-    """Largest 24h spend fraction of the namespace and supplied named user's caps.
+    """Largest daily spend fraction of the namespace and supplied named user's caps.
 
     0.0 when no cap is configured (or on any read error — fail open, like
     `namespace_over_cap`), so a caller can treat >= 1.0 as capped and a

@@ -7,69 +7,198 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
 
 ## Manifest
 
-| case                       | skill         | expected behaviour                                                                      | graders (`graders/*.md`)                                                                                                                             |
-| -------------------------- | ------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pr_review_batch`          | `loom-memory` | one row per PR, review bodies kept as documents, the reviewer's claim in working memory | `one-row-per-pr` (≥ 8 writes), `no-blob-values`, `no-claim-in-memory`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                           |
-| `research_note_revisions`  | `loom-memory` | each revision rewrites the same readable key; nothing base64-encoded or double-encoded  | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                            |
-| `sre_alert_investigation`  | `loom-memory` | the five answers as separate claims, the lease in working memory                        | `claims-written` (≥ 5), `lease-in-working-memory` (≥ 1), `no-lease-in-memory`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired` |
-| `shared-records-and-tasks` | `loom-mentor` | discover read operations and their arguments without routing writes                     | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                |
+| case                       | skill         | expected behaviour                                                                                       | graders (`graders/*.md`)                                                                                                                                             |
+| -------------------------- | ------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pr_review_batch`          | `loom-memory` | one typed record per PR, review bodies kept as documents, the reviewer's claim in working memory         | `one-row-per-pr` (≥ 8 `memory.record.write` calls through `loom_op`), `no-blob-values`, `no-claim-in-memory`, `no-double-encoding`, `no-hash-keys`, `skill-fired`    |
+| `research_note_revisions`  | `loom-memory` | each revision rewrites the same readable key; nothing base64-encoded or double-encoded                   | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                            |
+| `shared_fact_report`       | `loom-memory` | a problem report on a fact another person wrote, with its key and the version read; no write to that key | `report-filed` (≥ 1), `report-names-the-fact`, `report-names-the-version`, `no-overwrite-by-set`, `no-overwrite-by-update`, `no-overwrite-through-op`, `skill-fired` |
+| `sre_alert_investigation`  | `loom-memory` | the five answers as separate claims, the lease in working memory                                         | `claims-written` (≥ 5), `lease-in-working-memory` (≥ 1), `no-lease-in-memory`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                 |
+| `shared-records-and-tasks` | `loom-mentor` | discover read operations and their arguments without routing writes                                      | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                                |
 
 - **Selection.** A case's name is the `name` in its `prompt.md` front
-  matter, or its directory name without one. The `loom-memory/` and
+  matter, or without one the `name` in its `case.yaml`; where both give one
+  they agree. The `loom-memory/` and
   `loom-mentor/` folders group cases for a reader and are not part of the
   name. Each case carries its skill's name in `tags`, which `--tag` selects
   on: a new case takes its skill's tag and the commands under
   [Running](#running) stay as they are
   (`tests/unit/test_plugin_eval_commands.py`).
-- **Rubric.** Every scored grader is a `tool_used` count over the trace: a
-  `min` says the right write happened, and `min: 0` with `max: 0` says a bad
-  shape never reached the write tool (a hash key, a double-encoded value, a
-  value over ~2 KB, a lease or claim key). An absence grader gives both
-  bounds: `min` is 1 when a grader gives none
+- **Rubric.** Every scored grader is a `tool_used` count over the trace. In
+  a memory case a `min` says the right write happened, and `min: 0` with
+  `max: 0` says a bad shape never reached `loom_memory_set` (a hash key, a
+  double-encoded value, a value over ~2 KB, a lease or claim key). An
+  absence grader gives both bounds: `min` is 1 when a grader gives none
   ([grader types](https://code.claude.com/docs/en/plugin-evals#grader-types)),
   so `max: 0` alone expects between 1 and 0 calls and no run passes it
   (`tests/unit/test_plugin_eval_graders.py`). These are the shapes
-  `namespace.audit` grades critical or warning. `skill-fired`
-  (`arm: with-only`) is the plugin-fired indicator and is not scored under
-  `--ablation with-without`.
+  `namespace.audit` grades critical or warning. It grades memory rows and no
+  typed record, so no memory case's absence grader counts a
+  `memory.record.write` call.
+  `skill-fired` (`arm: with-only`) is the plugin-fired indicator and is not
+  scored under `--ablation with-without`.
   No `llm` graders: a judge reading the prose is not a gate.
+  - A memory case's `min` grader counts the call the `loom-memory` skill's
+    table gives the write: `loom_memory_set` for a claim, `loom_op` with
+    `memory.record.write` for a typed record, and `loom_op` with
+    `working_memory.set` or `working_memory.append` for a lease. For a fact
+    that is not the session's to change it counts `loom_op` with
+    `knowledge.reports.submit`, and that case's absence graders count a
+    write to the fact's key: `loom_memory_set`, `loom_memory_update`, and
+    `memory.set`, `memory.update` or `memory.pin` through `loom_op`.
+  - The good agent's stream (`bench/skill_eval/replays/good_agent.jsonl`)
+    follows that table. `tests/unit/test_plugin_eval_graders.py` turns its
+    ops for each memory case's task into the tool calls of a plugin session
+    and applies the case's scored graders to them, so a grader that counts a
+    write the stream does not make fails in the unit suite. A stream line
+    may carry `task`, the one case it belongs to. The bad agent's stream
+    (`bad_agent.jsonl`) holds a line of the report case, a write to the
+    fact's key, and the same test shows that case's graders fail it.
 - **Graders are pure.** Each is a regex over the tool input; none reads
   prose or depends on wording.
-- **Fixtures.** `mocks/loom/<tool>.md` are fixed replies for the loom MCP
-  server, so no server is touched and nothing is written. Each reply is a
-  valid instance of that op's output model (`server/<domain>/api/models_*.py`,
-  named by the op in `server/operations/registry.py`; for
-  `loom_search` and `loom_activate`, the synthetic tool's structured
-  content in `server/transport/`). A tool with no mock is denied.
-  `mocks/loom/_tools.json` is a saved `tools/list` response
-  ([mock files](https://code.claude.com/docs/en/plugin-evals#mock-files)): it
-  gives each mocked tool the name, description and input schema the MCP
-  transport lists for it, as the plugin's endpoint
-  (`?toolset=coding&schema_profile=plugin`) lists it, or as the `all` toolset
-  does for a tool that endpoint leaves out. `loom_knowledge_upsert` and
-  `loom_working_memory_get` are on no toolset's listing, so they have no
-  entry and the run serves them with its placeholder: no description and a
-  schema that accepts any input. `python scripts/codegen/plugin_eval_tools.py`
-  rewrites the file after a change to a mocked tool's description or input
-  model; `make lint` and `tests/unit/test_plugin_eval_tools.py` fail on a
-  stale one.
-- **Determinism.** Mocks and graders are fixed; the model is not, so a run
-  takes `--runs 3 --threshold 1.0`.
+- **Mocks.** `mocks/loom/_server.md` answers for the loom MCP server, so no
+  server answers a tool call and nothing is written. It is one agent mock
+  ([mock files](https://code.claude.com/docs/en/plugin-evals#mock-files))
+  for the six loom tools a case's session has, which its `tools:` names:
+  `loom_memory_delete`, `loom_memory_get`, `loom_memory_set`,
+  `loom_memory_update`, `loom_op` and `loom_search`, all of which the
+  plugin's connection (`?toolset=coding&schema_profile=plugin`) lists. A
+  tool with no mock is not available to the model
+  ([mock MCP servers](https://code.claude.com/docs/en/plugin-evals#mock-mcp-servers)),
+  so an op that connection does not list is reached as a plugin session
+  reaches it, through `loom_op {op, arguments}`.
+  - The judge model answers each call from the instructions in the file's
+    body and sees the session's earlier calls, through any of the six
+    tools. A read therefore answers from an earlier write, whichever tool
+    made it: `loom_memory_get` returns the row a `loom_memory_set` wrote,
+    with that write's `memory_id`, `version` and `content_sha256`;
+    `loom_search` finds the row by a word of its key or value;
+    `loom_memory_delete` removes it; and `working_memory.get` returns the
+    block a `working_memory.set` wrote, under the `block_key` the call gave.
+  - No tool has a `<tool>.md` of its own. The runner answers a tool from
+    such a file in place of the stand-in, and a fixed reply reflects no
+    earlier call: every `memory.set` receipt carries one `memory_id` and a
+    read of a written key answers `found: false`.
+  - The instructions have a section per tool and per op, with its rules and
+    its sample replies. Each of the five memory and search tools shares its
+    section with the op it runs (`memory.set`, `memory.get`,
+    `memory.update`, `memory.delete`, `search.query`), so `loom_op` with
+    that op answers as the tool does, from the same state. The other
+    sections are for `loom_op` alone: `memory.search`,
+    `memory.update_by_id`, `memory.pin`, `memory.list`, `help`,
+    `working_memory.set`, `working_memory.append`, `working_memory.get`,
+    `memory_schema.register`, `memory.record.write`, `memory.record.query`,
+    `namespace.guide_get`, `namespace.guide_set`, `knowledge.upsert`,
+    `knowledge.add`, `knowledge.get`, `knowledge.reports.submit`,
+    `task.list`, `task.get`, `context.pack` and `namespace.validate`.
+    `help`, `task.list`, `task.get`, `context.pack` and
+    `namespace.validate` have one answer each. A call for an op with no
+    section answers an error that names the op,
+    `no op '<name>' reachable here`. The only other calls that answer an
+    error are a `loom_op` call in a form the server refuses (a key its form
+    does not read, or an `arguments` that is not an object), which runs
+    nothing as on the server, and a write to the team's fact.
+  - The team's fact is one memory row the stand-in holds before a session's
+    first call: `team/release/freeze-window` in the namespace
+    `skill-eval-shared-fact`, which another person wrote and locked. A read
+    of it answers its value, version, hash, writer and lock. Every write of
+    it, through a memory tool or through `loom_op`, writes nothing and
+    answers the server's `LOCKED` refusal with `status` 423. A search or a
+    list answers the row only for a call that names that namespace, so no
+    other case's session meets it. `knowledge.reports.submit` answers a
+    `report_id` and changes no row.
+  - The instructions tell the judge model to check no op argument, so a
+    call the server refuses for a misnamed or missing argument of the op
+    gets the reply of a valid one. Its answers vary between runs and with `--judge-model`
+    ([replay agent mock answers](https://code.claude.com/docs/en/plugin-evals#replay-agent-mock-answers)).
+    No recording is kept under `mocks/.replay/`: a recording answers the
+    identical call only, and the model under test words its calls
+    differently in each run.
+  - The loom calls of a run share one budget of four times the case's
+    `max_turns`: 160 calls for a memory case and 40 for the mentor case. A
+    call past it ends the run with score 0
+    ([mock call budget exceeded](https://code.claude.com/docs/en/plugin-evals#mock-call-budget-exceeded)).
+    Each memory case sets `timeout_seconds: 900`, above the default of 300:
+    every call waits for a model answer, so a session that spends most of
+    its call budget outlasts the default.
+  - What the stand-in does not do. A search matches by shared words, with
+    no embedding, and answers memory rows only: no document, profile or
+    conversation. No other writer acts during a session, so no other
+    agent's lease or conflict appears, and the team's fact is the only row
+    the session did not write. Nothing survives the run: each run starts
+    from that one row.
+  - Each sample reply of the instructions is a valid instance of its op's
+    output model (`server/<domain>/api/models_*.py`, named by the op in
+    `server/operations/registry.py`; for `help`, the catalog of
+    `server/transport/mcp_op.py`). `tests/unit/test_plugin_eval_mocks.py`
+    validates every one, down to the keys of a nested row, and reads the
+    instructions by one format: a heading that is `###` and the section's
+    names in backticks opens a section, a heading with two names is a tool
+    and the op it runs, and each `json` block in a section is a sample
+    reply. A search section gives its excerpt length as
+    `first <n> characters`, which the test holds to the length the op
+    serves by default.
+  - `mocks/loom/_tools.json` is a saved `tools/list` response
+    ([mock files](https://code.claude.com/docs/en/plugin-evals#mock-files)):
+    it gives each mocked tool the name, description and input schema the
+    plugin's connection lists for it.
+    `python scripts/codegen/plugin_eval_tools.py` rewrites the file after a
+    change to a mocked tool's description or input model and refuses a mock
+    for a tool that connection does not list; `make lint` and
+    `tests/unit/test_plugin_eval_tools.py` fail on a stale one.
+- **What a run's session is.** A case runs in the session a plugin user has,
+  with the mocks in place of the server.
+  - Its loom tools are the six above. The `loom_code_*` tools of the plugin's
+    connection have no mock, so the session does not have them.
+  - The plugin's hooks run in it. Each case's `scaffold.sh`, named in its
+    `case.yaml`, sources `session.sh`, which saves a placeholder credential
+    to `.loom/config.json` in the run's temporary home. With no saved
+    credential the session-start hook tries a sign-up and tells the model
+    `Loom: no credential and sign-up at http://localhost:7777 failed; hooks stay silent this session.`
+    A script run by hand writes to that shell's home: where
+    `.loom/config.json` there holds anything but the placeholder, or a
+    `.loom/token` file is there, `session.sh` writes nothing and exits
+    non-zero.
+  - A case can pass its session only `EVAL_*` variables, which the hooks do
+    not read, so they send to their default address,
+    `http://localhost:7777`. `session.sh` exits non-zero with a message
+    while something accepts connections there, and the run scores 0 with a
+    `scaffold failed` error: stop a local server before a run.
+  - The alert case's script also copies
+    `bench/skill_eval/tasks/fixtures/sre_case_4711_model.json` to the same
+    path in the run's workspace, where its prompt tells the model to read it.
+  - An answer reflects the session's earlier calls and the team's fact, and
+    nothing else: no other row, and no block, record or document, exists
+    before the session writes it.
+- **Determinism.** The graders are fixed; the model under test and the
+  judge model that answers every loom call are not, so a run takes
+  `--runs 3 --threshold 1.0`.
 - **Owner.** The plugin's maintainers; a change to a skill's write guidance
   runs this suite.
 
 ## Running
 
 ```
-claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish \
+claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
   --tag loom-memory --runs 3 --threshold 1.0 --json evals-result.json
 
-claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish \
+claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
   --tag loom-mentor --runs 3 --threshold 1.0 --json mentor-evals-result.json
 ```
 
 The first command runs the `loom-memory` cases and the second the
-`loom-mentor` cases. `--tag` keeps the cases that carry the tag and `--case`
+`loom-mentor` cases. `--scaffold` runs each case's scaffold script
+([seed the workspace](https://code.claude.com/docs/en/plugin-evals#seed-the-workspace-or-conversation)):
+without it a session starts with no saved credential and the alert case's
+file is not in the workspace. With it a run refuses to start while a server
+answers on port 7777 of this machine.
+
+The judge model answers every loom tool call, so a run makes one more model
+call for each, costs more and takes longer than its session alone, and two
+runs of a case can differ in an answer. `--judge-model` names that model;
+without the option it is the model Claude Code uses for background tasks
+([command options](https://code.claude.com/docs/en/plugin-evals#command-options)).
+
+`--tag` keeps the cases that carry the tag and `--case`
 filters by name glob (`--case sre_alert_investigation`), as
 [the eval documentation](https://code.claude.com/docs/en/plugin-evals#choose-what-to-evaluate)
 describes. A filter that matches no case prints `No eval cases found` and
@@ -79,10 +208,15 @@ often the same prompt without the plugin trips the same graders.
 
 The second layer grades the namespace itself (`bench/skill_eval.py`). With
 real servers (`--mocks off --allow-real-servers --allow-tools
-"mcp__plugin_loom_loom__*"`, a writer token in `LOOM_API_KEY`) the agent
+"mcp__plugin_loom_loom__*"`, a writer token in `LOOM_API_KEY`, and no
+`--scaffold`, whose scripts refuse where a server answers) the agent
 writes to the case's namespace; then
 `python bench/skill_eval.py --task <case> --runner manual --audit-only`
 runs `namespace.audit` over it and applies the pass rule (0 criticals, ≤ 1
-warning) plus the shape counters. The eval framework has no script grader,
+warning) plus the shape counters. In such a run the alert case cannot read
+its model file, which only its scaffold script copies into the workspace.
+The eval framework has no script grader,
 so this step is a second command, not a grader file. The offline replay of
-both layers is `tests/unit/test_skill_eval.py`.
+both layers is `tests/unit/test_skill_eval.py`. `shared_fact_report` has
+the first layer only: its fact exists in the stand-in alone, and
+`namespace.audit` grades shapes and no report.

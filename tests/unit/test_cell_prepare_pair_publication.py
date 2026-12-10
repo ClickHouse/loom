@@ -67,7 +67,7 @@ class RegistrationConnection(_CountingConnection):
         self.statements += 1
         if self.row is None:
             return None
-        columns = [name.strip() for name in directory._CELL_COLUMNS.split(",")]
+        columns = [name.strip() for name in directory.CELL_COLUMNS.split(",")]
         if sql.startswith(directory._CELL_REGISTERED):
             columns += list(directory._RERUN)
         return {name: copy.deepcopy(self.row[name]) for name in columns}

@@ -125,8 +125,11 @@ def test_dependency_metadata_accepts_only_the_actual_python_version(tmp_path):
         path = environment / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture codec bytes")
-    (environment / fixture.CODEC_FILES[1]).write_text('version = "1.9.0"\n')
-    (environment / fixture.CODEC_FILES[4]).write_text('__version__ = "0.32.0"\n')
+    versions = fixture.CODEC_VERSIONS
+    (environment / fixture.CODEC_FILES[1]).write_text(
+        f'version = "{versions["clickhouse-connect"]}"\n'
+    )
+    (environment / fixture.CODEC_FILES[4]).write_text(f'__version__ = "{versions["asyncpg"]}"\n')
     spec = {
         "root": str(tmp_path),
         "python": str(environment / "bin/python"),
@@ -996,9 +999,6 @@ def test_independent_workload_reader_consumes_one_bounded_api_cost_sample(
                     claimed=500,
                     published=500,
                     failed=0,
-                    expired_keys=0,
-                    expired_evidence=0,
-                    swept_settled=0,
                     published_audits=0,
                 ),
                 b"",
@@ -1385,3 +1385,14 @@ def test_request_cost_publication_is_numeric_bounded_and_fail_open(tmp_path, mon
         assert diagnostic == (
             {"schema": 1, "rows": rows} if mode == "valid" else {"schema": 1, "invalid": 1}
         )
+
+
+def test_the_codec_pins_match_the_lockfile():
+    """A lock bump of a pinned codec fails here, in its own PR, not in the nightly run."""
+    import tomllib
+
+    from scripts.gates.testsupport.cell_trigger import fixture
+
+    lock = tomllib.loads((Path(__file__).parents[2] / "uv.lock").read_text())
+    locked = {p["name"]: p["version"] for p in lock["package"]}
+    assert {name: locked[name] for name in fixture.CODEC_VERSIONS} == fixture.CODEC_VERSIONS

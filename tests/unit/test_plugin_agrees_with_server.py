@@ -1,23 +1,34 @@
-"""The coding-agent plugin's own defaults and its memory skill's receipt text,
-against the server they talk to.
+"""The coding-agent plugin's own defaults and its skills' receipt, conflict and
+problem-report text, against the server they talk to.
 
 The plugin holds two of the server's constants on its side, to save a request
-the server would refuse or store empty, and its `loom-memory` skill tells an
-agent how to read a `memory.set` receipt. The server is the reference for all
-three: each test reads the plugin's file and the server's model or setting.
+the server would refuse or store empty; its `loom-memory` skill tells an agent
+how to read a `memory.set` receipt and how to report a fact that is not its to
+change; and its `loom-memory` and `loom-mentor` skills say who settles a
+conflict and through which call. The server is the reference for each: a test
+reads the plugin's file and the server's model, setting or MCP routing.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
+from typing import get_args
 
+from server.knowledge.api.models_knowledge import KnowledgeGetOutput
 from server.memory.api.models_context import ContextPackInput
-from server.memory.api.models_crud import MemorySetOutput
+from server.memory.api.models_crud import MemoryGetOutput, MemorySetOutput
+from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings
 
-PLUGIN = Path(__file__).resolve().parents[2] / "integrations" / "claude-code-plugin"
+ROOT = Path(__file__).resolve().parents[2]
+PLUGIN = ROOT / "integrations" / "claude-code-plugin"
 SKILL = PLUGIN / "skills" / "loom-memory"
+MENTOR_SKILL = PLUGIN / "skills" / "loom-mentor"
+# The skill files the MCP transport serves to a client without the plugin.
+SERVED_SKILLS = ROOT / "server" / "transport" / "served_skills"
 # The values `MemorySetOutput.status` takes where the write path sets it.
 RECEIPT_STATUSES = {"active", "duplicate", "proposed"}
 # A merge answers these too and writes nothing at the requested key, so a
@@ -25,6 +36,29 @@ RECEIPT_STATUSES = {"active", "duplicate", "proposed"}
 MERGE_ALSO_ANSWERS = {"memory_id", "version"}
 # `name` or `name: value`, as the skill writes a field of the receipt.
 _FIELD = re.compile(r"([a-z_]+)(?:: (\w+))?")
+# The op an agent files a problem report with, and the heading of the passage that says
+# when and how: the same in every copy of the skill and on the agent instructions page.
+REPORT_OP = "knowledge.reports.submit"
+REPORT_TITLE = "Reporting a problem with knowledge that is not yours to change"
+INSTRUCTIONS_PAGE = ROOT / "docs" / "features" / "integrations" / "agent-instructions.md"
+# The copies of the memory skill's reference: the Codex plugin's, the one a client
+# installs without a plugin, and the one the MCP transport serves.
+REFERENCE_COPIES = {
+    "the Codex plugin": ROOT / "integrations/codex-plugin/skills/loom-memory/reference.md",
+    "the standalone skill": ROOT / "skills" / "loom-memory" / "reference.md",
+    "the served skill": SERVED_SKILLS / "loom-memory" / "reference.md",
+}
+# The answer field a report's argument is copied from, and the model that serves it.
+_READ_FIELDS = {
+    "version_text": MemoryGetOutput,
+    "content_sha256": MemoryGetOutput,
+    "doc_id": KnowledgeGetOutput,
+    "revision": KnowledgeGetOutput,
+}
+# In backticks: a word, a dotted op name, and a `field: "value"` pair.
+_WORD = re.compile(r"[a-z_]+")
+_OP_NAME = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
+_FIELD_VALUE = re.compile(r'([a-z_]+): "([^"]*)"')
 
 
 def test_the_plugin_skip_list_is_the_servers_default() -> None:
@@ -99,3 +133,171 @@ def test_the_memory_skill_names_only_receipt_fields_and_statuses() -> None:
             assert name in MemorySetOutput.model_fields, f"{where}: `{field.group(0)}`"
             if name == "status" and value:
                 assert value in RECEIPT_STATUSES, f"{where}: `{field.group(0)}`"
+
+
+def _conflict_clause(reference: str) -> str:
+    """The clause of a `loom-memory` reference that says who settles a conflict
+    between two rows, to the parenthesis that closes it."""
+    clause = re.search(r"a conflict between two rows is.*?\)(?=, or say in)", reference, re.DOTALL)
+    assert clause, "the memory skill no longer says who settles a conflict between two rows"
+    return clause.group(0)
+
+
+def test_the_conflict_passage_names_both_server_behaviours() -> None:
+    """Fails when the memory skill's conflict clause or the mentor skill's row
+    for facts that disagree does not name `conflicts.resolve`, the Review queue
+    and the code a server answers for an operation it keeps off MCP: a plugin
+    may talk to a server that serves the operation or to one that refuses it,
+    and an agent told only one of the two leaves a conflict it could settle or
+    stops at the refusal. Fails too when either file says the operations are
+    off MCP, or when the server hides one of them again and the text does not
+    follow."""
+    from server.transport import mcp_op
+
+    refused = mcp_op.hidden_refusal("conflicts.allowlist_remove", None)
+    assert refused, "conflicts.allowlist_remove is no longer kept off MCP"
+    served = ("conflicts.list", "conflicts.resolve")
+    assert not [name for name in served if mcp_op.is_hidden(name)]
+
+    memory = (SKILL / "reference.md").read_text(encoding="utf-8")
+    mentor = (MENTOR_SKILL / "reference.md").read_text(encoding="utf-8")
+    row = re.search(r"^\| the namespace holds facts that disagree \|.*$", mentor, re.MULTILINE)
+    assert row, "the mentor skill no longer has the row for facts that disagree"
+    passages = {"loom-memory": _conflict_clause(memory), "loom-mentor": row.group(0)}
+    for where, text in passages.items():
+        for needed in ("`conflicts.resolve`", "Review queue", f"`{refused['code']}`"):
+            assert needed in " ".join(text.split()), f"{where}: the passage lacks {needed}"
+    assert "`conflicts.list`" in row.group(0)
+    for where, text in {"loom-memory": memory, "loom-mentor": mentor}.items():
+        for stale in ("is not on MCP", "over HTTP/SDK"):
+            assert stale not in text, f"{where}/reference.md still says {stale!r}"
+    # The mentor skill's example of an op kept off MCP is one this server keeps off.
+    example = re.search(r"An op hidden from MCP \(`([^`]+)`\)", mentor)
+    assert example, "the mentor skill no longer names an op hidden from MCP"
+    assert mcp_op.is_hidden(example.group(1)), f"{example.group(1)} is not hidden from MCP"
+
+
+def test_the_served_memory_skill_carries_the_plugins_conflict_clause() -> None:
+    """Fails when the `loom-memory` reference the MCP transport serves does not
+    hold the plugin's conflict clause, white space aside: a client without the
+    plugin is then told nothing, or something else, about settling a conflict."""
+    served = (SERVED_SKILLS / "loom-memory" / "reference.md").read_text(encoding="utf-8")
+    clause = _conflict_clause((SKILL / "reference.md").read_text(encoding="utf-8"))
+
+    assert " ".join(clause.split()) in " ".join(served.split())
+
+
+def _section(path: Path, title: str) -> str:
+    """The section of a Markdown file under the `## ` heading `title`."""
+    text = path.read_text(encoding="utf-8")
+    found = re.search(rf"^## {re.escape(title)}\n(.*?)(?=^## |\Z)", text, re.DOTALL | re.MULTILINE)
+    assert found, f"{path.name} has no section {title!r}"
+    return found.group(1)
+
+
+def test_the_report_section_names_fields_the_ops_have() -> None:
+    """Fails when the passage on filing a problem report, in the memory skill or on
+    the agent instructions page, names an op the registry lacks or MCP hides, an
+    argument `knowledge.reports.submit` does not take, a `kind` or `target_kind`
+    outside its literal, or an answer field the op it is read from does not serve:
+    an agent that follows it sends a call the server refuses. Fails too when the op
+    is hidden from MCP, is not routed on the plugins' connection or is routed on a
+    read-only one: the passage then names a call the session cannot make, or
+    misstates who is refused."""
+    from server.transport import mcp_op
+
+    op = OPERATIONS_BY_NAME[REPORT_OP]
+    sent = op.input_model.model_fields
+    answered = op.output_model.model_fields
+    values = {
+        name: {str(v) for v in get_args(sent[name].annotation)} for name in ("kind", "target_kind")
+    }
+    known = (
+        set(sent)
+        | set(answered)
+        | {name for model in _READ_FIELDS.values() for name in model.model_fields}
+        | values["kind"]
+        | {role.name.lower() for role in Role}
+        | set(mcp_op.TOOLS_BY_NAME)
+        | {mcp_op.LOOM_OP_TOOL_NAME}
+    )
+    for path in (SKILL / "reference.md", INSTRUCTIONS_PAGE):
+        where, text = path.name, _section(path, REPORT_TITLE)
+        tokens = re.findall(r"`([^`\n]+)`", text)
+        for token in tokens:
+            if _OP_NAME.fullmatch(token):
+                assert token in OPERATIONS_BY_NAME, f"{where}: no op `{token}`"
+                assert not mcp_op.is_hidden(token), f"{where}: `{token}` is not on MCP"
+            elif pair := _FIELD_VALUE.fullmatch(token):
+                name, value = pair.groups()
+                assert name in sent, f"{where}: `{name}` is no argument of {REPORT_OP}"
+                assert value in values.get(name, {value}), f"{where}: `{token}`"
+            elif _WORD.fullmatch(token):
+                assert token in known, f"{where}: `{token}` is no field, kind, role or tool"
+                if token.startswith("target_"):
+                    assert token in sent, f"{where}: `{token}` is no argument of {REPORT_OP}"
+        needed = {
+            REPORT_OP,
+            "kind",
+            *values["kind"],
+            "target_key",
+            "target_version",
+            "target_sha256",
+            "target_doc_id",
+            "problem",
+            "suggested_correction",
+            *_READ_FIELDS,
+            "report_id",
+        }
+        assert not needed - set(tokens), f"{where} does not name {sorted(needed - set(tokens))}"
+        for name, model in _READ_FIELDS.items():
+            assert name in model.model_fields, f"{where}: {model.__name__} has no `{name}`"
+        assert "report_id" in answered, f"{where}: {REPORT_OP} answers no `report_id`"
+        # A worked call is one the op's input model takes.
+        for sample in re.findall(r"^```json\n(.*?)\n```$", text, re.DOTALL | re.MULTILINE):
+            call = json.loads(sample)
+            assert call["op"] == REPORT_OP, f"{where}: the example calls {call['op']}"
+            assert set(call["arguments"]) <= set(sent), f"{where}: the example's arguments"
+            op.input_model.model_validate({"org": "acme", **call["arguments"]})
+
+    assert not mcp_op.is_hidden(REPORT_OP)
+    assert mcp_op.reachable(op, "coding"), "the plugins' connection does not route a report"
+    assert not mcp_op.reachable(op, "readonly"), "a read-only connection routes a report"
+
+
+def test_the_report_section_has_one_title_in_every_copy() -> None:
+    """Fails when a copy of the memory skill's reference, or the agent instructions
+    page, lacks the heading of the passage on filing a problem report, and when
+    `SKILL.md` does not name it: the bullet that sends an agent to the passage then
+    names a section its copy does not have."""
+    heading = f"## {REPORT_TITLE}"
+    files = {
+        "the plugin": SKILL / "reference.md",
+        **REFERENCE_COPIES,
+        "the agent instructions page": INSTRUCTIONS_PAGE,
+    }
+    missing = [
+        where
+        for where, path in files.items()
+        if heading not in path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert not missing, f"no heading {heading!r} in: {missing}"
+    skill = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
+    assert f'"{REPORT_TITLE}" in `reference.md`' in skill
+
+
+def test_the_team_rule_sentence_agrees_with_the_member_rule() -> None:
+    """Fails when "Team file rules" has no sentence on a report, or when the sentence
+    says a refused member cannot file one while the server takes it: the op joined
+    the writes a repository member makes without `writer`, or its role dropped below
+    `writer`. A member whose write to another's rule was refused holds no `writer`
+    on that namespace, so offering a report there sends the agent into a second
+    refusal."""
+    from server.code.app.member_writes import CODE_MEMBER_WRITE_OPS
+
+    rules = " ".join(_section(SKILL / "reference.md", "Team file rules").split())
+    sentences = [s for s in re.split(r"(?<=\.) ", rules) if "report" in s]
+    assert len(sentences) == 1, f"Team file rules: one sentence on a report, not {sentences}"
+    assert "not open to you" in sentences[0] and "`writer`" in sentences[0]
+    assert REPORT_OP not in CODE_MEMBER_WRITE_OPS
+    assert OPERATIONS_BY_NAME[REPORT_OP].required_role >= Role.WRITER

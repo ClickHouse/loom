@@ -14,6 +14,7 @@ from server.memory.app import lock, verify
 from server.memory.store import rows
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError
+from tests.unit.claims_fake import keys_one_by_one
 from tests.unit.test_memory_verify import _row
 
 
@@ -230,7 +231,7 @@ def test_postgres_exact_check_distinguishes_equal_version_rows(change):
     source = _row()
     stored = memory_repo.build_memory_version_row(source, **change)
     with pytest.raises(pg_memory.HeadMoved):
-        pg_memory.heads_unchanged({rows.identity_key(source): source}, exact=True)(
+        pg_memory.heads_unchanged({rows.identity_key(source): source})(
             rows.identity_key(source), stored
         )
 
@@ -334,6 +335,7 @@ async def test_supported_batch_reaches_insert_with_live_holders(
             await super().insert(*args, **kw)
 
     monkeypatch.setattr(lease_writes.leases, "take", take)
+    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
     monkeypatch.setattr(lease_writes.leases, "release_shielded", release)
     monkeypatch.setattr(lease_writes.leases, "work_left", work_left)
     table = []
@@ -389,6 +391,7 @@ async def test_memory_insert_respects_its_admission_deadline(
     monkeypatch.setattr(lease_writes, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(lease_writes.asyncio, "sleep", pause)
     monkeypatch.setattr(lease_writes.leases, "take", take)
+    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
     monkeypatch.setattr(lease_writes.leases, "work_left", lambda *args: 24)
     monkeypatch.setattr(lease_writes.leases, "release_shielded", release)
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: wait_s)

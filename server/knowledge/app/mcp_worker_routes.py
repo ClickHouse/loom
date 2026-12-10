@@ -37,6 +37,8 @@ class WorkerProfile:
     digest: str
     modes: frozenset[WorkerMode]
     team_access: bool = False
+    # A person connects their own account on the profile from a browser.
+    person_authorization: bool = False
 
     # The strict routes model fixes each field's shape; a profile never names every org.
     def __post_init__(self) -> None:
@@ -101,6 +103,10 @@ class WorkerRoutes:
     def profile(self, worker_id: UUID, org: str, profile_digest: str) -> WorkerProfile | None:
         return self._profiles.get((worker_id, org, profile_digest))
 
+    def enrolls(self, worker_id: UUID) -> bool:
+        """Whether the operator gave this worker an enrollment key."""
+        return worker_id in self._enrollment
+
     def permits(
         self, worker_id: UUID, org: str, profile_digest: str, mode: WorkerMode, team: bool
     ) -> bool:
@@ -118,7 +124,7 @@ class WorkerRoutes:
         start = bisect_right(ordered, after) if after is not None else 0
         keys = ordered[start : start + limit]
         items = tuple(
-            (worker, self._profiles[(worker, org, digest)], worker in self._enrollment)
+            (worker, self._profiles[(worker, org, digest)], self.enrolls(worker))
             for worker, digest in keys
         )
         return items, start + limit < len(ordered)
@@ -168,7 +174,9 @@ async def open_worker_routes(routes: tuple[WorkerRoute, ...]) -> AsyncIterator[W
                 grant_seconds=live_grant_seconds(settings.knowledge_source_worker_live_timeout_s),
                 max_response_bytes=_MAX_WORKER_RESPONSE_BYTES,
                 max_inflight=route.max_live_requests,
-                copy_slots=settings.knowledge_source_worker_copy_concurrency,
+                # Each of the turns running at once sends up to the copy concurrency.
+                copy_slots=settings.knowledge_source_worker_copy_concurrency
+                * settings.knowledge_source_worker_turn_concurrency,
                 tls=route.tls,
             )
             stack.push_async_callback(channel.close)

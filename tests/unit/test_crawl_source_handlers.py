@@ -1,7 +1,8 @@
 """Crawl source handlers: remove and sync_now ask the operator check, a removed or retired
 crawl row keeps no selection, approval or registrant, a listing shows crawl options only
 to an operator, a provider outage answers retryably, an update proves the operator before
-it compares items, and a malformed add, or an operator's malformed update, is a bad config."""
+it compares items, a malformed add, or an operator's malformed update, is a bad config,
+and the mining switch named alone registers nothing again."""
 
 from __future__ import annotations
 
@@ -437,3 +438,79 @@ async def test_malformed_update_options_are_judged_only_for_an_operator(
     detail = caught.value.to_detail()
     assert detail["code"] == ("BAD_CONFIG" if operator else "CREDENTIAL_REFUSED")
     assert ("crawl_options" in detail["message"]) is operator
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operator", [False, True])
+async def test_the_mining_switch_alone_does_not_register_a_crawl_source_again(
+    in_request: None, world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, operator: bool
+) -> None:
+    """A crawl source is never mined, so the switch is no change to it. The update would
+    renew the registration, dropping the approval and the sync state, for nothing."""
+
+    async def draft(*_a: Any) -> None:
+        if not operator:
+            raise crawl_sources.unavailable()
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    def opened(*_a: Any) -> str:
+        raise AssertionError("the credential opened for a switch that changes nothing")
+
+    states: list[Any] = []
+
+    async def write_state(*args: Any, **_k: Any) -> None:
+        states.append(args)
+
+    monkeypatch.setattr(crawl_sources.store, "write_state", write_state)
+    monkeypatch.setattr(crawl_sources, "_draft", draft)
+    monkeypatch.setattr(crawl_sources.crawl_authority, "validate_indexed", nothing)
+    monkeypatch.setattr(crawl_sources.crawl_authority, "open_credential", opened)
+    with pytest.raises(ValidationError) as caught:
+        await sources.handle_knowledge_source_update(
+            KnowledgeSourceUpdateInput(
+                org="org", namespace="team", name="workspace", mine_decisions=False
+            )
+        )
+    detail = caught.value.to_detail()
+    # The operator is proven first: a caller who is not one learns nothing of the source.
+    assert detail["code"] == ("BAD_CONFIG" if operator else "CREDENTIAL_REFUSED")
+    assert ("crawl_options" in detail["message"]) is operator
+    assert world["inserted"] == [] and states == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("bind_host", "creator"), [("127.0.0.1", "you"), ("0.0.0.0", "")])
+async def test_the_local_single_user_is_the_crawl_sources_creator(
+    in_request: None, monkeypatch: pytest.MonkeyPatch, bind_host: str, creator: str
+) -> None:
+    """Fails when a crawl source added without a token on a single-user server only this
+    machine reaches records no creator, or records `you` on any other server."""
+    from server.auth.context import set_current_auth
+    from tests.unit.single_user import serve
+
+    approved: list[KnowledgeSource] = []
+
+    async def approve(source: KnowledgeSource, _credential: str, *, expected: Any) -> Any:
+        approved.append(source)
+        return source, crawl_sources._Draft(source, None, None, deadline=0.0)
+
+    async def commit(*_a: Any) -> None:
+        return None
+
+    serve(monkeypatch, bind_host=bind_host)
+    set_current_auth(None)
+    monkeypatch.setattr(crawl_sources, "_approve", approve)
+    monkeypatch.setattr(crawl_sources, "_commit", commit)
+    request = KnowledgeSourceAddInput(
+        org="org",
+        namespace="team",
+        name="workspace",
+        kind="gdrive",
+        credential_mode="crawl",
+        credential="key",
+        crawl_options=_crawl_options("one@example.com"),
+    )
+    await crawl_sources.add(request, name="workspace", kind="gdrive", config={}, items=[])
+    assert [source.created_by for source in approved] == [creator]

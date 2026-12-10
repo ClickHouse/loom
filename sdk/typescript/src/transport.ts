@@ -42,6 +42,7 @@ import {
   LoomError,
   NETWORK_ERROR_CODE,
   NEVER_RETRIED,
+  PastTimeNotAnswered,
   RateLimited,
   TimeoutError,
 } from "./errors.js";
@@ -151,6 +152,32 @@ export interface RateState {
   resetAtMs: number;
 }
 
+/**
+ * Throw `PastTimeNotAnswered` when the request asked the op for another time and the
+ * answer has no coverage block: a server that did not read the time field served
+ * today's state. An op whose answer never carries the block is not checked.
+ */
+function requireCoverage(op: string, body: unknown, result: CallResult<unknown>): void {
+  const spec = OP_BY_NAME[op as OpName];
+  if (!spec?.timeFields || !spec.coverageField) return;
+  const asked = (body ?? {}) as Record<string, unknown>;
+  const sent = spec.timeFields.filter((f) => asked[f] !== undefined && asked[f] !== null);
+  const answer = (result.data ?? {}) as Record<string, unknown>;
+  const block = answer[spec.coverageField];
+  if (sent.length === 0 || (block !== undefined && block !== null)) return;
+  throw classed(
+    new PastTimeNotAnswered(
+      `${op} was sent ${sent.join(", ")} and its answer carries no ${spec.coverageField}: the server that ` +
+        "answered did not read the time field and served today's state. Send the request again; " +
+        "during a rolling upgrade an older build answers this way.",
+      sent,
+      { op, status: result.status, requestId: result.requestId },
+    ),
+    "dependency",
+    true,
+  );
+}
+
 /** One successful call with the metadata the server sent. */
 export interface CallResult<T> {
   data: T;
@@ -255,7 +282,7 @@ export class Transport {
     this.log = resolveLogger(opts.logger, opts.logLevel);
     this.ratelimitMaxWaitMs = Math.max(0, (opts.ratelimitMaxWaitS ?? 15) * 1000);
     const f = opts.fetch ?? (globalThis.fetch as FetchLike | undefined);
-    if (!f) throw new LoomError("no fetch available: pass `fetch` in TransportOptions (Node ≥ 18 has one)");
+    if (!f) throw new LoomError("no fetch available: pass `fetch` in TransportOptions");
     this.fetchImpl = f;
     this.sleep = opts.sleep ?? defaultSleep;
     this.now = opts.now ?? (() => Date.now());
@@ -302,8 +329,10 @@ export class Transport {
   }
 
   /** `post`, returning the body with the response metadata. */
-  postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
-    return this.send<T>("POST", op, body, opts);
+  async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
+    const result = await this.send<T>("POST", op, body, opts);
+    requireCoverage(op, body, result);
+    return result;
   }
 
   /** GET `{baseUrl}/v1/{path}`: a read, so retried like a read-only op. */

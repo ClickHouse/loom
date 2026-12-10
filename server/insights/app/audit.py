@@ -15,6 +15,7 @@ from server.core.errors import ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.store import audit as audit_repo
+from server.memory.app.copy_rule_audit import readable_sources
 from server.operations.read_projection import project_rows
 
 
@@ -157,8 +158,18 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     page = await read_page(before=before)
     # The page's last write is read again under the same cursor.
     page, has_more = await _finish_the_write(page, input.limit, partial(read_page, before=before))
+    # A copy rule run's source counts go only to a caller who reads that source. Decided
+    # before the field projection, so a call that asks for `subject` alone gets the same.
+    readable = await readable_sources(
+        input.org, ((r.event_type, r.subject) for r in page), op="audit.list"
+    )
     rows = [
-        AuditListRow(**{**r.model_dump(), "subject": caller_audit_subject(r.event_type, r.subject)})
+        AuditListRow(
+            **{
+                **r.model_dump(),
+                "subject": caller_audit_subject(r.event_type, r.subject, readable_sources=readable),
+            }
+        )
         for r in page
     ]
     next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if rows and has_more else None

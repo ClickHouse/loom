@@ -38,4 +38,28 @@ describe("registerNamespace", () => {
     await registerNamespace(id, { owner_email: "owner@example.com" });
     expect("proposal_policy" in sent()).toBe(false);
   });
+
+  it("sends the curator mode when set and omits it when not", async () => {
+    await registerNamespace(id, { owner_email: "owner@example.com", curator_mode: "off" });
+    expect(sent()["curator_mode"]).toBe("off");
+    post.mockClear();
+
+    await registerNamespace(id, { owner_email: "owner@example.com" });
+    expect("curator_mode" in sent()).toBe(false);
+  });
+
+  // Fails when turning the reminder off sends no field (which keeps the inbox), or when an
+  // unrelated save sends one and clears it.
+  it("sends the reminder inbox when set, the empty name included, and omits it when not", async () => {
+    await registerNamespace(id, { owner_email: "owner@example.com", reminder_inbox: "ops" });
+    expect(sent()["reminder_inbox"]).toBe("ops");
+    post.mockClear();
+
+    await registerNamespace(id, { owner_email: "owner@example.com", reminder_inbox: "" });
+    expect(sent()["reminder_inbox"]).toBe("");
+    post.mockClear();
+
+    await registerNamespace(id, { owner_email: "owner@example.com" });
+    expect("reminder_inbox" in sent()).toBe(false);
+  });
 });

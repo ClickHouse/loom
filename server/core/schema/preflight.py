@@ -43,8 +43,9 @@ GRANTS: dict[Need, str] = {
     "read": "SELECT",
 }
 # A server refreshes the code views with it after a purge, and tolerates a
-# refusal (the scheduled refresh removes the rows anyway), so a missing one is
-# a warning.
+# refusal (the scheduled refresh removes the rows anyway). A user erasure waits
+# on the spend rollup's refresh with it: without it every retry fails the same
+# way and the erasure is abandoned. Missing, it is a warning that says so.
 REFRESH_GRANT = "SYSTEM REFRESH VIEW"
 # The system tables the migration runner reads (and the preflight's own): a
 # refused one would fail a migration halfway, so it stops a migrating boot.
@@ -174,6 +175,18 @@ def connect() -> Client:
     from server.core.ch_target import ch_secure, connection_kwargs
     from server.settings import settings
 
+    if settings.storage == "chdb":
+        from server.core.chdb import ChdbUnavailable, require_capabilities, sync_client
+
+        chdb_client = None
+        try:
+            chdb_client = sync_client(client_settings={"log_comment": "ch.preflight"})
+            require_capabilities(chdb_client)
+        except ChdbUnavailable as e:
+            if chdb_client is not None:
+                chdb_client.close()
+            raise PreflightError(e.reason) from None
+        return cast("Client", NamedClient(chdb_client))
     where = f"{settings.ch_host}:{settings.ch_port} ({'TLS' if ch_secure() else 'plain HTTP'})"
     if problem := host_problem(settings.ch_host):
         raise PreflightError(problem)
@@ -499,7 +512,9 @@ def warnings(server: Server) -> str:
     if server.no_refresh:
         parts.append(
             f"may not {REFRESH_GRANT} on {quote(database_name())}.*, so purged code stays in the "
-            "refreshable views until their next scheduled refresh"
+            "refreshable views until their next scheduled refresh, and user erasures fail at "
+            "agent_events.scrub and are abandoned until an admin grants it; request them again "
+            "after"
         )
     if server.no_telemetry_read:
         parts.append(

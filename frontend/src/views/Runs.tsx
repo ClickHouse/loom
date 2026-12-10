@@ -11,6 +11,7 @@ import { Table, type TableColumnConfigProps, type TableRowType } from "@clickhou
 import {
   ApiError,
   getRun,
+  isPassRun,
   listRunsPage,
   RUN_LIST_MAX_OFFSET,
   type RunGetResponse,
@@ -96,7 +97,7 @@ export const RUNS_FIELDS = [
  * toggle.
  *
  * Each row's goal is a `<button>` that opens the replay — reachable by
- * Tab, activated by Enter or Space, with an accent focus ring. Clicking anywhere else on
+ * Tab, activated by Enter or Space, with the focus ring. Clicking anywhere else on
  * the row still opens it, as a mouse convenience; the row itself is not a control. Under
  * 769 px the runs are list rows (one tab stop, arrow keys between them) instead of Click
  * UI's stacked table cards. On a phone the sort, the grouping and the hidden runs fold into
@@ -125,18 +126,42 @@ const STATUS_META: Record<RunStatus, { label: string; state: BadgeState; icon: I
   cancelled: { label: "Cancelled", state: "warning", icon: "line-in-circle" },
 };
 
-function StatusBadge({ status, inferred }: { status: RunStatus; inferred?: boolean }) {
-  // An implicit run's "completed" only means the connection went idle, not
-  // that the task succeeded — render it neutral, not green.
-  const idleClosed = inferred && status === "completed";
-  const meta = idleClosed ? STATUS_META.active : STATUS_META[status] || STATUS_META.active;
-  if (!idleClosed) return <Badge text={meta.label} state={meta.state} size="sm" />;
-  return (
-    <TipBadge
-      text="Idle-closed"
-      tip="Loom inferred this run from a connection and closed it when the connection went idle; the agent reported no outcome"
-    />
-  );
+function StatusBadge({
+  status,
+  inferred,
+  idleClosed,
+}: {
+  status: RunStatus;
+  inferred?: boolean;
+  idleClosed?: boolean;
+}) {
+  // A "completed" Loom wrote itself says the run went quiet, not that the task
+  // succeeded — render it neutral, not green. `inferred`: an implicit run whose
+  // connection went idle. `idleClosed`: a run its agent opened and never completed.
+  if (status === "completed" && inferred) {
+    return (
+      <TipBadge
+        text="Idle-closed"
+        tip="Loom inferred this run from a connection and closed it when the connection went idle; the agent reported no outcome"
+      />
+    );
+  }
+  if (status === "completed" && idleClosed) {
+    return (
+      <TipBadge
+        text="Idle-closed"
+        tip="No request named this run for the idle window, so Loom closed it. The agent reported no outcome."
+      />
+    );
+  }
+  const meta = STATUS_META[status] || STATUS_META.active;
+  return <Badge text={meta.label} state={meta.state} size="sm" />;
+}
+
+/** Whether the run's close is the server's, written once no request had named the
+ *  run for the idle window (`metadata.closed_by`). */
+function closedOnIdle(m: Record<string, unknown> | undefined): boolean {
+  return Boolean(m && m.closed_by === "idle");
 }
 
 /** A neutral badge whose tooltip carries the detail; the wrapper takes focus so keyboard
@@ -185,6 +210,13 @@ export function hasNoMemoryActivity(r: RunRow): boolean {
   // A projected row carries only the fields the page asked for; a list field the request
   // forgot reads as [] here, never as a crash.
   return (r.memories_used ?? []).length === 0 && (r.memories_written ?? []).length === 0;
+}
+
+/** A run an agent could have threaded memory through and did not. A curator pass is the
+ *  server's record that a scheduled pass ran: it uses and writes no memory by design, so it
+ *  is drawn as a run with its id, and its replay says nothing of memory it did not report. */
+function reportedNoMemory(r: RunRow): boolean {
+  return hasNoMemoryActivity(r) && !isPassRun(r);
 }
 
 /** What each empty field on the replay would have needed. The reader is usually the
@@ -381,7 +413,7 @@ function GoalButton({ goal, dim, onClick }: { goal: string; dim: boolean; onClic
 
 function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
   const inferred = metaBool(r.metadata, "implicit");
-  const dim = hasNoMemoryActivity(r);
+  const dim = reportedNoMemory(r);
   return {
     id: r.run_id,
     onClick: () => onOpen(r),
@@ -412,7 +444,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
           </div>
         ),
       },
-      { label: <StatusBadge status={r.status} inferred={inferred} /> },
+      { label: <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} /> },
       { label: displayAgent(r.agent) },
       { label: <span className={NUMERIC}>{(r.memories_used ?? []).length}</span> },
       { label: <span className={NUMERIC}>{(r.memories_written ?? []).length}</span> },
@@ -481,13 +513,13 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
                   data-row-open=""
                   onClick={() => onOpen(r)}
                   className={`list-row-open min-w-0 flex-1 truncate text-sm font-medium ${
-                    hasNoMemoryActivity(r) ? "text-text-muted" : "text-text"
+                    reportedNoMemory(r) ? "text-text-muted" : "text-text"
                   }`}
                 >
                   {r.goal || "(no goal)"}
                 </button>
                 <span className="list-row-control shrink-0">
-                  <StatusBadge status={r.status} inferred={inferred} />
+                  <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} />
                 </span>
               </div>
               <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-text-muted">
@@ -570,11 +602,14 @@ export function Runs() {
   const [retry, setRetry] = useState(0);
   const [filter, setFilter] = useState<Filter>("");
   // Filter by agent; the options are every agent the pages read so far showed, so the
-  // select does not collapse to its own choice.
-  const [agent, setAgent] = useState("");
+  // select does not collapse to its own choice. The filter starts from the address
+  // (`?agent=`), so a link opens the page on one agent's runs.
+  const [agent, setAgent] = useState(() => urlParam("agent") ?? "");
   const [agents, setAgents] = useState<string[]>([]);
   const [groupBy, setGroupBy] = useState(false);
-  const [hideConn, setHideConn] = useState(true);
+  // A link to one agent's runs asks for all of them: the fold would hide the runs of an
+  // agent that reports no memory, as a curator pass never does.
+  const [hideConn, setHideConn] = useState(() => !urlParam("agent"));
   // The search sent (trimmed, once typing pauses); the box keeps what is typed, so a
   // keystroke does not render the table. A Clear filters bumps `searchBox` to empty it.
   const [q, setQ] = useState("");
@@ -631,10 +666,19 @@ export function Runs() {
     setPage(0);
   };
 
+  // A pick takes the agent out of the address: the address opens an agent's runs with the
+  // fold off, which is not the list a pick shows while the fold is on.
+  const pickAgent = (next: string) => {
+    setAgent(next);
+    setPage(0);
+    setViewParam("agent", null);
+  };
+
   const scope = `${identity.org}\n${identity.namespace}`;
-  // Another namespace is another list: its first page, every agent, nothing on screen,
-  // before its first read or paint. The open run is the address's: a switch dropped it
-  // there, so the run of the namespace left is never asked of this one.
+  // Another namespace is another list: its first page, nothing on screen, before its first
+  // read or paint. The open run and the agent are the address's. A switch dropped both
+  // there, so the run of the namespace left is never asked of this one and its list starts
+  // on every agent; the namespace boot settles on keeps what a link named.
   const [shownFor, setShownFor] = useState(scope);
   if (shownFor !== scope) {
     setShownFor(scope);
@@ -642,7 +686,7 @@ export function Runs() {
     setAgents([]);
     setPage(0);
     setLocal(false); // the next read may reach a build that pages
-    setAgent("");
+    setAgent(urlParam("agent") ?? "");
     setOpened(linkedRun());
     setDetail(null);
   }
@@ -812,8 +856,7 @@ export function Runs() {
     setSearchBox((n) => n + 1);
     setQ("");
     setFilter("");
-    setAgent("");
-    setPage(0);
+    pickAgent("");
   };
 
   const list = (props: Omit<RunListProps, "order" | "onOrder" | "onOpen">) =>
@@ -850,12 +893,13 @@ export function Runs() {
       {(agents.length > 1 || agent) && (
         <Select
           value={agent || ALL_AGENTS}
-          onSelect={(v) => refilter(setAgent)(v === ALL_AGENTS ? "" : v)}
+          onSelect={(v) => pickAgent(v === ALL_AGENTS ? "" : v)}
           triggerProps={{ "aria-label": "Agent" }}
           className={phone ? "min-w-0 flex-1" : "w-44 shrink-0"}
         >
           <Select.Item value={ALL_AGENTS}>{phone ? "Agent" : "Every agent"}</Select.Item>
-          {agents.map((a) => (
+          {/* The agent the address named is an option before a page shows a run of its. */}
+          {(agent && !agents.includes(agent) ? [...agents, agent].sort() : agents).map((a) => (
             <Select.Item key={a} value={a}>
               {displayAgent(a)}
             </Select.Item>
@@ -1112,7 +1156,11 @@ export function Runs() {
         </div>
         {open && (
           <div className="text-xs text-text-muted mt-1 mb-4 flex items-center gap-2 flex-wrap">
-            <StatusBadge status={open.status} inferred={metaBool(open.metadata, "implicit")} />
+            <StatusBadge
+              status={open.status}
+              inferred={metaBool(open.metadata, "implicit")}
+              idleClosed={closedOnIdle(open.metadata)}
+            />
             <span>{displayAgent(open.agent)}</span>
             {open.session_id && open.session_id !== "-" && (
               <>
@@ -1147,16 +1195,18 @@ export function Runs() {
               }
             />
           )}
-          {open && hasNoMemoryActivity(open) && !metaBool(open.metadata, "implicit") && (
+          {open && reportedNoMemory(open) && !metaBool(open.metadata, "implicit") && (
             <Alert
               state="neutral"
               size="small"
-              text={`This run reported no memory activity: the agent started it and completed it${
-                open.duration_ms > 0 ? ` ${fmtDuration(open.duration_ms)} later` : ""
+              text={`This run reported no memory activity: the agent started it and ${
+                closedOnIdle(open.metadata)
+                  ? "never completed it"
+                  : `completed it${open.duration_ms > 0 ? ` ${fmtDuration(open.duration_ms)} later` : ""}`
               }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
             />
           )}
-          {open && <RunReliance key={open.run_id} identity={identity} runId={open.run_id} />}
+          {open && <RunReliance key={open.run_id} identity={identity} runId={open.run_id} metadata={open.metadata} />}
           {replayed?.user_request && (
             <Section title="User request">
               <div className="text-sm whitespace-pre-wrap">{replayed.user_request}</div>
@@ -1265,7 +1315,8 @@ export function Runs() {
               <div className="text-sm whitespace-pre-wrap">{replayed.final_response}</div>
             </Section>
           )}
-          {fetched && fetched.status !== "active" && (
+          {/* A pass is owed no grade, and the server refuses one. */}
+          {fetched && fetched.status !== "active" && !isPassRun(fetched) && (
             <Section title="Did it hold up?">
               <RunGrade key={fetched.run_id} identity={identity} run={fetched} unavailable={gradeReason} />
             </Section>

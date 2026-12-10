@@ -754,12 +754,26 @@ def test_explain_with_a_tracker_verdict_lifts_no_lesson_past_the_verdict_cap(mon
     ]
 
 
+def _heads_at(monkeypatch: pytest.MonkeyPatch, version: int) -> None:
+    """Every fact a later page asks about still has the revision `version` as its head: a
+    parked fact is served only on that evidence."""
+    from server.memory.app.search import guidance
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        return {key: {"version": version, "status": "active"} for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+
+
 def test_loom_search_serves_a_later_page_in_its_parked_order(search_state, monkeypatch):
     from server.memory.app import search_pages as sp
 
     # a chunk, so no home fact leads and holds its place
     older = _hit("older", 0.50, source="chunk", ns="ns")
-    tail = [older, _hit("fp", 0.45, "kind:false_positive", ns="ns")]
+    fact = _hit("fp", 0.45, "kind:false_positive", ns="ns")
+    fact.version, fact._row_identity = 3, ("a", "-", "-")
+    _heads_at(monkeypatch, 3)
+    tail = [older, fact]
     content = sp.encode_page(
         query="q",
         top_k=2,
@@ -805,8 +819,9 @@ def test_a_summary_parked_for_a_later_page_names_its_row_there(search_state, mon
     summary = _svc("pr/7", 0.50, "kind:summary", text=LONG_SUMMARY)
     search_state.hits_by_ns["ns"] = [
         _svc("fp", 0.60, "kind:false_positive"),
-        replace(summary, identity=("pr-bot", "-", "s2")),
+        replace(summary, identity=("pr-bot", "-", "s2"), version=3),
     ]
+    _heads_at(monkeypatch, 3)
     shape = {"top_k": 1, "bodies": "full", "short_summaries": True}
     first = _search(**shape, paging=True)
     assert _keys(first.results) == ["fp"] and first.next_page and len(parked) == 1

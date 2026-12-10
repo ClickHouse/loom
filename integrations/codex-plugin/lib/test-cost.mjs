@@ -8,22 +8,32 @@
 // run's seconds. hooks/loom-test-report.mjs notes them for a command that is
 // one pytest run of one test file (`noteCommand`), in the session's private
 // state, for a session whose end may store them: for each file, the costliest
-// whole run that passed and its latest runs filtered with -k. A run that
-// outlives its shell call writes the file after that call's hook ran: a
-// report read later is its when pytest began the run that wrote it before
-// that call returned, and the launcher reads the file once more before it
-// removes it at the session's end (`settleRun`). The file is one a session: a
-// pytest run that ends before a hook read it replaces it, and the session's
-// start after a compaction empties it (`startReport`). The run that outlived
-// its call is then not counted.
+// whole run that passed and its latest runs filtered with -k. Other commands
+// may stand before the run in its shell call, and may print the last line of
+// a run that ended earlier: the report is then the command's only when it was
+// written moments before the hook read it (`OWN_REPORT_MS`), as a run that
+// ended in the call writes it. A run that outlives its shell call writes the
+// file after that call's hook ran: a report read later is its when pytest
+// began the run that wrote it before that call returned, and the launcher
+// reads the file once more before it removes it at the session's end
+// (`settleRun`). The file is one a session: a pytest run that ends before a
+// hook read it replaces it, and the session's start after a compaction
+// empties it (`startReport`). The run that outlived its call is then not
+// counted.
 //
-// hooks/loom-prompt-pack.mjs reads the repository's one memory row by its key
-// beside a bug report's search and prints one line under the pointers
+// hooks/loom-prompt-rows.mjs reads the repository's one memory row by its key
+// at a bug report and prints one line, under the code pointers or alone
 // (`costLine`). At the session's end hooks/loom-session-memory.mjs hands the
 // row to the flusher (`costPost`), where the session ends in the checkout of
 // the row it read last and its runs say something that row does not
 // (`revised`), under the key that read named, and removes the session's cost
 // state whatever it stores (`endCost`).
+//
+// The line names the shell call timeout a whole run needs where that is more
+// than the default. hooks/loom-test-limit.mjs gives a call that starts such a
+// run with a shorter one, or with none, that timeout (`callLimit`): a run
+// that reaches its call's timeout is moved to the background, and the session
+// then spends model requests waiting for it.
 //
 // What leaves the machine is the file's path in the checkout, a case count
 // and seconds, under the repository's id. A path that holds a character
@@ -33,21 +43,32 @@
 // ignores (`measured`).
 
 import path from "node:path";
-import { git, gitToplevel, hookClient, isDirectory, pathUnder, postBounded, redactSecrets } from "./loom-client.mjs";
-import { fileRun, isFile } from "./test-gate.mjs";
+import { envNumber, git, gitToplevel, isDirectory, pathUnder, redactSecrets } from "./loom-client.mjs";
+import { heldRow, rowPost } from "./repo-row.mjs";
+import { fileRun, isFile, runsWhole } from "./test-gate.mjs";
 import { newReport, runCost, seenReport, testReportOn } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
 
 // A whole run shorter than this is not worth a line in a prompt.
-const MIN_WHOLE_SECONDS = 60;
+export const MIN_WHOLE_SECONDS = 60;
 // A file of one case has no -k selection smaller than itself.
 const MIN_WHOLE_TESTS = 2;
-// The default timeout of one shell call under Claude Code.
-const CALL_TIMEOUT_SECONDS = 120;
+// The default timeout of one shell call under Claude Code, and the longest a
+// call can ask for by default.
+export const CALL_TIMEOUT_SECONDS = 120;
+export const MAX_CALL_TIMEOUT_SECONDS = 600;
+// The timeout a whole run needs is its measured seconds times this, rounded
+// up to a multiple of ten seconds: pytest's clock leaves out the
+// interpreter's start, and a busy machine runs slower.
+const TIMEOUT_FACTOR = 1.5;
 // A run that skipped a larger share of its cases did not run them.
 // The report counts an expected failure (xfail) as skipped, the summary line
 // does not: a run that outlived its call has the report's count only.
 const MAX_SKIPPED_SHARE = 0.1;
+// How long before its shell call's hook a run that ended in the call wrote
+// its report: pytest writes it when its run ends (`pytest_sessionfinish`),
+// before it prints its summary, and the hook starts when the call returns.
+const OWN_REPORT_MS = 10_000;
 const MAX_PATH = 160;
 // The files whose runs a session's state holds, and the filtered runs of each.
 const MAX_FILES = 8;
@@ -59,7 +80,7 @@ const MAX_SAMPLES = 15;
 const RUNS = "test-cost";
 // The repository's row as the session read it last, in the checkout at
 // `root`: `{ read, root, repo, asked, row }`, with the repository's id and
-// the identity the read named (`identity`), which the session's end writes
+// the identity the read named (`heldRow`), which the session's end writes
 // to. It is one row: a read in another checkout takes its place. It is
 // written at that read alone, and the sweep of day-old state files
 // (`sweepStaleStateFiles`) removes it like any other: a session with no
@@ -75,7 +96,7 @@ function sendable(file) {
 
 /** Two measures of one thing, in whole seconds, differ by more than a
  *  quarter of the stored one, and by more than their rounding. */
-const apart = (seen, stored) => Math.abs(seen - stored) > Math.max(stored / 4, 2);
+export const apart = (seen, stored) => Math.abs(seen - stored) > Math.max(stored / 4, 2);
 
 /** `run` (`fileRun`) with `file`, the absolute path of the file it names, or
  *  null where the command names none that is there. The payload's `cwd` is
@@ -92,8 +113,25 @@ function located(run, cwd) {
 
 /** Whether the report of `cost` (`runCost`) is one a run of `run`'s file
  *  wrote: its first case is in that file. pytest names the file from its
- *  root, a folder at or above the file's. */
-const ofFile = (run, cost) => Boolean(cost.file) && run.file.split(path.sep).join("/").endsWith(`/${cost.file}`);
+ *  root, a folder at or above the file's. A case that a data-driven suite
+ *  reads from a data file names that file, which is no Python file: the
+ *  report is then the file's when the case's class is under the file's
+ *  module, which pytest names from its root too. A case pytest collected
+ *  from a data file itself has that file's path as its class, with `/`
+ *  turned into `.` (`tests.test_big.cases.yaml`, `tests/test_big/cases.yaml`):
+ *  it is not taken for one the test file read. Nor is any data file where a
+ *  folder of the test file's name, less `.py`, stands beside it: a test file
+ *  in it has its classes under the same module. */
+function ofFile(run, cost) {
+  const file = run.file.split(path.sep).join("/");
+  if (!cost.file) return false;
+  if (cost.file.endsWith(".py")) return file.endsWith(`/${cost.file}`);
+  if (isDirectory(run.file.replace(/\.py$/, ""))) return false;
+  const klass = `${cost.classname}.`;
+  if (klass.startsWith(`${cost.file.replaceAll("/", ".")}.`)) return false;
+  const parts = file.replace(/\.py$/, "").split("/");
+  return parts.some((_, at) => klass.startsWith(`${parts.slice(at).join(".")}.`));
+}
 
 /** Add what `run` cost to `state`: `cost` is `runCost` of the head of the
  *  report it wrote. A report whose first case is in another file is another
@@ -134,7 +172,14 @@ function add(state, run, cost) {
  *  not a hook saw it, began its run after that. A run of the file that
  *  something else started while the pending run was in its call began before
  *  it too: its report, read with a command that is not that run, is taken
- *  for the pending run's. A run that began by the time an earlier pending
+ *  for the pending run's. So did the pytest of a command that stands before
+ *  the pending run in its call and ended after the call returned
+ *  (`./check.sh; pytest <file>`, where the call times out in the script):
+ *  `OWN_REPORT_MS` bounds a report read with its command, not this one. And
+ *  so did a run that an earlier call left going and that is no file run
+ *  (two paths, a node id, a mark), which left no state: where its first
+ *  case is in the file, the pending run is counted with the cases and
+ *  seconds of what it ran. A run that began by the time an earlier pending
  *  run had (`dropped`) may be that run, whose report is no later run's. The
  *  pending run is then settled; any other report leaves it pending. */
 function settle(state, report) {
@@ -157,10 +202,21 @@ function settle(state, report) {
  * file (`fileRun`) and its output shows pytest's summary with the cases, the
  * failures and the seconds the report holds: a run the option did not reach
  * writes no report, and the one read after it is an earlier run's. The
- * seconds alone do not tell two short runs apart. Any other report is the
- * pending run's when it is of that run's file and its run began by the time
- * the run's command returned (`settle`), and no run's otherwise. So a run
- * that was put in the background before pytest began is not counted.
+ * seconds alone do not tell two short runs apart. Nor does the summary where
+ * a command before the run printed it (`run.afterSetUpOnly` is false): one
+ * that reads the output an earlier run saved (`tail -5 out.txt; pytest
+ * <file>`) shows that run's last line, and where its own run outlives the
+ * call, the report read is that run's too. That report was written before
+ * the command's own run began, and a run that ended in the call wrote its
+ * report when it ended (`pytest_sessionfinish`), before it printed the
+ * summary: the report of such a command is its own only when it was written
+ * no more than `OWN_REPORT_MS` before this read. A report that a command
+ * before the run wrote within that time is not told apart from the run's, nor
+ * is one an earlier run wrote that shortly before the call returned. Any
+ * other report is the pending run's when it is of that run's file and its run
+ * began by the time the run's command returned (`settle`), and no run's
+ * otherwise. So a run that was put in the background before pytest began is
+ * not counted.
  *
  * A run whose output shows no summary may not have ended: it is kept as the
  * session's pending run, with the time its command returned. It is taken
@@ -189,6 +245,7 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
       run &&
       !open &&
       cost &&
+      (run.afterSetUpOnly || Date.now() - report.mtimeMs <= OWN_REPORT_MS) &&
       run.cases === cost.tests &&
       run.failed === cost.failed &&
       Math.abs(run.seconds - cost.time) <= Math.max(1, run.seconds / 20);
@@ -248,31 +305,65 @@ export function parseClaim(repo, value) {
   return { path: found[2], tests: Number(found[3]), seconds: Number(found[4]), ...filtered };
 }
 
+/** The timeout, in seconds, of a shell call that runs a file whole whose run
+ *  was measured at `seconds`. */
+export const neededSeconds = (seconds) => Math.ceil((seconds * TIMEOUT_FACTOR) / 10) * 10;
+
+/**
+ * The timeout, in ms, to give the shell call of `input` (a Bash tool's input)
+ * in the session's folder `cwd`, or 0 to leave the call as it is. A call is
+ * given one when each of these holds:
+ *
+ *   - the session read its repository's row at a bug report (`costLine`), in
+ *     the checkout `cwd` is in, and the row's whole run needs a timeout the
+ *     line names: more than 120 s and no more than 600 s;
+ *   - the command starts a pytest run of the row's file with no selection
+ *     (`runsWhole`), in the foreground;
+ *   - the call has less than the run needs: its own `timeout`, or with none
+ *     the session's default (`BASH_DEFAULT_TIMEOUT_MS`, else 120 s), so a
+ *     call is never given a shorter timeout than it had;
+ *   - a call can ask for that much (`BASH_MAX_TIMEOUT_MS`, else 600 s).
+ *
+ * The timeout is the one the line names. A run that names more files, or
+ * stands after another command, may still outlast it: the call is then
+ * moved to the background at that timeout.
+ */
+export function callLimit(sessionId, input, cwd, env = process.env) {
+  const held = readSessionState(ROW, sessionId);
+  const row = held.row;
+  if (!row?.path || pathUnder(held.root, cwd) === null || input.run_in_background) return 0;
+  const needed = neededSeconds(row.seconds) * 1000;
+  const most = envNumber("BASH_MAX_TIMEOUT_MS", MAX_CALL_TIMEOUT_SECONDS * 1000, { min: 1, env });
+  if (!(needed > CALL_TIMEOUT_SECONDS * 1000 && needed <= Math.min(most, MAX_CALL_TIMEOUT_SECONDS * 1000))) return 0;
+  const has =
+    Number(input.timeout) || envNumber("BASH_DEFAULT_TIMEOUT_MS", CALL_TIMEOUT_SECONDS * 1000, { min: 1, env });
+  return has < needed && runsWhole(input.command, row.path) ? needed : 0;
+}
+
 /** The line a prompt carries. It is made of the claim's parts and never of
  *  the stored text, so a row written by another hand adds no sentence. */
 export function renderCost({ path: file, tests, seconds, filtered }) {
-  const slow =
-    seconds > CALL_TIMEOUT_SECONDS ? `, longer than the default ${CALL_TIMEOUT_SECONDS} s timeout of a shell call` : "";
+  const timeoutSeconds = neededSeconds(seconds);
+  const limit =
+    timeoutSeconds <= MAX_CALL_TIMEOUT_SECONDS
+      ? `the default ${CALL_TIMEOUT_SECONDS * 1000} ms`
+      : `the longest a call can ask for, ${MAX_CALL_TIMEOUT_SECONDS * 1000} ms`;
+  const closing =
+    timeoutSeconds > CALL_TIMEOUT_SECONDS
+      ? ` A whole run needs a shell call timeout of about ${timeoutSeconds * 1000} ms, more than ${limit}.`
+      : "";
   return (
     `Test cost in this repository (measured in earlier sessions): a whole run of ${file} collects about ${tests} ` +
-    `cases and takes about ${seconds} s${slow}.` +
+    `cases and takes about ${seconds} s.` +
     (filtered ? ` A run filtered with -k takes about ${filtered} s.` : "") +
-    " Check a change with -k selections of the cases it affects."
+    " Check a change with -k selections of the cases it affects." +
+    closing
   );
 }
 
 /** The key of the row of the repository of `scope` (`resolveScope`), "" for a
  *  checkout with no remote: `<scope>/<kind>/<id>`, the runner as the id. */
 export const costKey = (scope) => (scope?.repo?.id ? `repo:${scope.repo.id}/test-cost/pytest` : "");
-
-/** The identity a read of the row of `scope` names. The read finds another
- *  agent's row too, and a write to a row names the agent that wrote it. */
-const identity = (scope) => ({
-  org: scope.org,
-  namespace: scope.namespace,
-  agent: scope.agent,
-  memory_key: costKey(scope),
-});
 
 /**
  * The line for a prompt of a session that has the test report and has not
@@ -293,20 +384,8 @@ const identity = (scope) => ({
 export async function costLine(sessionId, root, scopeOf, options) {
   try {
     if (!testReportOn() || !seenReport(sessionId)) return "";
-    let held = readSessionState(ROW, sessionId);
-    if (!held.read || held.root !== root) {
-      const scope = scopeOf();
-      if (!costKey(scope)) return "";
-      const fields = ["value", "content_sha256", "agent"];
-      const asked = identity(scope);
-      const res = await postBounded("memory.get", { ...asked, fields }, options);
-      if (!res) return "";
-      const repo = scope.repo.id;
-      const found = { sha: String(res.content_sha256 || ""), agent: String(res.agent || "") };
-      held = { read: true, root, repo, asked, row: res.found ? { ...parseClaim(repo, res.value), ...found } : null };
-      writeSessionState(ROW, sessionId, held);
-    }
-    const row = held.row;
+    const held = await heldRow(ROW, sessionId, root, scopeOf, costKey, parseClaim, options);
+    const row = held?.row;
     const printed = row?.path && row.seconds >= MIN_WHOLE_SECONDS && isFile(path.join(root, row.path));
     return printed ? renderCost(row) : "";
   } catch {
@@ -412,16 +491,7 @@ export function costPost(sessionId, cwd) {
     const row = held.row?.path ? { ...held.row, gone: !isFile(path.join(root, held.row.path)) } : held.row;
     const next = revised(runs, row);
     if (!next) return null;
-    const body = {
-      ...held.asked,
-      agent: row?.agent || held.asked.agent,
-      value: claim(held.repo, next),
-      tags: [`repo:${held.repo}`, `source:${hookClient()}`, "pytest-cost"],
-      files: [],
-      source_class: "external",
-      if_match_sha256: row?.sha || "absent",
-    };
-    return { op: "memory.set", body };
+    return rowPost(held, claim(held.repo, next), "pytest-cost", [next.path]);
   } catch {
     return null;
   }

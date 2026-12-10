@@ -94,25 +94,29 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 
 ### Requests fail with BACKEND_TIMEOUT or OVERLOADED
 
-- **Cause:** a ClickHouse statement ran past its class deadline (504
-  `BACKEND_TIMEOUT`), or every pooled ClickHouse connection of the process stayed busy
-  (503 `OVERLOADED`). Under a sustained write rate, batched inserts (audit rows,
-  transcript turns, the agent_events flush) hold their connection for up to
-  `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS` and then the flush, and background ones (the
-  usage-event and write-mark flushes) for up to
+- **Cause:** a ClickHouse statement ran past its class deadline (504 `BACKEND_TIMEOUT`), or
+  every pooled ClickHouse connection of the process stayed busy (503 `OVERLOADED`). A
+  statement of `code.review_brief`'s stored sections first waits for the pool's share up to
+  its class deadline (by default 30 s for a read); one refused after it degrades its
+  section, noted `(OVERLOADED: …)` in `degraded`, and the brief still answers. Under a
+  sustained write rate, batched inserts (audit rows, transcript turns, the agent_events
+  flush) hold their connection for up to `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS` and then the
+  flush, and background ones (the usage-event and write-mark flushes) for up to
   `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` and the flush
-  ([batched inserts](../architecture/clickhouse.md#batched-inserts)).
-  `OVERLOADED` can also mean a statement found ClickHouse short of the server's or the
-  ClickHouse user's memory (code 241, shared by every query; the server log has
-  `ClickHouse is short of memory` with ClickHouse's line, once per 5 s).
-  From `conversation.delete` or `conversation.compact`, `OVERLOADED` can also mean writes
-  to the thread's embeddings kept landing for 8 reconcile rounds; resend once the
-  thread's writes settle.
+  ([batched inserts](../architecture/clickhouse.md#batched-inserts)). `OVERLOADED` can also
+  mean a statement found ClickHouse short of the server's or the ClickHouse user's memory
+  (code 241, shared by every query; the server log has `ClickHouse is short of memory` with
+  ClickHouse's line, once per 5 s). From `conversation.delete` or `conversation.compact`,
+  `OVERLOADED` can also mean writes to the thread's embeddings kept landing for 8 reconcile
+  rounds; resend once the thread's writes settle.
 - **Check:** the slowest sources in `system.query_log` by `log_comment`
   ([monitoring](./monitoring.md#logs-traces-and-query-attribution)); `ops.health` for part
   pressure; for memory, the statements of `system.query_log` with `exception_code = 241`
   and the largest `memory_usage` beside them, against the server's
-  `max_server_memory_usage` and the user's `max_memory_usage_for_user`.
+  `max_server_memory_usage` and the user's `max_memory_usage_for_user`; for a brief, the
+  `loom.ch.pool.share_in_use` and `share_waiters` gauges and its request's
+  `out_ch_share_wait_ms` and `out_ch_share_peak`
+  ([the pool's share](../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
 - **Fix:** the query or worker that dominates; for memory, that statement, or more
   memory for the ClickHouse service. A Loom far from its ClickHouse (a WAN)
   needs `LOOM_LATENCY_BUDGET_MULTIPLIER` near 20 so its latency budgets do not fire on
@@ -140,7 +144,7 @@ lists the checks that prove a call reached the intended provider.
   `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) on both of its attempts by default (one
   retry, `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES`). A query whose vector is in the
   embedding cache still answers.
-- **Check:** the server log's `query embed exceeded …s (attempt n/m)` warnings, and
+- **Check:** the server log's `search embed exceeded …s (attempt n/m)` warnings, and
   `loom.agent_events` rows with `error_code = 'EMBED_TIMEOUT'`. A provider that hangs
   sets no health flag; `/v1/health` shows `provider_failing:<name>` only when it also
   answers errors. Also check the provider's status page.
@@ -486,11 +490,28 @@ lists the checks that prove a call reached the intended provider.
   repeats `<name>: pass failed` or `pass exceeded its deadline`, then `DEGRADED`.
 - **Check:** `GET /v1/admin/workers.status` for the worker's last error, and
   `docker logs loom-workers 2>&1 | grep -E '<name>: (pass|DEGRADED)'` for the traceback.
-- **Fix:** follow the exception. Repeated deadline cancellations mean the pass is too
-  large for its interval (a big backlog, a slow provider). A provider error usually means
-  a missing key or quota. For an LLM worker on the fake provider, disable the worker or
-  configure a real one. To stop one worker while you investigate, set its flag to false
-  and recreate the workers container; the others keep running.
+- **Fix:** follow the exception. A provider error usually means a missing key or quota. For
+  an LLM worker on the fake provider, disable the worker or configure a real one. To stop
+  one worker while you investigate, set its flag to false and recreate the workers
+  container; the others keep running. For `pass exceeded its deadline`, see
+  [the next entry](#a-worker-pass-runs-to-its-deadline).
+
+### A worker pass runs to its deadline
+
+- **Symptom:** the workers log repeats `<name>: pass exceeded its deadline`.
+- **Check:** a second before the deadline, the log names where the pass's still-running
+  tasks wait, at WARNING, one line per distinct chain of awaits with how many tasks wait
+  there, and past 32 chains a line counting the rest:
+  `docker logs loom-workers 2>&1 | grep '<name>: pass near its deadline'`. The last frame
+  names the awaited call; a chain that ends in a context manager's `__aenter__` or
+  `__aexit__` names the line that enters or leaves it in the frame before, and one stepping
+  an async generator ends at the `async for` line. When no `pass exceeded its deadline`
+  follows the wait lines, the pass ended in that last second; its status in
+  `GET /v1/admin/workers.status` says how.
+- **Fix:** the same call at each deadline is a hung call: check the statement, provider or
+  subprocess it names. Different calls at each deadline mean the pass is too large for its
+  deadline (a big backlog, a slow provider); `grep '<name>:'` shows what the pass logged
+  before it.
 
 ### No worker runs at all
 
@@ -562,7 +583,12 @@ lists the checks that prove a call reached the intended provider.
   misspelling with 422 `UNKNOWN_ARGUMENT`
   ([unknown and removed fields](../reference/http-api.md#unknown-and-removed-fields)).
 - **429 `RATE_LIMITED`.** See the buckets in
-  [monitoring](./monitoring.md#rate-limits-and-traffic-classes); `Retry-After` says when.
+  [monitoring](./monitoring.md#rate-limits-and-traffic-classes), the per-org cap on requests
+  in flight (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`,
+  [configuration](../reference/configuration.md#ratelimit)) and the one on requests scanning
+  memory vectors ([search cost per
+  tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)); `Retry-After`
+  says when.
 
 ## Filing a bug
 

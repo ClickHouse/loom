@@ -12,6 +12,7 @@ from server.insights.app import provider_rebuild_backend as storage
 from server.insights.app import provider_rebuild_runner as runner
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
+from server.memory.domain.vector_index import INDEX_SPECS
 
 
 @pytest.fixture
@@ -43,10 +44,17 @@ def setup(monkeypatch):
         "verify_staged_prefixes": AsyncMock(return_value=0),
         "prepare_live_table": AsyncMock(side_effect=lambda *args, **kwargs: uuid4()),
         "publish_prepared_table": AsyncMock(),
+        "reset_derived_index": AsyncMock(),
         "cleanup_rebuild_copies": AsyncMock(),
     }
     for name, effect in effects.items():
         monkeypatch.setattr(storage, name, effect)
+    effects["request_reset_every_index"] = AsyncMock()
+    monkeypatch.setattr(
+        storage.index_state,
+        "request_reset_every_index",
+        effects["request_reset_every_index"],
+    )
     writes = []
     monkeypatch.setattr(
         runner, "write_configuration", AsyncMock(side_effect=lambda row: writes.append(row))
@@ -97,6 +105,12 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     effects["verify_staged_prefixes"].assert_awaited_once()
     assert effects["prepare_live_table"].await_count == len(REBUILD_TABLES)
     assert effects["publish_prepared_table"].await_count == len(REBUILD_TABLES)
+    # the index table follows the new model's width at publication, on the job's client
+    effects["reset_derived_index"].assert_awaited_once_with(3, ch=None)
+    # and every namespace's index is asked to be built again from the new vectors
+    assert [c.args for c in effects["request_reset_every_index"].await_args_list] == [
+        (spec, "reembed") for spec in INDEX_SPECS
+    ]
     effects["cleanup_rebuild_copies"].assert_awaited_once()
     assert barrier.await_count > len(REBUILD_TABLES)
 

@@ -3,13 +3,15 @@ namespace's mirror by the sync worker.
 
 Each turn reads the copy's state under the mirror: per selected resource, when its copy was
 last written and when the owner's access to it was last confirmed. A resource with no copy,
-or a `selected_refresh` one whose interval has passed, is read through the worker as the
-owner and written with an access list naming the owner alone; an unchanged digest writes
-nothing. Every other copy older than half of `knowledge_source_acl_stale_seconds` has its
-access checked (a digest, no content). Resources without a copy go first, then the stored
-copies by oldest confirmation, up to `knowledge_source_worker_copy_concurrency` requests in
-flight at once. Only copies spend the pass's document bound, each reserving its place before
-it is sent.
+a `selected_refresh` one whose interval has passed, or one whose stored row lacks the
+`source_document_id` a search hit names it by, is read through the worker as the owner and
+written with an access list naming the owner alone; an unchanged digest writes nothing
+unless the row lacks that key. `copied_at` is when the stored text last matched the
+worker's, which a search hit serves as the copy's `synced_at`. Every other copy older than
+half of `knowledge_source_acl_stale_seconds` has its access checked (a digest, no content).
+Resources without a copy go first, then the stored copies by oldest confirmation, up to
+`knowledge_source_worker_copy_concurrency` requests in flight at once. Only copies spend the
+pass's document bound, each reserving its place before it is sent.
 
 A denial the worker reports as the upstream's (its 403 with reason `upstream_access`)
 retires that resource's copy, once the registration and the owner's authority are read
@@ -29,6 +31,14 @@ refusal. The listing the mirror read gate needs records the oldest confirmation 
 stored copy, so a copy whose access was not confirmed within the stale window stops every
 copy of the source being served until it is confirmed or retired.
 
+While the source's sync state holds a refresh request (`knowledge.source.sync_now`), every
+selected resource is due for one read of its text, a `snapshot` one and one that waits to
+be tried again included. The turn records the request's stamp on each resource it asked
+for text (`refreshed_for`), whatever the resource's answer, and not for a refusal in a turn
+a refusal ended, so a turn the bound cuts keeps the request and the next one reads only the
+resources not yet stamped; the first complete turn clears it. The reads spend the pass's
+document bound and time bound as scheduled reads do.
+
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
 registration's mode and the owner's worker account at the registered generation; each
@@ -39,7 +49,6 @@ reads `owner_inactive`, as for a connected source whose owner left."""
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import functools
 from datetime import UTC, datetime, timedelta
@@ -51,6 +60,7 @@ from server.core.errors import ValidationError
 from server.knowledge.app import connected_accounts, mirrors, private_sync
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.in_flight import InFlight
 from server.knowledge.app.mcp_worker_authority import (
     CurrentRead,
     ReaderStanding,
@@ -66,10 +76,12 @@ from server.knowledge.app.mcp_worker_runtime import current_directory, current_r
 from server.knowledge.domain import access_list
 from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_digest, resource_uri
 from server.knowledge.domain.mcp_worker_source import (
+    WORKER_COPIES,
     WorkerSourceRefused,
     decode_worker_source,
     worker_copied,
 )
+from server.knowledge.domain.source_fields import display_link
 from server.knowledge.domain.sources import (
     KnowledgeSource,
     json_object,
@@ -83,10 +95,17 @@ from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import set_worker_identity
 
-# The mirror sync state keys: per resource digest, the copy's digest and times (or, with no
-# copy, when to try again); and the confirmation time the last recorded listing carries.
-_COPIES = "worker_copies"
+# The mirror sync state key for the confirmation time the last recorded listing carries
+# (each resource's copy state is under `WORKER_COPIES`).
 _LISTED = "worker_listed_at"
+# On a resource's entry: when the store last refused the worker's text for its stored
+# copy, or the worker answered a read for its metadata `unsupported`. The older copy stays;
+# it is read again at its refresh interval from then, not on every turn, and a snapshot's
+# is not read again for its metadata alone. A read for the metadata that times out waits
+# half the stale window instead (`retry_at`), as a resource without a copy does.
+_REFUSED_AT = "refused_at"
+# On a resource's entry: the stamp of the refresh request its text was last asked for.
+_REFRESHED_FOR = "refreshed_for"
 
 
 async def registered(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -109,17 +128,6 @@ async def require_current(src: KnowledgeSource) -> None:
     with sequential_reads():
         if await registered(src) is None:
             raise sync.SourceGone(sync._cursor_of(src))
-
-
-async def owner_standing(src: KnowledgeSource) -> bool:
-    """The owner's directory standing since the registration, and a writer grant."""
-    created = src.created_at or datetime.fromtimestamp(0, UTC)
-    since = int(created.replace(tzinfo=created.tzinfo or UTC).timestamp())
-    try:
-        await connected_accounts._standing(src.org, src.owner_subject, since)
-    except ValidationError:  # a lost standing, or auth off: no owner to copy for
-        return False
-    return await connected_accounts.owner_writes(src.org, src.namespace, src.owner_subject)
 
 
 type Authority = Literal["current", "gone", "unserved"]
@@ -202,15 +210,39 @@ class _Copy:
     uri: str
     stored: bool
     entry: dict[str, Any]
+    # Whether the stored row's metadata names the host's document (`source_document_id`).
+    named: bool = False
 
     def copy_due(self, interval: int | None, now: datetime) -> bool:
         if not self.stored:
             retry = _at(self.entry.get("retry_at"))
             return retry is None or now >= retry
         copied = _at(self.entry.get("copied_at"))
-        return interval is not None and (
-            copied is None or now - copied >= timedelta(seconds=interval)
-        )
+        refused = _at(self.entry.get(_REFUSED_AT))
+        if refused is not None and copied is not None and refused <= copied:
+            # Read since the refusal: this build clears `refused_at` whenever it moves
+            # `copied_at`, so only an older build's read, which moves `copied_at` and keeps
+            # the entry, leaves it.
+            refused = None
+        if not self.named and refused is None:
+            retry = _at(self.entry.get("retry_at"))  # a read for the metadata timed out
+            return retry is None or now >= retry
+        # The text was last asked for when it was last copied, or refused since.
+        read = max((t for t in (refused, copied) if t), default=None)
+        return interval is not None and (read is None or now - read >= timedelta(seconds=interval))
+
+    def refresh_due(self, requested: str) -> bool:
+        """Whether the waiting refresh request stamped `requested` ('' when none waits)
+        still owes this resource a read of its text."""
+        return bool(requested) and self.entry.get(_REFRESHED_FOR) != requested
+
+    def forget(self) -> None:
+        """Drop what the entry says of a copy that is gone or replaced, keeping the
+        request its text was read for."""
+        kept = self.entry.get(_REFRESHED_FOR)
+        self.entry.clear()
+        if kept:
+            self.entry[_REFRESHED_FOR] = kept
 
     def check_due(self, now: datetime) -> bool:
         return not self.confirmed_within(_stale() / 2, now)
@@ -251,11 +283,14 @@ class _Turn:
         directory: LiveSourceDirectory,
         run: sync.Pass,
         result: sync.TurnResult,
+        requested: str = "",
     ) -> None:
         self.src = src
         self.directory = directory
         self.run = run
         self.result = result
+        # The stamp of the refresh request that waited when the turn started, or ''.
+        self.requested = requested
         self.config, _ = decode_worker_source(src)
         # Stored copies whose resource answered `unsupported` as their confirmation was
         # about to lapse.
@@ -270,7 +305,9 @@ class _Turn:
         # The owner's whole standing, read for every request: a SCIM deactivation or a
         # revocation mid-turn stops the next read and write, not only the listing.
         src = self.src
-        return ReaderStanding(src.owner_subject) if await owner_standing(src) else None
+        if not await connected_accounts.worker_owner_standing(src):
+            return None
+        return ReaderStanding(src.owner_subject)
 
     async def _exchange(
         self, item: ResourceIdentity, *, content: bool
@@ -285,6 +322,7 @@ class _Turn:
             directory.connection,
             directory.enrollment,
             directory.worker_approval,
+            directory.owner_standing,
             purpose="stored",
         )
         scope = await current.resolve()
@@ -310,10 +348,11 @@ class _Turn:
             self.run.left += 1
             raise
 
-    async def _write(self, copy: _Copy, reading: WorkerReading) -> None:
+    async def _write(self, copy: _Copy, reading: WorkerReading) -> bool:
+        """Write `reading` as the copy; whether the stored text is now the worker's."""
         src, document = self.src, reading.document
-        if copy.stored and copy.entry.get("sha") == reading.content_sha256:
-            return  # the stored text is the worker's: nothing to write or embed again
+        if copy.stored and copy.named and copy.entry.get("sha") == reading.content_sha256:
+            return True  # the stored text is the worker's: nothing to write or embed again
         await require_current(src)
         item = {
             "id": resource_digest(copy.item.id),
@@ -327,24 +366,33 @@ class _Turn:
                 copy.uri,
                 document.text,
                 ingested_format="worker",
+                # What a search hit's `synced_from` names the copy by: the selected
+                # resource's id and the link the worker gave, when a reader may be shown
+                # it. No `source_worker_subject`: the owner's worker account reads the
+                # copy and no worker subject uploads it, so the hit names no uploader.
                 extra_metadata={
                     "content_sha256": reading.content_sha256,
                     "mime_type": document.mime_type,
+                    "source_document_id": copy.item.id,
+                    "source_link": display_link(document.source_link) or "",
                 },
                 permissions=access_list.AccessList(owner=src.owner_subject),
             )
         except ValidationError as e:
             # The store refuses this text: an older copy stays, its access confirmed.
             self.result.unconverted_for(f"write_refused:{e.to_detail().get('code') or 'invalid'}")
-            return
+            if copy.stored:
+                copy.entry[_REFUSED_AT] = datetime.now(UTC).isoformat()
+            return False
         if not written:
             self.result.skipped += 1
-            return
+            return False
         self.result.changed += 1
         if not copy.stored:
-            copy.entry.clear()
-        copy.stored = True
+            copy.forget()
+        copy.stored = copy.named = True
         copy.entry["sha"] = reading.content_sha256
+        return True
 
     def _retry_later(self, copy: _Copy, asked: datetime, *, resource_word: bool) -> None:
         """A resource without a copy waits before it is read again, so the next turn reaches
@@ -355,7 +403,7 @@ class _Turn:
 
     async def visit(self, copy: _Copy, now: datetime) -> None:
         """Copy or check one resource; a refusal that ends the turn fails its result."""
-        due = copy.copy_due(self.config.interval_seconds, now)
+        due = copy.copy_due(self.config.interval_seconds, now) or copy.refresh_due(self.requested)
         content = due and self.run.left > 0
         if due and not content:
             # Out of the document bound: the copy waits for a pass with room, which the
@@ -367,22 +415,37 @@ class _Turn:
         try:
             answer = await self._ask(copy.item, content=content)
         except WorkerReadRefused as refusal:
-            await self._refused(copy, refusal, asked)
+            await self._refused(copy, refusal, asked, content=content)
+            # A refusal in a turn a refusal ended is not taken as the resource's answer: the
+            # request still owes it a read.
+            self._refreshed(copy, content=content and self.result.status == "ok")
             return
         if isinstance(answer, WorkerReading):
-            await self._write(copy, answer)
-            if copy.stored:
+            if await self._write(copy, answer):
                 copy.entry["copied_at"] = asked.isoformat()
-            else:
+                # The stored text is the worker's now.
+                copy.entry.pop(_REFUSED_AT, None)
+                copy.entry.pop("retry_at", None)
+            elif not copy.stored:
                 self._retry_later(copy, asked, resource_word=True)
         if copy.stored:
             copy.entry["verified_at"] = asked.isoformat()
+        self._refreshed(copy, content=content)
+
+    def _refreshed(self, copy: _Copy, *, content: bool) -> None:
+        """The waiting refresh request has had its read of this resource's text, whatever
+        the resource's answer was: recorded once the answer is applied, so the request
+        reads it once."""
+        if content and self.requested:
+            copy.entry[_REFRESHED_FOR] = self.requested
 
     async def _authority_holds(self) -> bool:
         with sequential_reads():
             if await registered(self.src) is None:
                 return False
-        return await owner_standing(self.src) and await account_current(self.src, self.directory)
+        return await connected_accounts.worker_owner_standing(self.src) and await account_current(
+            self.src, self.directory
+        )
 
     async def retire_lapsing(self, copies: list[_Copy]) -> None:
         """Retire the copies whose resource the worker could not serve as their confirmation
@@ -405,11 +468,13 @@ class _Turn:
             if await sync.retire(self.src, copy.uri):
                 self.result.removed += 1
             copy.stored = False
-            copy.entry.clear()
+            copy.forget()
             self._retry_later(copy, asked, resource_word=True)
             self.result.note = "copy_unconfirmable"
 
-    async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> None:
+    async def _refused(
+        self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime, *, content: bool
+    ) -> None:
         reason, result = refusal.reason, self.result
         if result.status != "ok":
             # A request in flight beside it already ended the turn: that refusal stands, the
@@ -438,7 +503,7 @@ class _Turn:
             if copy.stored and await sync.retire(self.src, copy.uri):
                 result.removed += 1
             copy.stored = False
-            copy.entry.clear()
+            copy.forget()
             self._retry_later(copy, asked, resource_word=True)
             return
         if reason == "unsupported" and not copy.stored:
@@ -451,6 +516,14 @@ class _Turn:
         if reason in ("timeout", "unsupported"):
             result.complete = False
             result.note = reason
+            if copy.stored and content and not copy.named:
+                # The read for the keys went unanswered: the copy goes back to its access
+                # checks. `unsupported` is the resource's answer, kept as a store refusal
+                # is; a timeout may be the worker's, so the read is tried again later.
+                if reason == "unsupported":
+                    copy.entry[_REFUSED_AT] = asked.isoformat()
+                else:
+                    copy.entry["retry_at"] = (asked + _stale() / 2).isoformat()
             if not copy.stored:
                 self._retry_later(copy, asked, resource_word=False)
             elif reason == "unsupported" and not copy.confirmed_within(_lapsing(), asked):
@@ -479,8 +552,8 @@ async def _known_copies(
         if uri in stored:
             entry = dict(raw)
         else:
-            entry = {"retry_at": raw["retry_at"]} if "retry_at" in raw else {}
-        copies.append(_Copy(item, uri, uri in stored, entry))
+            entry = {k: raw[k] for k in ("retry_at", _REFRESHED_FOR) if k in raw}
+        copies.append(_Copy(item, uri, uri in stored, entry, stored.get(uri, False)))
     return copies
 
 
@@ -493,17 +566,24 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     src = dataclasses.replace(src, mirror=mirror)
     result = sync.TurnResult(mirror=mirror, full=True)
     detail = json_object((await sync.mirror_state(src, mirror)).get("detail", ""))
+    # The refresh request the turn started with, which its end clears by this stamp.
+    requested = str(json_object(state.get("detail", "")).get("requested_at") or "")
     async with private_sync.mirror_costs(src.org, mirror, sync.WORKER):
         set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
-        await _sync_copies(src, detail, run, result)
+        await _sync_copies(src, detail, run, result, requested=requested)
     return result
 
 
 async def _sync_copies(
-    src: KnowledgeSource, detail: dict[str, Any], run: sync.Pass, result: sync.TurnResult
+    src: KnowledgeSource,
+    detail: dict[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+    *,
+    requested: str = "",
 ) -> None:
     config, selected = decode_worker_source(src)
-    recorded = detail.get(_COPIES)
+    recorded = detail.get(WORKER_COPIES)
     copies = await _known_copies(src, selected, recorded if isinstance(recorded, dict) else {})
     listed = str(detail.get(_LISTED) or "")
     result.kind_state[_LISTED] = listed
@@ -512,7 +592,9 @@ async def _sync_copies(
     due = [
         c
         for c in copies
-        if c.copy_due(config.interval_seconds, now) or (c.stored and c.check_due(now))
+        if c.copy_due(config.interval_seconds, now)
+        or c.refresh_due(requested)
+        or (c.stored and c.check_due(now))
     ]
     oldest = _oldest_confirmation(copies)
     if not due and oldest is not None and oldest.isoformat() == listed:
@@ -528,66 +610,14 @@ async def _sync_copies(
         # This process's routes file does not provision the profile: an operator's matter.
         result.fail("unavailable", "unavailable")
         return
-    if not await owner_standing(src):
+    if not await connected_accounts.worker_owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
-    work = _Turn(src, directory, run, result)
+    work = _Turn(src, directory, run, result, requested)
     await _visit_due(work, due, now)
     await work.retire_lapsing(copies)
     _keep(result, copies)
     await _vouch(src, directory, copies, run, result)
-
-
-class _Visits:
-    """The turn's worker requests in flight, at most `limit` at once."""
-
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.running: set[asyncio.Task[None]] = set()
-        self.error: BaseException | None = None  # an error a request raised, a stop first
-
-    async def settle(self, until: int) -> None:
-        """Take the outcome of every finished request, waiting until at most `until` are
-        still in flight."""
-        while True:
-            for task in [t for t in self.running if t.done()]:
-                self.running.discard(task)
-                if task.cancelled():
-                    continue
-                if (error := task.exception()) is not None and _outranks(error, self.error):
-                    self.error = error
-            if len(self.running) <= until:
-                return
-            await asyncio.wait(self.running, return_when=asyncio.FIRST_COMPLETED)
-
-    async def cancel(self) -> None:
-        """Cancel every request in flight and wait until each has stopped."""
-        for task in self.running:
-            task.cancel()
-        if self.running:
-            await asyncio.wait(self.running)
-        for task in self.running:
-            # A request that raised just before the cancel: read its error so it is not
-            # reported as never retrieved; the cancel is what ends the turn.
-            if not task.cancelled():
-                task.exception()
-        self.running.clear()
-
-    async def finish(self) -> None:
-        """Wait for the requests still in flight, or cancel them when the wait is cancelled,
-        so none outlives the turn."""
-        try:
-            await self.settle(0)
-        except asyncio.CancelledError:
-            await self.cancel()
-            raise
-
-
-def _outranks(error: BaseException, kept: BaseException | None) -> bool:
-    """Whether `error` replaces the one a turn keeps: only a stop (`PassStopped`, not an
-    `Exception`) replaces an ordinary error, which the pass must see rather than record as
-    a failed turn. Among ordinary errors the turn keeps whichever it took first."""
-    return kept is None or (isinstance(kept, Exception) and not isinstance(error, Exception))
 
 
 async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
@@ -595,25 +625,17 @@ async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
     request ends the turn, raises, or the pass is out of time or stopped, no new one starts;
     those in flight finish and their answers apply before the turn goes on or the error is
     raised. After a stop they write nothing: each write and retirement checks it first."""
-    visits = _Visits(settings.knowledge_source_worker_copy_concurrency)
-    try:
-        await _start_due(work, due, now, visits)
-    except asyncio.CancelledError:
-        await visits.cancel()
-        raise
-    finally:
-        await visits.finish()
-    if visits.error is not None:
-        raise visits.error
+    visits = InFlight(settings.knowledge_source_worker_copy_concurrency)
+    await visits.run(functools.partial(_start_due, work, due, now))
 
 
-async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: _Visits) -> None:
+async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: InFlight) -> None:
     # Every resource without a copy first, then the stored copies by oldest confirmation,
     # so a turn the bound cuts leaves the newest confirmations for later.
     due.sort(key=lambda c: (c.stored, str(c.entry.get("verified_at") or "")))
     result = work.result
     for copy in due:
-        await visits.settle(visits.limit - 1)
+        await visits.room()
         if result.status != "ok" or visits.error is not None:
             return
         if work.run.budget.exhausted():
@@ -621,11 +643,13 @@ async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: _Visi
             return
         pass_context.check_stop()
         result.documents_seen += 1
-        visits.running.add(asyncio.create_task(work.visit(copy, now)))
+        visits.start(work.visit(copy, now))
 
 
 def _keep(result: sync.TurnResult, copies: list[_Copy]) -> None:
-    result.kind_state[_COPIES] = {resource_digest(c.item.id): c.entry for c in copies if c.entry}
+    result.kind_state[WORKER_COPIES] = {
+        resource_digest(c.item.id): c.entry for c in copies if c.entry
+    }
 
 
 async def _vouch(
@@ -646,7 +670,8 @@ async def _vouch(
     if await documents.publications_owed(src.org, src.mirror, mirror_uri_suffix(src.source_id)):
         return
     await require_current(src)
-    if not await owner_standing(src) or not await account_current(src, directory):
+    standing = await connected_accounts.worker_owner_standing(src)
+    if not standing or not await account_current(src, directory):
         result.fail("owner_unavailable", "owner_unavailable")
         return
     pass_context.check_stop()

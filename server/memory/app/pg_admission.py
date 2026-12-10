@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from server.core.errors import LoomServerError
@@ -98,20 +98,25 @@ async def wait_searchable(
     *,
     deadline: float | None = None,
     owed: int = pg_memory.SEARCHED,
+    seqs: Sequence[int] | None = None,
 ) -> None:
-    """Return once every revision at or below `through` has the `owed` targets (by default
-    both search tables) in ClickHouse; ProjectionBehindError after
-    LOOM_PG_PROJECTION_WAIT_MS, or at `deadline` (monotonic) when the caller shares one
-    budget over several. A writer's lease is LOOM_PG_REQUEST_LEASE_SECONDS: past it,
+    """Return once every revision at or below `through` (of `seqs` alone when given) has
+    the `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
+    after LOOM_PG_PROJECTION_WAIT_MS, or at `deadline` (monotonic) when the caller shares
+    one budget over several. A writer's lease is LOOM_PG_REQUEST_LEASE_SECONDS: past it,
     what a writer that stopped left unpublished is published here."""
     from server.memory.app.pg_delivery import deliver_namespace
 
     if deadline is None:
         deadline = time.monotonic() + settings.pg_projection_wait_ms / 1000
     pause = 0.005
-    while await pg_memory.search_backlog(org, namespace, through, owed):
-        await deliver_namespace(org, namespace)
-        if not await pg_memory.search_backlog(org, namespace, through, owed):
+
+    async def behind() -> bool:
+        return await pg_memory.search_backlog(org, namespace, through, owed, seqs=seqs)
+
+    while await behind():
+        await deliver_namespace(org, namespace, seqs)
+        if not await behind():
             return
         if time.monotonic() >= deadline:
             raise ProjectionBehindError(
@@ -121,24 +126,48 @@ async def wait_searchable(
         pause = min(pause * 2, 0.05)
 
 
+async def wait_key_published(
+    org: str,
+    namespace: str,
+    key: KeyInNamespace,
+    *,
+    except_version: int | None = None,
+    deadline: float | None = None,
+) -> None:
+    """Return once ClickHouse holds the memory row of every revision of `key` committed
+    so far, other keys' revisions and its revisions at `except_version` aside
+    (`wait_searchable`, `deadline` as there)."""
+    owed = pg_memory.MEMORY_ROW
+    behind = (await pg_memory.barrier(org, [namespace], owed, 0.0)).behind
+    if namespace not in behind:
+        return
+    through = behind[namespace]
+    seqs = await pg_memory.owed_seqs(
+        org, namespace, through, owed, key, except_version=except_version
+    )
+    if seqs:
+        await wait_searchable(org, namespace, through, owed=owed, seqs=seqs, deadline=deadline)
+
+
 async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
     """The generations a check in (org, namespace) runs at: everything through them is
     in ClickHouse, and the commit checks what commits later. A watermark held far back
     (a writer that stopped before publishing) is first brought up to date."""
-    return await catch_up(org, namespace, await pg_memory.capture(org, namespace))
+    generations, current = await pg_memory.capture(org, namespace)
+    return await catch_up(org, namespace, generations, current)
 
 
 async def catch_up(
-    org: str, namespace: str, generations: dict[tuple[str, str], int]
+    org: str, namespace: str, generations: dict[tuple[str, str], int], current: int
 ) -> dict[tuple[str, str], int]:
-    """`generations`, or newer ones once a watermark too far behind for a commit to
-    read its gap is brought up to date: only a write with a verdict to reach waits."""
-    current = await pg_memory.generation(org, namespace)
+    """`generations`, with the namespace's watermark brought up to date first when it is
+    more than `pg_admission_gap_rows` behind `current`, too far for a commit to read its
+    gap."""
     if current - generations[(org, namespace)] <= settings.pg_admission_gap_rows:
         return generations
     await wait_searchable(org, namespace, current)
     # Only the namespace's watermark moves: the policy stays the one the guards saw.
-    fresh = await pg_memory.capture(org, namespace)
+    fresh, _ = await pg_memory.capture(org, namespace)
     return {**generations, (org, namespace): fresh[(org, namespace)]}
 
 

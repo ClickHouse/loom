@@ -302,11 +302,64 @@ async def _clickgap_dry_run_report(
     print("(dry-run; no writes)")
 
 
+async def _clickgap_held(
+    ch: Any, sdb: sqlite3.Connection, org: str, ns: str, agent: str, lesson_rows: list[Any]
+) -> bool:
+    """Whether a required regression suite of the destination holds a lesson of the run,
+    each judged as the row its window would write (`_clickgap_map_lesson_window`): asked
+    once, before the first write, so a run with a held lesson writes nothing.
+
+    True means the source is closed, the count is on stderr, and the command exits 1.
+    """
+    from server.memory.app import suite_holds
+
+    rows = [
+        {
+            "org": org,
+            "namespace": ns,
+            "agent": agent,
+            "user_id": "-",
+            "session_id": _clickgap_session_id(str(r["source"] or "")),
+            "memory_key": f"lesson_{int(r['id'])}",
+            "status": "active",
+            "value": json.dumps(str(r["text"] or "")),
+            "value_json": _clickgap_value_json(str(r["text"] or ""), r["reasoning"]),
+        }
+        for r in lesson_rows
+    ]
+    held = len(await suite_holds.held_now(rows, ch=ch))
+    if held:
+        print(
+            f"✗ a required regression suite of {org}/{ns} holds {held} of "
+            f"{len(lesson_rows)} lessons; nothing was written. Record passing results "
+            "for them (knowledge.suites.submit_results), then run the import again.",
+            file=sys.stderr,
+        )
+        sdb.close()
+    return bool(held)
+
+
+def _clickgap_print_lessons(w: _ClickgapWrite, total_items: int, total_emb: int) -> None:
+    """The lessons summary: the rows and embeddings written and the per-row tallies."""
+    print(
+        f"  ✓ {total_items} lessons → memory ({total_emb} embeddings, "
+        f"{w.polarity_neg} suppression/polarity:negative, "
+        f"{w.non_searchable} non-searchable [summary→episodic, get/list only])"
+    )
+    if w.unparsable_created:
+        print(
+            f"  ! {w.unparsable_created} rows had an unparseable created_at "
+            f"→ stamped import time (re-run --dry-run to inspect)",
+            file=sys.stderr,
+        )
+
+
 @dataclass(slots=True)
 class _ClickgapWrite:
     """Request-scoped state the import-clickgap write phases share: the
     destination tuple, the CH client, the embedder, and the per-run clock and
-    version stamped on every row."""
+    the version stamped on every row but a category's, which `write_category`
+    versions."""
 
     ch: Any
     org: str
@@ -334,9 +387,12 @@ class _ClickgapWrite:
 async def _clickgap_write_categories(
     w: _ClickgapWrite, cat_meta_by_loom_id: dict[str, dict[str, str]]
 ) -> None:
-    """Embed each canonical category and insert it into loom.categories."""
+    """Embed the canonical categories in one batch and write each as a registration is
+    written: under the claim on its name, with a version above the row it replaces."""
+    from server.identity.app.namespace_catalog import write_category
+
     ch, org, ns, embedder = w.ch, w.org, w.ns, w.embedder
-    live_model, run_version, now = w.live_model, w.run_version, w.now
+    live_model, now = w.live_model, w.now
     # 1. Categories → loom.categories.
     if cat_meta_by_loom_id:
         cat_ids = list(cat_meta_by_loom_id.keys())
@@ -358,13 +414,13 @@ async def _clickgap_write_categories(
                 "embedding": vec,
                 "embedding_model": live_model,
                 "embedding_dim": len(vec),
-                "version": run_version,
                 "created_at": now,
                 "tombstoned_at": None,
             }
             for cid, vec in zip(cat_ids, cat_vecs, strict=False)
         ]
-        await ch.insert("loom.categories", cat_inserts)
+        for row in cat_inserts:
+            await write_category(row, ch=ch)
     print(f"  ✓ {len(cat_meta_by_loom_id)} categories")
 
 
@@ -827,7 +883,10 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
             return 0
 
         ch = get_client()
+        # Enroll first: it is the one place the command connects and verifies its stores.
         embedder = await _clickgap_enroll(command_stack, args.org)
+        if await _clickgap_held(ch, sdb, org, ns, agent, lesson_rows):
+            return 1
         live_model = embedder.model_name
         now = datetime.now(UTC).replace(tzinfo=None)
         run_version = time.time_ns()
@@ -862,17 +921,7 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
             if emb_batch:
                 admitted = await insert_embedding_rows(emb_batch, ch=ch)
                 total_emb += len(admitted)
-        print(
-            f"  ✓ {total_items} lessons → memory ({total_emb} embeddings, "
-            f"{w.polarity_neg} suppression/polarity:negative, "
-            f"{w.non_searchable} non-searchable [summary→episodic, get/list only])"
-        )
-        if w.unparsable_created:
-            print(
-                f"  ! {w.unparsable_created} rows had an unparseable created_at "
-                f"→ stamped import time (re-run --dry-run to inspect)",
-                file=sys.stderr,
-            )
+        _clickgap_print_lessons(w, total_items, total_emb)
 
         await _clickgap_write_entity_vectors(w)
 

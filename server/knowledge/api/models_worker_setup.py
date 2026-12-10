@@ -1,6 +1,7 @@
 """Source worker setup: for a collection administrator, the operator's provisioned
-profiles and the collection's approval of one; for a collection member, linking their
-own worker account; for a collection writer, previewing and registering a worker source
+profiles and the collection's approval of one; for a collection member, the approved
+profiles with their own account on each, linking that account, and linking it to a
+team worker source; for a collection writer, previewing and registering a worker source
 on that account."""
 
 from typing import Annotated, Literal, Self
@@ -26,6 +27,10 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
+# A sign-in subject or email: Postgres text cannot hold a control character.
+_Subject = Annotated[
+    str, StringConstraints(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")
+]
 _ProfileDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 # The registry's source name rule, already in its stored form.
 _SourceName = Annotated[str, StringConstraints(pattern=f"^{SOURCE_NAME_RE.pattern}$")]
@@ -103,6 +108,74 @@ class WorkerProfilesOutput(BaseModel):
     )
 
 
+class WorkerAccountsInput(BaseModel):
+    """List the worker profiles the collection approves, with the caller's own account."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection whose approved profiles are read.")
+    limit: Annotated[int, Field(ge=1, le=MAX_WORKER_PROFILE_PAGE, strict=True)] = Field(
+        default=20, description="Profiles per page, 1 to 50; 20 by default."
+    )
+    after: WorkerProfileCursor | None = Field(
+        default=None, description="The previous page's `next_page`; omit for the first page."
+    )
+
+
+class WorkerAccountChoice(BaseModel):
+    worker_id: UUID = Field(description="Opaque worker identifier.")
+    profile_digest: _ProfileDigest = Field(description="Opaque profile digest.")
+    approved_modes: list[WorkerMode] = Field(
+        description="Modes the collection approves that the operator still allows."
+    )
+    approved_team_access: bool = Field(
+        description="Whether the collection approves team reads that the operator still allows."
+    )
+    enrollment_configured: bool = Field(description="Whether the worker can enroll accounts.")
+    authorization: Literal["person", "operator"] = Field(
+        description=(
+            "Who creates an account on this profile: `person`, by connecting it in a browser;"
+            " `operator`, by provisioning a connection to enroll."
+        )
+    )
+    connect_url: str | None = Field(
+        default=None,
+        description=(
+            "Where a person connects their account for a `person` profile; none otherwise."
+        ),
+    )
+    account_linked: bool = Field(
+        description="Whether the caller has a linked account on this profile here."
+    )
+    connection_id: UUID | None = Field(
+        default=None,
+        description=(
+            "The caller's account on this profile: the linked one written last, else the one"
+            " written last; none without one."
+        ),
+    )
+    connection_generation: _Generation = Field(
+        description="Exact decimal generation of that account; 0 when there is none."
+    )
+
+
+class WorkerAccountsOutput(BaseModel):
+    status: Literal["ok", "denied", "unavailable"] = Field(
+        description=(
+            "`ok` carries the page; `denied` when the caller cannot read this collection's"
+            " worker setup; `unavailable` when the deployment provisions no source workers."
+        )
+    )
+    profiles: list[WorkerAccountChoice] = Field(
+        default_factory=list,
+        description="Approved, still provisioned profiles, by worker and digest.",
+    )
+    next_page: WorkerProfileCursor | None = Field(
+        default=None, description="Cursor of the next page; none on the last."
+    )
+
+
 class WorkerApproveInput(BaseModel):
     """Set or revoke the collection's approval of one provisioned worker profile."""
 
@@ -169,6 +242,67 @@ class WorkerEnrollOutput(BaseModel):
     )
 
 
+class WorkerLinkInput(BaseModel):
+    """Link the caller's own enrolled worker account to a collection's team worker source."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection the source is registered in.")
+    name: _SourceName = Field(description="Name of the team worker source to read.")
+    connection_id: UUID = Field(
+        description=(
+            "Opaque ID of the caller's worker account enrolled in this collection, on the"
+            " source's worker and profile."
+        )
+    )
+
+
+class WorkerLinkOutput(BaseModel):
+    status: Literal["ok", "denied", "overloaded", "unavailable"] = Field(
+        description=(
+            "`ok`: the caller reads the source live through that account; `denied`: the"
+            " caller, the source or the account cannot be linked here; `overloaded`: a"
+            " writer holds a row it reads, so retry; `unavailable`: the deployment has no"
+            " source workers or serves no team reads."
+        )
+    )
+    link_generation: _Generation | None = Field(
+        default=None, description="Exact decimal generation of the link when `status` is `ok`."
+    )
+
+
+class WorkerUnlinkInput(BaseModel):
+    """Unlink a reader's worker account from a worker source.
+
+    The caller's own link, or, for a collection administrator, any reader's."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection the source is registered in.")
+    name: _SourceName = Field(description="Name of the worker source.")
+    reader: _Subject | None = Field(
+        default=None,
+        description=(
+            "Any verified spelling of the reader to unlink (sign-in subject or email); omit"
+            " for the caller. Another reader needs a collection administrator."
+        ),
+    )
+
+
+class WorkerUnlinkOutput(BaseModel):
+    status: Literal["ok", "denied", "overloaded", "unavailable"] = Field(
+        description=(
+            "`ok`: none of the links the caller may end is active, whether or not one was"
+            " removed;"
+            " `denied`: the caller cannot unlink that reader here, or no worker source has"
+            " the name; `overloaded`: another write to the link landed first, so retry;"
+            " `unavailable`: no source workers are provisioned."
+        )
+    )
+
+
 class WorkerSourceSetup(BaseModel):
     """A worker source to set up on the caller's own linked worker account."""
 
@@ -196,8 +330,9 @@ class WorkerSourceSetup(BaseModel):
     )
     team_access: bool = Field(
         default=False,
-        description="Let other members read through their own accounts; `true` answers"
-        " `unavailable`, since no operation links a team reader.",
+        description="Let other members read a `live` source through their own linked"
+        " accounts; `unavailable` for another mode or while the deployment serves no team"
+        " reads.",
     )
     selection: list[ResourceIdentity] = Field(
         min_length=1,
@@ -235,7 +370,9 @@ class WorkerPreviewOutput(BaseModel):
         )
     )
     reader_policy: ReaderPolicy | None = Field(
-        default=None, description="Who reads through the source: `owner_only`, the caller."
+        default=None,
+        description="Who reads through the source: `owner_only`, the caller alone;"
+        " `current_team_access`, also each member who links their own account.",
     )
     stores_copy: bool | None = Field(default=None, description="Whether Loom stores a copy.")
     disclosure: str | None = Field(default=None, description="What the mode reads and keeps.")

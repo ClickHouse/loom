@@ -23,7 +23,7 @@ from server.memory.app.definitions import source_reasons
 from server.memory.app.read_receipts import note_memory
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import EVIDENCE_LIFT_EPS
-from server.memory.app.sensitivity_level import ON_LOOP_CHARS
+from server.memory.app.sensitivity_level import DEFINITION_WORK_CHARS, ON_LOOP_CHARS
 from server.memory.app.spans import cosine
 from server.memory.domain.definition_check import SharedDefinition, copy_lapse, lost_names
 from server.memory.domain.definitions import (
@@ -53,10 +53,10 @@ class TermLeg:
 def leg_on(input: MemorySearchInput) -> bool:
     """Whether the leg runs: not for a page handle or a pass another search merges, nor
     for a field that asks for other content than a definition (a type, a hard tag or
-    category filter, a replay, a body floor, rows placed first)."""
+    category filter, a body floor, rows placed first)."""
     if input._merged_into_parent:
         return False
-    if input.page or input.memory_type is not None or input.as_of is not None:
+    if input.page or input.memory_type is not None:
         return False
     if (input.tags and not input.tags_soft) or (input.category and not input.category_soft):
         return False
@@ -106,6 +106,7 @@ async def refresh_parked(
     current = await outcome(task, settings.memory_term_leg_wait_ms / 1000)
     values = {h.memory_key: h.content_excerpt for h in current.hits}
     versions = {h.memory_key: h._row_version for h in current.hits}
+    hashes = {h.memory_key: h._claim_sha256 for h in current.hits}
     refreshed: list[_MemorySearchHit | None] = []
     for h in hits:
         if not h.governed:
@@ -125,6 +126,7 @@ async def refresh_parked(
         text = values[h.memory_key]
         h.content_excerpt = text if whole else build_excerpt(text, memory_key=h.memory_key)
         h._row_version = versions[h.memory_key]  # the copy this page's check read
+        h._claim_sha256 = hashes[h.memory_key]
         refreshed.append(h)
     return refreshed
 
@@ -163,7 +165,7 @@ class _Candidate:
 class _Work:
     """Bound synchronous normalization and matching before calling domain helpers."""
 
-    left: int = 16 * ON_LOOP_CHARS
+    left: int = DEFINITION_WORK_CHARS
 
     def charge(self, units: int) -> None:
         if units > self.left:
@@ -346,6 +348,7 @@ def _hit(d: SharedDefinition, namespace: str, *, whole: bool = False) -> _Memory
     # The shared copy is the row this hit's text came from, so its receipt names that
     # row's revision and no other row's under the key.
     hit._row_version = d.version
+    hit._claim_sha256 = d.sha256
     note_memory(namespace, d.memory_key, version=d.version, sha256=d.sha256)
     return hit
 

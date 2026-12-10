@@ -63,10 +63,48 @@ _HEX = "abcdef0123456789"  # a commit sha, a batch id and a plain string at once
 _BODIES: dict[str, dict[str, Any]] = {
     "memory.touch": {"memory_key": "k", "clear_expiry": True},
     "memory.apply": {"target": {"keys": ["k"]}},
+    # A cluster hash is 64 lower-case hex characters, and a cluster holds two members.
+    "memory.consolidate_apply": {
+        "clusters": [
+            {
+                "cluster_hash": "a" * 64,
+                "canonical_key": "k",
+                "canonical_value": "v",
+                "members": [
+                    {"memory_key": key, "memory_id": key, "content_sha256": "a" * 64}
+                    for key in ("k1", "k2")
+                ],
+            }
+        ]
+    },
     "run.grade": {"run_id": "r", "grade": "pass"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
+    # A content hash is 64 lower-case hex characters.
+    "knowledge.suites.submit_results": {"content_sha256": "a" * 64},
+    "knowledge.suites.results": {"content_sha256": "a" * 64},
+    # A draft's id is `draft-` and 12 hex characters, as the server issues it.
+    "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
+    "stewardship.review": {"if_match_sha256": "a" * 64},
+    # A correction's id is `cor-`, 20 hex characters, a dash and the attempt in two digits.
+    "knowledge.corrections.get": {"correction_id": "cor-0123456789abcdef0123-01"},
+    "knowledge.corrections.cancel": {"correction_id": "cor-0123456789abcdef0123-01"},
+    "knowledge.corrections.apply": {
+        "correction_id": "cor-0123456789abcdef0123-01",
+        "approved_sha256": "a" * 64,
+    },
+    "knowledge.corrections.checkpoint": {
+        "correction_id": "cor-0123456789abcdef0123-01",
+        "stage": "read-the-report",
+        "outcome": "completed",
+    },
+    "knowledge.corrections.close": {
+        "correction_id": "cor-0123456789abcdef0123-01",
+        "result": "no_correction_needed",
+    },
+    # A rule's conditions state at least one selecting predicate.
+    "memory.copy_rule.set": {"conditions": {"pinned": True}},
     # A snapshot id is a UUID, as the snapshot mints it.
     "namespace.restore": {"payload": {"snapshot_id": "00000000-0000-4000-8000-000000000002"}},
     # A worker profile is named by its opaque id and digest; a generation is decimal text.
@@ -98,6 +136,13 @@ _BODIES: dict[str, dict[str, Any]] = {
         "fingerprint": "a" * 64,
         "evidence": "probe",
     },
+    # A team reader links their own enrolled account to a source by name.
+    "knowledge.source.worker_link": {
+        "name": "probe",
+        "connection_id": "00000000-0000-4000-8000-000000000004",
+    },
+    # An upload names the hash of its text and what the text is.
+    "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
 }
 
 
@@ -243,7 +288,7 @@ def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
     monkeypatch.setattr(authz, "may_be_restricted", _no)
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", _no)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
-    monkeypatch.setattr(member_writes, "code_member_may_write", _no)
+    monkeypatch.setattr(member_writes, "is_member", _no)
     monkeypatch.setattr("server.transport.gates._admitted", _none)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _none)
     monkeypatch.setattr(access_refusal, "is_plane_op", lambda name: False)

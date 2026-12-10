@@ -214,6 +214,17 @@ describe("Runs page", () => {
     expect(within(dialog).queryByText(/inferred from a connection/)).toBeNull();
   });
 
+  it("the replay of a hollow run the sweep closed does not say its agent completed it", async () => {
+    listRuns.mockResolvedValue([row({ metadata: { closed_by: "idle" }, duration_ms: 1 })]);
+    render(<Runs />);
+    fireEvent.click(await screen.findByText("Show runs with no memory activity"));
+    fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(1));
+    expect(within(dialog).getByText(/the agent started it and never completed it, naming nothing/)).toBeInTheDocument();
+    expect(within(dialog).getByText("Idle-closed")).toBeInTheDocument();
+  });
+
   it("a replay that could not load says why", async () => {
     listRuns.mockResolvedValue([row()]);
     getRun.mockRejectedValue(new Error("the run store did not answer"));
@@ -396,7 +407,7 @@ describe("Runs page", () => {
     fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByRole("table", { name: "What this run read" })).toBeInTheDocument();
-    expect(getRunReliance).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "r-full");
+    expect(getRunReliance).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "r-full", []);
     const headings = within(dialog)
       .getAllByRole("heading", { level: 3 })
       .map((h) => h.textContent);
@@ -404,6 +415,26 @@ describe("Runs page", () => {
     expect(headings).toContain("Memories the agent relied on");
     // The reported key is still a chip of its own section, beside the item's row above.
     expect(within(dialog).getAllByRole("button", { name: "fact_a" })).toHaveLength(2);
+  });
+
+  it("a run opened in an MCP session says its list holds that session's reads", async () => {
+    listRuns.mockResolvedValue([row({ ...full, metadata: { session_run: `mcp-${"5e".repeat(20)}` } })]);
+    getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("table", { name: "What this run read" });
+    expect(dialog).toHaveTextContent("The list also holds the reads that session made while the run was open");
+  });
+
+  it("a run that names no session's run is not said to list a session's reads", async () => {
+    listRuns.mockResolvedValue([full]);
+    getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("table", { name: "What this run read" });
+    expect(dialog).not.toHaveTextContent("reads that session made");
   });
 
   it("an inferred run with reads on record is not said to have recalled nothing", async () => {

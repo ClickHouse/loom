@@ -18,6 +18,7 @@ from server.memory.app import proposals as p
 from server.memory.domain import proposal_policy as pp
 from server.memory.domain import temporal_sql as ts
 from server.observability.audit import digest
+from tests.unit.memory_store import heads_from
 
 _HASH = sha256_value("candidate fact")
 
@@ -27,8 +28,7 @@ def test_served_statuses_admit_proposed_only_when_asked() -> None:
     assert "proposed" not in ts.served_statuses(include_duplicates=True, include_superseded=True)
     assert ts.served_statuses(include_proposed=True)[-1] == "proposed"
     assert "'proposed'" in ts.served_status_sql(include_proposed=True)
-    assert "'proposed'" not in ts.status_predicate()
-    assert "'proposed'" in ts.status_predicate(include_proposed=True)
+    assert "'proposed'" not in ts.served_status_sql()
 
 
 def test_policy_parses_defaults_and_never_turns_auto_on_by_accident() -> None:
@@ -131,6 +131,16 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert strong and ident.agent == "*"
         return [rows[k] for k in keys if k in rows]
 
+    async def _pending(org: str, namespace: str, keys: list[str], **_: Any) -> list[Any]:
+        return [
+            {"memory_key": k, "memory_id": rows[k].memory_id, "content_sha256": _HASH}
+            for k in keys
+            if k in rows and rows[k].status == "proposed"
+        ]
+
+    async def _whole(org: str, namespace: str, heads: list[Any], **_: Any) -> dict[str, Any]:
+        return {h["memory_id"]: rows[h["memory_key"]] for h in heads}
+
     async def _heads(keys: Any, **kwargs: Any) -> dict[Any, Any]:
         from server.memory.store.rows import identity_key
 
@@ -142,10 +152,9 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["mirror"].extend(batch)
         return len(batch)
 
-    async def _emit(event_type: str, **kw: Any) -> str:
-        seen["audit"].append((event_type, kw["actor"], kw["subject"]["memory_key"]))
-        seen["subjects"].append(kw["subject"])
-        return ""
+    async def _emit(event_type: str, *, subjects: list[dict[str, Any]], **kw: Any) -> None:
+        seen["audit"].extend((event_type, kw["actor"], s["memory_key"]) for s in subjects)
+        seen["subjects"].extend(subjects)
 
     async def _flag(
         org: str, ids: list[str], update: Any, *, ch: Any = None, namespace: str | None = None
@@ -154,13 +163,15 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return len(ids)
 
     monkeypatch.setattr(memory_repo, "get_many_by_keys", _many)
+    monkeypatch.setattr(memory_repo, "pending_heads_by_keys", _pending)
+    monkeypatch.setattr(memory_repo, "whole_rows", _whole)
     monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", _mirror)
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", _flag)
 
     async def _announce(changes: Any) -> None:
         seen["announced"].extend((event, row["memory_key"]) for event, row in changes)
 
-    monkeypatch.setattr(audit, "emit", _emit)
+    monkeypatch.setattr(audit, "emit_many", _emit)
     monkeypatch.setattr(p.webhooks, "announce", _announce)
     seen["rows"] = rows
     return seen
@@ -207,7 +218,7 @@ def test_a_human_cannot_accept_their_own_proposal(
             ch=ch,
         )
     )
-    assert out[0].decided is False
+    assert out[0].decided is False and out[0].code == "not_independent"
     assert ch.inserts == []
 
 
@@ -253,10 +264,10 @@ def test_decide_changes_only_proposals_and_mirrors_every_decided_row(repo: dict[
             ch=ch,
         )
     )
-    assert [(r.memory_key, r.decided, r.status) for r in out] == [
-        ("p1", True, "active"),
-        ("fact", False, "active"),
-        ("gone", False, ""),
+    assert [(r.memory_key, r.decided, r.status, r.code) for r in out] == [
+        ("p1", True, "active", ""),
+        ("fact", False, "active", "not_proposed"),
+        ("gone", False, "", "not_found"),
     ]
     assert [r["status"] for r in ch.inserts[0]] == ["active"]
     assert ch.inserts[0][0]["requires_review"] == 0
@@ -295,7 +306,14 @@ def test_reject_records_the_reason(repo: dict[str, Any]) -> None:
     ch = _CH()
     asyncio.run(
         p.decide(
-            "o", "n", ["p1"], "reject", actor="process:proposal_policy", reason="3 fails", ch=ch
+            "o",
+            "n",
+            ["p1"],
+            "reject",
+            actor="human:t",
+            reason="3 fails",
+            approved_sha256={"p1": _HASH},
+            ch=ch,
         )
     )
     row = ch.inserts[0][0]
@@ -422,7 +440,7 @@ def test_mark_peers_keeps_a_proposal_on_trial(monkeypatch: pytest.MonkeyPatch) -
         return _proposal_row(mid, "active")
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", _write)
-    monkeypatch.setattr(memory_repo, "get_by_id", _get)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(_get))
     asyncio.run(
         conflicts.mark_peers_conflicted(
             org="o", namespace="ns", new_memory_id="new", peer_ids=["peer"]
@@ -481,7 +499,7 @@ def test_a_proposal_supersedes_nothing_on_any_refines_path(monkeypatch: pytest.M
 def test_acceptance_requires_the_reviewed_content_hash(repo):
     ch = _CH()
     out = asyncio.run(p.decide("o", "n", ["p1"], "accept", actor="human:t", ch=ch))
-    assert not out[0].decided and "approved_sha256" in out[0].reason
+    assert not out[0].decided and out[0].code == "hash_required"
     assert ch.inserts == []
 
 
@@ -491,7 +509,7 @@ def test_an_agent_cannot_replace_the_content_after_it_was_reviewed(repo):
     out = asyncio.run(
         p.decide("o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": _HASH}, ch=ch)
     )
-    assert not out[0].decided and ch.inserts == []
+    assert not out[0].decided and out[0].code == "changed" and ch.inserts == []
 
 
 def test_an_unreadable_alias_directory_cannot_establish_an_independent_reviewer(repo, monkeypatch):
@@ -519,7 +537,7 @@ def test_a_linked_alias_cannot_approve_its_own_proposal(repo, monkeypatch):
     out = asyncio.run(
         p.decide("o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": _HASH}, ch=ch)
     )
-    assert not out[0].decided and ch.inserts == []
+    assert not out[0].decided and out[0].code == "not_independent" and ch.inserts == []
 
 
 def test_a_human_administrator_can_accept_what_a_pipeline_proposed(repo):
@@ -699,7 +717,8 @@ async def test_usage_counts_fall_back_when_the_totals_read_fails(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="unreadable"):
         await usage.used_harm_totals("o", "n", ["m1"], ch=Down())
-    assert await proposals_ops._usage_counts(Down(), "o", "n", ["m1"]) == {}
+    # Unread, which is not the same answer as no counter.
+    assert await proposals_ops._usage_counts(Down(), "o", "n", ["m1"]) is None
     assert noted == [("memory.proposals", "usage_unread")]
     assert await proposals_ops._usage_counts(Up(), "o", "n", ["m1"]) == {"m1": (3, 1)}
     # No id, no statement: a client that fails every read is never asked.

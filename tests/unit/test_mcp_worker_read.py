@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from server.knowledge.app import mcp_worker_protected
 from server.knowledge.app.mcp_worker_authority import RequestedResource
-from server.knowledge.app.mcp_worker_live import _display_link, read_selected_live
+from server.knowledge.app.mcp_worker_live import read_selected_live
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory, protected_live_read
 from server.knowledge.app.mcp_worker_read import (
     _CLOCK_SKEW_S,
@@ -24,6 +24,7 @@ from server.knowledge.app.mcp_worker_read import (
     live_grant_seconds,
 )
 from server.knowledge.domain.mcp_worker_source import ReaderConnection
+from server.knowledge.domain.source_fields import display_link
 
 
 def _json_response(body: dict) -> httpx.Response:
@@ -122,7 +123,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             max_response_bytes=max_response_bytes,
             max_inflight=max_inflight,
             copy_slots=copy_slots,
-            tls=tls,
+            tls=tls or ssl.create_default_context(),
             _transport=transport,
         )
         self.addAsyncCleanup(channel.close)
@@ -387,7 +388,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         def refuse(*args):
             self.fail("directory was used by an unprotected request")
 
-        directory = LiveSourceDirectory(refuse, refuse, refuse, refuse, refuse, refuse)
+        directory = LiveSourceDirectory(refuse, refuse, refuse, refuse, refuse, refuse, refuse)
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
             await protected_live_read(
                 RequestedResource("org", "team", "source", self.scope.resource_id),
@@ -397,9 +398,9 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
 
     def test_only_https_document_links_are_rendered_as_links(self) -> None:
         url = "https://source.example.test/document#section"
-        self.assertEqual(_display_link(url), url)
+        self.assertEqual(display_link(url), url)
         for untrusted in ("urn:ref", "https://name@source.example.test/doc", "https://[invalid"):
-            self.assertIsNone(_display_link(untrusted))
+            self.assertIsNone(display_link(untrusted))
 
     async def test_refuses_worker_redirect_without_forwarding_grant(self) -> None:
         seen = []
@@ -584,6 +585,90 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):
                         await channel.check_access(self.scope, require_current=self._authorized)
                 self.assertEqual(len(sent), 3)
+
+    async def test_an_authorization_request_sends_no_body_and_holds_an_enroll_slot(self) -> None:
+        seen = []
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def worker(request: httpx.Request) -> httpx.Response:
+            seen.append(
+                (
+                    request.url.path,
+                    request.content,
+                    request.headers.get("content-length"),
+                    request.headers.get("content-type"),
+                    request.headers["authorization"],
+                )
+            )
+            if len(seen) > 2:
+                if len(seen) == 4:
+                    entered.set()
+                await release.wait()
+            return _json_response({"status": "ok", "generation": 1})
+
+        channel = self._channel(httpx.MockTransport(worker))
+        worker_id = self.scope.worker_id
+        await channel.request_authorization(worker_id, "authorize_start", "start-grant")
+        answer = await channel.request_authorization(worker_id, "authorize_finish", "finish-grant")
+        self.assertEqual(json.loads(answer), {"status": "ok", "generation": 1})
+        self.assertEqual(
+            seen,
+            [
+                ("/v1/authorize/start", b"", "0", None, "Bearer start-grant"),
+                ("/v1/authorize/finish", b"", "0", None, "Bearer finish-grant"),
+            ],
+        )
+        for other, token in ((uuid4(), "grant"), (worker_id, ""), (worker_id, "x" * 8193)):
+            with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+                await channel.request_authorization(other, "authorize_start", token)
+        self.assertEqual(len(seen), 2)
+        # One authorization and one enrollment in flight fill the share of two.
+        held = [
+            asyncio.create_task(channel.request_authorization(worker_id, "authorize_start", "g")),
+            asyncio.create_task(channel.request_enrollment(worker_id, "grant")),
+        ]
+        await entered.wait()  # both reached the worker
+        try:
+            for operation in ("authorize_start", "authorize_finish"):
+                with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                    await channel.request_authorization(worker_id, operation, "g")
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.request_enrollment(worker_id, "grant")
+        finally:
+            release.set()
+            await asyncio.gather(*held)
+        # A freed slot serves the next one.
+        await channel.request_authorization(worker_id, "authorize_finish", "g")
+
+    async def test_an_oversize_authorization_answer_is_refused(self) -> None:
+        sizes = {"authorize_start": 8192 + 256, "authorize_finish": 256}
+        for operation, limit in sizes.items():
+            for size, refused in ((limit, False), (limit + 1, True)):
+                content = json.dumps({"pad": ""}).encode()
+                content = content[:-2] + b"x" * (size - len(content)) + content[-2:]
+                self.assertEqual(len(content), size)
+
+                def worker(request: httpx.Request, content: bytes = content) -> httpx.Response:
+                    return httpx.Response(
+                        200,
+                        headers={"Content-Type": "application/json"},
+                        stream=httpx.ByteStream(content),
+                    )
+
+                channel = self._channel(httpx.MockTransport(worker))
+                call = channel.request_authorization(self.scope.worker_id, operation, "grant")
+                if refused:
+                    with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+                        await call
+                else:
+                    self.assertEqual(bytes(await call), content)
+        # A worker's own statuses map as an enrollment's do.
+        for status, reason in ((429, "overloaded"), (403, "denied"), (503, "unavailable")):
+            channel = self._channel(
+                httpx.MockTransport(lambda request, s=status: httpx.Response(s))
+            )
+            with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$"):
+                await channel.request_authorization(self.scope.worker_id, "authorize_start", "g")
 
     async def test_enrollment_refuses_past_its_share(self) -> None:
         transport, arrived, paths = self._blocking()

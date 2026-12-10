@@ -50,6 +50,14 @@ loom mint-token --subject ci-reviewer --org <org> --namespaces agent-ci --roles 
   --service-account --ttl-days 30 --save
 ```
 
+For a bot that reads a shared namespace first and saves to its own, the token names both,
+in read order, and says where its calls that name no namespace save:
+
+```bash
+loom mint-token --subject ci-reviewer --org <org> --namespace-role team-shared=viewer \
+  --namespace-role agent-ci=writer --saves-to agent-ci --service-account --ttl-days 30 --save
+```
+
 See [tokens and grants](tokens-and-grants.md) for roles, lifetimes and rotation.
 
 ## 2. Check the connection before the first run
@@ -430,6 +438,32 @@ async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-tr
 
 See the [Python SDK reference](../reference/python-sdk.md) and
 [framework integrations](../features/integrations/frameworks.md).
+
+### A namespace's skills in the job's skills folder
+
+A runtime that reads a skills folder and loads none of Loom's context gets a namespace's
+published [skill](../features/skills.md) as files. Pull it in the job's setup step, before
+the agent starts:
+
+```bash
+pip install clickhouse-loom
+export LOOM_BASE_URL=https://<loom> LOOM_API_KEY="$(cat token.txt)"
+mkdir -p "$SKILLS_DIR"
+python -m loom skill pull team/deploy-notes --to "$SKILLS_DIR"
+```
+
+`$SKILLS_DIR` is the folder the runtime reads skills from. The command writes
+`$SKILLS_DIR/deploy-notes/` with the published revision's files and a lock file that names
+the revision. It exits non-zero when it wrote nothing, so the step fails the job. The
+token needs `viewer` on the skill's namespace.
+
+On a runner that keeps the folder between runs, the pull replaces the copy an earlier run
+wrote, and `python -m loom skill status "$SKILLS_DIR"` exits 1 when a copy is behind the
+published revision, was edited or is no longer served.
+
+A runtime that loads Loom's context is offered the skill there. Pull it only for a runtime
+that does not:
+[use one route per client](../features/skills.md#pull-a-skill-to-a-folder).
 
 ## 4. Decide what the bot writes
 

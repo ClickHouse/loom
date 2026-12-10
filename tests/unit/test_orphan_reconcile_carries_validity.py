@@ -25,7 +25,7 @@ class _CH:
 @pytest.mark.asyncio
 async def test_the_reconcile_select_carries_invalid_at_and_verified() -> None:
     ch = _CH()
-    await find_memories_without_embedding_rows(batch_size=10, ch=ch)
+    await find_memories_without_embedding_rows(batch_size=10, embedding_model="m", ch=ch)
     rows_sql = ch.sql[-1]
     assert "m.invalid_at" in rows_sql
     assert "AS verified" in rows_sql

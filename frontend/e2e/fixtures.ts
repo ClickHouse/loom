@@ -63,6 +63,19 @@ export const LOADED_ROW = "main .list-row:not(.list-row-skeleton)";
 /** A 44 px target's least measured size: layout can land a 44 px control at 43.99998 px. */
 export const MIN_TARGET_PX = 44 - 0.01;
 
+/** A `/v1/health` answer with one warning, so the health banner shows. */
+export const HEALTH_WARNING = {
+  status: "ok",
+  problems: [
+    {
+      code: "code_tier_failing",
+      severity: "warn",
+      message: "1 code-index tier is failing.",
+      fix: "Check the repository's token, then re-index it.",
+    },
+  ],
+};
+
 /** A walk small enough to expand — five hop-1 nodes, no hop 2 — so `facts.related` has
  *  room under the 200-node cap. */
 export const SMALL_SEED = "gamma";
@@ -460,6 +473,13 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
       kind: "gdrive",
       credential_mode: "shared",
       access: "namespace",
+      access_rule: {
+        reader_policy: "collection_wide",
+        reason: "",
+        stores_copy: true,
+        later_matches: true,
+        limits: [],
+      },
       config: { folder_ids: ["1AbCdEfGhIjKlMnOp"], include: ["docs", "slides", "pdf", "pptx"] },
       items: [{ type: "folder", id: "1AbCdEfGhIjKlMnOp" }],
       created_by: "maintainer@example.com",
@@ -1075,6 +1095,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         });
       case "/v1/audit.list":
         calls.audit.push(body);
+        // The Copy rules page's Past runs asks for one event type.
+        if (body.event_type === "memory.copy_rule.run") return json({ rows: COPY_RULE_RUNS, next_cursor: null });
         return json({ rows: auditRowsFixture(options.auditRows ?? 0), next_cursor: null });
       case "/v1/namespace.browse": {
         calls.browse.push(body);
@@ -1170,6 +1192,31 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(taskHistoryFixture(String(body.task_id ?? "")));
       case "/v1/code.repos":
         return json({ repos: projectRows(codeRepos, body, "namespace") });
+      case "/v1/skill.list":
+        // The built-in skills hold no draft: the Review queue's count of the drafts that
+        // wait is zero here.
+        if (body.open_draft_only) return json({ skills: [], total: 0, next_cursor: "" });
+        return json({
+          skills: ["loom", "loom-code", "loom-memory"].map((name) => ({
+            namespace: "",
+            name,
+            kind: "builtin",
+            description: `What an agent does with ${name}.`,
+          })),
+          total: 3,
+          next_cursor: "",
+        });
+      case "/v1/skill.usage":
+        // The built-in skills are no namespace's: the report names none.
+        return json({ window_days: 30, statement: "", skills: [] });
+      case "/v1/knowledge.suites.list":
+        return json({ suites: SUITES });
+      case "/v1/knowledge.suites.get":
+        return json(suiteFixture(String(body.suite ?? "")));
+      case "/v1/memory.copy_rule.list":
+        return json({ rules: COPY_RULES });
+      case "/v1/memory.copy_rule.run":
+        return json(body.dry_run === false ? COPY_RULE_RAN : COPY_RULE_PREVIEW);
       case "/v1/run.list":
         if (!options.runRows) break;
         return json(runListFixture(runRowsFixture(options.runRows, ns), body));
@@ -1191,7 +1238,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/run.get":
         return json(runGetFixture(runRowsFixture(options.runRows ?? 0, ns), String(body.run_id ?? "")));
       case "/v1/run.reliance":
-        return json(RUN_RELIANCE_FIXTURE);
+        return json(runRelianceFixture(String(body.namespace ?? ns)));
       case "/v1/tracker.source.list":
         calls.trackerSources++;
         if (trackerSources === null) {
@@ -1348,6 +1395,36 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           warnings: 0,
           infos: 0,
         });
+      // The audit card's stored counts: none stored, and none being stored.
+      case "/v1/namespace.findings_history":
+        return json({
+          org: "dev",
+          namespace: String(body.namespace ?? ""),
+          window_days: 30,
+          scheduled: false,
+          cadence_seconds: 86_400,
+          codes: [],
+          days: [],
+          not_shown: [],
+        });
+      // A namespace that holds no documents: the settings dialog reads the estimate of
+      // this answer, which the default answer does not carry.
+      case "/v1/knowledge.vector_search_status":
+        return json({
+          method: "brute_force",
+          state: "off",
+          serving: false,
+          detail: "",
+          chunks_live: 0,
+          chunks_indexed: 0,
+          checked_recall: null,
+          index_bytes: 0,
+          memory_bytes: 0,
+          estimate: { storage_bytes: 0, memory_bytes: 0, build_seconds: 0 },
+          reference: null,
+          eligible: false,
+          refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
+        });
       default:
         break;
     }
@@ -1448,6 +1525,15 @@ function runRowsFixture(n: number, namespace: string): Record<string, unknown>[]
   }));
 }
 
+/** `run.reliance` for a run of `namespace` (RunRelianceOutput in
+ *  server/tasks/api/models_run.py): every item is held by the run's own namespace. */
+function runRelianceFixture(namespace: string): Record<string, unknown> {
+  return {
+    ...RUN_RELIANCE_FIXTURE,
+    items: RUN_RELIANCE_FIXTURE.items.map((item) => ({ namespace, ...item })),
+  };
+}
+
 /** What a run read, one row of each state: a memory recalled and reported, a document only
  *  recalled, a memory reported at a revision the run was served, and a report with no record. */
 const RUN_RELIANCE_FIXTURE = {
@@ -1544,6 +1630,9 @@ function memoryRowsFixture(
     memory_type: i % 3 ? "semantic" : "episodic",
     confidence: 0.9,
     version: 1,
+    version_text: "1",
+    user_id: "-",
+    session_id: "-",
     created_at: `2026-09-19T0${i % 10}:${String(i % 60).padStart(2, "0")}:00Z`,
     expires_at: null,
     pinned: i % 17 === 0,
@@ -1830,15 +1919,189 @@ export async function dockAssistant(page: Page): Promise<void> {
   );
 }
 
+/** `knowledge.suites.list` as the server answers it: each suite's current revision with its
+ *  cases counted by kind. The second covers nothing: it is retired. */
+export const SUITES = [
+  {
+    suite: "finance",
+    revision: 3,
+    memory_keys: ["billing/refund-window", "billing/invoice-day"],
+    memory_key_prefixes: ["billing/plans/"],
+    case_counts: { expect: 1, decline: 1, must_not_state: 1 },
+    written_by: "human:alice",
+    written_at: "2026-09-18T09:30:00Z",
+  },
+  {
+    suite: "legacy-pricing",
+    revision: 5,
+    memory_keys: [],
+    memory_key_prefixes: [],
+    case_counts: { decline: 1 },
+    written_by: "process:eval-job",
+    written_at: "2026-08-02T14:00:00Z",
+  },
+];
+
+/** `knowledge.suites.get` for `suite`: the first listed suite with its cases, sorted by id;
+ *  any other name is not found. */
+function suiteFixture(suite: string): Record<string, unknown> {
+  const head = SUITES[0];
+  if (suite !== head.suite)
+    return {
+      found: false,
+      revision: 0,
+      memory_keys: [],
+      memory_key_prefixes: [],
+      cases: [],
+      written_by: "",
+      written_at: null,
+    };
+  return {
+    found: true,
+    revision: head.revision,
+    memory_keys: head.memory_keys,
+    memory_key_prefixes: head.memory_key_prefixes,
+    cases: [
+      {
+        case_id: "old-refund-window",
+        kind: "must_not_state",
+        prompt: "Is the refund window fourteen days?",
+        expectation: "",
+        withdrawn: "The refund window is fourteen days.",
+        origin: [],
+      },
+      {
+        case_id: "plan-price-before-release",
+        kind: "decline",
+        prompt: "What will the plan that is not released yet cost?",
+        expectation: "",
+        withdrawn: "",
+        origin: [],
+      },
+      {
+        case_id: "refund-window",
+        kind: "expect",
+        prompt: `How long does a customer have to ask for a refund? ${"Answer for an order delivered to a business address. ".repeat(6)}`,
+        expectation: "Thirty days from delivery.",
+        withdrawn: "",
+        origin: [{ namespace: NAMESPACE, run_id: "run-000041" }],
+      },
+    ],
+    written_by: head.written_by,
+    written_at: head.written_at,
+  };
+}
+
+/** `memory.copy_rule.list` as the server answers it, ordered by id: the signed-in person's
+ *  own rule, enabled, and another person's, paused. */
+export const COPY_RULES = [
+  {
+    rule_id: "decisions",
+    from_namespace: "platform",
+    conditions: { memory_type: "decision", updated_within_days: 30 },
+    enabled: false,
+    revision: 1,
+    owner: "alice@example.com",
+    created_at: "2026-09-10T08:00:00",
+    updated_at: "2026-09-10T08:00:00",
+    readable: true,
+  },
+  {
+    rule_id: "runbooks",
+    from_namespace: "ops",
+    conditions: { key_prefix: "runbooks/", tags_all: ["reviewed"], pinned: true },
+    enabled: true,
+    revision: 3,
+    owner: WHOAMI.subject,
+    created_at: "2026-09-12T09:30:00",
+    updated_at: "2026-09-18T09:30:00",
+    readable: true,
+  },
+];
+
+const copyRuleRow = (key: string, status: string, reason: string, hash: string) => ({
+  memory_key: key,
+  agent: "planner",
+  session_id: "-",
+  memory_id: `mem-${key}`,
+  content_sha256: hash,
+  status,
+  reason,
+  target_memory_id: "",
+});
+
+/** `memory.copy_rule.run` as the server answers a preview of the `runbooks` rule: two
+ *  memories to propose, one whose key is taken, one whose hash the server withholds. */
+export const COPY_RULE_PREVIEW = {
+  rule_id: "runbooks",
+  revision: 3,
+  from_namespace: "ops",
+  conditions_sha256: "c".repeat(64),
+  matched: 5,
+  would_apply: 2,
+  noop: 0,
+  refused: 2,
+  already_copied: 1,
+  truncated: false,
+  reasons: { collision: 1, sensitive: 1 },
+  rows: [
+    copyRuleRow("runbooks/deploy", "would_apply", "", "a1b2c3d4".repeat(8)),
+    copyRuleRow("runbooks/rollback", "would_apply", "", "e5f6a7b8".repeat(8)),
+    copyRuleRow("runbooks/paging", "refused", "collision", "0f1e2d3c".repeat(8)),
+    copyRuleRow("runbooks/keys", "refused", "sensitive", ""),
+  ],
+  dry_run: true,
+  applied: 0,
+  failed: 0,
+  pending: 0,
+};
+
+/** The same rule after its owner ran it: both memories are proposals now. */
+export const COPY_RULE_RAN = {
+  ...COPY_RULE_PREVIEW,
+  would_apply: 0,
+  dry_run: false,
+  applied: 2,
+  rows: COPY_RULE_PREVIEW.rows.map((row) => (row.status === "would_apply" ? { ...row, status: "applied" } : row)),
+};
+
+/** The run records `audit.list` answers for that rule, newest first: the run, then the
+ *  preview it followed. */
+export const COPY_RULE_RUNS = [
+  { dry_run: false, applied: 2, would_apply: 0, ts: "2026-09-19T10:05:00Z", request_id: "req-run" },
+  { dry_run: true, applied: 0, would_apply: 2, ts: "2026-09-19T10:04:00Z", request_id: "req-preview" },
+].map(({ ts, request_id, ...counts }) => ({
+  ts,
+  actor: WHOAMI.subject,
+  subject: JSON.stringify({
+    rule_id: "runbooks",
+    revision: 3,
+    conditions_sha256: "c".repeat(64),
+    from_namespace: "ops",
+    matched: 5,
+    failed: 0,
+    noop: 0,
+    refused: 2,
+    already_copied: 1,
+    pending: 0,
+    truncated: false,
+    reasons: { collision: 1, sensitive: 1 },
+    ...counts,
+  }),
+  request_id,
+}));
+
 /** Every dashboard route, for the specs that sweep them all. */
 export const ROUTES = [
   "/memories",
   "/recall",
+  "/copy-rules",
   "/settings",
   "/settings/connected-accounts",
   "/repositories",
   "/flow",
   "/library",
+  "/skills",
   "/conversations",
   "/graph",
   "/spaces",
@@ -1849,6 +2112,7 @@ export const ROUTES = [
   "/admin/health",
   "/admin/guardrails",
   "/admin/policies",
+  "/admin/suites",
   "/admin/activity",
   "/admin/usage",
   "/admin/agents",

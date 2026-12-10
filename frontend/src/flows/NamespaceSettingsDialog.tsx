@@ -24,7 +24,10 @@ import { Modal } from "../components/ui/Modal";
 import { Loading, Unavailable } from "../components/ui";
 import { COST_CAP_EFFECT } from "../lib/costCap";
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
+import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
+import { NamespaceExtractionRules } from "./NamespaceExtractionRules";
 import { NamespacePolicyControls, type PolicyControlsHandle } from "./NamespacePolicyControls";
+import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 
 const REPO_JOIN_RULES = [
   ["open", "Open", "Anyone in the org joins instantly as a reader."],
@@ -388,6 +391,26 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                   locked={locked}
                   save={save}
                 />
+
+                {/* The server takes a mode on a memory namespace only. */}
+                {(ns.kind ?? "memory") === "memory" && (
+                  <NamespaceCuratorControl
+                    key={`${key}:${open}`}
+                    org={org}
+                    namespace={ns}
+                    locked={locked}
+                    save={save}
+                  />
+                )}
+
+                {/* Read-only, and only for a caller the dialog judges able to manage the
+                namespace: anyone else would send a read the server refuses. */}
+                {(ns.kind ?? "memory") === "memory" && canManage && (
+                  <NamespaceExtractionRules key={`${key}:${open}`} org={org} namespace={namespace} />
+                )}
+
+                {/* Builds and removes the index with its own calls, never through `save`. */}
+                <NamespaceVectorSearchControl key={`${key}:${open}`} org={org} namespace={namespace} />
               </>
             )}
 

@@ -20,6 +20,7 @@ dependencies = [
 
 [project.scripts]
 loom-source-worker = "loom_source_worker.main:main"
+loom-source-sync = "loom_source_worker.sync_main:main"
 
 [build-system]
 requires = ["hatchling==1.33.0"]

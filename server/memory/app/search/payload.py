@@ -24,7 +24,7 @@ from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
-from server.memory.domain.trust import live_sha256
+from server.memory.domain.trust import live_sha256, row_content_sha256
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -191,9 +191,9 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
         summed = counts_by_key.get(ident) or {}
         for name in _USAGE_COUNTERS:
             setattr(h, name, int(summed.get(name) or 0))
-        # The promote gate's counter carries a +1 write-time credit on the
-        # row; the ledger's sum is what the fold adds. Serve the larger.
-        h.evidence_count = max(int(row.get("evidence_count") or 0), int(h.evidence_count or 0))
+        # The row's counter (its write's +1 credit, or a seeded count) raised to that credit
+        # plus the ledger's sum, as every read of loom.memory takes it (`usage_counters`).
+        h.evidence_count = max(int(row.get("evidence_count") or 0), 1 + int(h.evidence_count or 0))
         h.reinforcement_count = max(
             int(row.get("reinforcement_base") or 1), folded_by_key.get(ident, 0)
         )
@@ -529,6 +529,8 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
                 elided += 1
             continue
         if id(h) in served:
+            if getattr(h, "use_guidance", None) is not None and not _guidance_read(h, read):
+                h.use_guidance = None  # built on another revision than the body served
             h.content_excerpt = text
             h.body_truncated = False
             _note_served(h, read)
@@ -562,6 +564,20 @@ def _note_served(h: Any, read: Any) -> None:
     elif read is not None:
         h._row_version = int(getattr(read, "version", 0) or 0)
         note_row(read)
+
+
+def _guidance_read(h: Any, read: Any) -> bool:
+    """Whether the hit's guidance was built on the revision `read` holds: the head's
+    version and content hash, each hash as its store's head read gives it (a copy's hash
+    of its value, a loom.memory row's `row_content_sha256`). A governed hit has no read
+    here: it carried its whole value, so the text its guidance was built on is served."""
+    if read is None:
+        return True
+    if isinstance(read, _Copy):
+        version, digest = read.version, read.sha256
+    else:
+        version, digest = int(getattr(read, "version", 0) or 0), row_content_sha256(read)
+    return bool(version == h._guidance_head_version and digest == h._guidance_content_sha256)
 
 
 def _value_text(v: Any) -> str:
@@ -715,6 +731,8 @@ async def _expand_source_bodies(
         # served its passage: the `next` the unit step left names nothing to read
         h.body_truncated, h.next = False, ""
         h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
+        if getattr(h, "use_guidance", None) is not None:
+            h.use_guidance = None
         served.add(eid)
         spent += cost
         n_served += 1

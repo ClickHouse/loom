@@ -629,11 +629,12 @@ async def start_cell_state() -> list[asyncio.Task[None]]:
     """The workers child of a cell's process reads its cell's rows before its workers
     start, then on a timer; a failed read leaves it gated."""
     from server.code.domain.index import repos
-    from server.core import cell, pg_profile
+    from server.core import cell, org_registry, pg_profile
 
     cell.set_code_orgs(repos.operator_orgs)
     if not cell.deployment_id():
         cell.set_deployment_id(await pg_profile.deployment_id())
+    org_registry.hold()  # its workers judge orgs as the parent does
     await cell.refresh()
     _require_cell_scim_settings()
     return [cell.start_refresh_loop()]
@@ -645,12 +646,15 @@ async def start_cell_gate() -> list[asyncio.Task[None]]:
     before its first heartbeat and its lease decision, then on a timer. A failed first
     read refuses the boot, as a failed Postgres open does, unless Postgres migrations are
     pending; later failures keep the last view. With LOOM_CELL set it also starts the
-    router reader (`cell_router.start_reader`)."""
-    from server.core import cell
+    router reader (`cell_router.start_reader`) and holds the org registry
+    (`org_registry`)."""
+    from server.core import cell, org_registry
 
     if not cell.gated_by_state():
         return []
     cell.expect_first_read()
+    if settings.cell:
+        org_registry.hold()  # loaded by the first read, before the process serves
     if not await cell.refresh() and not SKIPPED_PG_MIGRATIONS:
         raise RuntimeError(
             "refusing to start: the deployment's cell state could not be read "
@@ -749,6 +753,21 @@ async def adopt_runtime_overrides() -> None:
     get_limiter().adopt(snapshot)
     get_overrides().adopt(snapshot)
     settings_overrides.adopt(snapshot)
+
+
+def start_transfer_scratch_sweep() -> asyncio.Task[None]:
+    """Every process clears the instance transfer scratch a dead run left in its work dir,
+    now and hourly: a bundle copy holds password hashes and high memories, and only the
+    workers leader runs the passes that clear it too (`instance_jobs.clear_scratch`)."""
+
+    async def _loop() -> None:
+        from server.cli import instance_jobs
+
+        while True:
+            await instance_jobs.clear_scratch()
+            await asyncio.sleep(3600)  # not a setting: a dead run's copy goes within the hour
+
+    return asyncio.create_task(_loop(), name="loom-transfer-scratch")
 
 
 def start_runtime_overrides() -> asyncio.Task[None]:
@@ -918,7 +937,7 @@ async def _disconnect(ch: Any) -> None:
 def register_readiness_checks(ch: Any) -> None:
     """The checks `/v1/health/ready` runs (server/core/readiness.py). Each
     module that keeps a piece of warm-up state owns its check; ClickHouse and
-    the ledger are cached."""
+    the ledger are startup gates, read until they first pass."""
     from server.assistant.app import service as assistant_service
     from server.auth import keyring, revocation
     from server.code.app.index import mirrors, repo_registry, sandbox
@@ -938,12 +957,20 @@ def register_readiness_checks(ch: Any) -> None:
             # The boot could not read the ledger: read it again on each probe, as the
             # ClickHouse ledger is.
             SKIPPED_PG_MIGRATIONS = tuple(f"pg:{n}" for n in await pg_profile.pending_files())
-        pending = SKIPPED_PENDING_MIGRATIONS or tuple((await schema_status()).get("pending") or ())
+        pending = SKIPPED_PENDING_MIGRATIONS
+        if not pending:
+            # A fresh read: the gate passes once, so only on a ledger read that succeeded.
+            status = await schema_status(ttl_s=0)
+            if "error" in status:
+                return readiness.CheckResult(
+                    False, f"migrations ledger unreadable: {status['error']}"
+                )
+            pending = tuple(status.get("pending") or ())
         pending += SKIPPED_PG_MIGRATIONS
         return readiness.result(not pending, "pending: " + ", ".join(map(str, pending)))
 
-    readiness.register("clickhouse", _clickhouse, ttl_s=2.0)
-    readiness.register("migrations", _migrations, ttl_s=5.0)
+    readiness.register("clickhouse", _clickhouse, ttl_s=2.0, startup=True)
+    readiness.register("migrations", _migrations, ttl_s=5.0, startup=True)
     readiness.register("revocation", revocation.readiness_check)
     readiness.register("keyring", keyring.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)

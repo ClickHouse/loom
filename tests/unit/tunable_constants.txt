@@ -2,15 +2,12 @@
 # test_tunable_constants.py). Each predates the rule; a new tunable number is a
 # setting instead. Moving one to server/settings/ removes its line: the list
 # only shrinks.
-server/auth/aliases.py::_CACHE_MAX
-server/auth/attempts.py::_KNOWN_OVER_MAX
 server/auth/attempts.py::_KNOWN_OVER_S
 server/auth/attempts.py::_SLOT_WAIT_S
 server/auth/claims.py::UNDO_S
 server/auth/claims.py::_FULL_FOR_S
 server/auth/delegation.py::DEFAULT_TTL_DAYS
 server/auth/delegation.py::MAX_CHAIN_DEPTH
-server/auth/delegation.py::_ACCOUNT_CACHE_MAX
 server/auth/device.py::_DEVICE_TTL
 server/auth/device.py::_INTERVAL
 server/auth/grant_claims.py::CHANGE_S
@@ -29,12 +26,10 @@ server/auth/oauth.py::_COOKIE_MAX
 server/auth/oauth.py::_MAX_REDIRECT_URIS
 server/auth/oauth.py::_MAX_URI_CHARS
 server/auth/oauth.py::_PUT_BACK_S
-server/auth/oauth.py::_REFRESH_DEADLINE_S
 server/auth/oauth_store.py::PENDING_TTL
 server/auth/oauth_store.py::_ABANDONED_S
 server/auth/oidc.py::_REFRESH_DEADLINE_S
 server/auth/personal_namespace.py::CLAIM_TTL_S
-server/auth/personal_namespace.py::_MAX_CACHE
 server/auth/revocation.py::CLOCK_SKEW_S
 server/auth/revocation.py::_RECENT_S
 server/auth/scim.py::_LEASE_TTL_S
@@ -43,7 +38,6 @@ server/auth/scim_routes.py::MAX_RESULTS
 server/auth/self_signup.py::CLAIM_TTL_S
 server/auth/service_accounts.py::_CLAIMS_AT_ONCE
 server/auth/service_accounts.py::_CREATORS_AT_ONCE
-server/auth/service_accounts.py::_CREATOR_CACHE_MAX
 server/boot.py::SHUTDOWN_DRAIN_BUDGET_S
 server/boot.py::_CLOSE_S
 server/cli/code_scip.py::_ENTRY_STOP_GRACE_S
@@ -57,7 +51,6 @@ server/clients/_http_errors.py::_MAX_DETAIL_CHARS
 server/clients/github.py::ITEMS_PAGE_PACE_S
 server/code/api/models_common.py::PR_DIFF_MAX_CHARS
 server/code/api/models_common.py::PR_FILES_MAX
-server/code/api/models_common.py::PR_FILE_MAX_CHARS
 server/code/api/models_outcome.py::_SPAN_MAX_LEN
 server/code/api/models_search.py::QUERY_MAX_CHARS
 server/code/app/answers_cache.py::_MAX_RETRIEVAL_PATHS
@@ -120,7 +113,6 @@ server/code/app/index/mirrors.py::_SWEEP_MIN_AGE_S
 server/code/app/index/packs.py::_DEFAULT_BUDGET_TOKENS
 server/code/app/index/pr_overlay.py::MAX_DIFF_BYTES
 server/code/app/index/pr_overlay.py::MAX_FILES
-server/code/app/index/pr_overlay.py::MAX_FILE_BYTES
 server/code/app/index/pr_overlay.py::MAX_NAMES
 server/code/app/index/pr_overlay.py::_CACHE_MAX
 server/code/app/index/pr_reviews.py::MAX_PER_PR
@@ -132,7 +124,6 @@ server/code/app/index/review_brief.py::MAX_COVERAGE_SYMBOLS
 server/code/app/index/review_brief.py::MAX_DIFF_CHARS
 server/code/app/index/review_brief.py::MAX_HISTORY_SYMBOLS
 server/code/app/index/review_brief.py::MAX_SETTINGS
-server/code/app/index/review_brief.py::MAX_SYMBOL_ROWS
 server/code/app/index/review_brief_sources.py::_MIRROR_CACHE_MAX
 server/code/app/index/sandbox.py::_REAP_GRACE_S
 server/code/app/index/sql_names.py::GREP_LIMIT
@@ -262,12 +253,10 @@ server/core/ch.py::_FENCE_MAX_S
 server/core/ch.py::_MEMORY_LIMIT_EXCEEDED
 server/core/ch.py::_OVERLOADED_LOG_EVERY_S
 server/core/ch.py::_POOL_TIMEOUTS_TOTAL
-server/core/ch.py::_POOL_WAITERS
 server/core/ch.py::_QUERY_TAG_MAX
 server/core/ch_schema_guard.py::_SCHEMA_GUARD_MAX_PENDING
 server/core/ch_schema_guard.py::_SCHEMA_GUARD_TTL_S
 server/core/fail_open.py::FAIL_OPEN_LOG_INTERVAL_S
-server/core/grant_cache.py::_MAX_ENTRIES
 server/core/idempotency.py::IN_PROGRESS_TTL_S
 server/core/instances.py::STOP_S
 server/core/instances.py::_LIVE_INTERVALS
@@ -299,12 +288,9 @@ server/erasure/store/mutations.py::_MUTATION_FIRST_SEEN_GRACE_S
 server/erasure/store/mutations.py::_MUTATION_POLL_S
 server/erasure/store/mutations.py::_MUTATION_POLL_SLOW_AFTER_S
 server/erasure/store/mutations.py::_MUTATION_POLL_SLOW_S
-server/identity/app/namespace_autoregister.py::_MAX_CACHE
 server/identity/app/namespace_classification.py::_TTL_S
 server/identity/app/namespace_kinds.py::_TTL_S
-server/identity/app/namespace_visibility.py::_MAX_ENTRIES
 server/identity/app/namespace_visibility.py::_TTL_S
-server/identity/app/traffic_class_registry.py::_MAX_CACHE
 server/identity/domain/policy_rules.py::MAX_LEAVES_PER_RULE
 server/insights/api/models_audit.py::_DEFAULT_LIMIT
 server/insights/api/models_audit.py::_MAX_LIMIT
@@ -413,7 +399,6 @@ server/memory/app/pending_disclosure.py::_MAX_KEYS
 server/memory/app/procedure_evolve.py::MAX_AGENTS_TRACKED
 server/memory/app/procedure_evolve.py::MAX_REJECTED_KEPT
 server/memory/app/procedure_evolve.py::MAX_REVISIONS_KEPT
-server/memory/app/recent_writes.py::_RECENT_WRITES_MAX
 server/memory/app/runs_manifest.py::_MAX_FILES
 server/memory/app/search/query_spelling.py::_BACKOFF_AFTER
 server/memory/app/search/query_spelling.py::_CACHE_HIT_GRACE_S
@@ -473,7 +458,7 @@ server/memory/store/usage.py::_USAGE_FLUSH_INTERVAL_S
 server/memory/workers/entity_extractor.py::_PARSE_FAIL_STREAKS_CAP
 server/memory/workers/usage_fold.py::ACTED_EXPOSURE_LOOKBACK_SECONDS
 server/memory/workers/usage_fold.py::ACTED_WRITE_LAG_SECONDS
-server/memory/workers/usage_fold.py::UPDATE_CHUNK_ROWS
+server/memory/workers/usage_fold.py::WRITE_CHUNK_ROWS
 server/memory/workers/usage_fold.py::_UINT32_MAX
 server/observability/budget_shape.py::_SHAPE_MAX
 server/observability/capture_consent.py::_MAX_ENTRIES
@@ -577,7 +562,6 @@ server/transport/arg_feedback.py::_MAX_EXAMPLE_CHARS
 server/transport/arg_feedback.py::_MAX_OPTIONAL
 server/transport/mcp_config.py::LIST_TTL_MS
 server/transport/mcp_config.py::PRIMER_TTL_MS
-server/transport/mcp_config.py::_MCP_SESSION_AGENT_CAP
 server/transport/mcp_ledger.py::_SERVER_FAULT_ROWS
 server/transport/mcp_op.py::_CATALOG_LIMIT
 server/transport/mcp_outcome.py::_JS_SAFE_INT_MAX

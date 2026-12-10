@@ -1295,7 +1295,9 @@ async def test_a_stalled_mirror_lookup_stays_inside_the_divergence_budget(
 async def test_a_git_read_past_its_time_raises_a_typed_timeout(tmp_path, monkeypatch) -> None:
     """The Git helper raises GitTimedOut for a read that ran out of time, and
     `merge_base` passes it on to a caller that set the bound, so `code.branch.diff` tells
-    a timeout from a failure by type."""
+    a timeout from a failure by type. Outside a bound a failed read raises GitError and
+    only an unrelated history answers '': a caller that notes a degraded read tells the
+    two apart, and `code.branch.diff` keeps that reason through `_divergence`."""
     from server.code.app.index import gitrepo
 
     async def stalled(proc, stdin=None, *, timeout_s: float, group: bool = False):
@@ -1305,7 +1307,8 @@ async def test_a_git_read_past_its_time_raises_a_typed_timeout(tmp_path, monkeyp
     monkeypatch.setattr(gitrepo, "communicate_or_kill", stalled)
     with pytest.raises(gitrepo.GitTimedOut):
         await gitrepo.merge_base(str(tmp_path), "a" * 40, "b" * 40, timeout_s=0.5)
-    assert await gitrepo.merge_base(str(tmp_path), "a" * 40, "b" * 40) == ""
+    with pytest.raises(gitrepo.GitError):
+        await gitrepo.merge_base(str(tmp_path), "a" * 40, "b" * 40)
 
 
 @pytest.mark.asyncio

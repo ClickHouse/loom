@@ -48,7 +48,6 @@ async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_text="binoculars trip" if c["words"] else "42",
         top_k=5,
         session_ids=["s1"] if c["session_ids"] else [],
-        as_of=_AS_OF if c["as_of"] else None,
         user_id="alice" if c["user_id"] else None,
     )
     await _search_memory_chunks(ch, q, {"q": q.query_vec})
@@ -187,8 +186,7 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         org=ORG,
         namespace=NS,
         query_triples=[("user", "likes", "tea")],
-        expand_synonyms=c["triples"],
-        as_of=_AS_OF if c["accessible"] else None,
+        verb_sets=[["likes", "enjoy"]] if c["triples"] else None,
     )
     await fetch_derived_aggregate(
         ch,
@@ -212,7 +210,6 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
     user = "alice" if c["user_id"] else None
-    as_of = _AS_OF if c["as_of"] else None
     await fetch_session_summaries(
         ch,
         org=ORG,
@@ -221,8 +218,6 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id=user,
         query_vec=VEC,
         embedding_model=MODEL,
-        as_of=as_of,
-        as_of_basis=c["basis"],
         run_id="run-1" if c["user_id"] else None,
     )
     await fetch_entity_summaries(
@@ -234,8 +229,6 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_vec=VEC,
         embedding_model=MODEL,
         entity_filter=["nate"],
-        as_of=as_of,
-        as_of_basis=c["basis"],
     )
     await fetch_current_state_observation(
         ch,
@@ -246,8 +239,6 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_vec=VEC,
         embedding_model=MODEL,
         entity_filter=["nate"],
-        as_of=as_of,
-        as_of_basis=c["basis"],
     )
     await fetch_temporal_diff(
         ch,
@@ -257,8 +248,8 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id=user,
         operand_vecs=[VEC, VEC],
         embedding_model=MODEL,
-        observation_date="2026-01-01" if c["as_of"] else None,
-        to_observation=c["as_of"],
+        observation_date="2026-01-01" if c["observed"] else None,
+        to_observation=c["observed"],
         run_id="run-1" if c["user_id"] else "",
     )
 
@@ -274,7 +265,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ident,
         "k1",
         ch=ch,
-        as_of=as_of,
+        include_expired=not c["as_of"],
         include_tombstoned=c["as_of"],
         include_usage_totals=c["as_of"],
         scope=WHOLE_NAMESPACE,
@@ -283,10 +274,13 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         "00000000-0000-0000-0000-000000000001",
         org=ORG,
         ch=ch,
-        as_of=as_of,
+        include_tombstoned=c["as_of"],
         include_usage_totals=c["as_of"],
         scope=WHOLE_NAMESPACE,
         namespace=NS,
+    )
+    await M.heads_by_ids(
+        ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch, strong=c["as_of"]
     )
     await M.list_by_namespace(
         ident,
@@ -294,7 +288,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         pinned_only=c["as_of"],
         key_prefix="user_" if c["as_of"] else None,
         order_by=c["order_by"],
-        as_of=as_of,
         # memory.list's tag match (every tag, both sides lowercased), or memory.search's exact one.
         tag_filter=(
             TagFilter(("kind:lesson", "kind:fact"), "folded_all")
@@ -305,6 +298,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         exclude_high_sensitivity=c["as_of"],
         ch=ch,
         include_duplicates=c["as_of"],
+        include_lapsed=c["as_of"],
         exclude_transcripts=not c["as_of"],
         exclude_memory_types=[] if c["as_of"] else ["episodic", "reflection"],
         scope=WHOLE_NAMESPACE,
@@ -315,7 +309,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         key_prefix="user_" if c["as_of"] else None,
         source_trace="s" if c["as_of"] else None,
         tag_filter=TagFilter(("kind:lesson", "kind:fact"), "folded_all") if c["as_of"] else None,
-        as_of=as_of,
         created_since=as_of,
         ch=ch,
         include_duplicates=c["as_of"],
@@ -323,6 +316,149 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await M.list_history(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+    # the head of each key that carries an id, and the consolidation run that names a
+    # deleted id as a source at its tombstone's second
+    from server.memory.store import consolidation_runs
+
+    one = "00000000-0000-0000-0000-000000000001"
+    await M.live_heads(ORG, [one], [NS], strong=c["as_of"], ch=ch)
+    await consolidation_runs.merged_into(
+        ORG, [(NS, one, datetime(2026, 1, 1))], strong=c["as_of"], ch=ch
+    )
+
+
+async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narrowed: bool) -> None:
+    """The two legs of a search at another time over the as-of set: about the record
+    alone, where the set applies the served statuses, expiry and validity end, and about
+    a world time, where it does not; unfiltered, and with every filter of a search."""
+    from server.memory.app.retrieval.lexical import _lexical_score_expr
+    from server.memory.store import past_time, past_time_search
+
+    words = _q(query_text="binoculars trip", search_mode="lexical")
+    for served in (("active", "conflicted"), None):
+        search = past_time_search.SearchSet(
+            query=past_time.ScopeQuery(
+                org=ORG,
+                namespace=NS,
+                agent="bot" if narrowed else "*",
+                user_id="u1" if narrowed else "*",
+                session_id="s1" if narrowed else "*",
+            ),
+            served=served,
+            memory_type="preference" if narrowed else None,
+            excluded_types=() if narrowed else ("episodic", "profile", "reflection"),
+            tags=("kind:fact",) if narrowed else (),
+            run_id="run-1" if narrowed else None,
+            session_ids=("s1", "s2") if narrowed else (),
+            exclude_keys=("k9",) if narrowed else (),
+        )
+        as_of = past_time_search.as_of_set(
+            search, record_ns, scope=scope, since_s=1_700_000_000, margin_s=60
+        )
+        sql, params = past_time_search.vector_leg(as_of, ORG, NS, MODEL, VEC, 60)
+        await past_time_search.candidates(sql, params, "value_distance", ch=ch)
+        score_params: dict[str, Any] = {}
+        score = _lexical_score_expr(words, score_params)
+        sql, params = past_time_search.words_leg(as_of, score, 60)
+        await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
+
+
+async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a read of memory at another time, whole-namespace and narrowed."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import history, past_time, refusals
+
+    scope = (
+        ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        if c["narrowed"]
+        else WHOLE_NAMESPACE
+    )
+    ids = [("bot", "u1", "s1", "k1"), ("bot", "u1", "s1", "k2")]
+    record_ns = 1_700_000_000_000_000_000
+    await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, ch=ch)
+    # a list's page: the versions without their text, then the text of the ones it serves
+    await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
+    await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
+    await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
+    # with no key asked, the directory leg alone
+    await past_time.bounds_and_heads(ORG, NS, [], record_ns, scope=scope, ch=ch)
+    # the erasure ledger alone, and with the sizes leg of the probes' refusal scopes
+    await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, [], ch=ch)
+    passage = "a removed passage of more tokens than one anchor hashes, to its end"
+    probes = [
+        refusals.read_probe((ORG, NS, user), [passage], erasure_only=erasure_only)
+        for user, erasure_only in (("u1", False), ("u1", True), ("u2", False))
+    ]
+    await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, probes, ch=ch)
+    # the digest match of those probes: the candidates, then the anchors of a long text
+    await refusals.refused_sized(ch, [(probe, [3, 0]) for probe in probes])
+    await past_time.holders_at(
+        ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
+    )
+    await past_time.key_of_id(ORG, NS, "00000000-0000-0000-0000-000000000001", scope=scope, ch=ch)
+    await past_time.namespaces_of_id(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
+    await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
+    await _past_time_search(ch, scope, record_ns, narrowed=c["narrowed"])
+    await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    # the text of the first ranked shared copies the history serves
+    await past_time.shared_rows(ORG, NS, [("k1", 3), ("k2", 1)], 5, ch=ch)
+    # the keys that changed in a window: the key that ends a page's span, the page to
+    # the end of the scope and up to a key, its detail rows and the counts; narrowed,
+    # with a retention window and without what a user erasure's fence drops, which the
+    # two statements of the history start leave out too
+    changed = past_time.ChangeQuery(
+        org=ORG,
+        namespace=NS,
+        agent="bot" if c["narrowed"] else None,
+        user_id="u1" if c["narrowed"] else None,
+        session_id=None,
+        since_ns=record_ns - 86_400_000_000_000,
+        until_ns=record_ns,
+        retention_days=30 if c["narrowed"] else None,
+        now_s=1_700_000_000,
+        fenced_users=("u2",) if c["narrowed"] else (),
+    )
+    await past_time.changed_keys(
+        changed,
+        scope=scope,
+        kinds=["added", "deleted"] if c["narrowed"] else [],
+        after=ids[0] if c["narrowed"] else None,
+        limit=10,
+        ch=ch,
+    )
+    await ch.query_all(*past_time._changes(changed, scope=scope, after=ids[0], up_to=ids[1]))
+    await past_time._change_details(ch, changed, [(ids[0], 3)])
+    await past_time.change_counts(changed, scope=scope, ch=ch)
+    fenced = changed.fenced_users
+    await past_time.before_retained_history(
+        ORG, NS, record_ns, scope=scope, fenced_users=fenced, ch=ch
+    )
+    await history.earliest_version_in_namespace(ORG, NS, scope=scope, fenced_users=fenced, ch=ch)
+    # a list's keys: the first page of a whole namespace by its head at the record time,
+    # and a later page of one identity under a prefix, for a world time
+    head = past_time.HeadFilters(
+        served=("active", "conflicted"),
+        memory_type="preference",
+        tag_filter=TagFilter(("kind:lesson", "kind:fact"), "folded_all"),
+        source_trace="s",
+        pinned_only=True,
+        conflicted_only=True,
+    )
+    listed = (
+        past_time.ScopeQuery(ORG, NS, "bot", "u1", "s1", prefix="user_")
+        if c["narrowed"]
+        else past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=head)
+    )
+    await past_time.keys_at(
+        listed,
+        record_ns,
+        scope=scope,
+        after=ids[0] if c["narrowed"] else None,
+        limit=101,
+        since_s=1_700_000_000,
+        margin_s=60,
+        ch=ch,
+    )
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -390,12 +526,17 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.get_canonical_row(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
     await M.consolidated_dependents_of(ORG, NS, "k1", ch=ch)
     await M.live_source_keys(ORG, NS, ["k1"], ch=ch)
-    await M.earliest_version_in_namespace(ORG, NS, ch=ch)
+    # The user_id axis drives a rollback's two history reads with and without a retention
+    # window in force.
+    window = {"retention_days": 30, "now_s": 1_700_000_000} if c["user_id"] else {}
+    await M.earliest_version_in_namespace(ORG, NS, **window, ch=ch)
     await M.fetch_version_rows(ORG, NS, [("k1", 1)], ch=ch)
     await M.status_before(
         memory_head(org=ORG, namespace=NS, agent=AGENT, memory_key="k1", version=7), ch=ch
     )
-    await M.rollback_change_rows(ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, ch=ch)
+    await M.rollback_change_rows(
+        ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
+    )
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
     await M.find_orphan_duplicates(ORG, NS, ch=ch)
     # The served-duplicate truth read, the canonical read, the collapse worklist
@@ -443,19 +584,54 @@ _STUB_ROWS = rows_by_substring(
 
 
 async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The embedding worker's reads exclude held rows before their limits."""
+    """The embedding worker's reads exclude held rows before their limits; the heads of
+    the stubs it picked are one keyed read."""
     from server.memory import store as M
 
     await M.find_embedding_stubs(batch_size=10, max_attempts=3, ch=ch)
+    await M.stub_heads([(ORG, NS, AGENT, "-", "s1", "k1")], ch=ch)
+
+
+# A live head that no embedding row mirrors, so the queue reaches its keyed read of the
+# key's embedding rows.
+_QUEUE_ROWS = rows_by_substring(
+    {
+        "FROM loom.memory AS m FINAL": [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+                "memory_type": "semantic",
+                "content_excerpt": "a copied fact",
+                "content_sha256": "a" * 64,
+                "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "version": 1,
+            }
+        ]
+    }
+)
+
+
+async def _queue_for_embedding(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A writer's stub for a memory stored without its vector: the keys' live heads,
+    then the scope, model and hash of each key's live embedding rows."""
+    from server.memory import store as M
+
+    await M.queue_for_embedding([(ORG, NS, AGENT, "-", "-", "k1")], embedding_model=MODEL, ch=ch)
 
 
 async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
+    from server.memory.store import reads
 
     # memory.keys' one read of the namespace, and the write fence's read before an insert
     await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
     row = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k", "version": 1}
     await M.versions_above(ORG, NS, [row], ch=ch)
+    await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
     # memory.import's read of each key's newest version in every session of the identity
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     for user_id, scope in (("-", WHOLE_NAMESPACE), ("u1", pinned)):
@@ -504,6 +680,15 @@ async def _live_revisions(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store.reads import pending_heads_by_keys, whole_rows
+
+    # memory.proposal_decide: every pending head of its keys, then the picked rows whole
+    await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, ch=ch)
+    head = {"memory_id": "00000000-0000-0000-0000-000000000001", "version": 1}
+    await whole_rows(ORG, NS, [head], ch=ch)
+
+
 async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
 
@@ -515,8 +700,15 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # whom a job's call over a session is for: its newest live version's writer
     await M.session_writers([(ORG, NS, AGENT, "-", "s1")], ch=ch)
+    # the orphan scan: the full anti-join on the identity, and the windowed one against
+    # the served slot's rows by content hash
     await M.find_memories_without_embedding_rows(
-        batch_size=10, org_filter=org, namespace_filter=ns, since_seconds=since, ch=ch
+        batch_size=10,
+        embedding_model=MODEL,
+        org_filter=org,
+        namespace_filter=ns,
+        since_seconds=since,
+        ch=ch,
     )
     # memory.reindex's read, with and without the missing-model filter
     await M.find_memories_to_reindex(
@@ -539,6 +731,8 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.memory_rows_by_identity_keys(
         [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, sequential=True, include_tombstoned=True
     )
+    # and each key's live vector row, whose resolver mark a stub of the same text keeps
+    await M.conflict_marks([(ORG, NS, AGENT, "-", "-", "k1")], model="m", ch=ch)
     # The sensitivity sweep's owed facts read ClickHouse's head version
     await M.clickhouse_head_versions([(ORG, NS, AGENT, "-", "-", "k1")], ch=ch)
     await ch.query_all(M.status_divergence_sql(), {})
@@ -605,6 +799,22 @@ async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _stored_session_digest(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The stored digest of a session, then the heads of the keys it names."""
+    from server.memory.store.summary_sources import stored_session_digest
+
+    await stored_session_digest(
+        ch,
+        org=ORG,
+        namespace=NS,
+        agent=AGENT,
+        user_id="-",
+        session_id="s1",
+        embedding_model=MODEL,
+        max_value_chars=4000,
+    )
+
+
 async def _stale_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.code_links import stale_of_served
 
@@ -658,7 +868,6 @@ def cases() -> list[Case]:
                 "words": (True, False),
                 "entities": (False, True),
                 "session_ids": (False, True),
-                "as_of": (False, True),
                 "user_id": (False, True),
             },
             rows=_CHUNK_ROWS,
@@ -711,6 +920,8 @@ def cases() -> list[Case]:
             f"{MS}.graph",
             _graph_legs,
             {"hops": (1, 2), "triples": (False, True), "accessible": (False, True)},
+            # A count above zero, so the aggregate goes on to its item list.
+            rows=rows_by_substring({"SELECT count() AS cnt, sum(numeric_value)": [{"cnt": 1}]}),
         ),
         Case(
             "summary_legs",
@@ -718,8 +929,7 @@ def cases() -> list[Case]:
             _summary_legs,
             {
                 "user_id": (False, True),
-                "as_of": (False, True),
-                "basis": ("valid_time", "knowledge_time"),
+                "observed": (False, True),
             },
         ),
         Case(
@@ -733,6 +943,7 @@ def cases() -> list[Case]:
                 "order_by": ("created_at_desc", "created_at_asc"),
             },
         ),
+        Case("memory_repo.past_time", MR, _past_time_reads, {"narrowed": (False, True)}),
         Case(
             "memory_repo.finders",
             MR,
@@ -748,6 +959,13 @@ def cases() -> list[Case]:
             {},
             rows=_STUB_ROWS,
         ),
+        Case(
+            "memory_repo.queue_for_embedding",
+            MR,
+            _queue_for_embedding,
+            {},
+            rows=_QUEUE_ROWS,
+        ),
         Case("memory_repo.keys_and_fence", MR, _keys_and_fence, {}),
         Case(
             "memory_repo.live_revisions",
@@ -756,7 +974,21 @@ def cases() -> list[Case]:
             {"named": ("id", "identity", "both")},
             rows=_CITED_ROWS,
         ),
+        Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
         Case("deep_evidence", DE, _deep_evidence, {}),
+        Case(
+            "summary_sources.stored_session_digest",
+            "server.memory.store.summary_sources",
+            _stored_session_digest,
+            {},
+            rows=rows_by_substring(
+                {
+                    "SELECT derived_from, key_facts": [
+                        {"derived_from": ["k"], "key_facts": ["a fact"]}
+                    ]
+                }
+            ),
+        ),
         Case(
             "code_links.stale_of_served",
             "server.memory.store.code_links",

@@ -181,7 +181,7 @@ const CATEGORY: TuneProposal = served({
 
 // _guide_lines appends the prefixes an existing guide leaves out.
 const GUIDE_CURRENT = "# team\n\n## Key layout\n\n- `notes/…`: 9 memories\n";
-const GUIDE_PROPOSED = `${GUIDE_CURRENT}\n## Key layout\n\n- \`billing/…\`: 12 memories\n`;
+const GUIDE_PROPOSED = `${GUIDE_CURRENT}\n## Key layout\n\n- \`billing/…\`\n`;
 
 // A guide draft cites no row and counts none; here the writers could not be read.
 const GUIDE: TuneProposal = served({
@@ -190,7 +190,7 @@ const GUIDE: TuneProposal = served({
   scope: "namespace dev/team",
   title: "Name the key prefixes the guide leaves out",
   rationale:
-    "1 key prefix holding memories is not named in the guide. A writer reads the guide before its first write, so it names the layout new memories should follow; the counts are today's live memories.",
+    "1 key prefix holding memories is not named in the guide. A writer reads the guide before its first write, so it names the layout new memories should follow. Live memories under each today: `billing/` 12.",
   current: GUIDE_CURRENT,
   current_revision: 2,
   proposed: GUIDE_PROPOSED,
@@ -924,6 +924,7 @@ describe("Assistant: overview", () => {
       "What does a user, agent or session remember?",
       "What documents does it hold?",
       "How are an entity and its neighbours related?",
+      "What waits for a decision here?",
     ]);
     // The assistant cannot answer here: no box offers to ask the model.
     expect(screen.queryByRole("checkbox", { name: "Also ask the model" })).toBeNull();
@@ -1655,7 +1656,10 @@ describe("Assistant: review changes", () => {
     await userEvent.click(within(cardOf("namespace.tune")).getByRole("button", { name: "Read again" }));
     const review = screen.getByTestId("assistant-review");
     expect(cardOf("namespace.tune")).toHaveAttribute("aria-busy", "true");
-    expect(within(review).getByText("Register a category for the tag `billing`")).toBeInTheDocument();
+    // The draft's heading; its tick box carries the same title.
+    expect(
+      within(review).getByRole("heading", { name: "Register a category for the tag `billing`" }),
+    ).toBeInTheDocument();
   });
 
   it("says when the drafts cannot be read", async () => {

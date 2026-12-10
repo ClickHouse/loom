@@ -91,6 +91,11 @@ export function SourcePushDialog({
             {status.expires_at > 0 && (
               <MetaRow label="Expires">{new Date(status.expires_at * 1000).toLocaleString()}</MetaRow>
             )}
+            {(active || !!status.last_delivery_at) && (
+              <MetaRow label="Last notification that started a sync">
+                {status.last_delivery_at ? new Date(status.last_delivery_at).toLocaleString() : "none yet"}
+              </MetaRow>
+            )}
           </MetaList>
           {status.callback_url && (
             <div className="space-y-2">

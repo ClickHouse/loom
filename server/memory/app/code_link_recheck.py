@@ -4,7 +4,6 @@ its indexed head: moves, renames, edits, removals, pending names and parse failu
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import itertools
 from collections import defaultdict
 from dataclasses import dataclass, replace
@@ -35,6 +34,7 @@ from server.code.domain.successor import (
     retaken,
     successor,
 )
+from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_policy as policy
@@ -82,9 +82,10 @@ _LOST_STATES = ("unresolved", "missing")
 async def recheck_all(result: link_pass.PassResult) -> None:
     """Follow every code namespace's links from the head they were checked at to its
     indexed head, settle its pending names, then run the policy of every memory a change
-    left due. A repository that fails is retried from the same head next pass. Nothing
-    while the code registry has never been read: which repositories are configured is
-    not known yet."""
+    left due. A repository that fails is retried from the same head next pass, and so is
+    one whose mirror is not on this host, which is no failure: the pass names it and why
+    (`_no_mirror`). Nothing while the code registry has never been read: which
+    repositories are configured is not known yet."""
     from server.code.domain.index.repos import registry_unread
 
     if registry_unread():
@@ -101,8 +102,12 @@ async def recheck_all(result: link_pass.PassResult) -> None:
         granted = (left + rest - 1) // rest
         budget = link_pass.Budget(judgements=granted)
         try:
-            async with link_pass.repository_locks.lease(_lock_name(org, cns)):
-                await _recheck_repository(org, cns, budget, result)
+            if await _no_mirror(org, cns, result):
+                continue
+            # sequential reads see a link another replica inserted under the lease
+            with sequential_reads():
+                async with link_pass.repository_locks.lease(link_pass.lock_name(org, cns)):
+                    await _recheck_repository(org, cns, budget, result)
         except LeaseBusy:
             pass  # another pass is checking this repository
         except Exception as e:  # noqa: BLE001 — one repository's failure never stops the pass
@@ -111,25 +116,37 @@ async def recheck_all(result: link_pass.PassResult) -> None:
         left -= granted - budget.judgements
 
 
+async def _no_mirror(org: str, cns: str, result: link_pass.PassResult) -> bool:
+    """Whether this host has no mirror of the repository (`code.mirror_gap`): every step
+    of its recheck reads the mirror, so none is run and no lease is taken. `result`
+    names the repository and why; its links stay at the head last checked."""
+    gap = await code.mirror_gap(org, cns)
+    if gap:
+        result.skip(f"recheck {org}/{cns}", gap)
+    return bool(gap)
+
+
 async def recheck_repository(org: str, cns: str) -> link_pass.PassResult | None:
     """Follow one configured repository's links to its indexed head now, for the caller
     that moved it: `recheck_all`'s work for that repository, with no judgement and no
     revised text, so a `revise` claim and a memory whose link followed a rename stay due
     for the link worker. None where that worker would recheck nothing: links are off,
-    or no memory links to the repository. LeaseBusy while another pass checks it."""
+    or no memory links to the repository. On a host without the repository's mirror
+    nothing is rechecked, and the result names why. LeaseBusy while another pass checks
+    it."""
     if not settings.memory_code_links_enabled or (org, cns) not in await store.code_namespaces():
         return None
     result = link_pass.PassResult()
-    async with link_pass.repository_locks.lease(_lock_name(org, cns)):
-        budget = link_pass.Budget(judgements=0, revises=False)
-        # each git read and file read asks for the entry, each moved link for its trunk
-        with derived_once():
-            await _recheck_repository(org, cns, budget, result)
+    # the mirror check, each git read and file read asks for the entry, each moved link
+    # for its trunk
+    with derived_once():
+        if await _no_mirror(org, cns, result):
+            return result
+        with sequential_reads():
+            async with link_pass.repository_locks.lease(link_pass.lock_name(org, cns)):
+                budget = link_pass.Budget(judgements=0, revises=False)
+                await _recheck_repository(org, cns, budget, result)
     return result
-
-
-def _lock_name(org: str, cns: str) -> str:
-    return "code_links/" + hashlib.sha256(f"{org}\x1f{cns}".encode()).hexdigest()[:40]
 
 
 async def _recheck_repository(
@@ -158,6 +175,8 @@ async def _recheck_repository(
             checked = cut_at
         await _follow(org, cns, checked, head, files, result)
         await code.set_checked_head(org, cns, head)
+    if head:
+        await _catch_up(org, cns, head, files, result)
     result.wide_ranges += files.wide_ranges
     await policy.apply_policies(org, cns, head, files, budget, result)
 
@@ -233,6 +252,16 @@ async def _follow(
             org, cns, by_path, part, changed, head, files, unparsed, failed
         )
         await _write_moves(await _current_moves(org, moves), head)
+        if changed is None:
+            # no range (a rewind, a force-push): every link was checked at the head, so the
+            # ones that did not move are covered at it, not left on a commit off its history
+            moved = {id(m.row) for m in moves}
+            skip = unparsed | failed
+            await _write_covered(
+                org,
+                [a for p in part if p not in skip for a in by_path[p] if id(a) not in moved],
+                head,
+            )
         result.rechecked += len(moves)
         if len(unparsed) > known:  # owed before the cursor moves past them
             await _set_unparsed(org, cns, unparsed)
@@ -283,8 +312,29 @@ async def _retry_unparsed(
     paths = await _unparsed(org, cns)
     if not paths or not head:
         return
+    still, failed = await _recheck_rows(
+        org, cns, head, files, result, await store.for_paths(org, [cns], sorted(paths))
+    )
+    if failed:
+        result.errors.append(f"recheck {org}/{cns}: did not parse: {', '.join(sorted(failed))}")
+    await _set_unparsed(org, cns, still)
+
+
+async def _recheck_rows(
+    org: str,
+    cns: str,
+    head: str,
+    files: link_pass.RepoReads,
+    result: link_pass.PassResult,
+    links: list[LinkRow],
+    *,
+    cover: bool = False,
+) -> tuple[set[str], set[str]]:
+    """Recheck `links` at `head`, each from the commit it was last checked at; the paths
+    that still do not parse, and those that failed this time. With `cover`, a link that
+    did not move and whose file parsed is written covered."""
     by_commit: dict[str, list[LinkRow]] = defaultdict(list)
-    for a in await store.for_paths(org, [cns], sorted(paths)):
+    for a in links:
         by_commit[a["checked_commit"]].append(a)
     still, failed = set[str](), set[str]()
     for commit, rows in by_commit.items():
@@ -297,10 +347,64 @@ async def _retry_unparsed(
             org, cns, by_path, paths_now, changed, head, files, still, failed
         )
         await _write_moves(await _current_moves(org, moves), head)
+        if cover:
+            moved = {id(m.row) for m in moves}
+            await _write_covered(
+                org,
+                [a for a in rows if id(a) not in moved and a["path"] not in still | failed],
+                head,
+            )
         result.rechecked += len(moves)
+    return still, failed
+
+
+async def _write_covered(org: str, rows: list[LinkRow], head: str) -> None:
+    """The links a pass found unchanged, written covered above the version read. A link the
+    queue tombstoned, replaced or dropped since it was read stays as it is."""
+    if not rows:
+        return
+    live = {
+        (*store.key_of(a), a["version"])
+        for a in await store.for_memories(org, sorted({a["memory_id"] for a in rows}))
+    }
+    await store.insert(
+        [
+            store.link_row(
+                a,
+                follows=a["version"],
+                covered=1,
+                checked_commit=_checked_at(a, a["state"], head),
+                checked_at=naive_utc_now(),
+            )
+            for a in rows
+            if (*store.key_of(a), a["version"]) in live
+        ]
+    )
+
+
+async def _catch_up(
+    org: str, cns: str, head: str, files: link_pass.RepoReads, result: link_pass.PassResult
+) -> None:
+    """Cover the links an older build inserted, which no lease ordered against a pass. A
+    pass at an unchanged head follows nothing, so a link built at another commit would
+    keep its state; guidance serves such a link only once it is covered. Each link not
+    covered and not checked at `head` is rechecked from its own commit and written
+    covered, a page of the batch size per pass in key order; a link whose file does not
+    parse stays uncovered and is retried."""
+    seen = link_pass.Cursor[dict[str, Any]](f"seen/{org}/{cns}", {})
+    cursor = await seen.read()
+    after = tuple(cursor["after"]) if cursor.get("after") else None
+    links, nxt = await store.uncovered(
+        org, cns, head, after=after, limit=int(settings.memory_code_links_batch)
+    )
+    still, failed = await _recheck_rows(org, cns, head, files, result, links, cover=True)
+    await _set_unparsed(org, cns, await _unparsed(org, cns) | still)
     if failed:
         result.errors.append(f"recheck {org}/{cns}: did not parse: {', '.join(sorted(failed))}")
-    await _set_unparsed(org, cns, still)
+    if nxt:
+        await seen.write({"after": list(nxt)})
+    else:
+        await seen.clear()
 
 
 async def _unparsed(org: str, cns: str) -> set[str]:
@@ -699,7 +803,7 @@ async def _elsewhere(org: str, cns: str, lost: dict[str, str]) -> dict[str, list
 async def _recheck_pending(
     org: str, cns: str, head: str, files: link_pass.RepoReads, result: link_pass.PassResult
 ) -> None:
-    cursor = link_pass.Cursor[dict[str, Any]](f"{_lock_name(org, cns)}/pending", {})
+    cursor = link_pass.Cursor[dict[str, Any]](f"{link_pass.lock_name(org, cns)}/pending", {})
     state = await cursor.read()
     stored_after = state.get("after")
     after = (int(stored_after[0]), str(stored_after[1])) if stored_after else None
@@ -713,8 +817,9 @@ async def _recheck_pending(
         limit=int(settings.memory_code_links_batch),
     )
     moves = await _resolve_pending(org, cns, head, files, result, rows)
+    moves = await _current_moves(org, moves)  # a drop beside a stale move must not outlive it
     moves += await _file_links_beside(org, cns, moves)
-    await _write_moves(await _current_moves(org, moves), head)
+    await _write_moves(moves, head)
     result.rechecked += len(moves)
     if nxt != after:
         await cursor.write({"before": before, "after": list(nxt)} if nxt else {})
@@ -1060,11 +1165,8 @@ async def _write_moves(moves: list[Move], head: str) -> None:
                 carried=int(link.carried),
                 # code not found: keep the commit it was last read at, so a later pass
                 # (or a re-hash) still has the text the link was checked against
-                checked_commit=(
-                    a["checked_commit"]
-                    if link.state in _LOST_STATES and a["checked_commit"]
-                    else head
-                ),
+                checked_commit=_checked_at(a, link.state, head),
+                covered=1,
                 checked_path=link.checked_path,
                 checked_at=naive_utc_now(),
                 **_former(a, moved_from),
@@ -1090,6 +1192,12 @@ async def _write_moves(moves: list[Move], head: str) -> None:
             )
         )
     await store.insert(store.tombstones(list(gone.values())) + rows)
+
+
+def _checked_at(a: LinkRow, state: str, head: str) -> str:
+    """The commit a link now in `state` is checked at: one not found keeps the commit it
+    was last read at."""
+    return a["checked_commit"] if state in _LOST_STATES and a["checked_commit"] else head
 
 
 def _edited(a: LinkRow, link: Link) -> bool:

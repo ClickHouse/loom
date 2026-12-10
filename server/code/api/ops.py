@@ -532,7 +532,7 @@ OPERATIONS: list[Operation] = [
     # Org-level: the listing that says what a person may join cannot itself be
     # gated on the first code namespace — without org-readable widening that
     # would 403 every principal who has not joined the trunk. The handler
-    # authorizes each entry and lists the rest request-only.
+    # authorizes each entry and lists the rest request-only or not at all.
     Operation(
         name="code.repos",
         input_model=CodeReposInput,
@@ -544,7 +544,7 @@ OPERATIONS: list[Operation] = [
         # A scoped token (ns_roles) has no single namespace to bind this
         # org-level listing to, so the transport gate admits it by its best
         # per-namespace role instead of answering IDENTITY_INCOMPLETE; the handler still
-        # authorizes every entry per namespace and hides the rest.
+        # authorizes every entry per namespace and lists the rest request-only or not at all.
         deployment_scoped=True,
     ),
     # Org-level (no namespace to bind yet); the handler checks the caller belongs to the

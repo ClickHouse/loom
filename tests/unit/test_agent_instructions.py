@@ -38,6 +38,8 @@ INSTRUCTIONS = [ROOT / "AGENTS.md", ROOT / "CLAUDE.md", *RULES, *AGENTS, *SKILLS
 BUNDLES = sorted(
     ROOT / p for p in TRACKED if re.fullmatch(r"skills/loom-(memory|code|status)/[^/]+\.md", p)
 )
+# The plugin skill that routes a situation to an op; the Codex copy is synced from it.
+MENTOR_SKILL = ROOT / "integrations" / "claude-code-plugin" / "skills" / "loom-mentor"
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The open skill format caps a description at 1024 characters.
 MAX_DESCRIPTION = 1024
@@ -226,14 +228,53 @@ def test_a_bundle_names_only_ops_and_tools_the_server_serves(doc: Path) -> None:
     assert ops <= OPERATIONS_BY_NAME.keys(), (
         f"no such op: {sorted(ops - OPERATIONS_BY_NAME.keys())}"
     )
-    # An op kept off MCP is named only where the text says it is not served there.
-    assert {op for op in ops if is_hidden(op)} <= {"conflicts.resolve"}
+    # A bundle names no op kept off MCP: a client with the MCP tools alone cannot call it.
+    hidden = sorted(op for op in ops if is_hidden(op))
+    assert not hidden, f"kept off MCP: {hidden}"
     tools = {op.mcp_tool_name for op in ALL_OPERATIONS if not is_hidden(op.name)}
     named = {m.name for m in mentions if m.kind == "tool"} - {
         "loom_deploy_window"
     }  # an example key
     unknown = named - tools - {LOOM_OP_TOOL_NAME}
     assert not unknown, f"no such MCP tool: {sorted(unknown)}"
+
+
+def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
+    """The mentor skill sends an agent to an op by name. A name the registry lacks, or
+    an op of the row for facts that disagree refused by `loom_op`, leaves the agent
+    with a refusal where the skill promised an answer."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
+    groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
+    named: dict[str, set[str]] = {}
+    for file in ("SKILL.md", "reference.md"):
+        mentions = operation_mentions((MENTOR_SKILL / file).read_text(), groups)
+        named[file] = {m.name for m in mentions if m.kind == "op"}
+        assert named[file], f"loom-mentor/{file} names no op"
+        unknown = named[file] - OPERATIONS_BY_NAME.keys()
+        assert not unknown, f"loom-mentor/{file}: no such op: {sorted(unknown)}"
+    # Routing is asserted for the three ops the row for facts that disagree sends through
+    # `loom_op`. A read-only connection routes the fewest ops; the write needs one that
+    # routes writes, as the plugins' `coding` connection does.
+    for name, toolset in (
+        ("memory.definitions.disputes", "readonly"),
+        ("conflicts.list", "readonly"),
+        ("conflicts.resolve", "coding"),
+    ):
+        assert name in named["reference.md"]
+        call = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": mcp_op.LOOM_OP_TOOL_NAME,
+                "arguments": {"op": name, "arguments": {}},
+            },
+        }
+        rewritten, refusal = mcp_op.route(call, toolset=toolset, auth=None)
+        assert refusal is None, refusal
+        assert rewritten["params"]["name"] == OPERATIONS_BY_NAME[name].mcp_tool_name
 
 
 def _matches(rule: str, command: str, strip_env: bool = True) -> bool:

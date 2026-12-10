@@ -10,10 +10,12 @@ state keeps.
 
 A pass reads the active sources and drops those whose namespace is inactive. The
 mirrored sources go first, starting work during the first quarter of the pass under
-their own document bound (`_sync_mirrored`); the namespace sources then have the rest of
-the pass. Among the namespace sources, those a namespace's admin asked to sync
-(`sync_now`) go first, the rest from where the previous pass stopped. Each source's turn
-holds the source's own lease, so two copies of the worker never sync it at once.
+their own document bound (`_sync_mirrored`), up to
+`knowledge_source_worker_turn_concurrency` worker copy turns at once and each native one
+alone; the namespace sources then have the rest of the pass. Among the namespace sources,
+those a namespace's admin asked to sync (`sync_now`) go first, the rest from where the
+previous pass stopped. Each source's turn holds the source's own lease, so two copies of
+the worker never sync it at once.
 
 A turn lists the source's files: every file on its first turn, when asked (`full`) and
 once `knowledge_source_sync_full_interval_seconds` have passed since the last full
@@ -59,8 +61,10 @@ one pass; the item and walk bounds keep it there.
 
 After the sync, the extraction leg mines into decision rows in the same namespace
 (`decision_extract.extract_document`, as `loom decisions extract` does) each of a
-namespace source's documents (a mirror's are never mined) whose stored revision is not
-the one last mined for it. The mined revision is kept per document in the source's sync
+namespace source's documents (a mirror's, and those of a source with `mine_decisions`
+off, are never mined) whose stored revision is not the one last mined for it. The
+registration is read again before each document, so mining turned off during a pass
+stops before the next one. The mined revision is kept per document in the source's sync
 state and written only after that document's extraction settled, so a document a turn
 wrote is mined on a later pass whatever stopped this one. A native document is written
 with a hash of its title and text, which its mined key carries, so a copy written again
@@ -80,6 +84,17 @@ lost.
 `knowledge_source_sync_documents_per_pass` bounds the files fetched, documents
 retired and documents mined for namespace sources in one pass. Mirrored sources
 have the separate `knowledge_source_mirror_documents_per_pass` bound.
+
+A sync request for a namespace source also leaves a marker
+(`store.source_requests`), from which the `knowledge_source_requests` worker starts
+the same turn within a minute (`source_requests`, `_prompt_start`): a prompt turn. It
+holds the same lease, writes as the same actor and records the same state; it mines
+nothing, which stays with the pass. A pass's turn clears the marker of the source it
+starts on, so one request starts one turn. A verified change notification leaves the
+same marker (`source_push.request_sync`); one that arrives during the turn its request
+started renews the request when the turn ends, and a turn that served a request and
+found nothing to write holds the next prompt turn for a sync interval
+(`_settle_request`).
 """
 
 from __future__ import annotations
@@ -91,8 +106,8 @@ import dataclasses
 import functools
 import logging
 import time
-from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections import Counter, defaultdict, deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -117,7 +132,8 @@ from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, Knowledg
 from server.knowledge.app import extractors, private_sync, writes
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import access_list, convert, transcripts
+from server.knowledge.app.in_flight import InFlight
+from server.knowledge.domain import access_list, convert, source_fields, transcripts
 from server.knowledge.domain.mcp_worker_source import worker_copied
 from server.knowledge.domain.sources import (
     GDRIVE_MIME_TYPES,
@@ -127,15 +143,18 @@ from server.knowledge.domain.sources import (
     include_in,
     is_worker_source,
     json_object,
+    mines,
     mirror_synced,
     mirror_uri,
     owner_only,
+    prompt_not_before,
     served,
     source_key,
     source_tag,
     turn_lease_name,
 )
 from server.knowledge.store import documents
+from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as store
 from server.llm import customer
 from server.memory.domain.provenance import pipeline_actor
@@ -151,6 +170,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("loom.knowledge.source_sync")
 
 WORKER = "knowledge_source_sync"
+# The worker whose turns start from a request marker; a prompt turn is recorded under it.
+REQUEST_WORKER = "knowledge_source_requests"
 # The share of the pass deadline after which no new source is started.
 _BUDGET_FRACTION = 0.75  # not a setting: the shape every cursor-resumed worker uses
 # The mirrored sources' share of the time a pass starts work in: every listing of theirs
@@ -192,6 +213,16 @@ _HELD: Held[tuple[str, str]] = Held()
 
 class SourceGone(Exception):
     """The source was removed or replaced during its turn: the turn stops."""
+
+
+class NoPromptTurn(Exception):
+    """A prompt turn does not start. With `wait_s` above 0 its marker stays, to be tried
+    again once that many seconds have passed; with 0 the marker no longer reads pending
+    (another copy's turn took it, or this start cleared it)."""
+
+    def __init__(self, wait_s: float = 0.0) -> None:
+        super().__init__()
+        self.wait_s = wait_s
 
 
 class SourcesFailed(RuntimeError):
@@ -457,7 +488,7 @@ async def run_sync(
         # A pass cancelled inside this source resumes at the next one.
         nxt = order[i + 1] if i + 1 < len(order) else (rest or order)[0]
         pass_context.set_cursor(_cursor_of(nxt))
-        turn = await _sync_one(src, states.get(_cursor_of(src), {}), run, result)
+        turn = await _sync_one(src, run, result)
         if turn is not None and turn.cut and not turn.documents_seen and i > len(asked):
             # Out of time before any file, on what earlier sources left: the next pass
             # starts here. The first of the rest moves on instead, so one slow source never
@@ -486,7 +517,9 @@ async def _sync_mirrored(
     document bound, the one synced longest ago first, so every source gets its turn
     however many there are. A sync request goes in that rotation
     too: a source whose turns keep ending incomplete (one with more changed files than
-    the bound) keeps its request, and going first on it would starve the rest."""
+    the bound) keeps its request, and going first on it would starve the rest. Up to
+    `knowledge_source_worker_turn_concurrency` worker copy turns run at once; a native
+    mirrored source's turn runs alone, once those in flight finish."""
     run = Pass(
         budget=whole.phase(1 - _MIRROR_SHARE),
         left=int(settings.knowledge_source_mirror_documents_per_pass),
@@ -496,14 +529,66 @@ async def _sync_mirrored(
         detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
         return str(detail.get("last_synced_at") or "")
 
-    for src in sorted(mirrored, key=synced_at):
-        if run.budget.exhausted():
+    order = _in_turn(mirrored, synced_at)
+    turns = InFlight(settings.knowledge_source_worker_turn_concurrency)
+    await turns.run(functools.partial(_start_mirrored, order, run, result))
+
+
+def _in_turn(
+    sources: list[KnowledgeSource], synced_at: Callable[[KnowledgeSource], str]
+) -> list[KnowledgeSource]:
+    """The sources synced longest ago first. Among those last synced at the same time (all
+    the never-synced ones, say), the orgs take turns, and within an org its namespaces, so
+    one tenant's many sources never hold a pass's turns from the others. Sources of one
+    namespace keep the order given."""
+    tied: dict[str, dict[str, dict[str, list[KnowledgeSource]]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(list))
+    )
+    for src in sources:
+        tied[synced_at(src)][src.org][src.namespace].append(src)
+    order: list[KnowledgeSource] = []
+    for at in sorted(tied):
+        orgs = tied[at]
+        order += _round_robin(
+            _round_robin(orgs[org][ns] for ns in sorted(orgs[org])) for org in sorted(orgs)
+        )
+    return order
+
+
+def _round_robin(lists: Iterable[list[KnowledgeSource]]) -> list[KnowledgeSource]:
+    """The first of each list, then the second of each, and so on; a list used up drops
+    out, so the work is one step per source."""
+    queues = [deque(x) for x in lists]
+    out: list[KnowledgeSource] = []
+    while queues:
+        out += [q.popleft() for q in queues]
+        queues = [q for q in queues if q]
+    return out
+
+
+async def _start_mirrored(
+    order: list[KnowledgeSource], run: Pass, result: PassResult, turns: InFlight
+) -> None:
+    """Start each mirrored turn in order. Once the phase is out of time, stopped, or a turn
+    raised, none starts; those in flight finish before the phase ends."""
+    for src in order:
+        # A native turn reads the document bound and spends it later, across awaits, so it
+        # runs with no other turn in flight; a worker copy reserves its place as it asks.
+        await turns.room()
+        if turns.error is not None or run.budget.exhausted():  # which checks for a stop
             return
+        if not worker_copied(src):
+            if run.left <= 0:
+                continue  # past the document bound: skipped without waiting for the others
+            await turns.settle(0)
+            if turns.error is not None or run.budget.exhausted():
+                return
+            if run.left > 0:
+                await _sync_one(src, run, result)
+            continue
         # A worker copy's access checks spend only time, so its turn starts past the
         # document bound; its copies wait for a pass with room.
-        if run.left <= 0 and not worker_copied(src):
-            continue
-        await _sync_one(src, states.get(_cursor_of(src), {}), run, result)
+        turns.start(_sync_one(src, run, result))
 
 
 async def _usable(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
@@ -533,11 +618,12 @@ def _requested(states: dict[str, dict[str, str]], src: KnowledgeSource) -> str:
 
 
 @contextlib.asynccontextmanager
-async def _source_turn(src: KnowledgeSource) -> AsyncIterator[leases.Lease]:
+async def _source_turn(src: KnowledgeSource, worker: str = WORKER) -> AsyncIterator[leases.Lease]:
     """The source's lease (LeaseBusy when another copy holds it), its tenant for
-    the embedding calls, and the worker's actor for every write."""
+    the embedding calls, and the worker's actor for every write. The turn's queries
+    and spend are attributed to `worker`."""
     pass_context.set_namespace(src.namespace)
-    set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
+    set_worker_identity(worker, org=src.org, namespace=src.namespace)
     async with leases.cluster_lease(
         turn_lease_name(src.org, src.namespace, src.name), ttl_s=_LEASE_TTL_S
     ) as lease:
@@ -546,20 +632,85 @@ async def _source_turn(src: KnowledgeSource) -> AsyncIterator[leases.Lease]:
 
 
 async def _sync_one(
-    src: KnowledgeSource, state: dict[str, str], run: Pass, result: PassResult
+    src: KnowledgeSource, run: Pass, result: PassResult, *, prompt: bool = False
 ) -> TurnResult | None:
+    """One source's turn. With `prompt`, the request worker's: `src` carries the
+    marker's org, namespace and name alone, and NoPromptTurn says the turn did not
+    start (`_prompt_start`)."""
     if not _mirrored(src):
-        return await _sync_turn(src, state, run, result)
+        return await _sync_turn(src, run, result, prompt=prompt)
     result.private_work = True
     with private_sync.scope():
-        return await _sync_turn(src, state, run, result)
+        return await _sync_turn(src, run, result)
+
+
+async def _turn_start(
+    src: KnowledgeSource, *, prompt: bool = False
+) -> tuple[KnowledgeSource, dict[str, str]]:
+    """The registration and the sync state a turn runs on, read under the namespace's
+    sources lease once the turn's own lease is held. The pass read both earlier, to
+    order the turns: another copy's turn, a request or an update may have written
+    since, and a turn run on the older copy would write its waits and bookkeeping
+    back over them. SourceGone when the source was removed or replaced since the pass
+    read it; OverloadedError when the sources lease stays busy past its wait. A pass's
+    turn of a source the request worker serves clears the source's pending marker: the
+    turn serves the request, which then starts no second one."""
+    async with source_ops.sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            if prompt:
+                return await _prompt_start(src)
+            fresh = await _registered(src)
+            if fresh is None:
+                raise SourceGone(_cursor_of(src))
+            states = await store.read_states(src.org, src.namespace, [src.name])
+            marked = served(fresh) and await request_markers.read(src.org, src.namespace, src.name)
+            if marked and not await source_ops.erasure_open(src.org, src.namespace):
+                await request_markers.write(src.org, src.namespace, src.name, pending=False)
+    return fresh, states.get(src.name) or {}
+
+
+async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str, str]]:
+    """The registration and the sync state a prompt turn runs on, its marker cleared;
+    the caller holds the turn's lease and the namespace's sources lease. NoPromptTurn
+    otherwise. Nothing is written when the marker no longer reads pending (another
+    copy's turn took it), and the marker stays (`wait_s`) while an erasure of the
+    namespace will still run or the gap since the source's last turn has not passed.
+    The marker is cleared, with no turn, when no prompt turn serves it: a source that
+    is gone or not shown to every reader of its namespace, an inactive namespace, a
+    state with no request, a last turn that did not end ok. A request, if there is
+    one, then stays for the pass."""
+    org, ns, name = src.org, src.namespace, src.name
+    if not await request_markers.read(org, ns, name):
+        raise NoPromptTurn
+    gap_s = float(settings.knowledge_source_sync_request_gap_seconds)
+    if await source_ops.erasure_open(org, ns):
+        raise NoPromptTurn(wait_s=gap_s)
+    fresh = await store.get_source(org, ns, name)
+    state: dict[str, str] = {}
+    if fresh is not None and served(fresh) and not await store.inactive_namespaces([(org, ns)]):
+        state = (await store.read_states(org, ns, [name])).get(name) or {}
+    detail = json_object(state.get("detail", ""))
+    asked = bool(detail.get("requested_at")) and str(detail.get("status") or "ok") == "ok"
+    hold_s = float(settings.knowledge_source_sync_interval_seconds)
+    not_before = prompt_not_before(detail, gap_s=gap_s, hold_s=hold_s) if asked else None
+    if not_before is not None:
+        wait_s = (not_before - datetime.fromisoformat(_now_iso())).total_seconds()
+        if wait_s > 0:
+            raise NoPromptTurn(wait_s=wait_s)
+    await request_markers.write(org, ns, name, pending=False)
+    if fresh is None or not asked:
+        raise NoPromptTurn
+    return fresh, state
 
 
 async def _sync_turn(
-    src: KnowledgeSource, state: dict[str, str], run: Pass, result: PassResult
+    src: KnowledgeSource, run: Pass, result: PassResult, *, prompt: bool = False
 ) -> TurnResult | None:
     try:
-        async with _source_turn(src):
+        async with _source_turn(src, REQUEST_WORKER if prompt else WORKER):
+            # A start that fails (a busy sources lease) ends the turn here: no turn
+            # runs on the pass's older copy, and nothing is written.
+            src, state = await _turn_start(src, prompt=prompt)
             try:
                 if src.credential_mode == "connected":
                     from server.knowledge.app.source_sync_connected import ensure_current
@@ -580,6 +731,11 @@ async def _sync_turn(
     except leases.LeaseBusy:
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
         return None
+    except SourceGone:
+        log.info("knowledge_source_sync: %s was removed before its turn", _cursor_of(src))
+        return None
+    except NoPromptTurn:
+        raise  # the request worker's to read: its marker waits, or is no longer pending
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
         result.turns.handled(src, kind="SYNC_FAILED" if _mirrored(src) else type(e).__name__)
         if _mirrored(src):
@@ -595,6 +751,12 @@ async def _sync_turn(
         if turn.status != "ok":
             _mirror_failure(src, result)
         return turn
+    _tally(src, turn, result)
+    return turn
+
+
+def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
+    """What a finished turn of a source that is no mirror's adds to the pass's result."""
     result.synced += 1
     result.changed += turn.changed
     result.removed += turn.removed
@@ -615,7 +777,6 @@ async def _sync_turn(
     if failed:
         result.failed += 1
         result.errors.append(f"{_cursor_of(src)}: {turn.status} {turn.error}".strip())
-    return turn
 
 
 def _mirrored(src: KnowledgeSource) -> bool:
@@ -1375,8 +1536,9 @@ def ours(src: KnowledgeSource, doc: documents.DocumentRow) -> bool:
     return doc.actor == SYNC_WORKER_ACTOR and tag in doc.tags
 
 
-async def require_current(src: KnowledgeSource) -> None:
-    """Raise SourceGone before a write if the native registration is no longer active."""
+async def require_current(src: KnowledgeSource) -> KnowledgeSource:
+    """The native registration as it is now, read before a write; SourceGone when it is
+    no longer active."""
     with sequential_reads():
         fresh = await source_ops.current_native_source(src)
     if fresh is None:
@@ -1393,6 +1555,7 @@ async def require_current(src: KnowledgeSource) -> None:
         from server.knowledge.app import crawl_authority
 
         await crawl_authority.current(src).validate()
+    return fresh
 
 
 @contextlib.asynccontextmanager
@@ -1440,9 +1603,12 @@ async def write_document(
     `source:<name>`, in a mirror `source-id:<id>` and, on a repository's trunk code
     namespace, its `repo:<id>`, class `imported`, with the source's kind and name, the
     item's id and revision and the conversion in its metadata, and the permission
-    list its turn read (`unread` outside a mirror). False, writing nothing, when
-    another writer took the address while the item was fetched: the check before the
-    fetch is seconds old by now."""
+    list its turn read (`unread` outside a mirror). The item's link at the store
+    (`webViewLink`) and its change time (`modifiedTime`) are the document's source link
+    and source date when a write would store them (`source_fields`); an item whose link
+    or revision is not one is written without. False, writing nothing, when another
+    writer took the address while the item was fetched: the check before the fetch is
+    seconds old by now."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
@@ -1473,6 +1639,8 @@ async def write_document(
         description=convert.description_of(content),
         tags=tags,
         metadata=metadata,
+        source_link=source_fields.stored_link(str(f.get("webViewLink") or "")),
+        source_modified_at=source_fields.stored_date(str(f.get("modifiedTime") or "")),
         original_bytes_b64=base64.b64encode(original).decode() if original else None,
         original_filename=str(f.get("name") or "") if original else "",
         blob_content_type=str(f.get("mimeType") or "") if original else "",
@@ -1487,6 +1655,7 @@ async def write_document(
                 if src.credential_mode in {"connected", "crawl"}
                 else None
             ),
+            duplicate_hints=False,  # no caller reads a sync write's answer
         )
     return True
 
@@ -1522,24 +1691,32 @@ async def retire(src: KnowledgeSource, uri: str) -> bool:
 async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnResult) -> None:
     """Record the turn in the source's sync state, under the namespace's sources
     lease like every other write of it. Nothing is written for a source removed or
-    replaced during the turn; a sync request made during it stays. A mirrored
+    replaced during the turn; a sync request other than the one in `read`, the state
+    the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
     source's namespace row keeps only its request, status and time: the rest is
-    derived from the mirror's documents, so it goes under the mirror (`mirror_state`)."""
+    derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
+    A complete turn that served a request settles it (`_settle_request`)."""
+    asked = json_object(read.get("detail", "")).get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
             if await _registered(src) is None:
                 return
             states = await store.read_states(src.org, src.namespace, [src.name])
             mirror_row = await mirror_state(src, turn.mirror) if turn.mirror else {}
+            # A marker written since the turn's start cleared it: asked for again.
+            again = bool(asked and turn.complete and served(src)) and await request_markers.read(
+                src.org, src.namespace, src.name
+            )
         current = states.get(src.name) or {}
         if _mirrored(src):
             await _write_mirrored_state(src, read, turn, current, mirror_row)
             return
         detail = json_object(current.get("detail", ""))
-        asked = json_object(read.get("detail", "")).get("requested_at")
         now = _now_iso()
         _record_turn(detail, turn, now)
         stamp = current.get("state_value", "")
+        if turn.changed or turn.removed:
+            detail.pop("request_idle_at", None)
         if turn.complete:
             # A change made after this listing is stamped later than anything it saw.
             stamp = max(turn.newest, stamp if valid_stamp(stamp) else "")
@@ -1548,7 +1725,25 @@ async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnRes
             if detail.get("requested_at") == asked:
                 detail.pop("requested_at", None)
                 detail.pop("full", None)
+                if asked:
+                    _settle_request(detail, turn, now, again=again)
         await store.write_state(src.org, src.namespace, src.name, state_value=stamp, detail=detail)
+
+
+def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again: bool) -> None:
+    """What a complete turn leaves in `detail` once the request it served is cleared.
+    Asked for `again` during the turn (a change notification that joined the request
+    wrote its marker, `source_push.request_sync`): a plain request takes its place, so
+    an edit the turn's listing was too early for gets a turn of its own. A turn that
+    ended ok and neither wrote nor retired a document holds the source's next prompt
+    turn for a sync interval (`prompt_not_before`): requests that concern none of its
+    documents start one turn per interval. The hold is left as it is by every other
+    turn, ended by one that wrote or retired a document, and never set once another
+    request was made during the turn, which only a person's request can be."""
+    if again:
+        detail["requested_at"] = source_ops._request_stamp()
+    if turn.status == "ok" and not (turn.changed or turn.removed):
+        detail["request_idle_at"] = now
 
 
 def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
@@ -1750,8 +1945,9 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
     from server.memory.app.decision_extract import no_model_error
 
     # A mirrored document is shown only to the readers its list admits, and a decision
-    # row to every reader of the namespace: nothing of a mirror is mined.
-    order = [s for s in order if served(s)]
+    # row to every reader of the namespace: nothing of a mirror is mined. Nor is a
+    # source whose mining is off.
+    order = [s for s in order if mines(s)]
     with sequential_reads():
         # What this pass's turns just wrote.
         states = await _states(order)
@@ -1945,9 +2141,11 @@ async def _extract_one(
     mined: _Mined,
     may_write: Callable[[], bool],
 ) -> bool:
-    """Mine one document; False when a hold or a lost lease stops the source's turn."""
+    """Mine one document; False when a hold, a lost lease or mining turned off stops
+    the source's turn."""
     uri, revision = doc["source_uri"], _mined_revision(doc)
-    await require_current(src)
+    if not mines(await require_current(src)):
+        return False  # turned off since the pass read the source: no later document
     pass_context.check_stop()  # a stopped pass or a lost worker's lease writes nothing
     run.left -= 1
     read_s = _read_deadline(run) - time.monotonic()
@@ -2104,7 +2302,9 @@ async def _write_mined(
 
 
 __all__ = [
+    "REQUEST_WORKER",
     "WORKER",
+    "NoPromptTurn",
     "Pass",
     "PassResult",
     "SourceGone",

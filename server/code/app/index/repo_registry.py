@@ -24,6 +24,7 @@ from typing import Any
 
 from server.code.domain.index.remote import parse_remote
 from server.code.domain.index.repos import (
+    WHOLE_TREE,
     RepoConfig,
     registry_repos,
     registry_unread,
@@ -121,7 +122,9 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         git_dir=git_dir_for(repo),
         git_remote=str(r.get("git_remote") or remote_for(repo)),
         git_branch=str(r.get("git_branch") or "master"),
-        path_prefixes=tuple(str(p) for p in (r.get("path_prefixes") or ()) if str(p)),
+        # A row with no prefixes (or only the empty one) is the whole tree, as an operator entry
+        # is: `()` would keep no path where a consumer tests `startswith(prefixes)`.
+        path_prefixes=tuple(str(p) for p in (r.get("path_prefixes") or ()) if str(p)) or WHOLE_TREE,
         github_token=decrypt_token(str(r.get("github_token_enc") or "")),
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         org_readable=False,
@@ -293,6 +296,32 @@ async def insert_entry(
             "version": time.time_ns(),
         }
     )
+
+
+async def registered(org: str, namespace: str) -> bool:
+    """Whether (org, namespace) holds an active registry row that is not a maintainer's
+    access row, read at the call: a repository another replica added is one before this
+    process's snapshot reads it. False with self-service off, where the snapshot reads no
+    registry either."""
+    if not settings.code_self_service_enabled:
+        return False
+    from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        return await CodeRepo().is_registered_repository(org, namespace)
+
+
+async def registered_namespaces(org: str) -> frozenset[str]:
+    """The namespaces of `org` that `registered` answers True for, in one read at the
+    call: for a check over many namespaces of one org. Empty with self-service off."""
+    if not settings.code_self_service_enabled:
+        return frozenset()
+    from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        return await CodeRepo().registered_repository_namespaces(org)
 
 
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:

@@ -25,7 +25,11 @@ async def test_rust_runner_finishes_and_reaps_test_processes(
     child_script = tmp_path / "child.py"
     child_script.write_text(
         "import os, pathlib, signal, sys\n"
-        'pathlib.Path(os.environ["PID_FILE"]).write_text(str(os.getpid()))\n'
+        # Renamed into place, so the file exists only once it holds the pid: the runner may
+        # kill this process between write_text's create and its write.
+        'staged = pathlib.Path(os.environ["PID_FILE"] + ".tmp")\n'
+        "staged.write_text(str(os.getpid()))\n"
+        'os.replace(staged, os.environ["PID_FILE"])\n'
         'if os.environ["OUTCOME"] in ("timeout", "cancel", "exited-parent"):\n'
         "    while True: signal.pause()\n"
         'if os.environ["OUTCOME"] == "failure":\n'

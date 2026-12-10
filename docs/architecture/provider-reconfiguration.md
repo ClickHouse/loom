@@ -60,16 +60,18 @@ A failed startup likewise cannot certify unfinished producers. Model-transition
 `drained` is reversible and does not certify permanent retirement.
 
 A process cannot certify its own retirement on a host that gives no process identity
-(no readable `/proc`), or under ClickHouse storage authority before the deployment has
+(neither a readable `/proc` nor macOS, whose kernel gives its boot session and each
+process's start), or under ClickHouse storage authority before the deployment has
 recorded that authority (a boot with `LOOM_BOOT_MIGRATE` on records it). The process can
-supply neither itself, so it stops retrying once its writes have settled: a `loom` command
-logs one warning and exits with the status of its work, a server's shutdown logs the
-reason, and the row stays nonretired, so a transition waits for it. No command can retire
-a row written without a process identity, because nothing proves its process stopped, and
-Loom has no other recovery for that row. A deployment that will run a transition runs its
-servers and native commands only on hosts with a readable `/proc`. A command that returned,
-and whose writes or retirement then do not settle within
-`LOOM_NATIVE_COMMAND_DRAIN_TIMEOUT_S`, exits 1 with one line that names its participant.
+supply neither itself, so it stops retrying once its writes have settled: a `loom`
+command logs one warning and exits with the status of its work, a server's shutdown logs
+the reason, and the row stays nonretired, so a transition waits for it. No command can
+retire a row written without a process identity, because nothing proves its process
+stopped, and Loom has no other recovery for that row. A deployment that will run a
+transition runs its servers and native commands only on Linux hosts with a readable
+`/proc` or on macOS. A command that returned, and whose writes or retirement then do not
+settle within `LOOM_NATIVE_COMMAND_DRAIN_TIMEOUT_S`, exits 1 with one line that names its
+participant.
 
 The ninth `host_proof` field, `cell-retirement-v1`, identifies this lifecycle.
 Only the guarded shutdown or verified-death writer publishes certified retirement.
@@ -102,7 +104,8 @@ and the old probed width before rebuilding serving calibration.
 `loom participant retire` verifies a stopped process only from the participant's
 recorded verification context: the same host name, kernel boot and PID namespace.
 It does not compare container identities, so the context lasts as long as the
-recorded PID namespace and kernel boot do.
+recorded PID namespace and kernel boot do. On macOS the boot session id alone names
+the boot, since a Mac's host name follows its network.
 
 | The recorded context                                                                                                                      | Where the command can verify the process                                                                            |
 | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -121,7 +124,10 @@ identities, not a current lifecycle participant whose context was lost.
 ## Rebuild staging
 
 The rebuild inventory accounts for all known live vector columns. History vectors
-are preserved; caches and derived code prefixes have separate actions. Unknown
+are preserved; caches and derived code prefixes have separate actions. The index
+table `chunk_vectors` has the `derive_index` action: its rows are copies of `chunks`
+vectors under a vector index of one width, so it gets no staging copy and no prepared
+table, and [publication](#publication-primitives) empties it. Unknown
 vector surfaces fail the preflight instead of being silently omitted.
 
 The implemented staging primitives require an exclusive coordinator lease and
@@ -253,6 +259,18 @@ views are preserved, and view rebinding completes before backup cleanup.
 Discovery follows the source tables' `dependencies_database` and
 `dependencies_table` arrays, not their asynchronous loading dependencies.
 Missing view metadata and cross-database dependencies fail closed.
+
+After the last replacement table is live and before the views are re-created,
+publication resets the `derive_index` surface
+(`server/insights/store/provider_index.py`). `chunk_vectors` is truncated when it holds
+rows; the statement carries `max_table_size_to_drop = 0`, so the server's table-size
+limit does not refuse it. Its index is dropped and declared again when the declared
+dimension or quantization differs from the active model's width
+([the index table](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)),
+and ClickHouse then refuses every insert of another width. Each statement is decided by
+what the table holds and declares, so a publication repeated after a lost response
+truncates nothing twice and leaves a declared index alone; at most it sends a
+`DROP INDEX IF EXISTS` that finds no index. No worker writes the table, so it stays empty afterwards.
 
 These one-way renames leave a temporary gap at the live name. All readers and
 writers must remain drained until every table is published and verified. The

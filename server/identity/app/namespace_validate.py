@@ -47,6 +47,7 @@ from server.identity.api.models_namespace_catalog import (
 from server.identity.app.report_rules import RuleContract, RuleLog, attach_evidence
 from server.memory.app import code_unlinked
 from server.memory.app.search import pg_validation
+from server.memory.domain.trust import STALE_SQL
 
 log = logging.getLogger(__name__)
 
@@ -179,7 +180,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         "warning",
         "A write flagged as semantically colliding with an existing fact, "
         "still unresolved past conflict_age_seconds. Resolve it with "
-        "conflicts.resolve (keep / replace / allow) or in the dashboard's Review queue.",
+        "conflicts.resolve (revise / contract / allow) or in the dashboard's Review queue.",
         f"""
         SELECT count() OVER () AS total, memory_key,
                toString(memory_id) AS memory_id,
@@ -260,9 +261,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         SELECT count() OVER () AS total, memory_key,
                toString(memory_id) AS memory_id, verified_by, verified_at,
                dateDiff('day', verified_at, now()) AS attested_days_ago
-        {_LIVE} AND verified_by != ''
-          AND (verified_sha256 = '' OR content_sha256 IN ('', '0')
-               OR verified_sha256 != content_sha256)
+        {_LIVE} AND {STALE_SQL}
         ORDER BY verified_at ASC
         LIMIT {{lim:UInt32}}
         """,
@@ -591,6 +590,18 @@ def _code_unlinked(params: dict[str, Any]) -> Callable[[str], Awaitable[list[dic
         return [{"total": len(found), **m} for m in found[: params["lim"]]]
 
     return rows
+
+
+def meaning(check: str) -> str:
+    """The detail sentence of a check; '' for a check this build does not know."""
+    if check in _CHECKS:
+        return _CHECKS[check][1]
+    if check in _CODE_UNLINKED:
+        return _CODE_UNLINKED[check][1]
+    return {
+        "code_links_stale": _CODE_LINKS_STALE[1],
+        "code_rename_edits": _CODE_RENAME_EDITS[1],
+    }.get(check, "")
 
 
 async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceValidateOutput:

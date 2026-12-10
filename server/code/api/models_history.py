@@ -521,7 +521,8 @@ class CodeBlameRangeOutput(BaseModel):
     # candidates | no_candidates | unknown | introduced_unknown (stage introduced:
     # blame saw no in-window line; the list is the file-touching fallback)
     verdict: str = "unknown"
-    # window_unresolved | path_not_indexed | blame_failed | ledger_failed | tracker_unavailable
+    # window_unresolved | path_not_indexed | range_past_end | blame_timed_out | blame_failed |
+    # ledger_failed | tracker_unavailable
     causes: list[str] = Field(default_factory=list)
     # exact when the blame leg ran (line attribution), lower_bound when only
     # the ledger answered (file-level) or the introduced stage is blameless
@@ -578,15 +579,19 @@ class CodeSymbolHistoryInput(_CodeIdentity):
     linked issues, reverts, inline review comments inside its span), and — through the
     tracker namespace bound to this code namespace — which of those diffs name the
     function, their test presence, CI result and first release, the issues traced back
-    to them, and the open issues that name it today. `name` is a qualified symbol or a
-    `path:line`; `symbol_id` wins when given."""
+    to them, and the open issues that name it today. `name` is a qualified symbol, a
+    `path:symbol` or a `path:line`; `symbol_id` wins when given."""
 
-    # A qualified symbol name or `path:line`.
+    # A qualified symbol name, `path:symbol` or `path:line`.
     name: str = Field(default="", max_length=300)
     # An index symbol id; wins over `name`.
     symbol_id: str = Field(default="", max_length=200)
     # At most this many PR rows, newest first (1–120, the PRs the op reads).
     limit: int = Field(default=15, ge=1, le=PR_WINDOW)
+    # Read the record as it stood at this time (ISO-8601 or `7 days ago`): PRs merged,
+    # review comments left and traced issues opened before it; no open issues. "" = up to
+    # the indexed head.
+    before: str = Field(default="", max_length=40)
     # "name or symbol_id is required" is the handler's check, raised after
     # the namespace gate
 
@@ -594,7 +599,8 @@ class CodeSymbolHistoryInput(_CodeIdentity):
 class CodeSymbolHistoryOutput(BaseModel):
     # history | no_history | unknown
     verdict: str = "unknown"
-    # symbol_unresolved | symbol_ambiguous | tracker_unavailable
+    # symbol_unresolved | symbol_ambiguous | tracker_unavailable | issue_times_unread (with
+    # `before`: the traced issues' opening times were not read, so none is counted)
     causes: list[str] = Field(default_factory=list)
     # Always `lower_bound`: the PRs are those the ledger holds over the definition's file.
     epistemic: str = "lower_bound"
@@ -605,8 +611,9 @@ class CodeSymbolHistoryOutput(BaseModel):
     ambiguous: bool = False
     # With `ambiguous`: up to 20 qualified names to pick from.
     candidates: list[str] = Field(default_factory=list)
-    # newest first: {pr_number, title, author, merged_at, is_revert, is_fix,
-    #  touches_symbol true|named|false|unknown, linked_issues[{number,title,state}],
+    # newest first: {pr_number, title, author, merged_at, merge_sha (when recorded),
+    #  is_revert, is_fix, touches_symbol true|named|false|unknown,
+    #  linked_issues[{number,title,state}],
     #  comments_on_symbol, qa{has_test, ci_result, first_release, caused[], names[]}}
     prs: list[dict[str, Any]] = Field(default_factory=list)
     # inline review comments inside the symbol's span, newest first (≤5)
@@ -616,11 +623,17 @@ class CodeSymbolHistoryOutput(BaseModel):
     # {prs_total, named_prs, fix_prs, named_fix_prs, reverts, caused_issues[],
     #  open_issues_naming, last_touched, oldest_in_window, authors[], note}
     summary: dict[str, Any] = Field(default_factory=dict)
+    # Up to 3 PRs behind named_fix_prs, reverts and caused_issues, strongest first, each
+    # with its title, merge date, kinds and a code.test_gate query for the tests it changed.
+    regression_prs: list[dict[str, Any]] = Field(default_factory=list)
     # The tracker namespace that answered the QA side; "" when none is bound or
     # its read failed.
     tracker_namespace: str = ""
     # True when a tracker is bound but its read failed.
     tracker_unavailable: bool = False
+    # The `before` the record was read under, in UTC (`2024-05-01T12:00:00Z`); "" when it
+    # was read up to the indexed head.
+    before: str = ""
     # Id of this call's trace row; pass it to `code.outcome`. Empty on an unresolved
     # or ambiguous name.
     trace_run_id: str = ""

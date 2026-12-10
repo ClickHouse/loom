@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
-import type { Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, RequestOpts } from "../api";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
 
@@ -29,6 +29,11 @@ export interface KnowledgeEntry {
   original_filename?: string;
   /** First ~200 chars of extracted text — UI snippet. */
   content_preview?: string;
+  /** The https link to where the document came from, and when its source last changed
+   *  (ISO 8601, UTC). One the document has comes with its row, named in `fields` or not;
+   *  absent or null for a document without one, and from a server that serves neither. */
+  source_link?: string | null;
+  source_modified_at?: string | null;
 }
 
 export interface KnowledgeListResponse {
@@ -50,6 +55,9 @@ export async function listKnowledge(
     uriPrefix?: string[];
     /** Also the documents of these namespaces, each read-checked. */
     namespaces?: string[];
+    /** Newest first by upload (`ingested`, the default) or by the document's date at its
+     *  source (`recent`); a cursor continues only in the order it was made in. */
+    order?: "ingested" | "recent";
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -62,6 +70,8 @@ export async function listKnowledge(
     include_superseded: opts.include_superseded || false,
     limit: opts.limit || 100,
     ...(opts.uriPrefix?.length ? { uri_prefix: opts.uriPrefix } : {}),
+    // The default order is sent as no key: the request a build without `order` reads.
+    ...(opts.order === "recent" ? { order: opts.order } : {}),
     // The fields the caller reads; unset, every field.
     ...(opts.fields ? { fields: opts.fields } : {}),
   };
@@ -211,17 +221,91 @@ export interface KnowledgeDocument {
   doc_id?: string | null;
   /** The document's revision: 0 for one that has no revision number. */
   revision?: number | null;
+  /** For a file Loom extracted: how much of it the text holds. */
+  coverage?: KnowledgeCoverage | null;
+  /** The hash the server stores for the title and the text; a review sends it back. Absent
+   *  from a server that serves none, and null for a document stored without one. */
+  content_sha256?: string | null;
+  // Only on a read at a record time or of one revision.
+  /** `exact`: the document as it is now, unchanged since. `identified`: the passages of
+   *  then under `passages`, with today's title and tags. */
+  as_recorded?: "" | "exact" | "identified";
+  passages?: DocumentPassage[] | null;
+  /** When the ingestion answered was recorded, and when it was retired. */
+  recorded_at?: string | null;
+  superseded_at?: string | null;
+  since?: "current" | "changed" | "deleted" | null;
+  /** Restored after the time asked with no recorded delete time: it may have been
+   *  deleted then. */
+  restored_since?: boolean;
+  history_coverage?: Coverage | null;
 }
 
+/** One passage of a document as an earlier ingestion wrote it. */
+export interface DocumentPassage {
+  chunk_idx: number;
+  /** The stamp of the ingestion that wrote the passage. */
+  doc_version: number;
+  /** The document revision the passage was written as; 0 or absent when it records none. */
+  revision?: number;
+  content: string;
+  section_path?: string[];
+}
+
+/** What an extraction read of a file: `extracted` of `total` units, the units that failed
+ *  and what the text cannot serve. */
+export interface KnowledgeCoverage {
+  unit?: string;
+  total?: number;
+  extracted?: number;
+  failed?: unknown[];
+  lost?: string[];
+}
+
+/** The document at `sourceUri`: as it is now, as recorded at `knownAsOf`, or one
+ *  `revision` of it (`knowledge.get`). */
 export async function getKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
+  opts: RequestOpts & { knownAsOf?: string; revision?: number } = {},
 ): Promise<KnowledgeDocument> {
-  return post<KnowledgeDocument>("/v1/knowledge.get", {
-    org: id.org,
-    namespace: id.namespace,
-    source_uri: sourceUri,
-  });
+  return post<KnowledgeDocument>(
+    "/v1/knowledge.get",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      source_uri: sourceUri,
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+      ...(opts.revision ? { revision: opts.revision } : {}),
+    },
+    opts.signal,
+  );
+}
+
+/** One ingestion of a document (`revisions` of `knowledge.inspect`). */
+export interface DocumentRevision {
+  doc_version: number;
+  /** 0 for chunks written before they recorded a revision. */
+  revision: number;
+  recorded_at: string;
+  /** Null while the ingestion is live. */
+  retired_at: string | null;
+  passages: number;
+}
+
+/** The ingestions of the document at `sourceUri`, newest first (`knowledge.inspect` of
+ *  the one document); null when the namespace holds none there or the read failed. */
+export async function documentRevisions(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  opts: RequestOpts = {},
+): Promise<DocumentRevision[] | null> {
+  const r = await post<{ listed: { revisions?: DocumentRevision[] | null }[] }>(
+    "/v1/knowledge.inspect",
+    { org: id.org, namespace: id.namespace, source_uri: sourceUri },
+    opts.signal,
+  );
+  return r.listed[0]?.revisions ?? null;
 }
 
 // The characters of a quote one knowledge.citations.check citation takes (its `quote`
@@ -302,6 +386,10 @@ export async function addKnowledge(
     description?: string;
     tags?: string[];
     upsert?: boolean;
+    /** The document's source link and source date. A write that leaves one out stores
+     *  the document without it, so a replace sends back what it read. */
+    source_link?: string;
+    source_modified_at?: string;
   },
 ): Promise<KnowledgeAddResponse> {
   const body: Record<string, unknown> = {
@@ -312,11 +400,26 @@ export async function addKnowledge(
     title: opts.title || "",
     description: opts.description || "",
     tags: opts.tags || [],
+    ...(opts.source_link ? { source_link: opts.source_link } : {}),
+    ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
   };
   // knowledge.upsert replaces existing chunks for the same source_uri;
   // knowledge.add is add-only and 409s on duplicates. Default to upsert.
   const path = opts.upsert === false ? "/v1/knowledge.add" : "/v1/knowledge.upsert";
   return post<KnowledgeAddResponse>(path, body);
+}
+
+/** Where the copy a passage reads came from: an assigned source's upload or an MCP worker copy. */
+export interface SyncedFrom {
+  /** The source's name in the passage's namespace. */
+  name: string;
+  document_id: string;
+  /**
+   * How old the copy's text is at most, ISO UTC: an assigned source's last verified turn,
+   * an MCP worker copy's last read that matched its text; "" when unknown.
+   */
+  synced_at: string;
+  uploaded_by: string;
 }
 
 /** A passage `knowledge.search` found: its document, where it sits (`locator`, read for
@@ -335,16 +438,58 @@ export interface KnowledgeHit {
   keys_matched?: string[];
   /** The namespace the passage is in, on a search of several. */
   namespace?: string;
+  /** Set for a passage of an imported copy; a server older than the field sends none. */
+  synced_from?: SyncedFrom | null;
+  /** How the passage may be used. `freshness.source` is `not_syncing` for a copy whose
+   *  source needs a person, failed its last turn or was verified by nobody for over a
+   *  day; a server older than the field sends none. */
+  use_guidance?: { next_step: string; reasons: string[]; freshness?: { source?: string } } | null;
+  // The passage's document; a server older than these fields sends none.
+  /** Its title; "" when it has none. */
+  title?: string;
+  /** The https link to it at its source; shown only through `displayLink`. */
+  source_link?: string | null;
+  /** When its source last changed, ISO 8601 in UTC. */
+  source_modified_at?: string | null;
+  // Only on a search at a record time.
+  /** When the passage's ingestion was recorded. */
+  recorded_at?: string | null;
+  since?: "current" | "changed" | null;
+  /** Its document was restored after the time asked with no recorded delete time. */
+  restored_since?: boolean;
 }
 
-/** The namespace's best `topK` passages that answer `query`, best first (`knowledge.search`). */
+/** A searched namespace whose method is `hnsw` that a search ranked by brute force. */
+export interface VectorIndexSkip {
+  namespace: string;
+  /** Why, in the server's word: `building`, `merging`, `filtered`, `page_size`,
+   *  `requested`, `unverified` or `failed`. */
+  reason: string;
+}
+
+/** What `knowledge.search` answers: the passages, best first, and how their vector leg
+ *  was ranked. */
+export interface KnowledgeSearchResult {
+  results: KnowledgeHit[];
+  // A server older than the two fields sends neither.
+  /** The methods that ranked the vector leg: `brute_force`, `hnsw` or both; empty when no
+   *  vector leg ran. */
+  vector_methods?: string[];
+  vector_index_skipped?: VectorIndexSkip[];
+  /** What the answer covers, on a search at a record time; an answer to one without it
+   *  is from a server that did not read the time. */
+  coverage?: Coverage | null;
+}
+
+/** The namespace's best `topK` passages that answer `query` (`knowledge.search`), as they
+ *  are now or, with `knownAsOf`, among the passages recorded by that time. */
 export async function searchKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   query: string,
   topK: number,
-  opts: RequestOpts & { namespaces?: string[] } = {},
-): Promise<KnowledgeHit[]> {
-  const r = await post<{ results: KnowledgeHit[] }>(
+  opts: RequestOpts & { namespaces?: string[]; knownAsOf?: string } = {},
+): Promise<KnowledgeSearchResult> {
+  return post<KnowledgeSearchResult>(
     "/v1/knowledge.search",
     {
       org: id.org,
@@ -354,10 +499,77 @@ export async function searchKnowledge(
       namespace_scope: "this",
       // Exactly these besides `namespace`, in place of the scope.
       ...(opts.namespaces?.length ? { namespaces: opts.namespaces } : {}),
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
     },
     opts.signal,
   );
-  return r.results;
+}
+
+/** A namespace's document vector search method. */
+export type VectorSearchMethod = "brute_force" | "hnsw";
+
+/** What `knowledge.vector_search_status` answers: the method chosen, the state of the
+ *  index, and what an index of the namespace costs. */
+export interface VectorSearchStatus {
+  /** What was chosen; `brute_force` for a namespace that never set it. */
+  method: VectorSearchMethod;
+  /** `off` (no index), `building`, `ready` or `failed`. */
+  state: string;
+  /** Whether a search that sets only its query uses the index now. */
+  serving: boolean;
+  /** One sentence on why such a search does not use the index; "" when it does. */
+  detail?: string;
+  /** The namespace's live chunks, and the rows the index holds. */
+  chunks_live: number;
+  chunks_indexed?: number;
+  /** recall@10 of the index against the exact scan on 30 of the namespace's own chunks;
+   *  null before a build checked it. */
+  checked_recall?: number | null;
+  /** The index's bytes on disk, and the bytes of its graphs in ClickHouse's memory. */
+  index_bytes?: number;
+  memory_bytes?: number;
+  /** What an index of the namespace's live chunks would take. */
+  estimate: { storage_bytes: number; memory_bytes: number; build_seconds: number };
+  /** The benchmark row nearest the namespace's size at the deployment's vector width, for
+   *  the default search on synthetic vectors; null when the benchmark has none. */
+  reference?: {
+    chunks: number;
+    recall_hnsw: number;
+    recall_brute_force: number;
+    p95_hnsw_ms: number;
+    p95_brute_force_ms: number;
+  } | null;
+  /** Whether `hnsw` may be set now, and the sentence a set to it is refused with. */
+  eligible: boolean;
+  refusal?: string;
+}
+
+/** A namespace's document vector search method and the status of its index
+ *  (`knowledge.vector_search_status`). */
+export async function vectorSearchStatus(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: RequestOpts = {},
+): Promise<VectorSearchStatus> {
+  return post<VectorSearchStatus>(
+    "/v1/knowledge.vector_search_status",
+    { org: id.org, namespace: id.namespace },
+    opts.signal,
+  );
+}
+
+/** Set a namespace's document vector search method (`knowledge.vector_search_set`); the
+ *  answer is the status after the call. A dry run changes nothing. */
+export async function vectorSearchSet(
+  id: Pick<Identity, "org" | "namespace">,
+  method: VectorSearchMethod,
+  dryRun = false,
+): Promise<VectorSearchStatus> {
+  return post<VectorSearchStatus>("/v1/knowledge.vector_search_set", {
+    org: id.org,
+    namespace: id.namespace,
+    method,
+    dry_run: dryRun,
+  });
 }
 
 /** One format `knowledge.formats` lists: the names that select it, and whether a
@@ -428,6 +640,9 @@ export interface KnowledgeIngestFields {
   description?: string;
   tags?: string[];
   allow_partial?: boolean;
+  /** The document's source link and source date, as `addKnowledge` takes them. */
+  source_link?: string;
+  source_modified_at?: string;
   /** Publish only over this revision (0: only when none is live, else `revision_conflict`);
    *  unset publishes over any. */
   expected_revision?: number;
@@ -447,6 +662,8 @@ export async function ingestKnowledge(
     description: opts.description || "",
     tags: opts.tags || [],
     allow_partial: !!opts.allow_partial,
+    ...(opts.source_link ? { source_link: opts.source_link } : {}),
+    ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
     ...(opts.expected_revision === undefined ? {} : { expected_revision: opts.expected_revision }),
   });
 }
@@ -463,7 +680,7 @@ export interface KnowledgeIngestStatus {
   error_message: string;
   format: string;
   /** How much of the file made it into the document (`lost`: capabilities it could not serve). */
-  coverage: { unit?: string; total?: number; extracted?: number; failed?: unknown[]; lost?: string[] } | null;
+  coverage: KnowledgeCoverage | null;
   warnings: string[];
   chunks: number;
   revision: number;
@@ -666,7 +883,8 @@ export interface ImportCuratedRow {
   memory_key: string;
   section_heading: string;
   bytes_written: number;
-  verdict: "written" | "merged" | "duplicate" | "rejected_pinned" | "skipped";
+  /** `rejected_checks_required`: a required regression suite holds the section's text. */
+  verdict: "written" | "merged" | "duplicate" | "rejected_pinned" | "rejected_checks_required" | "skipped";
   rejection_reason: string;
   pinned_blocker_id: string | null;
 }

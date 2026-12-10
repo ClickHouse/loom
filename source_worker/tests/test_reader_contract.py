@@ -1,5 +1,5 @@
 """What every source reader keeps, whatever its protocol. A case is one reader kind over
-a scripted upstream; the mapped reader is the first."""
+a scripted upstream: the mapped reader and the sitemap reader."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from loom_source_worker.sync_types import (
     ToolDefinition,
     ToolResult,
 )
+from site_fakes import Site, index, profile, urlset
+from site_fakes import page as html_page
 
 _LIST = ToolDefinition("list", {"type": "object"}, {"type": "object"}, True)
 _GET = ToolDefinition("get", {"type": "object"}, {"type": "object"}, True)
@@ -129,14 +131,19 @@ class _MappedCase:
     def reader(self) -> SourceReader:
         return MappedReader(_mapping(), self.upstream, items=[], scope="space")
 
+    def bounded_reader(self) -> SourceReader:
+        """A reader whose call stops after two of the listing's three pages."""
+        bounded = _raw()
+        bounded["limits"]["max_pages_per_turn"] = 2
+        return MappedReader(_mapping(bounded), self.upstream, items=[], scope="space")
+
     def partial_readers(self) -> list[SourceReader]:
         """Each way this reader's listing falls short of naming every document."""
-        bounded, undeclared, selected = _raw(), _raw(), _raw()
-        bounded["limits"]["max_pages_per_turn"] = 2
+        undeclared, selected = _raw(), _raw()
         undeclared["list"]["complete"] = False
         del selected["list"]
         return [
-            MappedReader(_mapping(bounded), self.upstream, items=[], scope="space"),
+            self.bounded_reader(),
             MappedReader(_mapping(undeclared), self.upstream, items=[], scope="space"),
             MappedReader(_mapping(selected), self.upstream, items=["page-1", "page-2"], scope=""),
             MappedReader(_mapping(selected), self.upstream, items=[], scope=""),
@@ -146,7 +153,55 @@ class _MappedCase:
         self.upstream.readable = False
 
 
-@pytest.fixture(params=[_MappedCase])
+class _SitemapCase:
+    """The sitemap reader over a scripted origin: five pages, which a sitemap index
+    names in three files of two, two and one."""
+
+    missing, present = "/guide/page-9", "/guide/page-1"
+
+    def __init__(self) -> None:
+        self.texts = [f"The whole text of page {n}." for n in range(1, 6)] + ["Title of page-1"]
+        self.site = Site(self._files())
+
+    def _files(self) -> dict[str, bytes]:
+        paths = [f"/guide/page-{n}" for n in range(1, 6)]
+        files = {
+            path: html_page("Title of " + path.rsplit("/", 1)[-1], f"<p>{text}</p>")
+            for path, text in zip(paths, self.texts, strict=False)
+        }
+        files["/sitemap.xml"] = index("/sitemaps/1.xml", "/sitemaps/2.xml", "/sitemaps/3.xml")
+        for number, start in ((1, 0), (2, 2), (3, 4)):
+            files[f"/sitemaps/{number}.xml"] = urlset(*paths[start : start + 2])
+        return files
+
+    def reader(self) -> SourceReader:
+        return self.site.reader()
+
+    def bounded_reader(self) -> SourceReader:
+        """A reader whose call stops after two of the sitemap's three files."""
+        return self.site.reader(files_per_call=2)
+
+    def partial_readers(self) -> list[SourceReader]:
+        """Each way this reader's listing falls short of naming every page."""
+        missing, ended_early, elsewhere = (Site(self._files()) for _ in range(3))
+        del missing.files["/sitemaps/2.xml"]
+        ended_early.files["/sitemaps/3.xml"] = ended_early.files["/sitemaps/3.xml"][:-20]
+        elsewhere.files["/sitemap.xml"] = index(
+            "/sitemaps/1.xml", "https://other.example.com/sitemaps/2.xml"
+        )
+        return [
+            self.bounded_reader(),
+            self.site.reader(profile(max_pages=5)),
+            missing.reader(),
+            ended_early.reader(),
+            elsewhere.reader(),
+        ]
+
+    def lose_scope(self) -> None:
+        self.site.lost = True
+
+
+@pytest.fixture(params=[_MappedCase, _SitemapCase])
 def case(request: pytest.FixtureRequest) -> Any:
     return request.param()
 
@@ -179,10 +234,22 @@ async def test_gone_needs_the_scope_to_stay_readable(case: Any) -> None:
 async def test_a_reader_without_a_complete_listing_never_reports_absence(case: Any) -> None:
     pages = await _pages(case.reader())
     assert [page.complete for page in pages] == [False, False, True]
+    assert [page.more for page in pages] == [True, True, False]
     assert [page.gone for page in pages] == [[], [], []]
     for reader in case.partial_readers():
         partial = await _pages(reader)
         assert partial and not any(page.complete or page.gone for page in partial)
+        # Nor does the call that goes on from where that one stopped: a listing that
+        # resumes names only the rest of it.
+        rest = await _pages(reader, partial[-1].checkpoint)
+        assert rest and not any(page.complete or page.gone for page in rest)
+
+
+async def test_a_call_that_stops_before_the_listings_end_says_more_is_left(case: Any) -> None:
+    first = await _pages(case.bounded_reader())
+    assert [page.more for page in first] == [True, True]
+    rest = await _pages(case.bounded_reader(), first[-1].checkpoint)
+    assert [page.more for page in rest] == [False]
 
 
 async def test_a_checkpoint_holds_no_document_text(case: Any) -> None:
@@ -247,7 +314,9 @@ async def test_a_listing_resumes_from_its_checkpoint_and_then_filters_by_time() 
     rest = await _pages(
         MappedReader(_mapping(raw), upstream, items=[], scope="space"), first[-1].checkpoint
     )
-    assert [len(first), len(rest)] == [2, 1] and rest[-1].complete
+    # The second call ends the listing, and has named only its last page.
+    assert [len(first), len(rest)] == [2, 1]
+    assert (rest[-1].more, rest[-1].complete) == (False, False)
     # The newest time, listed in the first turn, is carried to the end of the listing,
     # and the next listing trails it by 60 s.
     assert json.loads(rest[-1].checkpoint)["since"] == "2026-01-04T23:59:00Z"
@@ -284,7 +353,7 @@ async def test_an_edit_made_while_a_listing_runs_is_inside_the_next_listing_by_t
     clock[0] += timedelta(minutes=5)
     upstream.edited = {"page-1": "2026-01-06T12:00:10Z", "page-5": "2026-01-06T12:03:20Z"}
     rest = await _pages(reader(), first[-1].checkpoint)
-    assert rest[-1].complete
+    assert not rest[-1].more
     # The next listing starts a minute before this one began, so it names page-1's edit.
     assert json.loads(rest[-1].checkpoint)["since"] == "2026-01-06T11:59:00Z"
 

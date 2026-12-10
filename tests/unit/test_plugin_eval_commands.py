@@ -12,10 +12,17 @@ files on disk:
   case directory's name when neither sets one;
 - `--case <glob>` keeps a case whose whole name the glob matches;
 - `--tag <tags...>` keeps a case that carries any of the given tags.
+
+Each case also names a scaffold script in its `case.yaml`, which a run executes
+only with `--scaffold`
+(https://code.claude.com/docs/en/plugin-evals#seed-the-workspace-or-conversation):
+without the flag a session starts with no saved credential and no file, so the
+documented commands carry it.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from fnmatch import fnmatchcase
@@ -29,6 +36,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 EVALS = ROOT / "integrations" / "claude-code-plugin" / "evals"
 PAGES = ("integrations/claude-code-plugin/evals/README.md", "docs/benchmarks/skill-eval.md")
+# The script every case's scaffold script sources.
+SESSION_SCRIPT = EVALS / "session.sh"
+_SOURCED = re.compile(r'^source "\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)/(\S+)"$', re.MULTILINE)
 _FENCED = re.compile(r"^```[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 
@@ -52,10 +62,13 @@ def _fields(case_dir: Path) -> dict[str, Any]:
     return fields
 
 
+def _case_dirs() -> list[Path]:
+    return sorted({p.parent for kind in ("prompt.md", "case.yaml") for p in EVALS.rglob(kind)})
+
+
 def _cases() -> list[Case]:
-    dirs = {p.parent for kind in ("prompt.md", "case.yaml") for p in EVALS.rglob(kind)}
     cases = []
-    for case_dir in sorted(dirs):
+    for case_dir in _case_dirs():
         fields = _fields(case_dir)
         cases.append(
             Case(
@@ -113,3 +126,33 @@ def test_documented_eval_command_selects_exactly_one_skills_cases(page: str) -> 
             if missed:
                 problems.append(f"`{shown}` leaves out {missed} of {skills[0]}")
     assert not problems, f"{page}: " + "; ".join(problems)
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_documented_eval_command_runs_the_scaffold_scripts(page: str) -> None:
+    """A command without `--scaffold` fails: the run skips every case's script, so
+    the session reads the hooks' no-credential notice and the alert case's file is
+    not in the workspace."""
+    bare = [" ".join(argv[3:]) for argv in _commands(page) if "--scaffold" not in argv]
+    assert not bare, f"{page}: commands without --scaffold: {bare}"
+
+
+@pytest.mark.parametrize("case_dir", _case_dirs(), ids=lambda path: path.name)
+def test_every_case_names_an_executable_scaffold_script_that_sources_the_shared_one(
+    case_dir: Path,
+) -> None:
+    """A case with no `case.yaml`, a script that is missing or not executable, or
+    one that does not source the shared script fails: its session would start
+    without the saved credential, or where a server answers."""
+    case_yaml = case_dir / "case.yaml"
+    assert case_yaml.is_file(), f"{case_dir.name} has no case.yaml"
+    declared = yaml.safe_load(case_yaml.read_text(encoding="utf-8"))
+    assert declared["schema_version"] == "1.1"
+    # `prompt.md` front matter overrides this name, so the two agree.
+    assert declared["name"] == _fields(case_dir)["name"]
+    script = case_dir / declared["context"]["scaffold_script"]
+    assert script.parent == case_dir and script.is_file(), f"{script} is not in the case directory"
+    assert os.access(script, os.X_OK), f"{script} is not executable"
+    sourced = _SOURCED.findall(script.read_text(encoding="utf-8"))
+    assert SESSION_SCRIPT.is_file()
+    assert [(case_dir / path).resolve() for path in sourced] == [SESSION_SCRIPT], script

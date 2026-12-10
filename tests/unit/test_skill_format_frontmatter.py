@@ -161,9 +161,12 @@ def test_every_allowed_key_is_accepted_and_those_outside_the_format_are_findings
         HEAD + "arguments: {a: b}\n",
         HEAD + "paths: [docs, 3]\n",
         HEAD + "metadata: owner\n",
-        HEAD + "metadata:\n  internal: true\n",
-        HEAD + "metadata:\n  version: 1.10\n",
         HEAD + "metadata:\n  owner: {team: docs}\n",
+        HEAD + "metadata:\n  owners: [docs, sre]\n",
+        HEAD + "metadata:\n  owner:\n",
+        HEAD + "metadata:\n  owner: null\n",
+        # YAML types an unquoted date as a date: none of a string, a number or a boolean.
+        HEAD + "metadata:\n  released: 2024-05-01\n",
         HEAD + "disable-model-invocation: yes\n",
         HEAD + "disable-model-invocation: True\n",
         HEAD + 'user-invocable: "true"\n',
@@ -179,6 +182,31 @@ def test_values_at_their_bounds_are_accepted() -> None:
     assert _codes(HEAD + "compatibility: " + "x" * sf.COMPATIBILITY_CHARS_MAX + "\n") == set()
     assert _codes(HEAD + 'metadata:\n  internal: "true"\n  version: "1.10"\n') == set()
     assert _codes(HEAD + "paths:\n  - docs/**\n  - src/**\n") == set()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["true", "1.2", "3", "docs", '"1.10"'],
+    ids=["boolean", "float", "integer", "string", "quoted"],
+)
+def test_a_metadata_value_may_be_a_string_a_number_or_a_boolean(value: str) -> None:
+    """The clients that load a skill read `internal: true` as a boolean, so a rule that
+    takes strings only refuses a package they accept."""
+    files = [("SKILL.md", f"---\n{HEAD}metadata:\n  key: {value}\n---\nBody.\n")]
+    report = sf.check_package(files)
+    assert report.ok and report.refusals == [] and report.findings == []
+    # Accepted as written: the hash is of the file as sent.
+    assert report.content_sha256 == sf.content_sha256(files)
+
+
+def test_a_refused_metadata_value_says_what_is_accepted() -> None:
+    for value in ("[docs, sre]", "{team: docs}", "null"):
+        text = f"---\n{HEAD}metadata:\n  owner: {value}\n---\n"
+        (refusal,) = sf.check_package([("SKILL.md", text)]).refusals
+        assert refusal.message == (
+            "SKILL.md line 4: `metadata` is not a map of string to a string, number or boolean; "
+            "quote any other value"
+        ), value
 
 
 @pytest.mark.parametrize(

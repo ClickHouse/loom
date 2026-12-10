@@ -43,23 +43,33 @@ class Listed:
 @dataclass(frozen=True)
 class Page:
     """One page of a listing. `complete` is true only on the last page of a listing
-    that named every document of its scope; `gone` names ids the upstream reported
-    removed. The checkpoint resumes the listing after this page."""
+    that the call read from its start and that named every document of its scope: a
+    call that resumes a listing names only the rest of it. `more` is true when the
+    listing has pages after this one, so a call that stops before the listing's end
+    leaves it true on its last page. `gone` names ids the upstream reported removed.
+    The checkpoint resumes the listing after this page."""
 
     items: list[Listed]
     gone: list[str]
     checkpoint: str
     complete: bool
+    more: bool = False
 
 
 @dataclass(frozen=True, repr=False)
 class SyncDocument:
+    """One fetched document. `tags` are the reader's own, stored after the tags that
+    mark the copy as its source's; `mime_type` says what `text` is, `text/plain` or
+    `text/markdown`."""
+
     id: str
     title: str
     text: str
     link: str
     revision: str
     modified_at: str
+    tags: tuple[str, ...] = ()
+    mime_type: str = "text/plain"
 
 
 @dataclass(frozen=True)

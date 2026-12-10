@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   collapseMemoryDuplicates,
+  consolidateApply,
   consolidateMemories,
   decideProposals,
   listMemoryDuplicates,
@@ -30,6 +31,8 @@ describe("review requests", () => {
       agent: "claude-code",
       limit: 200,
       min_age_seconds: 3600,
+      // The tab previews: the call that merges every cluster is not one it makes.
+      dry_run: true,
     });
     expect(sent.get("memory.dedup_collapse")).toMatchObject({ ...scope, dry_run: true, limit: 5000 });
     expect(sent.get("memory.dedup_list")).toMatchObject({ ...scope, limit: 50 });
@@ -47,6 +50,41 @@ describe("review requests", () => {
     });
   }
 
+  it("an apply sends the hash, the key, the text and the members without their text", async () => {
+    const member = (key: string) => ({
+      memory_key: key,
+      memory_id: `id-${key}`,
+      content_sha256: "c".repeat(64),
+      value: `the text of ${key}`,
+      value_truncated: false,
+    });
+    const cluster = {
+      cluster_hash: "a".repeat(64),
+      canonical_key: "home_city",
+      canonical_value: "Lives in Lisbon.",
+      merged_keys: ["city", "town"],
+      cluster_size: 2,
+      members: [member("city"), member("town")],
+    };
+    const [applied] = await bodies(() => consolidateApply(scope, "claude-code", [cluster]));
+    expect(applied).toEqual({
+      ...scope,
+      agent: "claude-code",
+      clusters: [
+        {
+          cluster_hash: "a".repeat(64),
+          canonical_key: "home_city",
+          canonical_value: "Lives in Lisbon.",
+          members: ["city", "town"].map((key) => ({
+            memory_key: key,
+            memory_id: `id-${key}`,
+            content_sha256: "c".repeat(64),
+          })),
+        },
+      ],
+    });
+  });
+
   it("a keyed read sends the keys", async () => {
     const [keyed, whole] = await bodies(async () => {
       await listProposals(scope, { keys: ["deploy_window"] });
@@ -54,6 +92,16 @@ describe("review requests", () => {
     });
     expect(keyed).toEqual({ ...scope, limit: 100, memory_keys: ["deploy_window"] });
     expect(whole).toEqual({ ...scope, limit: 100 });
+  });
+
+  it("the oldest order is sent, and the newest is the request with no order", async () => {
+    // Fails when the default list sends a field a server a release behind would name as ignored.
+    const [oldest, newest] = await bodies(async () => {
+      await listProposals(scope, { order: "oldest" });
+      await listProposals(scope, { order: "newest" });
+    });
+    expect(oldest).toEqual({ ...scope, limit: 100, order: "oldest" });
+    expect(newest).toEqual({ ...scope, limit: 100 });
   });
 
   it("a rejection sends the hash it read and the reason", async () => {

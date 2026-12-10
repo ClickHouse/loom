@@ -56,10 +56,12 @@ class _Wire:
     def __init__(self, status: int = 200, body: Any = None) -> None:
         self.status, self.body = status, body if body is not None else {"ok": True}
         self.seen: list[tuple[str, str, Any]] = []
+        self.headers: list[httpx.Headers] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         sent = json.loads(request.content) if request.content else None
         self.seen.append((request.method, request.url.path, sent))
+        self.headers.append(request.headers)
         return httpx.Response(self.status, json=self.body)
 
 
@@ -86,6 +88,29 @@ def test_an_op_is_posted_with_the_identity_filled_in(wire, capsys) -> None:
     assert (method, path) == ("POST", "/v1/grants.approve")
     assert body["org"] == "acme" and body["namespace"] == "support" and body["subject"] == "bob"
     assert json.loads(capsys.readouterr().out) == {"ok": True}
+
+
+def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire, capsys) -> None:
+    """Fails when `--run-id` sends no header or untrimmed text, when it adds a body
+    `run_id` (which on a recall read filters to the run's own rows), when a call
+    without the flag is labelled, or when an id that cannot be sent is dropped in
+    silence instead of refused before the call."""
+    search = ["call", "memory.search", "query=deploy window", "--org", "acme"]
+    assert cli.main([*search, "--run-id", " run-1 "]) == 0
+    assert cli.main(search) == 0
+    assert wire.seen[0] == wire.seen[1] and wire.seen[0][1] == "/v1/memory.search"
+    assert wire.headers[0].get_list("x-loom-run-id") == ["run-1"]
+    assert "x-loom-run-id" not in wire.headers[1]
+    capsys.readouterr()
+    for bad, why in (
+        ([*search, "--run-id", "rün"], "printable ASCII"),
+        ([*search, "--run-id", "  "], "printable ASCII"),
+        (["call", "/v1/me/service_accounts", "--run-id", "run-1"], "not a /path"),
+    ):
+        with pytest.raises(SystemExit) as e:
+            cli.main(bad)
+        assert e.value.code == 2 and why in capsys.readouterr().err
+    assert len(wire.seen) == 2
 
 
 def test_a_path_is_sent_as_given(wire) -> None:
@@ -242,6 +267,25 @@ def test_a_validation_failure_says_which_field(wire, capsys) -> None:
         == 1
     )
     assert "body.value: Field required" in capsys.readouterr().err
+
+
+def test_a_refusal_with_a_reason_prints_it(wire, capsys) -> None:
+    """A caller of `loom call` reads why a call was refused from the code, not the words."""
+    call = ["call", "knowledge.reports.update", "report_id=r", "action=resolve", "--org", "acme"]
+    refused = {"code": "VALIDATION_FAILED", "message": "the target is gone"}
+    wire.status, wire.body = 422, {"detail": {**refused, "reason": "target_gone"}}
+    assert cli.main(call) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "loom call: [VALIDATION_FAILED] the target is gone",
+        "  reason: target_gone",
+    ]
+    # A detail that names no reason, or one that is not text, prints the line alone.
+    for detail in (refused, {**refused, "reason": ""}, {**refused, "reason": {"a": 1}}):
+        wire.body = {"detail": detail}
+        assert cli.main(call) == 1
+        assert capsys.readouterr().err.splitlines() == [
+            "loom call: [VALIDATION_FAILED] the target is gone"
+        ]
 
 
 def test_token_create_sends_the_namespaces_in_flag_order(wire) -> None:

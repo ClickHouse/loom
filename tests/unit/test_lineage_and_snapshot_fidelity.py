@@ -95,6 +95,42 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
     assert out["content_sha256"] == "ab" * 32 and out["tags"] == ["t"] and out["version"] == 7
 
 
+def test_a_restored_row_drops_a_copy_rules_marker() -> None:
+    """Fails when a snapshot payload writes the trace only a copy rule's run stamps, so a
+    restored proposal names a rule that proposed nothing. A caller's trace and the row's
+    lineage are restored as the payload has them."""
+    from server.memory.app.snapshot_rows import restore_rows
+
+    def restored(trace: str) -> tuple[str, str, str]:
+        row = _SnapshotMemoryRow(
+            memory_id="55555555-5555-5555-5555-555555555555",
+            agent="-",
+            user_id="-",
+            session_id="-",
+            run_id="-",
+            memory_key="share/deploys",
+            memory_type="semantic",
+            value='"v"',
+            confidence=1.0,
+            source_trace=trace,
+            pinned=False,
+            status="proposed",
+            cross_promoted_from_namespace="finance",
+        )
+        (out,) = restore_rows(
+            [row],
+            org="o",
+            target_namespace="n",
+            rebind_agent=None,
+            version_base=7,
+            actor="human:restorer",
+        )
+        return out["source_trace"], out["cross_promoted_from_namespace"], out["status"]
+
+    assert restored("copy_rule:shared@3") == ("", "finance", "proposed")
+    assert restored("ticket 12") == ("ticket 12", "finance", "proposed")
+
+
 def test_consolidation_writer_links_derived_from() -> None:
     src = (ROOT / "server/memory/app/consolidate.py").read_text()
     assert 'support_type="derived_from"' in src

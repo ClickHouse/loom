@@ -299,12 +299,12 @@ def _resource_url(identity: str) -> AnyUrl:
     return uri
 
 
-def _endpoint_url(url: str) -> httpx.URL:
+def _endpoint_url(url: str, *, scheme: str = "https") -> httpx.URL:
     try:
         _string(url, 2048)
         parts = urlsplit(url)
         if (
-            parts.scheme != "https"
+            parts.scheme != scheme
             or not parts.hostname
             or parts.username is not None
             or parts.password is not None

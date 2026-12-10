@@ -195,7 +195,7 @@ async def commit(
     lease_s = float(settings.pg_request_lease_seconds)
     started = time.monotonic()  # before the commit: the lease runs from its start
     async with pg.transaction() as conn:
-        await conn.execute(f"SET LOCAL lock_timeout = {int(settings.pg_commit_lock_timeout_ms)}")
+        await pg.bound_lock_waits(conn)
         # Shared with every commit of the namespace; an erasure of it holds it alone.
         await conn.execute(
             f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
@@ -297,21 +297,38 @@ class Head(NamedTuple):
     owed: bool
 
 
-async def heads(org: str, namespace: str, uris: Sequence[str]) -> dict[str, Head]:
+# The columns of loom.knowledge_heads that are also keys of the row it stores.
+_HEAD_KEYS = frozenset({"source_uri", "version"})
+
+
+async def heads(
+    org: str, namespace: str, uris: Sequence[str], *, columns: tuple[str, ...] = ()
+) -> dict[str, Head]:
     """The heads of these sources (deleted ones included). A key Postgres cannot store
-    holds no head (`encode_row` refuses one), and is not sent."""
+    holds no head (`encode_row` refuses one), and is not sent. With `columns` each head's
+    row holds those columns alone. `source_uri` and `version` alone come from the head's
+    own columns: the stored row, and with it the document's text, is not read."""
     uris = [u for u in uris if not pg.unstorable(u)]
     if not uris or pg.unstorable([org, namespace]):
         return {}
+    args: list[Any] = [org, namespace, sorted(set(uris))]
+    if not columns:
+        projection = "h.row"
+    elif _HEAD_KEYS.issuperset(columns):
+        projection = "jsonb_build_object(" + ", ".join(f"'{c}', h.{c}" for c in columns) + ")"
+    else:
+        projection = (
+            "(SELECT jsonb_object_agg(k, h.row->k) FROM unnest($4::text[]) AS f(k) WHERE h.row ? k)"
+        )
+        args.append(list(columns))
     got = await pg.fetch(
-        "SELECT h.source_uri, h.row, EXISTS (SELECT 1 FROM loom.knowledge_deliveries d "
+        f"SELECT h.source_uri, {projection} AS row, "
+        "EXISTS (SELECT 1 FROM loom.knowledge_deliveries d "
         "WHERE (d.org, d.namespace, d.source_uri, d.version) = "
         "(h.org, h.namespace, h.source_uri, h.version) AND NOT d.settled) AS owed "
         "FROM loom.knowledge_heads h "
         "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = ANY($3::text[])",
-        org,
-        namespace,
-        sorted(set(uris)),
+        *args,
     )
     return {str(r["source_uri"]): Head(decode_row(r["row"]), bool(r["owed"])) for r in got}
 
@@ -367,6 +384,46 @@ async def head_revisions(
     return {
         str(r["source_uri"]): HeadRevision(
             int(r["version"]), int(r["revision"]), bool(r["deleted"]), int(r["text_bytes"] or 0)
+        )
+        for r in got
+    }
+
+
+class HeadHash(NamedTuple):
+    """A head's version, the user it belongs to and, when it was read, the
+    `content_sha256` its row stores."""
+
+    version: int
+    deleted: bool
+    content_sha256: str
+    user_id: str
+
+
+async def head_hashes(org: str, namespace: str, held: Mapping[str, int]) -> dict[str, HeadHash]:
+    """The version and the user of each head among the sources of `held` (deleted ones
+    included). `held` gives the version ClickHouse holds of each source (0 for none):
+    the stored content hash is read only for a head newer than that, and is '' otherwise.
+    Postgres reads a head's whole row, title and text included, to answer one key of it."""
+    uris = sorted(u for u in held if not pg.unstorable(u))
+    if not uris or pg.unstorable([org, namespace]):
+        return {}
+    got = await pg.fetch(
+        "SELECT h.source_uri, h.version, h.deleted, h.user_id, "
+        "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END "
+        "AS content_sha256 FROM loom.knowledge_heads h "
+        "JOIN unnest($3::text[], $4::bigint[]) AS s(source_uri, version) "
+        "ON h.source_uri = s.source_uri WHERE h.org = $1 AND h.namespace = $2",
+        org,
+        namespace,
+        uris,
+        [int(held[u]) for u in uris],
+    )
+    return {
+        str(r["source_uri"]): HeadHash(
+            int(r["version"]),
+            bool(r["deleted"]),
+            str(r["content_sha256"] or ""),
+            str(r["user_id"]),
         )
         for r in got
     }
@@ -593,33 +650,73 @@ async def parked_count() -> int:
     )
 
 
-async def sweep_erasure_evidence(limit: int) -> int:
-    """Delete up to `limit` erased documents' ids older than LOOM_PG_ERASURE_EVIDENCE_HOURS."""
-    n = await pg.fetchval(
+async def sweep_erasure_evidence(
+    limit: int, after: datetime | None = None
+) -> tuple[int, datetime | None]:
+    """Delete up to `limit` erased documents' ids older than LOOM_PG_ERASURE_EVIDENCE_HOURS,
+    oldest first from `after` (the retention worker's cursor). Returns how many, and the
+    latest erasure time deleted."""
+    row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.erased_documents WHERE ctid IN ("
         "  SELECT ctid FROM loom.erased_documents "
         "  WHERE erased_at < now() - make_interval(hours => $1) "
-        "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING 1) "
-        "SELECT count(*) FROM gone",
+        "  AND erased_at >= coalesce($3::timestamptz, '-infinity') "
+        "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING erased_at) "
+        "SELECT count(*), max(erased_at) FROM gone",
         settings.pg_erasure_evidence_hours,
         limit,
+        after,
     )
-    return int(n)
+    return int(row[0]), row[1]
 
 
-async def sweep_settled(limit: int) -> int:
-    """Delete up to `limit` settled deliveries (`complete`) whose lease is older than the
-    insert bound: no request they replaced can still land a row."""
-    n = await pg.fetchval(
+async def erasure_evidence_age(after: datetime | None = None) -> float:
+    """Seconds since the first id `sweep_erasure_evidence` would delete from `after`
+    passed its hours; 0 for none."""
+    age = await pg.fetchval(
+        "SELECT extract(epoch FROM now() - erased_at - make_interval(hours => $1)) "
+        "FROM loom.erased_documents WHERE erased_at < now() - make_interval(hours => $1) "
+        "AND erased_at >= coalesce($2::timestamptz, '-infinity') ORDER BY erased_at LIMIT 1",
+        settings.pg_erasure_evidence_hours,
+        after,
+    )
+    return float(age or 0)
+
+
+# A settled delivery whose lease is older than the insert bound ($1): no request it
+# replaced can still land a row. From the cursor ($2) on.
+_SETTLED = (
+    "settled AND lease_until < now() - make_interval(secs => $1) "
+    "AND lease_until >= coalesce($2::timestamptz, '-infinity')"
+)
+
+
+async def sweep_settled(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
+    """Delete up to `limit` settled deliveries (`complete`) past the insert bound, oldest
+    lease first from `after` (the retention worker's cursor). Returns how many, and the
+    latest lease deleted."""
+    row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.knowledge_deliveries WHERE ctid IN ("
-        "  SELECT ctid FROM loom.knowledge_deliveries "
-        "  WHERE settled AND lease_until < now() - make_interval(secs => $1) "
-        "  ORDER BY lease_until LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING 1) "
-        "SELECT count(*) FROM gone",
+        f"  SELECT ctid FROM loom.knowledge_deliveries WHERE {_SETTLED} "
+        "  ORDER BY lease_until LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING lease_until) "
+        "SELECT count(*), max(lease_until) FROM gone",
         pg.insert_bound_s(),
+        after,
         limit,
     )
-    return int(n)
+    return int(row[0]), row[1]
+
+
+async def settled_age(after: datetime | None = None) -> float:
+    """Seconds since the first delivery `sweep_settled` would delete from `after` passed
+    the insert bound; 0 for none."""
+    age = await pg.fetchval(
+        "SELECT extract(epoch FROM now() - lease_until - make_interval(secs => $1)) "
+        f"FROM loom.knowledge_deliveries WHERE {_SETTLED} ORDER BY lease_until LIMIT 1",
+        pg.insert_bound_s(),
+        after,
+    )
+    return float(age or 0)
 
 
 async def drop_version(org: str, namespace: str, source_uri: str, version: int) -> list[float]:

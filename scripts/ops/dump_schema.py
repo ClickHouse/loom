@@ -14,7 +14,9 @@ from a schema change.
 It connects with the `LOOM_CH_*` settings `loom migrate` uses. The dump is
 built in full before anything is written: a failed dump leaves the file as it
 was, and `--check` never writes. Internal tables (`_migrations`, leading `_`
-or `.` names) and `vector_similarity` indexes added by hand are left out.
+or `.` names) and `vector_similarity` indexes added by hand are left out; the
+ones the migrations declare, on the index tables (`vector_index_ddl.INDEX_TABLES`),
+are dumped.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ if (_ROOT := str(Path(__file__).resolve().parents[2])) not in sys.path:  # run a
 
 from scripts.codegen.common import ROOT, GeneratedFile
 from server.core.ch_names import SCHEMA, TELEMETRY, logical, physical, unqualify
+from server.core.schema.vector_index_ddl import is_declared_index
 
 # The dump names the aliases the migrations are written against, whatever
 # LOOM_CH_DATABASE and LOOM_CH_TELEMETRY_DATABASE call them on the server.
@@ -65,11 +68,21 @@ _VECTOR_INDEX_RE = re.compile(
 )
 
 
+_CREATED_TABLE_RE = re.compile(r"^CREATE\s+TABLE\s+(?:`?\w+`?\.)?`?(\w+)`?", re.IGNORECASE)
+
+
 def strip_runtime_indexes(ddl: str) -> str:
-    """`ddl` without `vector_similarity` index lines, and without the comma a
-    removed last item leaves. No migration declares one; a deployment that adds
-    one by hand still dumps the migrated schema."""
-    lines = [ln for ln in ddl.splitlines() if not _VECTOR_INDEX_RE.match(ln)]
+    """`ddl` without the `vector_similarity` index lines no migration declares,
+    and without the comma a removed last item leaves: a deployment that adds
+    one by hand still dumps the migrated schema. The index a migration declares
+    (`server/core/schema/vector_index_ddl.py`) stays."""
+    created = _CREATED_TABLE_RE.match(ddl)
+    table = created.group(1) if created else ""
+    lines = [
+        ln
+        for ln in ddl.splitlines()
+        if not _VECTOR_INDEX_RE.match(ln) or is_declared_index(table, ln)
+    ]
     out: list[str] = []
     for i, ln in enumerate(lines):
         nxt = lines[i + 1].lstrip() if i + 1 < len(lines) else ""

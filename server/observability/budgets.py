@@ -257,14 +257,20 @@ def effective_budget_ms(op_name: str, declared_ms: int, *, consumer: str | None 
     by the deployment's `latency_budget_multiplier`. Both transports call
     this so a consumer's budget is the same over HTTP and MCP."""
     from server.observability.consumer import current_consumer
-    from server.settings import settings
 
     if consumer is None:
         consumer = current_consumer()
     # A handler-declared shape prices the request first.
-    base = get_overrides().effective(
-        op_name, declared_budget_ms(op_name, declared_ms), consumer=consumer
-    )
+    return held_budget_ms(op_name, declared_budget_ms(op_name, declared_ms), consumer=consumer)
+
+
+def held_budget_ms(op_name: str, priced_ms: int, *, consumer: str) -> int:
+    """The budget a request of `consumer` priced at `priced_ms` (the op's budget, or its
+    shape's) is held to: the override registry's resolution scaled by the deployment's
+    `latency_budget_multiplier`. `ops.capabilities` publishes it per shape."""
+    from server.settings import settings
+
+    base = get_overrides().effective(op_name, priced_ms, consumer=consumer)
     return int(base * settings.latency_budget_multiplier)
 
 
@@ -294,5 +300,6 @@ __all__ = [
     "declared_budget_ms",
     "effective_budget_ms",
     "get_overrides",
+    "held_budget_ms",
     "request_time_left_s",
 ]

@@ -20,6 +20,7 @@ from server.knowledge.app.mcp_worker_authority import (
     CurrentRead,
     GetConnection,
     GetEnrollment,
+    GetOwnerStanding,
     GetSource,
     GetWorkerApproval,
     ReaderStanding,
@@ -43,6 +44,7 @@ class LiveSourceDirectory:
     worker: ResolveWorker
     worker_approval: GetWorkerApproval
     fence_delivery: FenceDelivery
+    owner_standing: GetOwnerStanding
 
 
 def _require_context(org: str, auth: AuthInfo) -> None:
@@ -176,6 +178,7 @@ async def protected_live_read(
             directory.connection,
             directory.enrollment,
             directory.worker_approval,
+            directory.owner_standing,
         )
         return await read_selected_live(
             resolve=current.resolve, worker=directory.worker, retain=read.retain, deadline=deadline

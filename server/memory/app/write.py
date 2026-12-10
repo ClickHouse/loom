@@ -15,7 +15,7 @@ from server.code.app.member_writes import assert_own_row
 from server.core import pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
@@ -26,7 +26,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import blacklist_guard, pg_admission
+from server.memory.app import blacklist_guard, pg_admission, scan_ceiling
 from server.memory.app import provenance as app_provenance
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
@@ -162,13 +162,15 @@ def _pinned_dry_run_output(
 async def handle_memory_set(
     input: MemorySetInput, *, op: str = "memory.set", retry_what: str = "the write"
 ) -> MemorySetOutput:
-    """Count the write outcome for every terminal shape, then delegate.
+    """Count the write outcome for every terminal shape, then delegate; a write that stored
+    a row flags its namespace's scan ceiling (`scan_ceiling.flag_write`).
 
     Successful shapes are counted inside `_handle_memory_set` where the conflict
     verdict is known. Failures are counted here so a branch added later cannot
     silently stop being counted: mapped codes get their specific outcome, an
-    unmapped 4xx is a `rejected` refusal, and anything else — including the
-    non-HTTPException failures a ClickHouse outage actually raises — is `error`.
+    unmapped 4xx and a required suite's refusal are a `rejected` refusal, and
+    anything else — including the non-HTTPException failures a ClickHouse outage
+    actually raises — is `error`.
     """
     try:
         out = await _handle_memory_set(input, op=op, retry_what=retry_what)
@@ -183,6 +185,12 @@ async def handle_memory_set(
             outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
         count_write(input.namespace, outcome)
         raise
+    except ChecksRequiredError as e:
+        # A required suite's refusal is the namespace's rule, not a failure of the store.
+        # The request carried the held value, so the hash of a `high` row is its own.
+        count_write(input.namespace, "rejected")
+        e.mark_value_carried()
+        raise
     except Exception:
         # Infrastructure failures do NOT arrive as HTTPException: server/core/ch.py raises driver
         # exceptions or a bare RuntimeError, and the repository and namespace_types modules
@@ -195,6 +203,8 @@ async def handle_memory_set(
     advisories = value_shape_advisories(input.value, input.memory_type)
     if advisories:
         out.advisories = [*out.advisories, *advisories]
+    if not out.noop:  # a merge or a dry run stores nothing
+        scan_ceiling.flag_write(input.org, input.namespace)
     return out
 
 
@@ -468,16 +478,19 @@ async def _set_prepare_value(w: _SetWrite) -> None:
 async def _set_check_if_match(w: _SetWrite) -> None:
     """Phase 5 of memory.set: the if_match_sha256 precondition (409 PRECONDITION_FAILED).
 
-    A hash re-reads strongly. Absence uses the strong head already guarded under the
-    key lock, keeping an expired physical row for exact commit admission.
+    Under Postgres a hash is checked against the strong head the guards checked, which the
+    commit holds the write to (`commit_set_rows`); on ClickHouse it re-reads strongly under
+    the key lock. Absence uses the head the guards checked, keeping an expired physical row
+    for exact commit admission.
     """
     input, existing = w.input, w.existing
-
+    if not input.if_match_sha256:
+        return
     if input.if_match_sha256 == "absent":
         expires_at = getattr(existing, "expires_at", None)
         if existing is None or (expires_at is not None and expires_at <= naive_utc_now()):
             return
-    elif input.if_match_sha256:
+    elif not pg.enabled():
         import server.memory.store as memory_repo
 
         existing = await memory_repo.get_by_key(
@@ -496,8 +509,6 @@ async def _set_check_if_match(w: _SetWrite) -> None:
             strong=True,
             scope=request_scope(),
         )
-    else:
-        return
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:
         raise HTTPException(
@@ -549,10 +560,12 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     # Server-decided provenance: the writer from the token, the class from the op +
     # source_trace convention; the body may only downgrade to external / imported.
     writer_actor = app_provenance.writer_actor()
+    # The server's own trace (`MemorySetInput._trace`) stands in for the caller's.
+    source_trace = getattr(input, "_trace", "") or input.source_trace
     source_class = _prov.source_class_for(
         default="asserted",
         requested=getattr(input, "source_class", None),
-        source_trace=input.source_trace,
+        source_trace=source_trace,
     )
 
     memory_row = {
@@ -569,7 +582,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # dict-shaped values, primitives stay in `value`.
         "value_json": (serialized_value if isinstance(input.value, dict) else "{}"),
         "confidence": input.confidence,
-        "source_trace": input.source_trace,
+        "source_trace": source_trace,
         "actor": writer_actor,
         "source_class": source_class,
         # The embedding row below carries it too; the row every mirror copies from must.
@@ -613,6 +626,11 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "concepts": [],
         "sensitivity": effective_sensitivity,
     }
+    if input._grounding:
+        # What the row rests on: the document an accepted curator's draft cites, or the
+        # checked references of a proposal's citations.
+        memory_row["grounding"] = input._grounding
+        memory_row["evidence"] = input._evidence
     if existing is not None:
         # A revision: every column not set above (usage counters, lineage) comes
         # from the live row; the builder resets the ones about the old value.
@@ -637,6 +655,11 @@ async def _handle_memory_set(
     to their insert, as a resolver write does, so a retirement never lands between them."""
     if input.if_match_sha256 == "absent" and input.agent == "*":
         raise ValidationError("if_match_sha256='absent' requires a concrete agent")
+    if input.citations:
+        # Once, before any lock and any retry: the checked references ride the input.
+        from server.memory.app import proposal_citations
+
+        await proposal_citations.attach(input)
     if not (input.if_match_sha256 or input.pinned):
         return await _memory_set_phases(input)
     # A pin rewrites the row from its read: a retirement landing between the two would be
@@ -720,6 +743,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         existing=existing,
         expires_at=expires_at,
         restated=_restated,
+        head=head,
     )
     if pg.enabled():
         # Before the guards: what they checked is what the commit holds the write to.
@@ -729,8 +753,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         await _refuse_proposal_over_fact(input)
     await _set_check_if_match(w)
     if input.if_match_sha256:
-        # The precondition was read under the key lock just now: the version is drawn
-        # after it, so only a delete that lands after the check is above it (write_fence).
+        # The precondition's head was read under the key lock: the version is drawn after
+        # it, so only a delete that lands after the read is above it (write_fence).
         w.version = next_version()
     # Above the head it writes over, one from a replica whose clock is ahead included:
     # under Postgres the commit keeps the newer head, a delete's tombstone too.
@@ -834,7 +858,9 @@ async def _refuse_proposal_over_fact(input: MemorySetInput) -> None:
                 "message": (
                     f"{input.memory_key!r} already holds an accepted fact in "
                     f"{input.namespace}; a proposal would retire it. Propose "
-                    "under a new key, or revise the fact without `proposed`."
+                    "under a new key, or revise the fact without `proposed`; under a "
+                    "required regression suite the direct write needs passing results "
+                    "first."
                 ),
             },
         )

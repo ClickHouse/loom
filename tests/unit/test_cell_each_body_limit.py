@@ -109,6 +109,8 @@ def authenticated_settings_router(monkeypatch: pytest.MonkeyPatch) -> tuple[Any,
     business = AsyncMock(return_value={"updated": True})
     audit = AsyncMock(side_effect=["1" * 64, "2" * 64])
     monkeypatch.setattr(routes.actions, "settings_set", business)
+    # The argument check reads the stored overrides: none here.
+    monkeypatch.setattr(routes.actions.settings_overrides, "refresh", AsyncMock(return_value={}))
     monkeypatch.setattr(routes.audit, "emit_strict", audit)
     app = FastAPI()
     app.include_router(routes.cell_admin_router)

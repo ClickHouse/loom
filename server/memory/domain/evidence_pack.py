@@ -7,11 +7,12 @@ bounded bullets for context.pack and future search/evidence surfaces.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import label_part, one_item
 from server.memory.domain.cut_mark import cut_mark
+from server.memory.domain.use_guidance import UseGuidance
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class EvidenceItem:
     # there (`code_change.label`); "" for one that names none. The line shows it as
     # ` code_state=…` unless it is `fresh` (`code_change.shown`).
     code_state: str = ""
+    use_guidance: UseGuidance | None = None
     # The commit its worst link was anchored at (` rev=…` on a line that shows a state);
     # "" with no link.
     code_rev: str = ""
@@ -110,6 +112,54 @@ def _opening(states: list[str], changed: bool) -> list[str]:
     serves, and what `changed_in` means when a line carries it."""
     said = [code_change.compared(states), f"{session_change.NOTE}." if changed else ""]
     return [sentence for sentence in said if sentence]
+
+
+def _shares(needs: list[int], room: int) -> list[int]:
+    """`room` split between `needs`, the smallest first: each has what it needs up to an
+    even share of what is left, so what a short one leaves is the longer ones'."""
+    shares = [0] * len(needs)
+    for taken, i in enumerate(sorted(range(len(needs)), key=needs.__getitem__)):
+        shares[i] = min(needs[i], room // (len(needs) - taken))
+        room -= shares[i]
+    return shares
+
+
+def cut_to_fit(
+    items: list[EvidenceItem], calls: list[str], *, char_budget: int
+) -> list[EvidenceItem]:
+    """`items` as `pack_evidence` prints a line for each of them inside `char_budget`.
+    Every text loses the space it ends with. A line then longer than its share of the
+    budget (`_shares`) has its text cut and ends with the mark that names its call of
+    `calls`, the one that reads its whole record, or with the bare mark where that call
+    is "" or its mark leaves the share no text: the label names the record. A line inside
+    its share gains no mark. An item whose share holds no text beside its label and the
+    bare mark has an empty text, which `pack_evidence` leaves out."""
+    # A line break that ends a line prints nothing (`one_item`), so the texts are
+    # measured without the space they end with.
+    items = [replace(item, text=item.text.rstrip()) for item in items]
+    said = _opening([_state(item) for item in items], any(item.changed_in for item in items))
+    lines = [_line(item) for item in items]
+    # Each opening sentence and each line but the last ends with the newline that joins it.
+    room = char_budget - sum(len(sentence) + 1 for sentence in said) - max(0, len(items) - 1)
+    fitted: list[EvidenceItem] = []
+    for item, call, line, share in zip(
+        items, calls, lines, _shares([len(line) for line in lines], room), strict=True
+    ):
+        if len(line) <= share:
+            fitted.append(item)
+            continue
+        for rest_call in dict.fromkeys([item.rest_call or call, ""]):
+            marked = replace(item, rest_call=rest_call)
+            # `_line` ends a line with the mark of a call; a cut with no call ends its
+            # text with the bare one.
+            bare = "" if rest_call else cut_mark("")
+            # A character off the text is at least one off the line (`one_item`).
+            keep = max(0, len(item.text) - (len(_line(marked)) + len(bare) - share))
+            text = item.text[:keep].rstrip()
+            if text:
+                break
+        fitted.append(replace(marked, text=text + bare if text else ""))
+    return fitted
 
 
 def pack_evidence(

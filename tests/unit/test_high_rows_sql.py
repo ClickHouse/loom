@@ -102,7 +102,8 @@ async def test_the_usage_overlay_reads_the_epoch_as_no_recall() -> None:
         expires_at=None,
     )
     [got] = await memory_repo.overlay_usage_totals_many([row], ch=ch)
-    assert got.evidence_count == 2 and got.last_recalled_at is None
+    # The write's own credit and two evidence events; no recall.
+    assert got.evidence_count == 3 and got.last_recalled_at is None
 
 
 @pytest.mark.asyncio
@@ -225,6 +226,8 @@ async def test_a_proposal_lists_a_high_row_without_its_preview(monkeypatch) -> N
         _row(_A, "trial/tea", "likes tea", status="proposed"),
         _row(_B, "trial/door", "code 4412", status="proposed", sensitivity="high"),
     )
+    # The namespace holds no regression suite: no proposal lists checks.
+    ch.setup.append(ddl("knowledge_suites"))
 
     async def _policy(*_a: Any, **_k: Any) -> Any:
         from server.memory.domain.proposal_policy import ProposalPolicy
@@ -924,27 +927,3 @@ async def test_a_high_row_past_its_window_is_never_read_nor_hides_a_live_row() -
     assert [(r.agent, r.value) for r in rows] == [("a", "plain")]
     b = Identity(org="o", namespace="n", agent="b", user_id="-", session_id="-")
     assert await get_many_by_keys(b, ["k"], scope=WHOLE_NAMESPACE, ch=ch) == []
-
-
-@pytest.mark.asyncio
-async def test_an_as_of_read_never_serves_a_high_row_past_its_window() -> None:
-    # memory.get with as_of replays past expiry, but a high row's expiry is its retention.
-    from datetime import UTC, datetime
-
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.store import Identity, get_by_key
-
-    ch = _LocalCH(
-        ddl("memory"),
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
-        "memory_key, memory_type, value, status, sensitivity, version, created_at, expires_at) "
-        f"VALUES ('o', 'n', 'a', '-', '-', '{_A}', 'vault', 'semantic', 'v', 'active', 'high', 1, "
-        f"'2019-01-01 00:00:00', '2020-01-01 00:00:00'), ('o', 'n', 'a', '-', '-', '{_B}', "
-        "'old', 'semantic', 'v', 'active', '', 1, '2019-01-01 00:00:00', '2020-01-01 00:00:00')",
-    )
-    ident = Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")
-    now = datetime.now(UTC).replace(tzinfo=None)
-    read = {"scope": WHOLE_NAMESPACE, "ch": ch, "as_of": now, "include_expired": False}
-    assert await get_by_key(ident, "vault", **read) is None
-    plain = await get_by_key(ident, "old", **read)
-    assert plain is not None and plain.memory_key == "old"

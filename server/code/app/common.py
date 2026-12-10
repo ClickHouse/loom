@@ -16,10 +16,10 @@ from server.code.app.spans import (
     current_otel_ids,
     set_code_span_attributes,
 )
-from server.code.app.ttl_cache import TtlCache
 from server.core.background import create_deferred_task
 from server.core.errors import PreconditionFailedError, caller_text
 from server.core.relative_paths import without_dot_slashes
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.observability.consumer import current_consumer
 from server.settings import settings
@@ -187,7 +187,9 @@ def freshness_status(lag: int, stale: bool) -> str:
 # read of code_index_state plus a cached rev-list, and a code.search fan-out asks for it
 # once per namespace per call. 30 s per namespace per worker; code.refresh and the
 # ingest pass invalidate it when git_head moves.
-_AS_OF_CACHE: TtlCache[tuple[str, str], tuple[dict[str, Any], str]] = TtlCache(30.0, maxsize=2000)
+_AS_OF_CACHE: TtlCache[tuple[str, str], tuple[dict[str, Any], str]] = TtlCache(
+    30.0, name="code.as_of", maxsize=2000
+)
 
 
 def invalidate_index_as_of(org: str, ns: str) -> None:
@@ -197,7 +199,9 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count
 # behind it is `table_counts`' fingerprint-cached scan, held a minute while the entry is
 # building and ten otherwise (code_context).
-_COVERAGE_NOTE_CACHE: TtlCache[tuple[str, str], tuple[str, str]] = TtlCache(60.0, maxsize=256)
+_COVERAGE_NOTE_CACHE: TtlCache[tuple[str, str], tuple[str, str]] = TtlCache(
+    60.0, name="code.coverage_note", maxsize=256
+)
 
 
 def coverage_note_text(coverage: float) -> str:
@@ -372,7 +376,9 @@ def mirror_fetch_overdue(
 
 # (git_dir, branch, git_head) -> (lag, failed read's text or ""). One rev-list per
 # minute per repo instead of one subprocess per search call.
-_LAG_CACHE: TtlCache[tuple[str, str, str], tuple[int, str]] = TtlCache(60.0, maxsize=64)
+_LAG_CACHE: TtlCache[tuple[str, str, str], tuple[int, str]] = TtlCache(
+    60.0, name="code.lag", maxsize=64
+)
 
 
 def _published_lag(state: Any, cfg: Any, git_head: str) -> int:
@@ -552,7 +558,9 @@ def schedule_code_trace(
     async def _write() -> None:
         try:
             if "as_of_commit" not in row:
-                row.update(as_of_columns(await _trace_as_of(org, ns)))
+                # The row is telemetry, not the answer: its read must not add to `degraded`.
+                with degradations.scoped():
+                    row.update(as_of_columns(await _trace_as_of(org, ns)))
             from server.core.ch import get_client
 
             cols = TRACE_COLUMNS

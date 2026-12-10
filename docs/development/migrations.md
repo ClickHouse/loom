@@ -24,12 +24,25 @@ This page holds the rules for writing a migration. How a deployment applies them
 
 ## Numbering
 
-A file is named `NNN_description.sql`. The runner orders by the integer prefix, not the
-name (`server/core/schema/journal.py`, `migration_order`), so `1030_x.sql` runs after `220_y.sql`. Take the next free number, checking `main`
-and open pull requests, and keep it: two files with one number still apply, but in the
-lexical order of their suffixes, which is not the order anyone intended, and a rebase
-that renames one re-applies nothing. `tests/unit/test_migration_numeric_order.py` fails on a
-shared number.
+A file is named `NNN_description.sql`: three digits, or four from `1000` up. The runner
+orders by the integer prefix, not the name (`server/core/schema/journal.py`,
+`migration_order`), so `1030_x.sql` runs after `220_y.sql`. Take the number one above the
+highest on current `origin/main`; of two open pull requests with one number, the one that
+merges second renumbers its file. Two files with one number still apply, but in the
+lexical order of their suffixes, which is not the order anyone intended.
+`tests/unit/test_migration_numeric_order.py` fails on a file not named
+`NNN_description.sql`, on a shared number, on a free number below a journal's last, and
+on a file that takes one of the old free numbers it pins in the ClickHouse journal; `000`
+stays free in the Postgres and router journals.
+
+A file numbered below another that merged first runs out of order: a ClickHouse
+database that already ran the higher file runs it afterwards, unlike a fresh install,
+and a Postgres build that carries the higher file but not this one refuses to boot once
+a newer build has applied it ([Postgres migrations](#postgres-migrations)). So a
+backport to `release/X.Y` carries no migration: `main`'s number leaves a gap on the
+release line, and the line's next number is already another file on `main`. The
+numbering test catches the gap on a release line that carries the test; only review
+catches the reused number. Such a fix ships in the next minor release.
 
 ## Rules for writing a migration
 
@@ -80,6 +93,20 @@ A migration file can carry comment directives the runner reads:
 | `-- loom: tolerate-error <code>`    | the file survives one named server error (for example a setting only some servers accept) |
 | `-- loom: rebuild-if-empty <table>` | declares a target sort or partition key for `<table>` (below)                             |
 | `-- loom: baseline covers N`        | the file replaces every file numbered N or lower that the repository no longer carries    |
+| `-- loom: view-cutover loom.<view>` | changes a refreshable view's query with no refresh racing it (below)                      |
+
+**View cutovers.** A file that declares `-- loom: view-cutover loom.<view>` hands its
+`INSERT` statements and the view's `ALTER TABLE ... MODIFY QUERY` to
+`server/core/schema/view_cutover.py`. It pauses the view (`SYSTEM PAUSE VIEW`, which lets
+a running refresh finish), or on a Shared or Replicated database, where any replica may
+refresh it, stops it on every replica (`SYSTEM STOP REPLICATED VIEW`). It waits until no
+replica runs a refresh, or on a Shared database with `LOOM_CH_CLUSTER` empty until the
+connected server runs none, at most `LOOM_MIGRATE_VIEW_DRAIN_TIMEOUT_S`. It then runs the
+statements in file order unless the view's query already outputs the new query's columns,
+and starts the view again. The new query must therefore change the view's output columns:
+one that changes only the query's logic would be taken as already run and skipped. A failed
+file leaves the view stopped, and a retry stops, drains and checks again, so the statements
+must be safe to run twice.
 
 **Baselines.** A baseline is numbered N, after the newest file it replaces. A fresh
 database runs it. A database whose ledger holds file N records it without running and
@@ -90,7 +117,8 @@ stopped partway: `loom migrate` refuses it (`stranded`) and changes nothing, sin
 the baseline would skip the files it lacks and recording it would claim their schema.
 Apply the missing files with a build from before the squash, then migrate again. Squash at
 a release, not per change; the squash builds the baseline from `schemas/schema.sql`
-(the dump body without the objects the files it keeps create) and proves it on a fresh
+(the dump body without the objects the files it keeps create), adds the numbers it frees
+to the numbering test's pinned set ([Numbering](#numbering)), and proves it on a fresh
 server, on a fully migrated ledger and on a partway one.
 
 The runner also adapts statements at apply time without changing the files or their
@@ -100,6 +128,19 @@ after it where `allow_suspicious_codecs` cannot be (`server/core/schema/vector_c
 creates every view under the user running the migration
 (`DEFINER = CURRENT_USER`: the dump names its own user, which another server may not have), and waits for every mutation a file issues before
 recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
+
+**Long mutations.** A statement that mutates a loom table (`ALTER TABLE … UPDATE`,
+`DELETE`, `MATERIALIZE …`, a `DELETE FROM`) goes out without waiting; the runner finds
+the mutation it started in `system.mutations` by its command and polls it until it is
+done, before the next statement. A run that times out leaves the mutation running and
+the file unrecorded, and the next run waits on that mutation instead of issuing the
+statement again; a statement whose earlier mutation is done, or that was edited since,
+is issued again. Put a mutating command in a statement of its own: a statement that
+also holds a metadata command (`ADD INDEX …, MATERIALIZE INDEX …`) is issued again on a
+rerun, since `system.mutations` leaves the metadata command out. A failed mutation stops
+every run until its cause is fixed and it is removed with `KILL MUTATION`; the next run
+then issues the statement again.
+`parts_to_do` in `system.mutations` shows how far a mutation has got.
 
 **Pre-checks.** A file that must not run while the data holds something the file alone
 cannot see registers a check in `server/core/schema/prechecks.py`, keyed by its name
@@ -118,12 +159,15 @@ rebuilt, never altered:
 CREATE TABLE loom.code_test_facets ( ...every column, unchanged... ) ... ORDER BY (...);
 ```
 
-That statement is the only copy of the target DDL. The runner (`server/core/schema/table_rebuild.py`)
-compares the live table's `sorting_key` and `partition_key` with it: a match records the
-file, an empty table (a fresh install) is exchanged for a twin with the target DDL on the
-spot, and a table with rows fails the boot with a message naming the tool. A boot never
-copies rows. On a deployment with data, the operator runs the tool first, one table at a
-time:
+That statement is the only copy of the target DDL. The runner
+(`server/core/schema/table_rebuild.py`) compares the live table's `sorting_key` and
+`partition_key` with it: a match records the file, an empty table (a fresh install) is
+exchanged for a twin with the target DDL on the spot, and a table with rows fails the boot
+with a message naming the tool. A boot never copies rows, except on chDB
+([Loom Lite](../architecture/loom-lite.md)), which ships no tool: one process opens the
+store and nothing else writes while it boots, so the runner copies the rows into the twin
+and swaps it in. On a deployment with data, the operator runs the tool first, one table at
+a time:
 
 ```bash
 python -P -m scripts.ops.table_rebuild --table code_test_facets --dry-run
@@ -145,11 +189,20 @@ rerun with `--restart`. It also refuses a table no migration declares.
 `loom migrate --dry-run --strict` fails while a declared table still holds rows in the old
 layout, so the deploy preflight catches a skipped step.
 
-The target keeps the table's columns (so the swap is additive), and its sort key keeps
-the old key's columns, reordered: that key is also what a `ReplacingMergeTree` merges on.
-A key with other columns merges other rows and is listed with its reason in
-`tests/unit/test_migrations_additive.py`. Name the rebuild in the release notes as an
-operator step ([release process](./release-process.md#release-notes)).
+The target keeps the table's columns (so the swap is additive), and its sort key keeps the
+old key's columns, reordered: that key is also what a `ReplacingMergeTree` merges on. The
+target states a vector column plain; the twin takes the live column's type and codec
+(`table_rebuild.twin_ddl`), which the install decided. A key with other columns merges other
+rows and is listed with its reason in `tests/unit/test_migrations_additive.py`. Name the
+rebuild in the release notes as an operator step
+([release process](./release-process.md#release-notes)).
+
+A rebuild of a `code_*` table stalls repository retirements from the start of the copy until
+the rollback copy is dropped. `code_index.purge` deletes from every `code_*` table keyed by
+org and namespace, the twin and the rollback copy included. A purge's delete on the live
+table during the copy makes the tool refuse the swap (exit 6) after the whole copy. After
+the swap the purge's mutation on `<t>_pre_rebuild` does not run while that copy's merges are
+stopped, so the erasure waits until `--drop-pre-rebuild`. Say so in the release notes too.
 
 ## Postgres migrations
 
@@ -177,10 +230,15 @@ CREATE INDEX CONCURRENTLY placements_by_cell_org ON loom_router.placements
 USING btree (cell COLLATE "C", org COLLATE "C");
 ```
 
-The declaration and statement must name the same schema, table, index and ordered
-columns. Only ordinary identifiers, a non-unique btree and C collations are
-accepted. Expressions, predicates, included columns and additional statements
-are refused before the ledger changes. This is not a general escape from
+The declaration and statement must name the same schema, table, index and
+ordered keys. A key is an ordinary identifier or one text field of a jsonb column,
+written `(row->>'updated_at')` (`021_memory_current_newest_live.sql`). Only a
+non-unique btree is accepted, and a key names no collation other than
+`COLLATE "C"`. A partial index ends the declaration and the statement with the
+same `WHERE` predicate on one line (`019_memory_deliveries_owed.sql`), made of
+letters, digits, `_`, `(`, `)`, `<`, `>`, `=`, `'`, `:` and `->>` between single
+spaces. Other expressions, included columns and additional statements are
+refused before the ledger changes. This is not a general escape from
 transactional migrations.
 
 The runner takes session advisory locks by retrying `pg_try_advisory_lock`, with
@@ -191,22 +249,32 @@ journal while the index waits for old snapshots. After the build finishes, the
 runner reacquires the ordinary key, records the file's checksum in the existing
 ledger and commits a WAL-message fence. Later files wait for this ledger entry.
 
-Catalog validation checks the table, ordered columns and collations, btree
-method, absence of constraints and expressions, and valid/ready state. A
-matching incomplete index is dropped concurrently and rebuilt; a different
-same-named object refuses without being dropped. A recorded but absent or
-invalid index refuses as corruption. Even when every file is recorded, a build
-carrying an online file validates its index and acknowledges a fresh WAL fence:
-a primary-visible ledger row after a cancelled synchronous COMMIT is insufficient.
-An interrupted build, drop or ledger write is retried from catalogs and the
-existing ledger, without a separate job table. Cancellation terminates the
-migration session before asyncpg can wait indefinitely on rollback.
+Catalog validation checks the table, ordered columns, btree method, predicate,
+absence of constraints, and valid/ready state, and that each text key is indexed
+with the C collation, from its column's own collation or the statement's clause.
+The keys and predicate of an index with a jsonb field key or a predicate are
+compared as the server prints them, the declared ones from an index on an empty
+temporary copy of the table, made in a transaction that is rolled back, so a
+Postgres major upgrade that prints them differently refuses nothing. Because the
+check runs on every boot of a build carrying such an index, the migration role
+needs the `TEMP` privilege on the database, and each boot briefly takes an
+`ACCESS SHARE` lock on the indexed table, bounded by the session's
+`lock_timeout` and retried as an ordinary file is. The copy is made only for an
+index that matches in every other field. A matching incomplete index is dropped
+concurrently and rebuilt; a different same-named object refuses without being
+dropped. A recorded but absent or invalid index refuses as corruption. Even when
+every file is recorded, a build carrying an online file validates its index and
+acknowledges a fresh WAL fence: a primary-visible ledger row after a cancelled
+synchronous COMMIT is insufficient. An interrupted build, drop or ledger write
+is retried from catalogs and the existing ledger, without a separate job table.
+Cancellation terminates the migration session before asyncpg can wait
+indefinitely on rollback.
 
 The router's dedicated migration connection has no statement timeout; its
 serving pool retains its statement limit. The runner preserves a borrowed
 connection's statement budget, including a stopped restore command's deadline.
-Concurrent DDL retains the five-second lock timeout and can be interrupted and
-retried without changing the file checksum.
+Concurrent DDL runs with no lock timeout, since its lock blocks no reader or
+writer, and can be interrupted and retried without changing the file checksum.
 
 ## Schema dump and check
 
@@ -237,7 +305,8 @@ the last release that dumped cleanly, to compare.
 
 ## Checklist
 
-1. Take the next free number; write the file additively.
+1. Take the number one above the highest on current `origin/main`; write the file
+   additively.
 2. Update the row builders, `loom.memory_versions`, the erasure census and the analyzer
    cases if the change touches them.
 3. `make migrate` against a local ClickHouse, then `make schema-dump` and commit

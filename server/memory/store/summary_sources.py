@@ -70,8 +70,6 @@ def _verified(
     *,
     org: str,
     namespace: str,
-    as_of: Any = None,
-    as_of_basis: str = "valid_time",
 ) -> list[dict[str, Any]]:
     now = naive_utc_now()
     result = []
@@ -81,11 +79,7 @@ def _verified(
         texts = []
         for key in row["derived_from"]:
             source = heads.get((org, namespace, *_identity(row), key))
-            text = (
-                source_text(source, now=now, as_of=as_of, as_of_basis=as_of_basis)
-                if source
-                else None
-            )
+            text = source_text(source, now=now) if source else None
             if text is None:
                 break
             texts.append(text)
@@ -100,16 +94,12 @@ async def current_summary_sources(
     *,
     org: str,
     namespace: str,
-    as_of: Any = None,
-    as_of_basis: str = "valid_time",
 ) -> list[dict[str, Any]]:
     """Withhold missing, unverifiable and rewritten lineage, including legacy digests."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
-    verified = _verified(
-        rows, heads, org=org, namespace=namespace, as_of=as_of, as_of_basis=as_of_basis
-    )
+    verified = _verified(rows, heads, org=org, namespace=namespace)
     if not verified:
         return []
     policy = await blacklist_policy.current_policy().capture(org)
@@ -127,6 +117,68 @@ async def current_summary_sources(
 
 def _text_values(row: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys([row["summary_text"], *row["key_facts"]]))
+
+
+async def refuse_blacklisted_summary(
+    org: str, namespace: str, summary_text: str, key_facts: list[str]
+) -> None:
+    """Raise, as the write of this digest would, when a blacklist pattern matches its
+    text: a digest that is stored already is not written again, and a pattern added
+    since still refuses it."""
+    row = {"summary_text": summary_text, "key_facts": key_facts}
+    await blacklist_policy.current_policy().enforce(
+        [{"org": org, "namespace": namespace, "value": value} for value in _text_values(row)]
+    )
+
+
+async def stored_session_digest(
+    ch: _CHClient,
+    *,
+    org: str,
+    namespace: str,
+    agent: str,
+    user_id: str,
+    session_id: str,
+    embedding_model: str,
+    max_value_chars: int,
+) -> tuple[list[str], list[str], dict[str, MemoryRow]]:
+    """A session's stored digest for one embedding model: its source keys, its fact
+    texts, and the current head of each key under the session's identity. A key whose
+    row is gone, tombstoned or longer than `max_value_chars` has no head. Three empty
+    values for a session with no digest. Read with sequential consistency: the next
+    digest of the session is built on the answer."""
+    with sequential_reads():
+        stored = await ch.query_all(
+            """
+            SELECT derived_from, key_facts
+            FROM loom.session_summaries FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND agent = {agent:String} AND user_id = {user_id:String}
+              AND session_id = {session_id:String}
+              AND embedding_model = {model:String}
+              AND tombstoned_at IS NULL
+            LIMIT 1
+            """,
+            params={
+                "org": org,
+                "ns": namespace,
+                "agent": agent,
+                "user_id": user_id,
+                "session_id": session_id,
+                "model": embedding_model,
+            },
+        )
+        keys = [str(k) for k in (stored[0].get("derived_from") or [])] if stored else []
+        if not keys:
+            return [], [], {}
+        facts = [str(f) for f in (stored[0].get("key_facts") or [])]
+        heads = await memory_rows_by_identity_keys(
+            [(org, namespace, agent, user_id, session_id, key) for key in keys],
+            ch=ch,
+            sequential=True,
+            max_value_chars=max_value_chars,
+        )
+    return keys, facts, {key[5]: row for key, row in heads.items()}
 
 
 async def verified_summary_batch(ch: _CHClient, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -110,7 +110,7 @@ async def insert_first_row(cfg: Any, client: Any, *, restricted: bool, join_poli
         "created_at": now,
         "updated_at": now,
     }
-    with identity_write():
+    with identity_write(cfg.org):
         await client.insert("loom.namespaces", [row])
 
 
@@ -134,7 +134,7 @@ async def _register_first_row(cfg: Any, client: Any, *, restricted: bool, public
         restricted = str(access.get("classification")) == "restricted"
         join_policy = str(access.get("join_policy") or "approval")
         if restricted and join_policy == "open":
-            join_policy = "approval"  # a restricted index is never open
+            join_policy = "approval"  # registered restricted, never open
     await insert_first_row(cfg, client, restricted=restricted, join_policy=join_policy)
     if restricted:
         note_restricted(cfg.org, cfg.namespace)
@@ -190,7 +190,7 @@ async def _write_row(cfg: Any, client: Any) -> bool:
         # readable — the row stays visibility=private; reads need the join.
         opened = dict(row)
         opened.update(join_policy="open", visibility="private", updated_at=now)
-        with identity_write():
+        with identity_write(cfg.org):
             await client.insert("loom.namespaces", [opened])
         logger.info(
             "code namespace %s/%s directory row set open (%s says public)",
@@ -203,7 +203,7 @@ async def _write_row(cfg: Any, client: Any) -> bool:
         narrowed["classification"] = "restricted"
         narrowed["visibility"] = "private"
         narrowed["updated_at"] = now
-        with identity_write():
+        with identity_write(cfg.org):
             await client.insert("loom.namespaces", [narrowed])
         note_restricted(cfg.org, cfg.namespace)
         logger.warning(
@@ -220,7 +220,7 @@ async def _write_row(cfg: Any, client: Any) -> bool:
         widened["classification"] = "standard"
         widened["join_policy"] = str((access or {}).get("join_policy") or "approval")
         widened["updated_at"] = now
-        with identity_write():
+        with identity_write(cfg.org):
             await client.insert("loom.namespaces", [widened])
         logger.warning(
             "code namespace %s/%s directory row widened to standard (a maintainer's "

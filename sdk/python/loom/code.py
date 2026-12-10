@@ -158,6 +158,7 @@ class CodeClient:
         langs: list[str] | None = None,
         namespaces: list[str] | None = None,
         lead: bool = True,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Exact literal (or RE2 regex) match over indexed chunks; every hit
         carries its enclosing symbol (`scope`) and that unit's span
@@ -191,7 +192,9 @@ class CodeClient:
         A first page with bodies starts with a `lead` block: the callers through
         overrides, test coverage and changing PRs of the enclosing definition the
         pattern names, read within the op's latency budget; `lead=False` leaves it
-        out (sent only then)."""
+        out (sent only then). `at_commit` (a commit the indexed head contains, such as
+        a reviewed PR's merge commit) makes the block answer as of it: the PRs merged by
+        it, and the tests and callers in files it holds (sent only when set)."""
         body: dict[str, Any] = {
             "pattern": pattern,
             "regex": regex,
@@ -220,6 +223,8 @@ class CodeClient:
             body["langs"] = list(langs)
         if not lead:
             body["lead"] = False
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.grep", body)
 
     async def files(
@@ -318,6 +323,7 @@ class CodeClient:
         namespaces: list[str] | None = None,
         presence: bool = False,
         lead: bool = True,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Exact definition lookup by (qualified) name — or by `path:line`
         ("src/Foo.cpp:123"), which returns the innermost function containing
@@ -329,7 +335,10 @@ class CodeClient:
         The answer starts with a `lead` block for the first function, method, class
         or type definition outside test files and documents: its callers through
         overrides, test coverage and the PRs that changed it, read within the op's
-        latency budget. `lead=False` leaves it out (sent only then).
+        latency budget. `lead=False` leaves it out (sent only then). `at_commit` (a
+        commit the indexed head contains, such as a reviewed PR's merge commit) makes
+        the block answer as of it: the PRs merged by it, and the tests and callers in
+        files it holds (sent only when set).
 
         `uses_brief=True` makes a lookup that resolves to
         one definition carry a compact `uses` block: `count`, `files`, the
@@ -384,6 +393,8 @@ class CodeClient:
             body["namespaces"] = list(namespaces or [])
         if not lead:
             body["lead"] = False
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.symbol", body)
 
     async def callers(
@@ -965,7 +976,10 @@ class CodeClient:
 
     async def repos(self, *, org: str = "") -> list[dict[str, Any]]:
         """Every configured repo@branch entry the token can read (one code
-        namespace each). Unreadable entries are omitted, not 403'd."""
+        namespace each), and a request-only row (`readable: false`) for each the
+        server lets the caller ask to join or adopt, and for each with an active
+        directory row where the caller holds a grant or request; the others are
+        omitted, not 403'd."""
         r = await self._agent.transport.post("/v1/code.repos", {"org": org})
         return list(r.get("repos") or [])
 

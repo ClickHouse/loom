@@ -318,6 +318,7 @@ def test_json_prints_the_answer_plus_the_local_findings(
         "findings",
         "name",
         "description",
+        "listing_line",
         "content_sha256",
         "bytes",
         "file_count",

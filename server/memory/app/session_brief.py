@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import ago, naive_utc_now
 from server.core.errors import BackendUnavailableError, caller_text
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
@@ -565,16 +565,6 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
     )
 
 
-def _ago(seconds: int) -> str:
-    if seconds < 90:
-        return "just now"
-    if seconds < 5400:
-        return f"{seconds // 60} min ago"
-    if seconds < 172_800:
-        return f"{seconds // 3600} h ago"
-    return f"{seconds // 86_400} d ago"
-
-
 async def handle_session_brief_list(inp: SessionBriefListInput) -> SessionBriefListOutput:
     scope = request_scope()
     rows = await repo.listing(
@@ -609,7 +599,7 @@ async def handle_session_brief_list(inp: SessionBriefListInput) -> SessionBriefL
         )
         items.append(item)
         lines.append(
-            f"- {item.brief_key} (rev {item.revision}, {_ago(age)}"
+            f"- {item.brief_key} (rev {item.revision}, {ago(age)}"
             + (f", {item.agent}" if item.agent and item.agent != "-" else "")
             + f"): {item.goal or item.status or '(no goal recorded)'}"
         )

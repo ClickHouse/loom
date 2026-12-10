@@ -24,11 +24,21 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 
-async def overrides_adopted() -> None:
+def _overrides_bound_s() -> float:
     """An admin override binds the worker that took it at once and every other
-    process within one refresh of loom.runtime_overrides; wait out that bound."""
+    process within one refresh of loom.runtime_overrides."""
     refresh = float(os.environ.get("LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS", "10"))
-    await asyncio.sleep(max(1.0, refresh) + 1.0)
+    return max(1.0, refresh) + 1.0
+
+
+async def overrides_adopted() -> None:
+    """Wait out the bound on an admin override (`_overrides_bound_s`)."""
+    await asyncio.sleep(_overrides_bound_s())
+
+
+def overrides_adopted_sync() -> None:
+    """`overrides_adopted`, for a sync test or fixture."""
+    time.sleep(_overrides_bound_s())
 
 
 def policy_change_adopted(changed_at: float) -> None:
@@ -129,3 +139,20 @@ def wait_until[T](
                 f"last observed value = {last_value!r}"
             )
         time.sleep(interval)
+
+
+async def within_cache_life(check: Callable[[], bool]) -> bool:
+    """Whether `check` comes to hold while a process of the server may still answer from
+    a source's stamp it read before the stored one moved: the life of its stamp cache
+    (`copy_freshness.STAMP_CACHE_SECONDS`) and the time of a few calls. The stamp moves
+    when a test back-dates it and when a worker's commit verifies the source; each
+    request may reach another process, and only the one that took the commit drops its
+    stamp at once. No wait when no process holds a stamp of the namespace."""
+    from server.knowledge.app.copy_freshness import STAMP_CACHE_SECONDS
+
+    deadline = time.monotonic() + STAMP_CACHE_SECONDS + 30
+    while not check():
+        if time.monotonic() > deadline:
+            return False
+        await asyncio.sleep(1)
+    return True

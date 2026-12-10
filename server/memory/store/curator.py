@@ -1,21 +1,33 @@
 """The reads behind `curator.status`: a namespace's proposal queue in counts, its facts
-with a harm report, the keys its failed graded runs relied on, and its facts under a tag.
-Every statement names one (org, namespace) and reads no value column or content hash:
-the handler reads the hash a finding cites with `finding_evidence.revisions_for`."""
+with a harm report, the keys its failed graded runs relied on, its facts under a tag,
+its pinned facts, the facts served on several days and the `used` labels of its pins.
+Every statement of a section names one (org, namespace) and returns no value and no
+content hash. One reads the value column, of the pinned rows alone, and returns the
+length of the text the startup context prints for each. The handler reads the hash a
+finding cites with `finding_evidence.revisions_for`. Two statements are the scheduled
+pass's: the namespaces whose mode lets it read them, and one namespace's mode. The last
+two are the model step's: the pending proposals a model may be asked about, with the
+stored hash of each and no value, and the text of the few it asks about, cut in the
+statement."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import date, timedelta
 from typing import Any
 
+from server.core.datetimes import naive_utc_now
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.memory.domain.curator import MODE_OFF
 
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
 SCAN_CAP = 2000
 
+# `age` counts the days that have passed whole; `dateDiff` counts the midnights between.
 _PENDING_SQL = """
     SELECT count() AS pending,
-           if(count() = 0, 0, dateDiff('day', min(created_at), now())) AS oldest_days
+           if(count() = 0, 0, age('day', min(created_at), now())) AS oldest_days
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
@@ -77,12 +89,79 @@ _LIVE = (
     "AND tombstoned_at IS NULL AND status IN {statuses:Array(String)}"
 )
 
+# The length of a value as the startup context prints it (`context_pack._value_text`): a value
+# stored as a JSON string is printed decoded, any other as stored, and the budget counts
+# characters. The stored length counts bytes, and JSON writes a character outside ASCII as
+# six of them. The rows are named by id and version and read without FINAL, so the value
+# column is read for the granules that hold them and not for the namespace; a version
+# two parts hold is one row.
+_SHOWN_CHARS_SQL = """
+    SELECT toString(memory_id) AS id,
+           lengthUTF8(if(JSONType(value) = 'String', JSONExtractString(value), value)) AS chars
+    FROM loom.memory
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
+    LIMIT 1 BY memory_id, version
+    LIMIT {lim:UInt32}
+"""
+
+# The table holds one row for a memory, an agent label and a day. A caller chooses its
+# agent label, so the days are counted over the memory alone. The sort key bounds the
+# read to the namespace, and the month partitions to the window.
+_SERVED_DAYS_SQL = """
+    SELECT toString(memory_id) AS id, uniqExact(day) AS days
+    FROM loom.memory_served_daily
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND day > {since:Date}
+    GROUP BY memory_id
+    HAVING days >= {min_days:UInt32}
+    ORDER BY days DESC, memory_id
+    LIMIT {lim:UInt32}
+"""
+
+# A range of the sort key (org, namespace, memory_id, agent, day) for each id, with the
+# cutoff `_SERVED_DAYS_SQL` binds.
+_SERVED_DAYS_OF_SQL = """
+    SELECT toString(memory_id) AS id, uniqExact(day) AS days
+    FROM loom.memory_served_daily
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND memory_id IN {ids:Array(UUID)}
+      AND day > {since:Date}
+    GROUP BY memory_id
+    LIMIT {lim:UInt32}
+"""
+
+# The totals hold one row a memory, so the probe is bounded by the namespace's memories
+# and not by its events.
+_USAGE_LABELLED_SQL = """
+    SELECT 1 AS labelled
+    FROM loom.memory_usage_totals
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND used_count != 0
+    LIMIT 1
+"""
+
+# A range of the sort key (org, namespace, memory_id, ts) for each id. The table has no
+# TTL, so the time bound is what keeps the read from the whole history of a pin. A
+# retracted label subtracts its count.
+_USED_SQL = """
+    SELECT toString(memory_id) AS id, sum(event_count) AS used
+    FROM loom.memory_usage_events
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND memory_id IN {ids:Array(UUID)}
+      AND ts >= now() - toIntervalDay({days:UInt32})
+      AND event_type = 'used'
+    GROUP BY memory_id
+    HAVING used > 0
+    LIMIT {lim:UInt32}
+"""
+
 
 async def proposal_queue(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """The namespace's pending proposals: how many (`pending`) and the days the oldest
-    has waited (`oldest_days`, 0 when none)."""
+    """The namespace's pending proposals: how many (`pending`) and the whole days the
+    oldest has waited (`oldest_days`, 0 when none)."""
     row = await (ch or _default_client()).query_one(
         _PENDING_SQL, params={"org": org, "ns": namespace}
     )
@@ -176,3 +255,294 @@ async def rows_tagged(
             "lim": int(limit),
         },
     )
+
+
+async def pinned_rows(
+    org: str,
+    namespace: str,
+    *,
+    statuses: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's live pinned rows whose status is one of
+    `statuses`, in key order: each with its `id` and the `version` that is live."""
+    return await (ch or _default_client()).query_all(
+        f"SELECT toString(memory_id) AS id, version {_LIVE} AND pinned = 1 "
+        "ORDER BY memory_key, memory_id LIMIT {lim:UInt32}",
+        params={"org": org, "ns": namespace, "statuses": list(statuses), "lim": int(limit)},
+    )
+
+
+async def shown_chars(
+    org: str,
+    namespace: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """The characters of each row's value as the startup context prints it, by id.
+    `rows` name a version each (`id`, `version`), as `pinned_rows` lists them; a version
+    the table no longer holds has no entry."""
+    pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
+    if not pairs:
+        return {}
+    found = await query_all_sliced(
+        ch or _default_client(),
+        _SHOWN_CHARS_SQL,
+        {"org": org, "ns": namespace, "pairs": pairs, "lim": len(pairs)},
+        "pairs",
+    )
+    return {str(r["id"]): int(r["chars"]) for r in found}
+
+
+async def unpinned_ids(
+    org: str,
+    namespace: str,
+    ids: Sequence[str],
+    *,
+    statuses: Sequence[str],
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Those of `ids` that are live rows of the namespace, not pinned, with a status of
+    `statuses`."""
+    if not ids:
+        return set()
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT toString(memory_id) AS id {_LIVE} AND pinned = 0 "
+        "AND memory_id IN {ids:Array(UUID)} LIMIT {lim:UInt32}",
+        {
+            "org": org,
+            "ns": namespace,
+            "statuses": list(statuses),
+            "ids": sorted(set(ids)),
+            "lim": len(ids),
+        },
+        "ids",
+    )
+    return {str(r["id"]) for r in rows}
+
+
+async def served_days(
+    org: str,
+    namespace: str,
+    *,
+    window_days: int,
+    min_days: int,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's memory ids served on at least `min_days` of the
+    last `window_days` days, today among them, the id of the most days first: each with
+    its `id` and `days`. Whatever the row is now: the caller keeps the live ones."""
+    return await (ch or _default_client()).query_all(
+        _SERVED_DAYS_SQL,
+        params={
+            "org": org,
+            "ns": namespace,
+            "since": _served_since(window_days),
+            "min_days": int(min_days),
+            "lim": int(limit),
+        },
+    )
+
+
+def _served_since(window_days: int) -> date:
+    """The date before the first of the last `window_days` days, today among them.
+    `day` is the UTC date a served row is written with; the cutoff is bound in it too."""
+    return naive_utc_now().date() - timedelta(days=window_days)
+
+
+async def served_days_of(
+    org: str,
+    namespace: str,
+    ids: Sequence[str],
+    *,
+    window_days: int,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """The days of the last `window_days`, today among them, each of `ids` was served
+    on: an id served on none has no entry."""
+    if not ids:
+        return {}
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        _SERVED_DAYS_OF_SQL,
+        {
+            "org": org,
+            "ns": namespace,
+            "ids": sorted(set(ids)),
+            "since": _served_since(window_days),
+            "lim": len(ids),
+        },
+        "ids",
+    )
+    return {str(r["id"]): int(r["days"]) for r in rows}
+
+
+async def usage_labelled(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether any memory of the namespace has a `used` label: false where no caller
+    labels what it used."""
+    row = await (ch or _default_client()).query_one(
+        _USAGE_LABELLED_SQL, params={"org": org, "ns": namespace}
+    )
+    return row is not None
+
+
+async def used_since(
+    org: str,
+    namespace: str,
+    ids: Sequence[str],
+    *,
+    days: int,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """The `used` labels each of `ids` got in the last `days` days, retractions
+    subtracted: an id with none left has no entry."""
+    if not ids:
+        return {}
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        _USED_SQL,
+        {"org": org, "ns": namespace, "ids": sorted(set(ids)), "days": int(days), "lim": len(ids)},
+        "ids",
+    )
+    return {str(r["id"]): int(r["used"]) for r in rows}
+
+
+# ---- the scheduled pass ---------------------------------------------------------------
+
+# A namespace a scheduled pass may read: active, of kind `memory`, with a mode that is
+# set and not `off`.
+_OPTED_IN = "active AND kind = 'memory' AND curator_mode NOT IN ('', 'off')"
+
+_OPTED_IN_SQL = f"""
+    SELECT org, namespace, toString(curator_mode) AS mode
+    FROM loom.namespaces FINAL
+    WHERE {_OPTED_IN}
+    ORDER BY org, namespace
+    LIMIT {{lim:UInt32}}
+"""
+
+_PASS_MODE_SQL = f"""
+    SELECT toString(curator_mode) AS mode
+    FROM loom.namespaces FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_OPTED_IN}
+    LIMIT 1
+"""
+
+
+async def opted_in(*, limit: int, ch: _CHClient | None = None) -> list[dict[str, str]]:
+    """Up to `limit` of the namespaces a scheduled pass may read, in every org, by org
+    and name: each with its `org`, its `namespace` and the `mode` its registry row
+    holds. It is the worker's selection, the one statement here that names no org."""
+    rows = await (ch or _default_client()).query_all(_OPTED_IN_SQL, params={"lim": limit})
+    return [{k: str(r[k]) for k in ("org", "namespace", "mode")} for r in rows]
+
+
+async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) -> str:
+    """The mode a scheduled pass may read (org, namespace) under: the word its registry
+    row holds, or `off` for a namespace that set none, is not active or is not of kind
+    `memory`."""
+    row = await (ch or _default_client()).query_one(
+        _PASS_MODE_SQL, params={"org": org, "ns": namespace}
+    )
+    return str(row["mode"]) if row else MODE_OFF
+
+
+# ---- the model step of an `assist` pass -----------------------------------------------
+
+# What a model may be asked about: a pending proposal of the namespace's shared scope
+# that is not marked high. The status is not in the sort key, so the statement names no
+# value column: under FINAL it would be read for every row scanned. `created_at` holds
+# whole seconds, so the version, the nanosecond of the row's last write, orders the
+# proposals of one second, and the id those of one version.
+_OPINION_ROWS = """
+    SELECT toString(memory_id) AS id, memory_key, version, content_sha256
+    FROM loom.memory FINAL
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND tombstoned_at IS NULL AND status = 'proposed'
+      AND user_id = '-' AND session_id = '-'
+      AND sensitivity != 'high'"""
+_OPINION_ROWS_ORDER = """
+    ORDER BY created_at DESC, version DESC, memory_id
+    LIMIT {lim:UInt32}
+"""
+_OPINION_ROWS_SQL = _OPINION_ROWS + _OPINION_ROWS_ORDER
+# The same rows among the ids named: an id of a row that is decided, marked high, filed
+# under a user or a session, or of another namespace answers nothing.
+_OPINION_ROWS_BY_ID_SQL = (
+    _OPINION_ROWS + "\n      AND memory_id IN {ids:Array(UUID)}" + _OPINION_ROWS_ORDER
+)
+
+# The text of the rows named, as the startup context prints a value, cut in the
+# statement so a long value is never read into the server. The rows are named by id and
+# version and read without FINAL, as `_SHOWN_CHARS_SQL` reads them. The predicates of
+# `_OPINION_ROWS_SQL` are repeated: a row named here that is marked high, redacted or
+# outside the shared scope answers nothing.
+_OPINION_TEXTS_SQL = """
+    SELECT toString(memory_id) AS id,
+           substringUTF8(
+               if(JSONType(value) = 'String', JSONExtractString(value), value),
+               1, {chars:UInt32}
+           ) AS text
+    FROM loom.memory
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
+      AND user_id = '-' AND session_id = '-'
+      AND sensitivity != 'high' AND redacted_at IS NULL
+    LIMIT 1 BY memory_id, version
+    LIMIT {lim:UInt32}
+"""
+
+
+async def opinion_rows(
+    org: str,
+    namespace: str,
+    *,
+    limit: int,
+    ids: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's pending proposals a model may be asked about,
+    the newest first and, of those created in one second, the last written first: each
+    with its `id`, `memory_key`, live `version` and the stored `content_sha256` as text.
+    With `ids`, only those among the ids named. No value is read."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    sql = _OPINION_ROWS_SQL
+    if ids is not None:
+        sql, params["ids"] = _OPINION_ROWS_BY_ID_SQL, list(ids)
+    rows = await (ch or _default_client()).query_all(sql, params=params)
+    return [
+        {
+            "id": str(r["id"]),
+            "memory_key": str(r["memory_key"]),
+            "version": int(r["version"]),
+            "content_sha256": hash_text(r["content_sha256"]),
+        }
+        for r in rows
+    ]
+
+
+async def opinion_texts(
+    org: str,
+    namespace: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    chars: int,
+    ch: _CHClient | None = None,
+) -> dict[str, str]:
+    """The first `chars` characters of the value of each of `rows`, by id. `rows` name a
+    version each (`id`, `version`), as `opinion_rows` lists them; a version the table no
+    longer holds, or one no model may be sent, has no entry."""
+    pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
+    if not pairs:
+        return {}
+    found = await query_all_sliced(
+        ch or _default_client(),
+        _OPINION_TEXTS_SQL,
+        {"org": org, "ns": namespace, "pairs": pairs, "chars": int(chars), "lim": len(pairs)},
+        "pairs",
+    )
+    return {str(r["id"]): str(r["text"]) for r in found}

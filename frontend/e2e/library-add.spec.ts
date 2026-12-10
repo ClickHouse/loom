@@ -263,3 +263,23 @@ test("bulk actions fit the toolbar beside the sidebar and Ask AI", async ({ page
     }
   }
 });
+
+test.describe("375 px with touch", () => {
+  test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+
+  test("an empty collection's zone has no drop hint, and its Add button sits at the zone's padding", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.goto("/library?collection=col-policies");
+    const zone = page.getByTestId("library-empty-drop");
+    await expect(zone.getByRole("button", { name: "Add document" })).toBeVisible();
+    await expect(zone.getByText("Drop files or folders here")).toBeHidden();
+    const offset = await zone.evaluate((el) => {
+      const shown = [...el.children].find((c) => getComputedStyle(c).display !== "none");
+      const top = shown?.getBoundingClientRect().top ?? Number.NaN;
+      return top - el.getBoundingClientRect().top - el.clientTop - Number.parseFloat(getComputedStyle(el).paddingTop);
+    });
+    expect(Math.round(offset)).toBe(0);
+  });
+});

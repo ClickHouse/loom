@@ -106,7 +106,6 @@ def serve_probe(
     monkeypatch.setitem(OP_BUDGETS_P99_MS, flat.name, 10_000)
     monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(side_effect=_verify))
     monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
-    monkeypatch.setattr(http_mod, "_record_failure", lambda *a, **k: None)
     app = FastAPI()
     app.include_router(http_mod.build_router())
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, TOOL, op)

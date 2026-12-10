@@ -77,6 +77,8 @@ class Fetch(_Model):
     text_path: _Path | None = None
     link_path: _Path | None = None
     revision_path: _Path | None = None
+    # The list of the document's tags in a JSON result.
+    tags_path: _Path | None = None
     text_frame: TextFrame | None = None
     title_regex: str | None = None
     link_template: str | None = None
@@ -88,7 +90,14 @@ class Fetch(_Model):
             "document_id"
         }:
             raise ValueError("a fetch names its document, and may name the scope")
-        paths = (self.id_path, self.title_path, self.text_path, self.link_path, self.revision_path)
+        paths = (
+            self.id_path,
+            self.title_path,
+            self.text_path,
+            self.link_path,
+            self.revision_path,
+            self.tags_path,
+        )
         if self.result == "text":
             if any(path is not None for path in paths):
                 raise ValueError("a text result has no paths")
@@ -193,8 +202,13 @@ def load(raw: bytes) -> Mapping:
 
 
 def digest(mapping: Mapping) -> str:
-    """The mapping's identity: equal for every spelling of the same mapping."""
-    return hashlib.sha256(canonical(mapping.model_dump(mode="json", by_alias=True))).hexdigest()
+    """The mapping's identity: equal for every spelling of the same mapping. A fetch
+    that names no `tags_path` is hashed without the key, so a mapping that reads no
+    tags keeps the digest its sources are approved on."""
+    dumped = mapping.model_dump(mode="json", by_alias=True)
+    if dumped["fetch"]["tags_path"] is None:
+        del dumped["fetch"]["tags_path"]
+    return hashlib.sha256(canonical(dumped)).hexdigest()
 
 
 def definition_digest(tool: ToolDefinition) -> str:

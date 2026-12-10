@@ -1,6 +1,7 @@
 """Statements over loom.code_repos, the self-service repository registry: the rows the
-snapshot is read from, a namespace's row, the count an org's cap is checked against, a
-new version row, and the deactivation that mirrors a row with `active = false`.
+snapshot is read from, a namespace's row, whether a namespace or which namespaces of an
+org are repositories, the count an org's cap is checked against, a new version row, and
+the deactivation that mirrors a row with `active = false`.
 """
 
 from __future__ import annotations
@@ -59,6 +60,31 @@ class CodeReposMixin(CodeRepoBase):
             {"org": org, "ns": ns},
         )
         return row
+
+    async def is_registered_repository(self, org: str, ns: str) -> bool:
+        """Whether the namespace holds an active registry row that is not a maintainer's
+        access row, one point read. An access row refines an operator entry and names no
+        repository of its own: once the entry is gone, the configured entries drop it too
+        (`repos._with_registry`), so `code_entry` names none."""
+        row: dict[str, Any] | None = await self._ch.query_one(
+            "SELECT active, row_kind FROM loom.code_repos FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+            {"org": org, "ns": ns},
+        )
+        return bool(row and row.get("active") and row.get("row_kind") != "access")
+
+    async def registered_repository_namespaces(self, org: str) -> frozenset[str]:
+        """The namespaces of `org` that `is_registered_repository` answers True for, in
+        one statement. No LIMIT: a namespace a cut list left out would read as no
+        repository. It reads every registry row of the org, removed repositories and
+        access rows included; the org's repository cap (`code_self_service_max_repos`)
+        bounds only the list it returns."""
+        rows: list[dict[str, Any]] = await self._ch.query_all(
+            "SELECT namespace FROM loom.code_repos FINAL"
+            " WHERE org = {org:String} AND active AND row_kind != 'access'",
+            {"org": org},
+        )
+        return frozenset(str(r["namespace"]) for r in rows)
 
     async def insert_code_repo_row(self, row: dict[str, Any]) -> None:
         await self._ch.insert("loom.code_repos", [row])

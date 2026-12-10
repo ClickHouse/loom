@@ -75,12 +75,12 @@ workflow = Workflow.Config(
     enable_report=True,
 )
 """
-_RB = b"""\
-class S3Uploader
-  def upload(bucket, key)
-    with_retries(3) { client.put_object(bucket: bucket, key: key) }
-  end
-end
+_KT = b"""\
+class S3Uploader {
+    fun upload(bucket: String, key: String) {
+        withRetries(3) { client.putObject(bucket, key) }
+    }
+}
 """
 
 
@@ -205,7 +205,7 @@ def test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file():
     assert {"function", "class_skeleton", "file_header", "other"} <= kinds
     assert kinds <= {*wire["definition_kinds"], "file_header", "other"}
     # A language with no parser has no definition to return: every chunk is `other`.
-    text = parse_file("app/services/s3_uploader.rb", _RB)
+    text = parse_file("app/services/S3Uploader.kt", _KT)
     assert text is not None
     assert {chunk.kind for chunk in chunk_file(text)} == {"other"}
 

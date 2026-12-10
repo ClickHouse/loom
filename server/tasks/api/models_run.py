@@ -20,6 +20,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import SENTINEL, named, names_session
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
@@ -184,7 +185,8 @@ class RunCompleteInput(BaseModel):
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
     # Key/values merged into the run's stored metadata; keys given here win, except
-    # `session_run`, which only the server writes (one sent is dropped).
+    # `session_run`, which only the server writes (one sent is dropped), and `retain`,
+    # which the close sets to the retain mode it applied.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
@@ -422,6 +424,10 @@ class RunRelianceInput(BaseModel):
     namespace: str
     # The run whose reads and report are listed.
     run_id: str = Field(min_length=1, max_length=128)
+    # Also list what the run was served from these namespaces (`@me` is the end user's
+    # personal collection). Each must be one the caller may read as a viewer, else the
+    # call is refused (403). Empty: the run's namespace alone.
+    namespaces: NamedNamespaces = Field(default_factory=list)
 
 
 class RunRelianceRevision(BaseModel):
@@ -433,10 +439,13 @@ class RunRelianceRevision(BaseModel):
 
 
 class RunRelianceItem(BaseModel):
-    # `memory` or `document`. A plain string: a reader of a stored value takes one it
-    # does not know.
+    # The namespace that holds the item: the run's, or one the call named. Empty only
+    # in an answer of a build that does not send it: the item is then the run's.
+    namespace: str = ""
+    # `memory`, `document` or `skill`. A plain string: a reader of a stored value takes
+    # one it does not know.
     kind: str
-    # The memory key, or the document's source URI.
+    # The memory key, the document's source URI, or the skill's name.
     key: str
     # One of the four states; `items` says what each means.
     state: RelianceState

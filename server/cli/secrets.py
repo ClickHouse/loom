@@ -43,7 +43,7 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ("loom.assistant_service", "sealed", (), "assistant.service", ""),
     # A live session's identity-provider refresh token. Keeper's sealed copies
     # (a code, a device grant, an approval or link in flight) are not rewritten
-    # here, see `in_flight`; a `family:<id>` key holds only "<generation>:<rid>".
+    # here, see `in_flight`; a `family:<id>` key holds a session's state, nothing sealed.
     (
         "loom.oauth_state",
         "upstream_refresh",
@@ -281,7 +281,7 @@ async def in_flight(ch: Any) -> tuple[int, int]:
         try:
             doc = json.loads(row["value"])
         except ValueError:
-            continue  # a session's "<generation>:<rid>"
+            continue  # a session's state or a used mark: nothing sealed
         if not isinstance(doc, dict) or doc.get("spent"):
             continue  # a spent code or grant has no sign-in left to finish
         # A code's or a device grant's at the top, an approval's or a link's in its data.

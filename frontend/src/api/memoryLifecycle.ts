@@ -91,6 +91,26 @@ export async function recordMemoryOutcome(
   return post("/v1/memory.outcome", { ...id, memory_id: memoryId, outcome, source: "dashboard" });
 }
 
+/** POST /v1/memory.update_by_id: `value` as a new version of the row whose live content
+ *  hashes to `ifMatchSha256` (409 PRECONDITION_FAILED once it moved). The row keeps its
+ *  tags, pin, files and expiry; `charLimit` is the row's cap, which a write that leaves it
+ *  out drops. `updated: false` means the id reaches no one live row the caller can write:
+ *  none carries it, or two namespaces the caller writes both do. */
+export async function reviseMemoryById(
+  org: string,
+  memoryId: string,
+  value: unknown,
+  opts: { ifMatchSha256: string; charLimit?: number | null },
+): Promise<{ updated: boolean; new_version: number; content_sha256: string }> {
+  return post("/v1/memory.update_by_id", {
+    org,
+    memory_id: memoryId,
+    value,
+    if_match_sha256: opts.ifMatchSha256,
+    ...(opts.charLimit != null ? { char_limit: opts.charLimit } : {}),
+  });
+}
+
 /** POST /v1/memory.redact (ADMIN): scrub one past version's value, keeping its row and
  *  audit trail. The live version is refused (`refused_head`); `redacted: false` otherwise
  *  means the version is not recorded or the caller is not admin of its namespace. */
@@ -107,4 +127,35 @@ export async function redactMemoryVersion(
     { org, memory_id: memoryId, version: versionText, reason },
     AbortSignal.timeout(LONG_CALL_MS),
   );
+}
+
+/** The answer of memory.amend, without its two versions: they are int64 epoch ns, which a
+ *  JavaScript number rounds, and the form reads neither. */
+export interface AmendAnswer {
+  amended: boolean;
+  reason: string;
+  memory_key: string;
+  content_sha256: string;
+  /** The current text's stated start after the call; null when it states none. */
+  head_valid_from: string | null;
+}
+
+/** POST /v1/memory.amend: `value` as what the key held from `span.from` up to, not
+ *  including, `span.to`. The current text is kept; `amended: false` means no live row
+ *  carries the key. `id` is the row's own identity (`rowIdentity`). */
+export async function amendMemory(
+  id: Identity,
+  memoryKey: string,
+  span: { from: string; to: string },
+  value: unknown,
+  reason: string,
+): Promise<AmendAnswer> {
+  return post("/v1/memory.amend", {
+    ...id,
+    memory_key: memoryKey,
+    value,
+    valid_from: span.from,
+    valid_to: span.to,
+    ...(reason ? { reason } : {}),
+  });
 }

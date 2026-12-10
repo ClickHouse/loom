@@ -63,6 +63,7 @@ _RECALL_HIT_FIELDS = (
     "source_class",
     "source_resource_id",
     "verified",
+    "use_guidance",
     "valid_at",
     "created_at",
     "below_threshold",
@@ -329,7 +330,9 @@ class AgentTools:
                 or max_result_chars < 256
             ):
                 raise LoomError("code tools require max_result_chars of at least 256")
-        self.code_namespace = code_namespace.strip() if code_namespace is not None else None
+        self.code_namespace: str | None = (
+            code_namespace.strip() if code_namespace is not None else None
+        )
         available = ("loom_code_lookup", *TOOL_NAMES) if self.code_namespace else TOOL_NAMES
         if keep is not None:
             available = (*available, "loom_update")

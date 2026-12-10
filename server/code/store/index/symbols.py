@@ -5,10 +5,13 @@ hash of a symbol.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
 
+from server.code.domain.index.compiler_tiers import TIERS
+from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _hex, like_contains
@@ -22,11 +25,45 @@ from server.code.store.index.symbol_rank import (
     demote_noise_paths,
     return_type_from_signature,
 )
-from server.core.ch_params import FIELD_BYTES, chunks
+from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_width
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
 FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
+
+# The callers note names three marked paths; a bounded read returns one more, so the
+# note can tell whether there are others.
+STALE_SHOWN = 3
+STALE_SAMPLE = STALE_SHOWN + 1
+
+
+def _marks_in_force(keys: str) -> str:
+    """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
+    `keys`. Only a build that writes marks empties one, when its apply of the file has
+    landed every round (`_mark_stale`): a build that predates the marks leaves the mark
+    counting, and it ends when this build applies the file."""
+    return f"""
+        -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
+        SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
+        FROM loom.code_index_state FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND {keys} AND state_value != ''
+    """
+
+
+def _stale_read_groups(paths: list[str]) -> Iterator[list[str]]:
+    """`paths` grouped so one statement's two list parameters each render within
+    `FIELD_BYTES`: the paths, and every path's mark under each tier. The marks list is
+    the larger — four marks a path, each prefixed — and it is the one a round of long
+    paths pushes past the field's bound. Both are cut together because a mark answers
+    for its own path: a mark bound in another statement reads that path fresh here."""
+    return chunks_multi(
+        paths,
+        widths=lambda p: (
+            rendered_width(p),
+            sum(rendered_width(f"{SCIP_STALE_PREFIX}{t.producer}:{p}") for t in TIERS),
+        ),
+    )
 
 
 def _concat_key_parts(refs: list[str]) -> str:
@@ -546,51 +583,94 @@ class SymbolsMixin(CodeRepoBase):
         keyed by batch with no path column and a seven-day TTL, so they
         cannot say which files the tier covers now. `tier` leads the sort key
         after the identity and the path
-        bloom filter prunes the rest; plain WHERE."""
+        bloom filter prunes the rest; plain WHERE. The paths travel in lists that each
+        fit one HTTP form field (`chunks`), so a round of long paths is read in parts
+        rather than refused whole."""
         if not paths:
             return set()
-        rows = await self._ch.query_all(
-            """
-            SELECT DISTINCT path
-            FROM loom.code_symbols FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tier = 'scip' AND path IN {paths:Array(String)}
-              AND tombstoned_at IS NULL
-            """,
-            {"org": org, "ns": ns, "paths": paths[:200]},
-        )
-        return {str(r["path"]) for r in rows}
+        covered: set[str] = set()
+        for part in chunks(list(dict.fromkeys(paths))):
+            rows = await self._ch.query_all(
+                """
+                SELECT DISTINCT path
+                FROM loom.code_symbols FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tier = 'scip' AND path IN {paths:Array(String)}
+                  AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, "paths": part},
+            )
+            covered |= {str(r["path"]) for r in rows}
+        return covered
 
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
         wrote the file's row after the compiler tier last ran (the `.py` watermark,
         `scip_commit_py`, for a Python file when there is one, `scip_commit`
-        otherwise), deleted the file, or holds no row for it. The fast tier writes a
-        file row when the file's bytes change, so a row newer than the watermark is
-        content the compiler tier has not seen; a deleted or unknown file is a tree
-        the compiler tier's rows no longer describe."""
+        otherwise), deleted the file, or holds no row for it, or the compiler tier's
+        last delta for it skipped its document (a `SCIP_STALE_PREFIX` row). The fast tier
+        writes a file row when the file's bytes change, so a row newer than the
+        watermark is content the compiler tier has not seen; a deleted or unknown file
+        is a tree the compiler tier's rows no longer describe; a skipped document left
+        the rows of its earlier state, until this build applies the file again
+        (`_marks_in_force`). Both lists travel in statements that each fit one
+        HTTP form field, `paths` and its four marks a path cut together
+        (`_stale_read_groups`)."""
         if not paths:
             return set()
-        asked = list(dict.fromkeys(paths))[:200]
-        rows = await self._ch.query_all(
-            """
-            WITH
-                (SELECT maxIf(updated_at, state_key = 'scip_commit')
-                 FROM loom.code_index_state FINAL
-                 WHERE org = {org:String} AND namespace = {ns:String}) AS t_scip,
-                (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
-                 FROM loom.code_index_state FINAL
-                 WHERE org = {org:String} AND namespace = {ns:String}) AS t_py
-            SELECT path
-            FROM loom.code_files FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-              AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py, t_scip)
-            """,
-            {"org": org, "ns": ns, "paths": asked},
-        )
+        asked = list(dict.fromkeys(paths))
+        fresh: set[str] = set()
+        for group in _stale_read_groups(asked):
+            # the group's marks under every tier: point keys, never the whole prefix
+            marks = [f"{SCIP_STALE_PREFIX}{t.producer}:{p}" for t in TIERS for p in group]
+            rows = await self._ch.query_all(
+                """
+                WITH
+                    (SELECT maxIf(updated_at, state_key = 'scip_commit')
+                     FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_scip,
+                    (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
+                     FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_py
+                SELECT path
+                FROM loom.code_files FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                  AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py, t_scip)
+                  AND path NOT IN ("""
+                + _marks_in_force("state_key IN {marks:Array(String)}")
+                + """)
+                """,
+                {"org": org, "ns": ns, "paths": group, "marks": marks},
+            )
+            fresh |= {str(r["path"]) for r in rows}
         # the query names the FRESH paths; every other asked path is stale
-        return set(asked) - {str(r["path"]) for r in rows}
+        return set(asked) - fresh
+
+    async def scip_stale_marks(self, org: str, ns: str, tier: str | None = None) -> set[str]:
+        """The paths `tier` (every tier when None) holds marked stale
+        (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, and this
+        build has not completed an apply of the file since (`_marks_in_force`)."""
+        prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
+        rows = await self._ch.query_all(
+            _marks_in_force("startsWith(state_key, {mark:String})"),
+            {"org": org, "ns": ns, "mark": prefix},
+        )
+        return {str(r["path"]) for r in rows}
+
+    async def scip_stale_sample(
+        self, org: str, ns: str, tier: str | None = None, *, limit: int = STALE_SAMPLE
+    ) -> set[str]:
+        """Up to `limit` of the paths `scip_stale_marks` would return, in one read the
+        store stops at `limit`: the answer to "is any file marked stale" (a non-empty set)
+        and the files a note can name, without fetching every mark of a namespace a full
+        pass marked whole. An emptied mark is no row here either (`_marks_in_force`)."""
+        prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
+        rows = await self._ch.query_all(
+            _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",
+            {"org": org, "ns": ns, "mark": prefix, "limit": limit},
+        )
+        return {str(r["path"]) for r in rows}
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
         """Every path holding a live compiler-tier symbol row:
@@ -762,23 +842,23 @@ class SymbolsMixin(CodeRepoBase):
     async def symbols_named(
         self, org: str, ns: str, names: list[str], *, qualified: list[str], per_name: int
     ) -> list[dict[str, Any]]:
-        """Live `(name, qualified_name, path)` rows whose bare name is one of `names`, at
-        most `per_name` live keys per name: a name with that many says nothing about
-        where it is defined. `qualified` holds the dotted spellings a caller reads some
-        of those names by (`Model.save`): the keys whose qualified name ends with one
-        are bounded apart, so the one `save` a spelling names is not lost among the
-        others. Keys come from the name-keyed side table (a point read per name) and
-        the live rows from the full key, as in `symbols_by_name`. The side table keeps
-        every version of a key and its dead keys, so the bound is taken after the
-        newest version decides liveness, as in `name_candidate_views`: a caller that
-        gets `per_name` rows for a name, or for a spelling, knows the read stopped
-        there. Tree-sitter rows only: a chunk's scope is their qualified name (the
-        compiler tier names some differently)."""
+        """Live `(name, qualified_name, path, kind)` rows whose bare name is one of
+        `names`, at most `per_name` live keys per name: a name with that many says
+        nothing about where it is defined. `qualified` holds the dotted spellings a
+        caller reads some of those names by (`Model.save`): the keys whose qualified
+        name ends with one are bounded apart, so the one `save` a spelling names is not
+        lost among the others. Keys come from the name-keyed side table (a point read
+        per name) and the live rows from the full key, as in `symbols_by_name`. The side
+        table keeps every version of a key and its dead keys, so the bound is taken
+        after the newest version decides liveness, as in `name_candidate_views`: a
+        caller that gets `per_name` rows for a name, or for a spelling, knows the read
+        stopped there. Tree-sitter rows only: a chunk's scope is their qualified name
+        (the compiler tier names some differently)."""
         if not names:
             return []
         rows: list[dict[str, Any]] = await self._ch.query_all(
             """
-            SELECT name, qualified_name, path
+            SELECT name, qualified_name, path, kind
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
               AND (qualified_name, symbol_id) IN (
@@ -902,7 +982,7 @@ class SymbolsMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         return await self._ch.query_all(
             """
-            SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line
+            SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line, signature
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
               AND (qualified_name IN {qns:Array(String)}

@@ -1,21 +1,30 @@
 """Operations a collection sets up source workers with: an administrator's profile list
-and approval, a member's link of their own worker account, and a writer's preview and
-registration of a worker source on that account."""
+and approval, a member's list of approved profiles, link of their own worker account and
+link of that account to a team worker source, the unlink of a reader, and a writer's
+preview and registration of a worker source on that account."""
 
 from server.knowledge.api.models_worker_setup import (
+    WorkerAccountsInput,
+    WorkerAccountsOutput,
     WorkerApproveInput,
     WorkerApproveOutput,
     WorkerEnrollInput,
     WorkerEnrollOutput,
+    WorkerLinkInput,
+    WorkerLinkOutput,
     WorkerPreviewInput,
     WorkerPreviewOutput,
     WorkerProfilesInput,
     WorkerProfilesOutput,
     WorkerRegisterInput,
     WorkerRegisterOutput,
+    WorkerUnlinkInput,
+    WorkerUnlinkOutput,
 )
+from server.knowledge.app.mcp_worker_setup_accounts import handle_worker_accounts
 from server.knowledge.app.mcp_worker_setup_approve import handle_worker_approve
 from server.knowledge.app.mcp_worker_setup_enroll import handle_worker_enroll
+from server.knowledge.app.mcp_worker_setup_link import handle_worker_link, handle_worker_unlink
 from server.knowledge.app.mcp_worker_setup_preview import handle_worker_preview
 from server.knowledge.app.mcp_worker_setup_profiles import handle_worker_profiles
 from server.knowledge.app.mcp_worker_setup_register import handle_worker_register
@@ -45,6 +54,21 @@ knowledge_source_worker_approve = Operation(
     maturity="experimental",
 )
 
+# A viewer, as for `worker_enroll`: it reads only the collection's active approvals
+# within the provision and the caller's own account rows. Though it writes nothing, it
+# refuses a token whose write scope leaves the namespace out, as the link it serves does:
+# a caller who cannot link an account there has no use for the list.
+knowledge_source_worker_accounts = Operation(
+    name="knowledge.source.worker_accounts",
+    input_model=WorkerAccountsInput,
+    output_model=WorkerAccountsOutput,
+    handler=handle_worker_accounts,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+    maturity="experimental",
+)
+
 # A viewer, as for the live read the linked account serves: the link writes only the
 # caller's own account row. Not idempotent: a retry while the first call still runs
 # answers `overloaded`, since that call's challenge is live.
@@ -54,6 +78,33 @@ knowledge_source_worker_enroll = Operation(
     output_model=WorkerEnrollOutput,
     handler=handle_worker_enroll,
     idempotent=False,
+    required_role=Role.VIEWER,
+    audit=True,
+    maturity="experimental",
+)
+
+# A viewer, as for the live read the link serves: it writes only the caller's own link
+# row. Not idempotent: a link written again over an unlink moves its generation.
+knowledge_source_worker_link = Operation(
+    name="knowledge.source.worker_link",
+    input_model=WorkerLinkInput,
+    output_model=WorkerLinkOutput,
+    handler=handle_worker_link,
+    idempotent=False,
+    required_role=Role.VIEWER,
+    audit=True,
+    maturity="experimental",
+)
+
+# A viewer for their own link, an administrator for another reader's: the handler checks
+# the role the named reader needs. Idempotent: the answer is the same once no link is
+# left, whether or not this call removed it.
+knowledge_source_worker_unlink = Operation(
+    name="knowledge.source.worker_unlink",
+    input_model=WorkerUnlinkInput,
+    output_model=WorkerUnlinkOutput,
+    handler=handle_worker_unlink,
+    idempotent=True,
     required_role=Role.VIEWER,
     audit=True,
     maturity="experimental",
@@ -94,7 +145,10 @@ knowledge_source_worker_register = Operation(
 OPERATIONS = [
     knowledge_source_worker_profiles,
     knowledge_source_worker_approve,
+    knowledge_source_worker_accounts,
     knowledge_source_worker_enroll,
+    knowledge_source_worker_link,
+    knowledge_source_worker_unlink,
     knowledge_source_worker_preview,
     knowledge_source_worker_register,
 ]

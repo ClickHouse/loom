@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from server.memory.domain.proposal_advice import REASON_TITLES
 from tests.integration._resources import minted_identity
 
 
@@ -78,6 +79,16 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             "harm_count": 0,
             "ready": "",
             "conflict_with": [],
+            # No graded run relied on it; the title comes from the server's table of reasons.
+            "advice": "",
+            "advice_reasons": [{"code": "untested", "title": REASON_TITLES["untested"]}],
+            # No regression suite covers the key.
+            "checks": None,
+            # Written into the namespace, not copied into it.
+            "copied_from": "",
+            "copy_rule": "",
+            # It cites no document.
+            "citation_check": None,
         }
 
         counted = await post(

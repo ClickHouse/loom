@@ -116,11 +116,13 @@ async def test_a_busy_locked_row_withholds_the_frame(authority, busy):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("revoked", ["approval", "link", "account", "realm"])
+@pytest.mark.parametrize("revoked", ["approval", "team_access", "link", "account", "realm"])
 async def test_final_send_is_refused_after_prior_authority_changes(authority, revoked):
     _, approve, link, account, deliver = authority
     if revoked == "approval":
         approve.return_value = replace(approve.return_value, generation=3)
+    elif revoked == "team_access":
+        approve.return_value = replace(approve.return_value, team_access=False)
     elif revoked == "link":
         link.return_value = replace(link.return_value, active=False)
     else:
@@ -193,6 +195,7 @@ async def test_a_large_live_body_rechecks_authority_for_each_chunk_within_the_bu
                 enrollment=None,
                 worker=None,
                 worker_approval=None,
+                owner_standing=None,
             ),
             deadline=asyncio.get_running_loop().time() + 5,
         )
@@ -257,6 +260,7 @@ async def test_the_fence_tags_its_checks_as_the_live_fence(monkeypatch):
                 enrollment=None,
                 worker=None,
                 worker_approval=None,
+                owner_standing=None,
             ),
             deadline=asyncio.get_running_loop().time() + 5,
         )

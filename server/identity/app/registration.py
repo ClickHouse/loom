@@ -34,10 +34,15 @@ async def classifications(
 
 
 async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The namespace's own `retention_days`, which sets its ledger's TTL over the table's
-    global one (0 when it sets none or is not registered)."""
+    """The retention the namespace's rows follow over the table's global one: its own
+    `retention_days`, else its org's default; 0 when neither is set."""
+    from server.identity.store import retention as retention_repo
+
     row = await namespace_row(org, namespace, ch=ch)
-    return int(row.get("retention_days") or 0) if row else 0
+    own = int(row.get("retention_days") or 0) if row else 0
+    if own:
+        return own
+    return (await retention_repo.org_days([org], ch=ch)).get(org, 0)
 
 
 async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
@@ -56,11 +61,16 @@ async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = 
     return True
 
 
-def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsufficientError:
+async def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsufficientError:
     """The refusal of a non-admin who would rewrite a registered name or register an
     in-use one as new: one answer, so the two cannot be told apart."""
-    return AuthInsufficientError(
-        f"{caller!r} is not an admin of {org}/{namespace}; cannot update an existing namespace"
+    from server.auth.authz import Role, scope_refusal
+
+    return await scope_refusal(
+        f"{caller!r} is not an admin of {org}/{namespace}; cannot update an existing namespace",
+        Role.ADMIN,
+        org,
+        namespace,
     )
 
 

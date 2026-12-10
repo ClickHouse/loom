@@ -18,7 +18,9 @@ finds no document naming a fresh original may be racing that write.
 
 Every S3 write is a new object, written before the row that names it; an object
 no row names (a replaced row's, a write whose row never landed) is the sweep's
-once it is older than the same age.
+once it is older than the same age. An end user's write records the object's
+location (`loom.blob_uploads`) before it stores the object, so another user's
+erasure, which deletes the objects of that user's originals, keeps it.
 
 The move of originals to the bucket (`server/knowledge/app/originals.py`) deletes
 only what it wrote: an object of its own that no row names, at once, and, after an
@@ -82,8 +84,9 @@ async def put(
 ) -> str:
     """Store `data` and return its sha256, the document's `blob_path`. Committed
     before it returns: the document row that names it is written next. An end
-    user's upload is recorded first (`loom.blob_uploads`), so their erasure
-    finds every original they stored; a write the store then fails keeps that
+    user's upload is recorded first (`loom.blob_uploads`), with the object it is
+    about to store, so their erasure finds every original they stored and another
+    user's erasure keeps that object; a write the store then fails keeps that
     record (no content), which a concurrent upload of the same bytes may need. With
     the S3 store the object is written before its catalog row, so a row never names
     an object that is not there, under a transfer slot held for the object alone;
@@ -99,7 +102,7 @@ async def put(
         if settings.document_object_store == "s3"
         else None
     )
-    await _record_upload(org, namespace, sha, uploader, ch)
+    await _record_upload(org, namespace, sha, uploader, "" if loc is None else loc.uri(), ch)
     if loc is None:
         row.update(data=data, location="")
     else:
@@ -118,14 +121,20 @@ async def put(
     return sha
 
 
-async def _record_upload(org: str, namespace: str, sha: str, uploader: str, ch: _CHClient) -> None:
-    """Who uploaded the original, for their erasure; none for a service's write."""
+async def _record_upload(
+    org: str, namespace: str, sha: str, uploader: str, location: str, ch: _CHClient
+) -> None:
+    """Who uploaded the original, for their erasure, and the object the upload stores
+    ('' for bytes held in ClickHouse); none for a service's write."""
     if uploader not in ("", "-"):
-        await ch.insert(
-            UPLOADS,
-            [{"org": org, "namespace": namespace, "sha256": sha, "user_id": uploader}],
-            settings={"async_insert": 0},
-        )
+        row = {
+            "org": org,
+            "namespace": namespace,
+            "sha256": sha,
+            "user_id": uploader,
+            "location": location,
+        }
+        await ch.insert(UPLOADS, [row], settings={"async_insert": 0})
 
 
 async def copy_held(
@@ -142,7 +151,7 @@ async def copy_held(
     `namespace` (`Stored.location` empty), copied inside ClickHouse, as a fresh upload
     there (`put`). Whether a whole copy landed."""
     ch = ch or _default_client()
-    await _record_upload(org, to_namespace, sha, uploader, ch)
+    await _record_upload(org, to_namespace, sha, uploader, "", ch)
     params = {"org": org, "ns": namespace, "sha": sha, "to_ns": to_namespace}
     # Picked in an inner query: an outer WHERE would read the replaced `namespace`.
     await ch.execute(
