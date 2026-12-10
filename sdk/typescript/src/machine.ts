@@ -182,8 +182,7 @@ export class MachineLogin implements TokenProvider {
     return [body.access_token, this.#now() + (Number.isFinite(expiresIn) ? expiresIn : 3600) * 1000];
   }
 
-  /** The token endpoint the server names itself by, which a bot reaching it by another URL must
-   *  still sign for. An org host's 404 names the issuer to sign for instead. */
+  /** The token endpoint the server names itself by, which a bot reaching it by another URL must still sign for. */
   async #assertionAudience(): Promise<string> {
     if (!this.#tokenEndpoint) {
       const what = `bot ${this.clientId}: server metadata`;
@@ -195,10 +194,11 @@ export class MachineLogin implements TokenProvider {
       const own = res.status === 404 ? (await bodyObject(res, what)).authorization_server : undefined;
       if (typeof own === "string" && own) {
         this.#tokenEndpoint = `${trimTrailingSlashes(own)}/oauth/token`;
+      } else if (!res.ok) {
+        throw answerError(what, res.status);
       } else {
-        if (!res.ok) throw answerError(what, res.status);
         const meta = await bodyObject(res, what);
-        if (typeof meta.token_endpoint !== "string") throw new AuthError("server metadata names no token_endpoint");
+        if (typeof meta.token_endpoint !== "string") throw new AuthError(`${what} names no token_endpoint`);
         this.#tokenEndpoint = meta.token_endpoint;
       }
     }

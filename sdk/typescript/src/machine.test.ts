@@ -56,7 +56,7 @@ function accessToken(n: number): string {
 type Answer = { status: number; body?: unknown };
 
 /** Fakes the server's login endpoints and its `/v1` ops; every request is recorded. */
-function server(opts: { token?: Answer[]; v1?: Answer[]; expiresIn?: number } = {}) {
+function server(opts: { metadata?: Answer; token?: Answer[]; v1?: Answer[]; expiresIn?: number } = {}) {
   const calls: Array<{ url: string; init: RequestInit; form?: URLSearchParams }> = [];
   let issued = 0;
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
@@ -66,7 +66,7 @@ function server(opts: { token?: Answer[]; v1?: Answer[]; expiresIn?: number } = 
     calls.push(call);
     const json = (a: Answer) => new Response(JSON.stringify(a.body ?? {}), { status: a.status });
     if (url === `${BASE}/.well-known/oauth-authorization-server`)
-      return json({ status: 200, body: { token_endpoint: PUBLIC_ENDPOINT } });
+      return json(opts.metadata ?? { status: 200, body: { token_endpoint: PUBLIC_ENDPOINT } });
     if (url === `${BASE}/oauth/token`) {
       call.form = new URLSearchParams(String(init.body));
       const scripted = opts.token?.shift();
@@ -214,58 +214,41 @@ describe("MachineLogin with a key", () => {
     await expect(bot.token()).rejects.toBeInstanceOf(AuthError);
   });
 
-  /** An org host that hands sign-in to the deployment's own host, as the server's 404 does. */
-  function orgHost() {
-    const org = "https://acme.orgs.example.com";
-    const calls: Array<{ url: string; form?: URLSearchParams }> = [];
-    let issued = 0;
-    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
-      const call: { url: string; form?: URLSearchParams } = { url };
-      calls.push(call);
-      if (url === `${org}/.well-known/oauth-authorization-server`) {
-        const body = { error: "sign_in_elsewhere", authorization_server: "https://loom.example.com/" };
-        return new Response(JSON.stringify(body), { status: 404 });
-      }
-      if (url === `${org}/oauth/token`) {
-        call.form = new URLSearchParams(String(init.body));
-        issued++;
-        return new Response(JSON.stringify({ access_token: accessToken(issued), expires_in: 3600 }), { status: 200 });
-      }
-      throw new Error(`unexpected ${url}`);
-    };
-    return { org, fetch, calls };
-  }
+  /** An org host hands sign-in to the deployment's own host, as the server's 404 does. */
+  const handOff: Answer = {
+    status: 404,
+    body: { error: "sign_in_elsewhere", authorization_server: "https://loom.example.com/" },
+  };
 
   it("signs for the token endpoint of the issuer an org host's 404 names, and takes the grant from the org host", async () => {
     const { privatePem, publicKey } = pem("ec");
-    const host = orgHost();
+    const srv = server({ metadata: handOff });
     const bot = new MachineLogin({
-      baseUrl: host.org,
+      baseUrl: BASE,
       clientId: "triage",
       key: { source: "LOOM_CLIENT_KEY", value: privatePem },
-      fetch: host.fetch,
+      fetch: srv.fetch,
     });
     expect(await bot.token()).toBe(accessToken(1));
-    const posts = host.calls.filter((c) => c.form);
-    expect(posts.map((c) => c.url)).toEqual([`${host.org}/oauth/token`]);
-    const { claims } = verifyAssertion(posts[0].form?.get("client_assertion") ?? "", publicKey);
+    expect(srv.tokenCalls()).toHaveLength(1);
+    const { claims } = verifyAssertion(srv.tokenCalls()[0].form?.get("client_assertion") ?? "", publicKey);
     expect(claims.aud).toBe("https://loom.example.com/oauth/token");
   });
 
   it("reads an org host's hand-off once, not again for a renewed token", async () => {
-    const host = orgHost();
+    const srv = server({ metadata: handOff });
     const c = clock();
     const bot = new MachineLogin({
-      baseUrl: host.org,
+      baseUrl: BASE,
       clientId: "triage",
       key: { source: "LOOM_CLIENT_KEY", value: pem("ec").privatePem },
-      fetch: host.fetch,
+      fetch: srv.fetch,
       now: c.now,
     });
     await bot.token();
     c.t += 3300_001;
     expect(await bot.token()).toBe(accessToken(2));
-    expect(host.calls.filter((x) => x.url.includes("well-known"))).toHaveLength(1);
+    expect(srv.calls.filter((x) => x.url.includes("well-known"))).toHaveLength(1);
   });
 });
 
@@ -358,6 +341,25 @@ describe("answers other than the token's", () => {
     const key = { source: "LOOM_CLIENT_KEY" as const, value: pem("ec").privatePem };
     const bot = new MachineLogin({ baseUrl: BASE, clientId: "b", key, fetch: answer });
     await expect(bot.token()).rejects.toThrow("bot b: server metadata: 404");
+  });
+
+  it("reads server metadata answering a 404 cut off in transit as retryable, since it may name an issuer", async () => {
+    const cutOff = () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.error(new TypeError("terminated"));
+          },
+        }),
+        { status: 404 },
+      );
+    const answer = async (url: string) =>
+      url.endsWith("/.well-known/oauth-authorization-server")
+        ? cutOff()
+        : new Response(JSON.stringify({ access_token: accessToken(1) }), { status: 200 });
+    const key = { source: "LOOM_CLIENT_KEY" as const, value: pem("ec").privatePem };
+    const bot = new MachineLogin({ baseUrl: BASE, clientId: "b", key, fetch: answer });
+    await expect(bot.token()).rejects.toBeInstanceOf(BackendUnavailable);
   });
 
   it.each(busyOrRefused)("reads GitHub Actions answering %s as the Python SDK does", async (status, error) => {
