@@ -2,8 +2,9 @@
 writes one: the change times are the landing's, judged against the target; on a
 ClickHouse-only deployment the values pass the max_query_size admission, at the plan and
 under the claim at the landing, a warm_days the target has no volume for is cleared, and
-the memories wait for the TTL that carries a value lengthening the memory default. Under
-the Postgres authority a landing takes no hold entry, no admission and no wait."""
+the memories wait for the TTL that carries a value lengthening the memory or
+search-document default. Under the Postgres authority a landing takes no hold entry, no
+admission and no wait."""
 
 from __future__ import annotations
 
@@ -498,11 +499,12 @@ async def test_a_process_that_owns_the_store_refuses_defaults_other_than_the_ser
         (True, 30, 365),  # no namespace retention reaches the memory tables
     ],
 )
-async def test_no_wait_where_nothing_lengthens_the_memory_default(
+async def test_no_wait_where_nothing_lengthens_the_memory_or_search_document_default(
     monkeypatch: pytest.MonkeyPatch, postgres: bool, default: int, days: int
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(settings, "retention_memory_days", default)
+    monkeypatch.setattr(settings, "retention_memory_embeddings_days", 0)
     ttl = _Ttl(monkeypatch, None, recorded=FOREVER_DAYS)
     clock = _clock(monkeypatch)
     run: Any = SimpleNamespace(ch=None)

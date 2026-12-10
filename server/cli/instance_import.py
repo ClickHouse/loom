@@ -31,7 +31,7 @@ from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Mapping
 from datetime import datetime, timedelta
 from itertools import batched
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.cli.instance_bundle import (
     SECTIONS,
@@ -78,6 +78,9 @@ from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.provenance import cli_actor
 from server.memory.domain.trust import subject_of
 from server.memory.store.rows import KeyInNamespace, key_in_namespace, parse_memory_value
+
+if TYPE_CHECKING:
+    from server.storage import retention_state
 
 LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
@@ -1759,7 +1762,7 @@ async def _await_clauses(
     )
 
 
-def _refuse_other_defaults(states: Mapping[str, Any], settings: Any) -> None:
+def _refuse_other_defaults(states: Mapping[str, retention_state.TableState], settings: Any) -> None:
     """Refuse when this process's table defaults differ from those the server last
     installed: the pass it runs rewrites every table's TTL with them, for every namespace.
     A shorter default deletes rows the server keeps; a longer one makes the server's next
