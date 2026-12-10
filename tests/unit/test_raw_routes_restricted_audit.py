@@ -680,7 +680,7 @@ def test_every_raw_route_that_admits_to_a_namespace_writes_the_audit_row() -> No
         path = Path(inspect.getfile(sys.modules[name]))
         names = _names(path)
         if name in _NOT_A_NAMESPACE_CHECK:
-            # Any other check the module comes to name holds it to the row again.
+            # Any other admission name here fails: drop the entry, and the row rule applies again.
             assert names & _ADMISSION == {_NOT_A_NAMESPACE_CHECK[name][0]}, name
             continue
         if names & _ADMISSION and not names & _AUDIT:

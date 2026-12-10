@@ -1,7 +1,8 @@
 """Request-path caches are bounded `TtlCache`s that drop one entry at a time.
 
-Four walks of server/, extractor/ and source_worker/, each with an allowlist that only
-shrinks: a site not listed fails, and so does a listed one that no longer matches.
+Four walks of server/, extractor/ and source_worker/, each with an allowlist: a cache is
+converted, never listed, and a map that is no cache is listed with why it stays small. A
+site not listed fails, and so does a listed one that no longer matches.
 
 1. Clear-on-full: an `if` or `while` whose test calls `len(E)` and whose body calls
    `E.clear()`. A full cache that empties itself sends every key's next request to its

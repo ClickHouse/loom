@@ -15,8 +15,8 @@ _NAMES_THE_TABLE = {
     "erasure/store/census.py",
     "erasure/store/steps_ledgers.py",
 }
-# The modules whose own names hold the table's: the command that calls the op group over
-# HTTP, and the module that registers it. Neither spells the table.
+# The modules whose own names hold the table's: the module that registers the command, and
+# the command that calls the op group over HTTP. Neither spells the table.
 _NAMED_LIKE_THE_TABLE = {"cli/knowledge.py", "cli/knowledge_schema_checks.py"}
 # The modules that import the repository: the handler of the op group, and the reader
 # of a report's references, which asks only whether a result a report cites exists.

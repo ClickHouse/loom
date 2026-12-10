@@ -5,9 +5,9 @@ function or in a function that assigns a module global keeps the value it saw
 first. A field named by a string (the worker registry builds its specs once, at
 start) is read where the test cannot follow, except as the argument of
 `settings_overrides.row`, which reads the field's row when it is called. A field
-passed as the fallback of a
-calibration (`embedder_calibration.effective_*`) is replaced by the calibrated
-value whenever there is one. A field with any of these is not LIVE.
+passed as the fallback of a calibration (`embedder_calibration.effective_*`) is
+replaced by the calibrated value whenever there is one. A field with any of these
+is not LIVE.
 
 The LIVE set is pinned in tests/unit/snapshots/live_settings.json, so making a
 setting live, or no longer live, is a reviewed change:
@@ -175,8 +175,11 @@ def i():
 def j():
     return settings_overrides.row("j")["source"], other.row("k")
 ROW = settings_overrides.row("l")
+@functools.cache
+def m():
+    return settings_overrides.row("m")
 """
-    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghijkl"))}
+    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghijklm"))}
     assert seen == {
         ("a", "module level"),
         ("b", "class level"),
@@ -190,4 +193,5 @@ ROW = settings_overrides.row("l")
         ("j", "call"),
         ("k", "a string"),
         ("l", "module level"),
+        ("m", "a cached function"),
     }
