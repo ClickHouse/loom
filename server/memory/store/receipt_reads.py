@@ -3,8 +3,9 @@
 A receipt is written for every caller of a receipted op, a person looking at an item in
 the dashboard included. A count of what an item was served to leaves those looks out
 through these fragments, so every such count agrees on who read and which reads count.
-`revision_pairs` and `revision_counts` are the two reads of one item's served receipts;
-`broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
+`revision_pairs` and `revision_counts` are the two reads of one item's served receipts,
+and `run_tally` joins the run labels of those receipts to the run rows of the namespaces
+it is given; `broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
 names the readers of some memory keys at one content each for a copy rule's `served_to`
 condition, which counts every reader, whichever client made the read.
 """
@@ -19,8 +20,9 @@ from server.core.ch import caller_shaped, statement_ceilings, statement_timeout
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.copy_rules import MAX_SERVED_READERS
-from server.memory.domain.read_receipts import RevisionCounts, ServedPair
+from server.memory.domain.read_receipts import RevisionCounts, RunTally, ServedPair
 from server.observability.consumer import INSPECTOR_CONSUMERS
+from server.tasks.domain.revision_outcomes import RUNS_NARROW
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 
 # Who read, as one value: the user the read ran as, else the token's subject, compared
@@ -40,6 +42,53 @@ _WINDOW = "ts >= {since:DateTime} AND ts < {until:DateTime}"
 # An item's receipts grow with every read of it and the window is the caller's, so both
 # reads are the caller's to shape: a cap refuses them and says what narrows them.
 _NARROW = "a shorter window"
+
+# The receipts of an item's listed pairs that named a run, an MCP session's own run left
+# out: the reads `run_tally` takes its labels from.
+_RUN_LABELLED = (
+    f"{_ITEM} AND {_WINDOW} AND {SERVED}"
+    " AND (version, content_sha256) IN {pairs:Array(Tuple(UInt64, String))}"
+    " AND run_id != '-' AND NOT match(run_id, {session_form:String})"
+)
+# Each listed revision's run labels joined to the run rows that hold them in the
+# namespaces read. The labels bound the run rows read to the named namespaces' ranges of
+# the ledger's key: no statement looks for a label in another namespace. A label no row
+# holds joins to `held = 0`. The listed labels are sorted most recently served first.
+_RUN_TALLY_SQL = """
+    SELECT rev,
+           count() AS runs,
+           countIf(held = 1) AS readable,
+           countIf(held = 0) AS elsewhere,
+           countIf(held > 1) AS ambiguous,
+           countIf(held = 1 AND grade = 'pass') AS passed,
+           countIf(held = 1 AND grade = 'fail') AS failed,
+           countIf(held = 1 AND grade NOT IN ('pass', 'fail')) AS ungraded,
+           countIf(held = 1 AND run_ns = {ns:String} AND names_key) AS reported,
+           countIf(held = 1 AND run_ns = {ns:String} AND NOT names_key) AS retrieved_only,
+           countIf(held = 1 AND run_ns != {ns:String}) AS reliance_unknown,
+           arrayMap(run -> run.2, groupArraySortedIf({listed:UInt32})(
+               (-toInt64(toUnixTimestamp(last_served)), run_id), held = 1)) AS listed
+    FROM (
+        SELECT rev, run_id, max(ts) AS last_served
+        FROM (
+            SELECT ts, run_id,
+                   {revs:Array(UInt16)}[indexOf({pairs:Array(Tuple(UInt64, String))},
+                                                (version, content_sha256))] AS rev
+            FROM loom.read_receipts
+            WHERE {run_labelled}
+        )
+        GROUP BY rev, run_id
+    ) AS served
+    LEFT JOIN (
+        SELECT run_id, count() AS held, any(namespace) AS run_ns, any(grade) AS grade,
+               any(has(memories_used, {key:String})) AS names_key
+        FROM loom.agent_runs FINAL
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+          AND run_id IN (SELECT run_id FROM loom.read_receipts WHERE {run_labelled})
+        GROUP BY run_id
+    ) AS stored USING (run_id)
+    GROUP BY rev
+""".replace("{run_labelled}", _RUN_LABELLED)
 
 # The bounds of `broad_readers`, which reads every memory receipt a namespace wrote in
 # the months of its window. A read past either is refused.
@@ -106,6 +155,16 @@ def _item_params(
     }
 
 
+def _group_params(groups: Sequence[Sequence[tuple[int, str]]]) -> dict[str, Any]:
+    """The parameters that number each pair by its group's place in `groups`, from 1,
+    and tell an MCP session's own run from a run."""
+    return {
+        "pairs": [pair for group in groups for pair in group],
+        "revs": [n for n, group in enumerate(groups, start=1) for _ in group],
+        "session_form": SESSION_RUN_ID_SQL,
+    }
+
+
 async def revision_pairs(
     ch: Any,
     org: str,
@@ -155,8 +214,6 @@ async def revision_counts(
     """The exact counts of the item's served receipts in [`since`, `until`) for each
     group of (version, content hash) pairs: `rev` is the group's place in `groups`, from
     1. A group with no receipt has no row, and a pair in no group is not counted."""
-    pairs = [pair for group in groups for pair in group]
-    revs = [n for n, group in enumerate(groups, start=1) for _ in group]
     with caller_shaped(_NARROW):
         rows = await ch.query_all(
             """
@@ -181,9 +238,7 @@ async def revision_counts(
             .replace("{reader}", READER),
             params={
                 **_item_params(org, ns, kind, key, since, until),
-                "pairs": pairs,
-                "revs": revs,
-                "session_form": SESSION_RUN_ID_SQL,
+                **_group_params(groups),
             },
         )
     return [
@@ -196,6 +251,53 @@ async def revision_counts(
             int(r["readers"]),
             r["first_served"],
             r["last_served"],
+        )
+        for r in rows
+    ]
+
+
+async def run_tally(
+    ch: Any,
+    org: str,
+    ns: str,
+    kind: str,
+    key: str,
+    *,
+    since: datetime,
+    until: datetime,
+    groups: Sequence[Sequence[tuple[int, str]]],
+    run_namespaces: Sequence[str],
+    listed: int,
+) -> list[RunTally]:
+    """For each group of (version, content hash) pairs, the run labels the item's served
+    receipts carried in [`since`, `until`) counted by the run rows `run_namespaces` hold
+    for them, with the `listed` readable labels served most recently. `rev` is the
+    group's place in `groups`, from 1; a group no run read has no row. The run rows are
+    read in `run_namespaces` alone."""
+    with caller_shaped(RUNS_NARROW):
+        rows = await ch.query_all(
+            _RUN_TALLY_SQL,
+            params={
+                **_item_params(org, ns, kind, key, since, until),
+                **_group_params(groups),
+                "nss": list(run_namespaces),
+                "listed": listed,
+            },
+        )
+    return [
+        RunTally(
+            int(r["rev"]),
+            int(r["runs"]),
+            int(r["readable"]),
+            int(r["elsewhere"]),
+            int(r["ambiguous"]),
+            int(r["passed"]),
+            int(r["failed"]),
+            int(r["ungraded"]),
+            int(r["reported"]),
+            int(r["retrieved_only"]),
+            int(r["reliance_unknown"]),
+            tuple(str(run) for run in r["listed"]),
         )
         for r in rows
     ]

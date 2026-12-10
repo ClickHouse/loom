@@ -62,6 +62,12 @@ class ReconcileResult:
     by_tree: int = 0
     gone: list[str] = field(default_factory=list)
     tree_ms: int = 0
+    # The head tree as measured and the scope predicate the measure used, so a
+    # consumer can answer presence and scope questions without re-reading git.
+    tree: dict[str, str] = field(default_factory=dict)
+    in_scope: Any = None
+    # Paths that already have a row at head, as the missing measure saw them.
+    indexed: set[str] = field(default_factory=set)
     # Paths at head inside the entry's scope that have no row at all (a widened prefix
     # list, a file the commit walk never reached), with the blob each one has at head.
     # Only measured when the caller passes `in_scope`.
@@ -147,8 +153,11 @@ async def find_stale_paths(
     stale, judged, tree = await _judge_by_tree(
         rows3, git_dir, head, ls_tree_blobs, res, need_tree=in_scope is not None
     )
+    res.tree = dict(tree)
+    res.in_scope = in_scope
     if in_scope is not None:
         indexed = {p for p, _c, _b in rows3}
+        res.indexed = indexed
         refused = unindexable or {}
         res.missing = {
             p: b
@@ -414,6 +423,9 @@ class HealResult:
     # Paths ingest took on and indexed nothing for (absent at head, refused by the
     # denylist or its content rules, or no parser claims them).
     skipped_paths: list[str] = field(default_factory=list)
+    # Paths no ingest call ran for because show_file had no bytes at head: the other
+    # `skipped_paths` producer, counted in neither `files` nor `errors`.
+    no_source: int = 0
     # Each ingested file's stats: what the heal changed in the name table, which the
     # caller re-resolves the untouched files against (`dependents.CommitDelta`).
     file_stats: list[FileIngestStats] = field(default_factory=list)
@@ -645,7 +657,9 @@ async def _heal_rounds(
         out.attempted += len(batch)
         found = dict(await asyncio.gather(*(_source(p) for p in batch)))
         sources = {p: src for p, src in found.items() if src is not None}
-        out.skipped_paths.extend(p for p in batch if p not in sources and p not in oversize)
+        no_source = [p for p in batch if p not in sources and p not in oversize]
+        out.skipped_paths.extend(no_source)
+        out.no_source += len(no_source)
         async with RoundReads(repo, cfg.org, cfg.namespace) as reads:
             if size > 0:
                 await reads.prefetch(sources, denylist, embedding_model=embedder.model_name)

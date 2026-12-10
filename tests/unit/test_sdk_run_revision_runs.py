@@ -51,6 +51,15 @@ def test_revision_runs_posts_the_item_and_window_to_its_op() -> None:
     assert out is answer
 
 
+def test_revision_runs_sends_the_named_run_namespaces() -> None:
+    [(_, named)] = _sent("metric/active-users", run_namespaces=("alice-home", "@me"))[0]
+    [(_, empty)] = _sent("metric/active-users", run_namespaces=[])[0]
+
+    assert named["run_namespaces"] == ["alice-home", "@me"]
+    # An empty list is not sent: a server without the field names it in `ignored_args`.
+    assert "run_namespaces" not in empty
+
+
 def test_revision_runs_sends_no_window_it_was_not_given() -> None:
     [(path, body)] = _sent("metric/active-users")[0]
 
