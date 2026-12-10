@@ -39,8 +39,8 @@ writer of `memory_refusals` adds one beside each unmarked long literal it insert
 (`hint_unmarked` in `server/memory/store/refusals.py`). A hint carries only the literal's
 key and digest and refuses nothing on its own; it records which long lengths of a scope
 must be looked for at every position. An instance export leaves hints out, since the
-importer writes its own. A hint whose literal later gets its mark, from a later batch of
-the same import, only widens that scope's scan by one length.
+importer writes its own. A hint can outlive its literal's unmarked state, when the mark
+is stored later, and then only widens that scope's scan by one length.
 
 ClickHouse writers share admission leases with deletion and erasure. A successful delete
 records refusal under the exact head's write fence and every admission stripe of its user,

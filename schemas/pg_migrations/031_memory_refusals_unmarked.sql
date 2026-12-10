@@ -1,9 +1,5 @@
--- An 'unmarked' hint row beside every literal longer than 8 tokens (the protocol constant
--- refusals.ANCHOR) that has no 'anchored' mark: builds before the mark recorded long
--- literals without one, and an import can copy such a row. The table's Postgres writers
--- add the hint for what they insert (`server.memory.store.refusals.hint_unmarked`), so a
--- check can read the long lengths a scope holds without a mark from these rows alone.
--- A hint carries the literal's key and digest with kind 'unmarked' and refuses nothing.
+-- An 'unmarked' hint beside each stored literal longer than 8 tokens (refusals.ANCHOR)
+-- without its 'anchored' mark (docs/architecture/memory-consent.md).
 INSERT INTO loom.memory_refusals (org, namespace, agent, user_id, session_id, scope_kind,
     scope_value, actor, source_class, kind, units, digest, created_at)
 SELECT l.org, l.namespace, l.agent, l.user_id, l.session_id, l.scope_kind, l.scope_value,

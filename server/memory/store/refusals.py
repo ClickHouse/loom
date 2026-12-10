@@ -720,7 +720,8 @@ async def record_postgres(
 
 
 async def insert_postgres(conn: Any, policy: Sequence[Mapping[str, Any]]) -> None:
-    """Refusal rows as they are, each with every column; one the table holds is kept."""
+    """Refusal rows as they are, each with every column; one the table holds is kept.
+    A second statement adds the 'unmarked' hint of each long literal without its mark."""
     if policy:
         columns = tuple(policy[0])
         placeholders = ",".join(f"${n}" for n in range(1, len(columns) + 1))
@@ -763,12 +764,8 @@ _UNMARKED = (
 
 
 async def hint_unmarked(conn: Any, rows: Sequence[Mapping[str, Any]]) -> None:
-    """An 'unmarked' row beside each literal of `rows` longer than ANCHOR that has no
-    'anchored' mark in `rows` or in the table, in the caller's transaction. Literals
-    recorded before the mark existed, or imported from such a store, have none; a check
-    reads which long lengths a scope holds without a mark from these rows instead of
-    walking every long literal. A hint holds the literal's digest and refuses nothing on
-    its own. Every Postgres writer of loom.memory_refusals calls this after its insert."""
+    """An 'unmarked' hint beside each literal of `rows` longer than ANCHOR whose mark is
+    neither in `rows` nor in the table (docs/architecture/memory-consent.md)."""
     marks = {_mark_key(r) for r in rows if r["kind"] == "anchored"}
     unmarked = [
         r

@@ -4,6 +4,7 @@ nothing else does."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import re
 from datetime import UTC, datetime
@@ -63,10 +64,6 @@ def test_a_long_literal_without_its_mark_gets_a_hint() -> None:
     assert [c[0] for c in calls] == ["executemany", "execute"]
     sql, args = calls[1][1], calls[1][2]
     assert sql == refusals._UNMARKED
-    assert "INSERT INTO loom.memory_refusals" in sql
-    assert "'unmarked'" in sql
-    assert "NOT EXISTS" in sql and "'anchored'" in sql
-    assert sql.rstrip().endswith("ON CONFLICT DO NOTHING")
     bound = dict(zip(refusals._HINT_COLUMNS, args, strict=True))
     literal = batch[1]
     assert bound == {c: [literal[c]] for c in refusals._HINT_COLUMNS}
@@ -89,9 +86,8 @@ def test_a_marked_or_short_literal_gets_no_hint(monkeypatch: pytest.MonkeyPatch)
     assert {"literal", "anchored", "anchor"} <= kinds
 
 
-def test_a_hint_takes_the_literal_of_another_scope_apart() -> None:
+def test_a_mark_under_another_user_leaves_the_literal_unmarked() -> None:
     long = domain.ANCHOR + 1
-    # The mark of the same digest under another user leaves this user's literal unmarked.
     batch = [_row("anchored", long, user_id="u2"), _row("literal", long)]
     calls = _insert(batch)
     assert [c[0] for c in calls] == ["executemany", "execute"]
@@ -102,19 +98,59 @@ def test_an_empty_batch_sends_nothing() -> None:
     assert _insert([]) == []
 
 
-# A Postgres writer of the table: the ClickHouse insert names the table without INSERT INTO.
-_WRITER = re.compile(r"INSERT\s+INTO\s+loom\.memory_refusals\b")
+# A Postgres write of the table, in a file that names it: a literal insert, an insert
+# into a table named at run time, or a copy. The ClickHouse insert has no INSERT INTO.
+_WRITE = re.compile(r"INSERT\s+INTO\s+loom\.(memory_refusals\b|\{)|copy_records_to_table")
+# The reviewed writers, by file and name: insert_postgres, which calls hint_unmarked, and
+# the hint statement itself.
+_WRITERS = {
+    ("server/memory/store/refusals.py", "insert_postgres"),
+    ("server/memory/store/refusals.py", "_UNMARKED"),
+}
 
 
-def test_insert_postgres_is_the_one_postgres_writer_of_memory_refusals() -> None:
-    writers = sorted(
-        str(p.relative_to(ROOT))
-        for p in (ROOT / "server").rglob("*.py")
-        if _WRITER.search(text := p.read_text()) and "refusals.hint_unmarked(" not in text
+def _writes(path: Path) -> set[tuple[str, str]]:
+    """Each function, method or module assignment of `path` whose source holds a write."""
+    text = path.read_text()
+    rel = str(path.relative_to(ROOT))
+    found: set[tuple[str, str]] = set()
+    nodes = [(n, "") for n in ast.parse(text).body]
+    while nodes:
+        node, prefix = nodes.pop()
+        if isinstance(node, ast.ClassDef):
+            nodes += [(n, f"{prefix}{node.name}.") for n in node.body]
+            continue
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            name = node.name
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            name = ast.unparse(target)
+        else:
+            continue
+        if _WRITE.search(ast.get_source_segment(text, node) or ""):
+            found.add((rel, prefix + name))
+    return found
+
+
+def test_every_postgres_writer_of_memory_refusals_is_reviewed() -> None:
+    writes: set[tuple[str, str]] = set()
+    for path in (ROOT / "server").rglob("*.py"):
+        if "memory_refusals" in path.read_text():
+            writes |= _writes(path)
+    # A new writer leaves long literals without the hint a check reads their lengths
+    # through: route it through insert_postgres, or call hint_unmarked and list it here.
+    assert writes == _WRITERS
+
+
+def test_insert_postgres_adds_the_hints() -> None:
+    tree = ast.parse((ROOT / "server/memory/store/refusals.py").read_text())
+    insert = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "insert_postgres"
     )
-    # Another writer leaves long literals without the hint a check reads their lengths
-    # through: it goes through insert_postgres, or calls hint_unmarked in its transaction.
-    assert writers == ["server/memory/store/refusals.py"]
+    called = {ast.unparse(n.func) for n in ast.walk(insert) if isinstance(n, ast.Call)}
+    assert "hint_unmarked" in called
 
 
 def test_the_hint_backfill_uses_the_anchor_constant() -> None:
@@ -123,10 +159,3 @@ def test_the_hint_backfill_uses_the_anchor_constant() -> None:
     assert re.search(r"\bunits > 8\b", sql)
     assert "'unmarked'" in sql and "'anchored'" in sql
     assert "ON CONFLICT DO NOTHING" in sql
-
-
-def test_the_export_leaves_out_hint_rows() -> None:
-    source = (ROOT / "server" / "cli" / "instance_export.py").read_text()
-    pg_read = source[source.index('with w.section("memory_refusals")') :]
-    pg_read = pg_read[: pg_read.index("continue")]
-    assert "kind <> 'unmarked'" in pg_read

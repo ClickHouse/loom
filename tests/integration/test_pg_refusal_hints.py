@@ -1,11 +1,14 @@
 """The 'unmarked' hint rows of loom.memory_refusals on a real Postgres: the backfill
 migration and the table's writer give each literal longer than ANCHOR without its
 'anchored' mark one hint, a copy of the literal's row under kind 'unmarked', and give
-none to a marked or short literal."""
+none to a marked or short literal; an instance export leaves the hints out."""
 
 from __future__ import annotations
 
+import gzip
+import json
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -142,3 +145,28 @@ async def test_the_writer_hints_a_long_literal_it_stores_without_its_mark(conn: 
     async with conn.transaction():
         await refusals.insert_postgres(conn, [unmarked])
     assert await _hints(conn) == [_hint_of(unmarked)]
+
+
+async def test_the_export_leaves_out_hint_rows(
+    conn: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli.instance_bundle import BundleWriter
+    from server.cli.instance_export import _deletion_refusals
+
+    literal = _row("literal", LONG, "4" * 64)
+    async with conn.transaction():
+        await refusals.insert_postgres(conn, [literal])
+    assert await _hints(conn) == [_hint_of(literal)]
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[Any]:
+        async with conn.transaction():
+            yield conn
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    w = BundleWriter(tmp_path / "bundle")
+    await _deletion_refusals(w, None, {"o": ["ns"]})
+    with gzip.open(tmp_path / "bundle" / "memory_refusals.jsonl.gz", "rt") as fh:
+        exported = [json.loads(line) for line in fh]
+    assert [(r["kind"], r["digest"]) for r in exported] == [("literal", "4" * 64)]
