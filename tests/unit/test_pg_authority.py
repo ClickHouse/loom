@@ -11,6 +11,7 @@ import math
 import re
 import time
 import uuid
+import weakref
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -3479,6 +3480,105 @@ async def test_a_release_that_ran_past_its_bound_never_replaces_the_blocks_outco
     _pg_pool(monkeypatch, _PgConn(fails=asyncio.CancelledError()), release=TimeoutError())
     with pytest.raises(asyncio.CancelledError):
         await pg.fetch("SELECT 1")
+
+
+class _OneHolderPool:
+    """asyncpg's pool around one holder, as far as a release goes: `Pool.release` returns
+    at once for a connection its holder already took back, else starts the holder's
+    release a loop turn later, and a free holder refuses a release. With `cut` the server
+    ends the session in that turn, so the driver's cleanup frees the holder first."""
+
+    def __init__(self, conn: _PgConn, *, cut: bool) -> None:
+        self.conn, self.cut = conn, cut
+        self.checked_out = False
+        self.releases = 0
+
+    async def acquire(self, **_: float) -> _PgConn:
+        self.checked_out = True
+        return self.conn
+
+    async def release(self, c: _PgConn, **_: float) -> None:
+        import asyncpg
+
+        self.releases += 1
+        if not self.checked_out:
+            return
+        await asyncio.sleep(0)
+        if self.cut:
+            self.checked_out = False
+        if not self.checked_out:
+            raise asyncpg.exceptions.InternalClientError(
+                "PoolConnectionHolder.release() called on a free connection holder"
+            )
+        self.checked_out = False
+
+
+def _one_holder_pool(
+    monkeypatch: pytest.MonkeyPatch, conn: _PgConn, *, cut: bool
+) -> _OneHolderPool:
+    pool = _OneHolderPool(conn, cut=cut)
+
+    async def _pool() -> _OneHolderPool:
+        return pool
+
+    monkeypatch.setattr(pg, "_pool_for_loop", _pool)
+    # The places of this test alone, whatever another test's loop still holds.
+    monkeypatch.setattr(pg, "_pool_places_by_loop", weakref.WeakKeyDictionary())
+    return pool
+
+
+async def _read(block: str) -> Any:
+    """One statement through `block`, a pooled read path."""
+    if block == "barrier":
+        return await pg_memory.barrier("acme", ["team"], 1, 0.0)
+    if block == "fetchval":
+        return await pg.fetchval("SELECT 1")
+    async with getattr(pg, block)() as conn:
+        return await conn.fetch("SELECT 1")
+
+
+_READ_BLOCKS = ["fetchval", "connection", "rolled_back", "transaction"]
+
+
+@pytest.mark.parametrize("block", ["barrier", *_READ_BLOCKS])
+@pytest.mark.asyncio
+async def test_a_session_cut_while_its_connection_is_released_answers_the_statements_503(
+    monkeypatch: pytest.MonkeyPatch, block: str
+) -> None:
+    """The server ends a session, its statement fails, and the driver takes the holder
+    back before the pool's release reaches it: the holder refuses that release. The
+    caller sees the statement's 503, never the refusal, and the pool's place is free
+    after the one release."""
+    import asyncpg
+
+    ended = asyncpg.exceptions.AdminShutdownError(
+        "terminating connection due to administrator command"
+    )
+    pool = _one_holder_pool(monkeypatch, _PgConn(fails=ended), cut=True)
+    if block == "connection":  # its caller maps the statement's error, which passes as it is
+        with pytest.raises(asyncpg.exceptions.AdminShutdownError):
+            await _read(block)
+    else:
+        with pytest.raises(pg.PostgresUnavailableError) as raised:
+            await _read(block)
+        assert raised.value.status_code == 503 and raised.value.__cause__ is ended
+    assert pool.releases == 1 and pg.pool_reading()["in_use"] == 0
+
+
+@pytest.mark.parametrize("cut", [False, True])
+@pytest.mark.parametrize("block", _READ_BLOCKS)
+@pytest.mark.asyncio
+async def test_a_served_statement_keeps_its_answer_whatever_its_release_finds(
+    monkeypatch: pytest.MonkeyPatch, block: str, cut: bool
+) -> None:
+    """A healthy release returns the connection once. A session cut after its statement
+    answered, as the connection is released, leaves the answer served: the rows were
+    read, or the commit acknowledged, before the cut, so a refusal would report a
+    committed write as not made."""
+    pool = _one_holder_pool(monkeypatch, _PgConn(), cut=cut)
+    assert await _read(block) in (1, [(1,)])
+    assert pool.releases == 1 and pool.checked_out is False
+    assert pg.pool_reading()["in_use"] == 0
 
 
 @pytest.mark.parametrize(
