@@ -684,12 +684,12 @@ Apply the guide and category drafts of `namespace.tune` that a person reviewed, 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `results` | `list[TuneApplyResult]` | One result per proposal, in the order sent. |
-| `applied` | `int` | How many results carry each status. |
-| `noop` | `int` |  |
-| `refused` | `int` |  |
-| `not_proposed` | `int` |  |
-| `not_applicable` | `int` |  |
-| `failed` | `int` |  |
+| `applied` | `int` | Results with status `applied`. |
+| `noop` | `int` | Results with status `noop`. |
+| `refused` | `int` | Results with status `refused`. |
+| `not_proposed` | `int` | Results with status `not_proposed`. |
+| `not_applicable` | `int` | Results with status `not_applicable`. |
+| `failed` | `int` | Results with status `failed`. |
 
 ## `namespace.validate`
 

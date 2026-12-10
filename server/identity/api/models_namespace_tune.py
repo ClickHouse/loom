@@ -300,10 +300,15 @@ class NamespaceTuneApplyOutput(BaseModel):
     # One result per proposal, in the order sent. One proposal's status never stops the
     # next, and nothing is rolled back.
     results: list[TuneApplyResult]
-    # How many results carry each status.
+    # Results with status `applied`.
     applied: int = 0
+    # Results with status `noop`.
     noop: int = 0
+    # Results with status `refused`.
     refused: int = 0
+    # Results with status `not_proposed`.
     not_proposed: int = 0
+    # Results with status `not_applicable`.
     not_applicable: int = 0
+    # Results with status `failed`.
     failed: int = 0

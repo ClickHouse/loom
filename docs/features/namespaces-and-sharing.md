@@ -1098,9 +1098,9 @@ which says where a row came from, not what it is about. A check the audit could 
 listed in `skipped` as `audit.<check>`. A token narrowed below the namespace
 (`read_scope`) cannot call it.
 
-A guide draft's text lists the 12 most used key prefixes, and for a namespace with no
-guide the 12 most used tags, by name and with no row count; the counts are the last
-clause of its `rationale`. The draft's `id` therefore stays the same while the namespace
+A guide draft's text lists at most 12 key prefixes, the most used of those it adds, and
+for a namespace with no guide at most 12 tags picked the same way, each by name and with
+no row count; the counts are the last clause of its `rationale`. The draft's `id` therefore stays the same while the namespace
 is written to, and changes when a prefix or tag enters or leaves the listed set or the
 guide changes. A namespace with no guide whose tags could not be read drafts no guide,
 and `skipped` names the read.

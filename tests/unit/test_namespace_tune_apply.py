@@ -306,6 +306,27 @@ async def test_a_section_that_could_not_be_read_answers_failed_not_not_proposed(
 
 
 @pytest.mark.asyncio
+async def test_an_unpublished_projection_fails_the_call_before_any_read_or_write(
+    world: World, writes: Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres memory authority a projection that is behind fails the whole
+    call: drafts computed from rows ClickHouse does not hold yet are never applied."""
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    drafts = await _drafts()
+
+    async def behind(*_: object) -> bool:
+        raise ProjectionBehindError()
+
+    monkeypatch.setattr(pg_validation, "admit", behind)
+    world.reads.clear()
+    with pytest.raises(ProjectionBehindError):
+        await _send(drafts["namespace.category"] + drafts["namespace.guide"])
+    assert world.reads == [] and writes.calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_draft_previewed_with_another_min_rows_applies_when_the_call_names_it(
     world: World, writes: Writes
 ) -> None:
