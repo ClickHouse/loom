@@ -767,7 +767,7 @@ def _run_file(
         ch,
         level=sync.level,
         wait_s=float(_s.migrate_mutation_wait_s),
-        cluster=str(_s.ch_cluster or ""),
+        cluster=_s.ch_cluster,
     )
     _apply_file(
         ch,
