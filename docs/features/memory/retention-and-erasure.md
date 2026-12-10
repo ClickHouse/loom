@@ -103,6 +103,11 @@ worker then applies the writer's `on_expire` as a new version:
 | `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05). |
 | `anonymize`           | The value is replaced by a marker and embeddings dropped; the row stays as proof it existed.                                 |
 
+Under the ClickHouse authority the sweep leaves out a namespace with its own
+`retention_days`: that namespace's table TTL deletes its rows at their `expires_at`.
+Under the Postgres authority no TTL deletes memory, and the sweep acts on every expired
+row.
+
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expired`
 (admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
@@ -206,7 +211,21 @@ The `retention_reconcile` worker applies the last two rows as one idempotent
 `ALTER TABLE … MODIFY TTL` per table, per `(org, namespace)` when overrides exist, and
 removes a table's TTL once no namespace and no deployment window is left on it. On
 `loom.memory` the TTL keys on `coalesce(expires_at, created_at)`, so a writer's expiry
-wins.
+wins. The ALTER is a metadata change, sent at the next pass whatever mutations the table
+is running, so a lengthened window holds within `retention_reconcile_interval_seconds`.
+
+Every row of these tables (but `audit_log`) also records the retention in force when it
+was written: its namespace's `retention_days` and `warm_days`, and its org's default, which
+no operation sets yet. Writers read them per batch from a cache that follows a change
+within `LOOM_NAMESPACE_RETENTION_CACHE_TTL_S`, and a write fails rather than store a row
+whose stamps could not be read. A copy into another namespace, `knowledge.move` included,
+takes its target's. The table TTLs do not read these stamps yet. After a namespace's
+window is shortened and its TTL is on the table, the `retention_recalc` worker runs
+`ALTER TABLE … MATERIALIZE TTL IN PARTITION` on each partition holding the namespace's
+rows. A part's recorded expiry otherwise stays the one from before the change, and
+automatic TTL merges would not pick those rows until the part merged for another reason.
+`warm_days` needs a managed table whose storage policy has the warm volume:
+`namespace.register` refuses it with 422 where none has, as on ClickHouse Cloud.
 
 - **A table TTL deletes physically** at the part's next merge. There is no restore
   window, and tombstones age out with the rows they hide.
@@ -232,8 +251,10 @@ has no warm tier.
   `retention_window` gap.
 - **Reads apply the same expression.** A version past the window is not served from the
   moment the window passes, whether or not a merge has removed its row. Setting a window
-  is a metadata change: a row already past it leaves at its part's next merge, or when an
-  operator runs `ALTER TABLE loom.memory_versions MATERIALIZE TTL`.
+  is a metadata change: a row already past it leaves at its part's next TTL merge. An
+  operator's `ALTER TABLE loom.memory_versions MATERIALIZE TTL` recalculates each part's
+  recorded expiry (`materialize_ttl_recalculate_only`) and leaves the deletion to that
+  merge.
 - **Removing the window removes the TTL** at the next `retention_reconcile` pass.
   Versions no merge had removed are served again, and the coverage of a read at another
   time names no window. A `namespace.rollback` then plans the removal of a head whose

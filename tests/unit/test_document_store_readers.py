@@ -313,6 +313,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
     "server/core/hashing.py": "text",
+    "server/core/retention_stamps.py": "text",
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",

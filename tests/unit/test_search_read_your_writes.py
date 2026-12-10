@@ -12,7 +12,8 @@ import pytest
 
 from server.core.ch import query_settings, sequential_reads, sequential_reads_active
 from server.memory.app.ask.prompts import _AFFECT_SYSTEM, _COUNT_SYSTEM, _OPTIONS_SYSTEM
-from server.memory.app.search.consistency import _sequential_retry_wanted
+from server.memory.app.search.budget import SearchBudget
+from server.memory.app.search.consistency import _sequential_retry_wanted, _wall_left_or_noted
 
 
 def test_scope_stamps_sequential_consistency_on_queries_inside_only() -> None:
@@ -49,13 +50,20 @@ def test_scope_survives_an_exception_and_tasks_inherit_it() -> None:
     assert asyncio.run(main()) == (True, False)
 
 
-def test_retry_only_on_an_empty_pool_once_with_budget_and_flag() -> None:
-    base = dict(pool_empty=True, already_sequential=False, enabled=True, remaining_wall_s=2.0)
+def test_retry_only_on_an_empty_pool_once_with_the_flag() -> None:
+    base = dict(pool_empty=True, already_sequential=False, enabled=True)
     assert _sequential_retry_wanted(**base)
     assert not _sequential_retry_wanted(**{**base, "pool_empty": False})
     assert not _sequential_retry_wanted(**{**base, "already_sequential": True})
     assert not _sequential_retry_wanted(**{**base, "enabled": False})
-    assert not _sequential_retry_wanted(**{**base, "remaining_wall_s": 0.01})
+
+
+def test_the_wall_allows_a_reread_only_above_50_ms_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    budget = SearchBudget(max_wall_ms=1_000)
+    monkeypatch.setattr(budget, "wall_left_s", lambda: 0.05)
+    assert not _wall_left_or_noted(budget)
+    monkeypatch.setattr(budget, "wall_left_s", lambda: 0.051)
+    assert _wall_left_or_noted(budget)
 
 
 def test_option_answers_begin_with_the_chosen_letter() -> None:
@@ -112,40 +120,106 @@ def test_fresh_hit_reread_fires_only_for_a_just_ingested_hit() -> None:
 def test_a_spent_wall_budget_reads_as_spent() -> None:
     """`remaining_wall_s` is floored at 0.1 s for wait_for, so the re-read gates read
     `wall_left_s`, which goes to zero."""
-    from server.memory.app.search.budget import SearchBudget
-
     budget = SearchBudget(max_wall_ms=0)
     assert budget.remaining_wall_s() == 0.1
     assert budget.wall_left_s() <= 0
 
 
-def _empty_pass_ctx(budget_ms: int) -> object:
+def _empty_pass_ctx(budget_ms: int, **input_attrs: object) -> object:
     from types import SimpleNamespace
 
     from server.memory.api.models_search import MemorySearchInput
-    from server.memory.app.search.budget import SearchBudget
 
+    input = MemorySearchInput(org="o", namespace="n", agent="a", query="q")
+    for name, value in input_attrs.items():
+        setattr(input, name, value)
     return SimpleNamespace(
-        input=MemorySearchInput(org="o", namespace="n", agent="a", query="q"),
+        input=input,
         search_budget=SearchBudget(max_wall_ms=budget_ms),
         namespaces=["n"],
     )
 
 
-def test_the_empty_pool_retry_skips_a_spent_budget(monkeypatch) -> None:
+def _hit_aged(age_s: float) -> object:
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from server.core.datetimes import naive_utc_now
+
+    created = naive_utc_now() - timedelta(seconds=age_s)
+    return SimpleNamespace(created_at=created.strftime("%Y-%m-%d %H:%M:%S"))
+
+
+_SPENT = "memory.search: read_your_writes_unchecked (the wall budget was spent)"
+
+
+def _reread_on_a_spent_wall(
+    monkeypatch: pytest.MonkeyPatch,
+    hit_ages_s: list[float],
+    *,
+    enabled: bool = True,
+    **input_attrs: object,
+) -> list[str]:
+    """`_consistency_reread` over hits of these ages with no wall left: the notes it
+    leaves. It must not start a re-read."""
     import server.memory.app.search as pkg
     from server.memory.app.search.consistency import _consistency_reread
+    from server.observability import degradations
 
     calls: list[object] = []
 
     async def search(inp: object) -> object:
         calls.append(inp)
-        raise AssertionError("no re-read once the budget is spent")
+        raise RuntimeError("a re-read ran on a spent budget")
+
+    async def one_pass() -> list[str]:
+        degradations.begin()
+        ctx = _empty_pass_ctx(0, **input_attrs)
+        hits = [_hit_aged(age) for age in hit_ages_s]
+        assert await _consistency_reread(ctx, hits) is None  # type: ignore[arg-type]
+        return degradations.current()
 
     monkeypatch.setattr(pkg, "handle_memory_search", search)
-    monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
-    assert asyncio.run(_consistency_reread(_empty_pass_ctx(0), [])) is None  # type: ignore[arg-type]
+    monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: enabled)
+    notes = asyncio.run(one_pass())
     assert calls == []
+    return notes
+
+
+def test_the_empty_pool_retry_skips_a_spent_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _reread_on_a_spent_wall(monkeypatch, []) == [_SPENT]
+
+
+def test_the_fresh_hit_reread_skips_a_spent_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _reread_on_a_spent_wall(monkeypatch, [1.0]) == [_SPENT]
+
+
+@pytest.mark.parametrize(
+    "hit_ages_s, enabled, input_attrs",
+    [
+        ([7200.0], True, {}),  # no hit within the window
+        ([], False, {}),  # read-your-writes off
+        ([1.0], False, {}),
+        ([], True, {"_pass_depth": 1}),  # a pass memory.search already re-entered
+        ([], True, {"_merged_into_parent": True}),
+    ],
+)
+def test_a_spent_wall_notes_nothing_when_no_reread_is_wanted(
+    monkeypatch: pytest.MonkeyPatch,
+    hit_ages_s: list[float],
+    enabled: bool,
+    input_attrs: dict[str, object],
+) -> None:
+    notes = _reread_on_a_spent_wall(monkeypatch, hit_ages_s, enabled=enabled, **input_attrs)
+    assert notes == []
+
+
+@pytest.mark.parametrize("hit_ages_s", [[], [1.0]])
+def test_a_spent_wall_notes_nothing_inside_a_sequential_read(
+    monkeypatch: pytest.MonkeyPatch, hit_ages_s: list[float]
+) -> None:
+    with sequential_reads():
+        assert _reread_on_a_spent_wall(monkeypatch, hit_ages_s) == []
 
 
 def test_a_failed_retry_keeps_the_first_pass(monkeypatch) -> None:
