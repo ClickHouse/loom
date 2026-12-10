@@ -6163,10 +6163,9 @@ async def test_a_memory_with_more_revisions_than_a_page_is_removed_whole(
 async def test_an_erasure_pages_through_revisions_whose_head_is_gone(
     call: Any, pg_conn: Any, org: str, scope: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Three memories of three revisions each lost their heads. At 4 rows a page, the
-    read of revisions stops at 4 rows, two memories' worth, so each page takes one
-    memory and only the third, which reads fewer, is last. A user's scope also takes
-    the user's revisions under a pair whose head is another identity's, which stays."""
+    """Memories of three revisions each whose heads are gone go one a page at 4 rows a
+    page, and only the last page marks. A user's scope also takes the user's revisions
+    under a pair whose head is another identity's, which stays."""
     from server.erasure.store import pg_ledger, steps_pg
     from server.settings import settings
 

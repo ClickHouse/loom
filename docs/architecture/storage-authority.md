@@ -1112,9 +1112,9 @@ The first step that erases is `pg_memory.delete` (`server/erasure/store/steps_pg
 a namespace erasure only stops the namespace's document sources before it. The step
 (`steps_pg._erase_once`) removes the scope in pages: transactions of at most
 `pg_erasure_page_rows` heads and revisions (2,000 by default; a memory with more
-revisions is a page of its own), so no page holds its locks longer as the scope grows.
-A user's page also scans the consolidated heads of its namespaces for those its rows
-fed, which no index on the tags bounds, so that read grows with those namespaces.
+revisions is a page of its own), so a page's hold grows with the page, not the scope,
+except a user page's read of its dependents, which scans the consolidated heads of its
+namespaces (no index on the tags bounds it).
 Each page is cut from what the scope still holds, with no cursor or list carried
 between pages, so a rerun after a crash resumes where the last committed page left off.
 Each page takes the scope's refusal locks exclusively, and a user erasure the

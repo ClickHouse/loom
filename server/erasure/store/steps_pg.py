@@ -49,12 +49,10 @@ log = logging.getLogger(__name__)
 # counts: tagged `consolidated` and `src:<key>` with a key the user ($4) holds in the
 # page's cut ($2, $3), in the head's own namespace (`predicates.CONSOLIDATED_IN`), the
 # cut's own ids aside. A row of another namespace built from a key of the same name is
-# not the user's, so each tag is matched with its namespace. `tagged` expands the tags
-# of the namespaces' consolidated heads once: joined to the keys directly, the planner
-# can scan a namespace's heads once per key, and a `?|` prefilter tests every head
-# against every key of the page, which is slower still. So each user page reads every
-# consolidated head of the cut's namespaces, a cost that grows with those namespaces
-# and that only an index on the tags would bound.
+# not the user's, so each tag is matched with its namespace. `tagged` is materialized so
+# each consolidated head's tags are expanded once per page. It reads every consolidated
+# head of the cut's namespaces, so its cost grows with those namespaces until the tags
+# have an index.
 _DEPENDENTS = """
 WITH cut AS (SELECT * FROM unnest($2::text[], $3::uuid[]) AS p(namespace, memory_id)),
 mine AS (
