@@ -423,6 +423,7 @@
  "tracker_snapshot_ttl_s",
  "tracker_source_check_timeout_s",
  "tracker_test_candidates_timeout_s",
+ "usage_meter_flush_interval_s",
  "worker_backoff_base_s",
  "worker_backoff_cap_s",
  "worker_partial_retry_s"

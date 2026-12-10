@@ -35,7 +35,7 @@ module ClickHouse
       CODE = "ASSISTANT_SELF_CALL"
     end
 
-    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, lacks a provider, model, model price or credentials, has a zero answer ceiling, or uses Bedrock or Vertex while the inference gateway is required.
+    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, lacks a provider, model, price or credentials, has a zero answer ceiling, or uses a route Loom refuses while the inference gateway is required.
     class AssistantUnavailable < Error
       CODE = "ASSISTANT_UNAVAILABLE"
     end

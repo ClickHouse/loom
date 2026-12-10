@@ -318,7 +318,7 @@ describe("HeaderSearch", () => {
     await user.click(input);
     await user.type(input, "coffee");
     expect(
-      await screen.findByText(/^Memory search failed \(.*entity_filter accepts at most 64 raw names/),
+      await screen.findByText(/^Memory search failed: .*entity_filter accepts at most 64 raw names/),
     ).toBeInTheDocument();
     expect(screen.queryByText(/No matches/)).not.toBeInTheDocument();
   });

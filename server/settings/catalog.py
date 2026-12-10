@@ -4820,6 +4820,9 @@ class ObservabilitySettings(BaseModel):
     # retention, agent labels, storage): "leader" = only the supervisor-lease
     # holder, "process" = every process (costly).
     otel_census_scope: Literal["leader", "process"] = "leader"
+    # Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing
+    # record): a crash loses at most this much metering; read at each pass.
+    usage_meter_flush_interval_s: Annotated[float, LIVE] = Field(default=60.0, ge=10, le=300)
     # Metric export cadence, seconds. Spans keep their own 3 s batch delay,
     # which bounds span loss at SIGTERM.
     otel_metrics_export_interval_s: int = 60
@@ -4848,7 +4851,8 @@ class ObservabilitySettings(BaseModel):
     otel_environment: str = "dev"
     # Comma-separated path regexes the FastAPI instrumentation opens no span
     # for (health polls). "" = instrument every path but the sign-in routes
-    # (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes.
+    # (/oauth/, /v1/connect/ and /worker-connect/), which are always left out: their
+    # URLs carry codes.
     # Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an
     # excluded path.
     otel_excluded_urls: str = "/v1/health"

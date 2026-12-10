@@ -398,8 +398,9 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
 
 
 def _register_process_gauges(meter: Any) -> None:
-    """File descriptors, the ClickHouse slot gate and, under the Postgres authority, the
-    Postgres connections of this process; no store is touched."""
+    """File descriptors, the ClickHouse slot gate, the usage meter's unlanded age and,
+    under the Postgres authority, the Postgres connections of this process; no store is
+    touched."""
 
     # Process descriptors: fd exhaustion otherwise first shows as every
     # embedding pass failing. Each process
@@ -496,6 +497,22 @@ def _register_process_gauges(meter: Any) -> None:
             description=desc,
             unit="1",
         )
+
+    def _unlanded_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.observability import usage_meter
+
+        return [Observation(round(usage_meter.unlanded_s(), 1))]
+
+    meter.create_observable_gauge(
+        name="loom.meter.unlanded_s",
+        callbacks=[_unlanded_cb],
+        description="Age, seconds, of this process's oldest usage-meter increment no "
+        "flush has landed; 0 when every increment has landed",
+        # an annotation unit: an OTLP-to-Prometheus export names it loom_meter_unlanded_s
+        unit="{second}",
+    )
     # Under the ClickHouse authority too: an erasure reaches a pre-copy's Postgres.
     if _settings.pg_dsn:
         _register_pg_pool_gauges(meter)
