@@ -268,6 +268,42 @@ def test_an_org_wide_token_acts_in_the_host_org_when_a_call_names_none() -> None
         org_host.unbind(bound)
 
 
+def test_an_org_wide_token_draws_the_host_orgs_bucket_on_a_call_naming_no_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The early charge draws no org bucket for a `*` token, so the namespace-less call
+    draws the host org's in `rate_limit`; an org token's was drawn early and is not
+    drawn again."""
+    from server.core import ratelimit
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    drawn: list[str | None] = []
+
+    class Recorder:
+        def check_caller(
+            self, org: str | None, credential: str | None, op_name: str, *, traffic_class: str = ""
+        ) -> None:
+            drawn.append(org)
+
+    monkeypatch.setattr(ratelimit, "get_limiter", Recorder)
+    op = OPERATIONS_BY_NAME["task.list"]
+    target = gates.Target(org="acme", namespace=None, named_namespace=None, register_namespace=None)
+    wide = AuthInfo(
+        subject="ops", org="*", namespaces=("*",), roles=(Role.WRITER,), is_service_account=True
+    )
+    own = AuthInfo(
+        subject="u", org="acme", namespaces=("*",), roles=(Role.WRITER,), is_service_account=False
+    )
+    bound = org_host.bind("acme")
+    try:
+        gates.rate_limit(op, wide, target, "interactive")
+        gates.rate_limit(op, own, target, "interactive")
+    finally:
+        org_host.unbind(bound)
+    assert drawn == ["acme"]
+
+
 def test_a_platform_admin_wields_org_admin_on_an_org_host() -> None:
     info = AuthInfo(
         subject="root",

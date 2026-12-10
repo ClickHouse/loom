@@ -669,12 +669,14 @@ def rate_limit(
     charge did not draw it), or None when it does not apply or the limiter itself failed
     (FAILS OPEN). A call that names no namespace draws only the org tier here, and only
     for a wildcard-org token, whose early charge cannot draw it."""
-    from server.core.ratelimit import get_limiter, org_charged
+    from server.core.ratelimit import caller_org, get_limiter, org_charged
 
     org = _rate_limit_org(auth, target)
     try:
         if target.named_namespace is None:
-            if auth is None or not org or _token_org(auth):
+            # `charge_call` drew a named org's bucket; a `*` token's org, its org
+            # host's included, is drawn here.
+            if auth is None or not org or caller_org(auth):
                 return None
             return get_limiter().check_caller(org, None, op.name, traffic_class=traffic)
         return get_limiter().check(
