@@ -215,6 +215,26 @@ describe("ApplyReview", () => {
     expect(writes().map((call) => call.body.target)).toEqual([{ rows: [{ memory_key: "notes/a", version: VERSION }] }]);
   });
 
+  // Fails when a row of a namespace the caller cannot write is sent in a preview, whose
+  // refusal would drop the other writers' answers, or when it is not counted as refused.
+  it("lists a row the caller cannot write as refused, with why, and sends no call for it", async () => {
+    const away = { ...pick("plans/x", null), refused: "Needs writer on other. You are a viewer." };
+    open([pick("notes/a"), away]);
+    const table = await preview();
+    expect(cellsOf(table, "plans/x")).toEqual([
+      ["plans/x", "", "", "Refused: Needs writer on other. You are a viewer."],
+    ]);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "2 selected: 1 will be deleted, 1 refused, 0 unchanged, 0 not found",
+    );
+    await write();
+    expect(sent().map((call) => [call.body.agent, call.body.target])).toEqual([
+      ["bot", { keys: ["notes/a"] }],
+      ["bot", { rows: [{ memory_key: "notes/a", version: VERSION }] }],
+    ]);
+    expect(cellsOf(table, "plans/x")[0].at(-1)).toBe("Refused: Needs writer on other. You are a viewer.");
+  });
+
   // Fails when a version is sent as a number, when a refused or unchanged row is sent, or
   // when a limit, a filter or `keys` is.
   it("apply sends the rows it previewed with their versions as text", async () => {

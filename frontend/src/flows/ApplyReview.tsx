@@ -54,8 +54,11 @@ export interface ReviewRow {
   /** The page's id of the row: two writers can hold one key. */
   id: string;
   memory_key: string;
-  /** Null for a row that names no writer to act as: no call is sent for it. */
+  /** Null for a row that names no writer to act as, or one the caller cannot write: no
+   *  call is sent for it. */
   writer: ReviewWriter | null;
+  /** Why the caller cannot write the row, where the role on its namespace falls short. */
+  refused?: string;
 }
 
 interface Group {
@@ -165,6 +168,9 @@ export function ApplyReview({
     setError(null);
     try {
       const answered = new Map<string, MemoryApplyRow>();
+      // A row the caller cannot write is refused here, with why, and counted as refused.
+      for (const { id: rowId, memory_key, refused } of over)
+        if (refused) answered.set(rowId, { memory_key, status: "refused", detail: refused });
       const marked = { pinned: 0, verified: 0, has_files: 0 };
       const calls: Call[] = [];
       // One key a preview; each write of it adds its place, so no two calls share a key.
