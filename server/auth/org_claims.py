@@ -318,7 +318,7 @@ async def _not_held(org: str) -> Response | None:
         )
     except LoomServerError as e:
         log.warning("org claim of %r: the cell check did not answer: %s", org, e.code)
-        return _page("<h2>Claiming is unavailable right now</h2><p>Try again shortly.</p>", 503)
+        return _try_again()
     return None
 
 
@@ -363,8 +363,9 @@ async def claim_landing(request: Request) -> Response:
     named += f", claimed for {html.escape(email)}.</p>" if email else ".</p>"
     if settings.oauth_login_provider == "oidc":
         how = (
-            "<p>Sign in with your identity provider to become the org's admin. Use an "
-            "email that has not signed in to this Loom before: one email has one account.</p>"
+            "<p>Sign in with your identity provider to become the org's admin. One email "
+            "signs in to one account: an email whose one account is in this org makes that "
+            "account the org's admin, and any other email must have no account here yet.</p>"
             '<button type="submit">Sign in and claim</button>'
         )
     else:
@@ -464,21 +465,18 @@ async def _account_exists(org: str, namespace: str) -> bool:
         return row is not None or await directory().in_use(org, namespace, ch=ch)
 
 
-async def _email_has_account(org: str, email: str) -> bool:
-    """Whether an active account in `org` names `email`, read under the email's claim, which
-    JIT holds while it writes: for an IdP redeem, one a JIT sign-in of the email wrote
-    since `finish_oidc` read, which the retry binds."""
-    from server.auth.jit import _accounts_naming
-
-    return any(a["active"] for a in await _accounts_naming(org, email))
-
-
-def _try_again() -> Response:
+def _no_free_name() -> Response:
+    """An IdP redeem's refusal when the names JIT would give the email are in use."""
     return _page(
-        "<h2>Claiming is unavailable right now</h2><p>Try again shortly. Nothing was spent: "
-        "the claim still works.</p>",
-        503,
+        "<h2>No account name is free for this email here</h2><p>Nothing was spent: the "
+        "claim still works.</p>",
+        409,
     )
+
+
+def _try_again(*, nothing_spent: bool = False) -> Response:
+    spent = " Nothing was spent: the claim still works." if nothing_spent else ""
+    return _page(f"<h2>Claiming is unavailable right now</h2><p>Try again shortly.{spent}</p>", 503)
 
 
 async def _redeem_new_account(
@@ -494,6 +492,7 @@ async def _redeem_new_account(
     under the claims self-signup holds on the name, the account and the email, so a sign-up
     or a JIT sign-in of the same name or email cannot pass the same checks meanwhile.
     Nothing is spent when a check refuses."""
+    from server.auth.jit import accounts_naming
     from server.auth.self_signup import email_in_use, refuse_empowered, signup_claims
     from server.core.ch import get_client
 
@@ -502,9 +501,15 @@ async def _redeem_new_account(
         async with signup_claims(org, namespace, contact_email):
             ch = get_client()
             await refuse_empowered(ch, org, namespace)
-            if not password_hash and await _email_has_account(org, contact_email):
-                return _try_again()
+            # JIT writes under the email's claim, so an account of the email it wrote since
+            # `finish_oidc` read shows here, and the retry binds it.
+            if not password_hash and any(
+                a["active"] for a in await accounts_naming(org, contact_email)
+            ):
+                return _try_again(nothing_spent=True)
             if await _account_exists(org, namespace):
+                if not password_hash:
+                    return _no_free_name()
                 return _page('<p class="error">That name is taken.</p>', 409)
             if password_hash and await email_in_use(ch, org, contact_email):
                 return _page('<p class="error">That email already has an account here.</p>', 409)
@@ -589,7 +594,7 @@ async def _spend(found: org_admins.Claimable, claim: str, email: str) -> Respons
         if e.code == "OWNER_CLAIM_SPENT":
             return _page(f"<h2>This claim is spent</h2><p>{html.escape(e.message)}.</p>", 409)
         log.warning("org claim of %r: the directory did not spend it: %s", org, e.code)
-        return _page("<h2>Claiming is unavailable right now</h2><p>Try again shortly.</p>", 503)
+        return _try_again()
     return None
 
 
@@ -653,7 +658,7 @@ async def finish_oidc(pending: dict[str, Any], email: str, upstream: str) -> Res
     try:
         return await _redeem_for_email(found, claim, claim_email, ident)
     except (BackendUnavailableError, SignInUnavailable):
-        return _page("<h2>Claiming is unavailable right now</h2><p>Try again shortly.</p>", 503)
+        return _try_again()
 
 
 async def _redeem_for_email(
@@ -668,15 +673,19 @@ async def _redeem_for_email(
     from server.core.ch import own_write_reads
 
     org = found.org
+    # The reach first: an account a JIT sign-in writes after this read shows in the later
+    # reads, or under the email's claim `_redeem_new_account` holds, and the retry binds it.
+    # The identity is the subject a sign-in with the email resolves to.
     with own_write_reads():
-        identity = await resolve_identity_for_email(ident)
         reached = await sso_links.reaching(ident)
-    if identity is not None or reached:
-        subject = identity[0] if identity is not None and identity[1] == org else ""
+        identity = await resolve_identity_for_email(ident) if reached else None
+    if reached:
+        subject = reached[0][1] if len(reached) == 1 and reached[0][0] == org else ""
         if (
             not subject
-            or reached != [(org, subject)]
-            or not await _sso_account(org, subject, ident)
+            or identity is None
+            or identity[:2] != (subject, org)
+            or not jit.is_their_account(await jit.registry_row(org, subject), ident)
         ):
             return _page(
                 "<h2>This email already has a Loom account</h2><p>One email signs in to one "
@@ -695,26 +704,21 @@ async def _redeem_for_email(
                 403,
             )
         return await _bind(found, claim, claim_email, subject)
-    if await jit._refuses_new_account(org, ident, await jit._accounts_naming(org, ident)):
+    accounts = await jit.accounts_naming(org, ident)
+    if any(a["active"] and a["sso"] for a in accounts):
+        return _try_again(nothing_spent=True)  # JIT wrote it since: the retry binds it
+    if await jit.refuses_new_account(org, ident, accounts):
         return _page(
             "<h2>This email already had an account in this org</h2><p>Claim the org with "
             "another email. Nothing was spent: the claim still works.</p>",
             409,
         )
-    walked, name = await jit._free_name(org, ident, jit.account_name(ident))
-    if walked is jit._Name.THEIRS:
-        return _try_again()  # an account written since the reads: the retry binds it
-    if walked is jit._Name.NONE_FREE:
-        return _page('<p class="error">That name is taken.</p>', 409)
+    walked, name = await jit.free_name(org, ident, jit.account_name(ident))
+    if walked is jit.Name.THEIRS:
+        return _try_again(nothing_spent=True)  # as above, written since the accounts read
+    if walked is jit.Name.NONE_FREE:
+        return _no_free_name()
     return await _redeem_new_account(found, claim, claim_email, name, ident, "")
-
-
-async def _sso_account(org: str, subject: str, ident: str) -> bool:
-    """Whether `subject`'s account in `org` is active, SSO-only and names `ident`."""
-    from server.auth.jit import _registry_row
-
-    row = await _registry_row(org, subject)
-    return row is not None and bool(row["active"] and row["sso"]) and row["contact_email"] == ident
 
 
 def attach(app: Any) -> None:

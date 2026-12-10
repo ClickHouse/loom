@@ -1723,14 +1723,15 @@ created before owner claims: a platform admin issues one with
   An email that reaches no account gets an SSO account (no password) in the org, under the
   name JIT would give it, and the owner's later sign-ins resolve to it. The redeem makes
   none where JIT would make none, beside an active password account of the email or a
-  revoked account of it, and answers 503, spending nothing, when a JIT sign-in of the email lands meanwhile, so
-  the retry binds that account. A sign-up's own claim needs the email it was made for. Under
-  `'password'` the owner chooses an account name (its subject and first namespace, under
-  self-signup's rules) and a password, and signs in at the org's cell host from then on;
-  under `'oidc'` a password redeem answers 404 `PASSWORD_LOGIN_SSO`. Either way the redeem
-  checks that the name is free, and for a password account that no other password account of
-  the org has its email, under the name, account and email claims a sign-up holds, so a
-  sign-up of the same name cannot pass the same checks meanwhile.
+  revoked account of it, and answers 503, spending nothing, when a JIT sign-in of the
+  email lands meanwhile, so the retry binds that account. A sign-up's own claim needs the
+  email it was made for. Under `'password'` the owner chooses an account name (its subject
+  and first namespace, under self-signup's rules) and a password, and signs in at the
+  org's cell host from then on; under `'oidc'` a password redeem answers 404
+  `PASSWORD_LOGIN_SSO`. Either way the redeem checks that the name is free, and for a
+  password account that no other password account of the org has its email, under the
+  name, account and email claims a sign-up holds, so a sign-up of the same name cannot
+  pass the same checks meanwhile.
 - **The role.** Sign-in reads the token org's `loom.org_admins` row for the subject: a live
   row gives `org_admin` in place of `writer`, and a platform admin keeps `platform_admin`. A
   refresh keeps `org_admin` only while the row is live. A password sign-in's token never

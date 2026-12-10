@@ -276,6 +276,6 @@ async def test_jit_and_an_idp_redeem_walk_past_a_live_admin_row_with_no_account(
     page = await org_claims.finish_oidc(pending, email, "")
     assert page.status_code == 200, page.body
     assert await org_admins.is_admin(org, f"{base}-2")
-    assert await jit._registry_row(org, base) is None  # bound: no account was made
+    assert await jit.registry_row(org, base) is None  # bound: no account was made
     roles = (await login._with_restricted_grants((f"{base}-2", org, [], ["writer"])))[3]
     assert roles == ["org_admin"]

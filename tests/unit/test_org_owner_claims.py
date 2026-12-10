@@ -691,8 +691,8 @@ def identities(monkeypatch: pytest.MonkeyPatch, names: _Names, cell_writes: _Cel
     monkeypatch.setattr(self_signup, "provision_account", _provision)
     monkeypatch.setattr(login, "resolve_identity_for_email", fake.resolve)
     monkeypatch.setattr(sso_links, "reaching", fake.reaching)
-    monkeypatch.setattr(jit, "_registry_row", fake.registry_row)
-    monkeypatch.setattr(jit, "_accounts_naming", fake.naming)
+    monkeypatch.setattr(jit, "registry_row", fake.registry_row)
+    monkeypatch.setattr(jit, "accounts_naming", fake.naming)
     monkeypatch.setattr(revocation, "subjects_revoked", fake.subjects_revoked)
     monkeypatch.setattr(scim, "refuses_subject", fake.refuses_subject)
     monkeypatch.setattr(oidc, "revoke", _revoke)
@@ -734,8 +734,10 @@ async def test_an_idp_redeem_refuses_an_email_reaching_another_account_and_spend
     if reach == "two_owners":
         identities.add("acme", _base(), email)
     if reach == "two_accounts":
-        identities.add("acme", _base(), email, owner="owner")
-        identities.add("acme", f"{_base()}-2", email, owner="owner")
+        # One owner, so the email resolves to the account named after it: only the reach
+        # tells there are two.
+        identities.add("acme", _base(), email)
+        identities.add("acme", f"{_base()}-2", email, owner=_base())
     page = await _idp_redeem(directory)
     assert page.status_code == 409 and b"already has a Loom account" in page.body
     assert "/claimed" not in directory.calls
@@ -758,6 +760,29 @@ async def test_an_idp_redeem_binds_the_emails_one_sso_account_in_the_org(
     assert cell_writes.admins[("acme", _base())] is False
     [(event, kw)] = cell_writes.events
     assert event == "auth.org_owner_claimed" and kw["subject"]["namespace"] == mine
+
+
+async def test_an_idp_bind_whose_grant_fails_says_the_claim_is_spent_and_revokes_nothing(
+    directory: _Directory,
+    cell_writes: _Cell,
+    identities: _Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    revoked: list[tuple[str, str]] = []
+
+    async def _grant(org: str, subject: str) -> None:
+        raise RuntimeError("Postgres is away")
+
+    async def _revoke(org: str, subject: str) -> None:
+        revoked.append((org, subject))
+
+    monkeypatch.setattr(org_admins, "grant", _grant)
+    monkeypatch.setattr(org_admins, "revoke", _revoke)
+    identities.add("acme", _base(), "owner@x.com")
+    page = await _idp_redeem(directory)
+    assert page.status_code == 503 and b"not made the org's admin" in page.body
+    assert "/claimed" in directory.calls
+    assert revoked == [] and cell_writes.events == []
 
 
 @pytest.mark.parametrize("why", ["revoked", "scim"])
@@ -818,22 +843,74 @@ async def test_an_idp_redeem_racing_a_jit_sign_in_spends_nothing_and_its_retry_b
 ) -> None:
     from server.auth import jit
 
-    walk = jit._free_name
+    walk = jit.free_name
 
     async def _jit_lands_after_the_walk(org: str, ident: str, base: str) -> Any:
         found, name = await walk(org, ident, base)
         identities.add(org, f"{base}-0a1b2c3d", ident)  # a random name, not the walked one
         return found, name
 
-    monkeypatch.setattr(jit, "_free_name", _jit_lands_after_the_walk)
+    monkeypatch.setattr(jit, "free_name", _jit_lands_after_the_walk)
     pending = {"org": "acme", "claim": await _made(directory), "claim_email": ""}
     page = await org_claims.finish_oidc(pending, "owner@x.com", "")
     assert page.status_code == 503 and b"Nothing was spent" in page.body
     assert "/claimed" not in directory.calls and cell_writes.accounts == []
-    monkeypatch.setattr(jit, "_free_name", walk)
+    monkeypatch.setattr(jit, "free_name", walk)
     page = await org_claims.finish_oidc(pending, "owner@x.com", "")
     assert page.status_code == 200 and cell_writes.accounts == []
     assert cell_writes.admins == {("acme", f"{_base()}-0a1b2c3d"): True}
+
+
+@pytest.mark.parametrize("after", ["reach", "accounts"])
+async def test_an_idp_redeem_a_jit_sign_in_overtakes_spends_nothing_and_its_retry_binds(
+    directory: _Directory,
+    cell_writes: _Cell,
+    identities: _Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    after: str,
+) -> None:
+    from server.auth import jit, sso_links
+
+    module, name = (sso_links, "reaching") if after == "reach" else (jit, "accounts_naming")
+    read = getattr(module, name)
+
+    async def _jit_lands_after_the_read(*args: Any) -> Any:
+        found = await read(*args)
+        if not identities.rows:
+            identities.add("acme", _base(), "owner@x.com")
+        return found
+
+    monkeypatch.setattr(module, name, _jit_lands_after_the_read)
+    pending = {"org": "acme", "claim": await _made(directory), "claim_email": ""}
+    page = await org_claims.finish_oidc(pending, "owner@x.com", "")
+    assert page.status_code == 503 and b"Nothing was spent" in page.body
+    assert "/claimed" not in directory.calls and cell_writes.accounts == []
+    page = await org_claims.finish_oidc(pending, "owner@x.com", "")
+    assert page.status_code == 200 and cell_writes.accounts == []
+    assert cell_writes.admins == {("acme", _base()): True}
+
+
+@pytest.mark.parametrize("taken", ["every_name", "since_the_walk"])
+async def test_an_idp_redeem_with_no_free_name_spends_nothing(
+    directory: _Directory,
+    cell_writes: _Cell,
+    identities: _Accounts,
+    names: _Names,
+    monkeypatch: pytest.MonkeyPatch,
+    taken: str,
+) -> None:
+    from server.auth import jit
+
+    if taken == "every_name":
+        monkeypatch.setattr(jit, "_JIT_RANDOM_TRIES", 0)
+        for n in ["", *(f"-{i}" for i in range(2, jit._JIT_SUFFIX_TRIES + 2))]:
+            identities.add("acme", _base() + n, "someone@x.com")
+    else:
+        names.taken.add(("acme", _base()))  # in use with no registry row: the walk passes it
+    page = await _idp_redeem(directory)
+    assert page.status_code == 409 and b"No account name is free" in page.body
+    assert b"Nothing was spent" in page.body
+    assert "/claimed" not in directory.calls and cell_writes.accounts == []
 
 
 async def test_jit_never_takes_a_name_holding_a_live_admin_row(
@@ -849,7 +926,7 @@ async def test_jit_never_takes_a_name_holding_a_live_admin_row(
     monkeypatch.setattr(settings, "oidc_jit_email_domains", "")
     memory_claims(monkeypatch)  # the email's claim
     base = _base("ann@x.com")
-    assert await jit._free_name("acme", "ann@x.com", base) == (jit._Name.FREE, base)
+    assert await jit.free_name("acme", "ann@x.com", base) == (jit.Name.FREE, base)
     # A redeem under the email's name whose account write and revoke both failed.
     claim = await _made(directory)
     found = await directory.claimable("acme")
@@ -857,14 +934,14 @@ async def test_jit_never_takes_a_name_holding_a_live_admin_row(
     await org_claims._redeem(found, claim, "", base, "ann@x.com", "")  # type: ignore[arg-type]
     cell_writes.fail_account = cell_writes.fail_revoke = False
     assert cell_writes.admins == {("acme", base): True}
-    assert await jit._free_name("acme", "ann@x.com", base) == (jit._Name.FREE, f"{base}-2")
+    assert await jit.free_name("acme", "ann@x.com", base) == (jit.Name.FREE, f"{base}-2")
     identity = await jit.jit_provision_for_email("ann@x.com")
     assert identity is not None and identity[0] == f"{base}-2"
     signed_in = await login._org_admin(identity[0], "acme")
     assert signed_in is False and cell_writes.admins[("acme", base)] is True
     # A revoked row frees the name.
     await cell_writes.revoke("acme", base)
-    assert await jit._free_name("acme", "ann@x.com", base) == (jit._Name.FREE, base)
+    assert await jit.free_name("acme", "ann@x.com", base) == (jit.Name.FREE, base)
 
 
 async def test_jit_hands_out_no_name_whose_admin_row_it_cannot_read(

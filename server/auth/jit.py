@@ -20,7 +20,7 @@ from server.core.naming import SSO_NAMESPACE_PREFIX
 log = logging.getLogger(__name__)
 
 
-async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
+async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     """The registry row of `namespace`, active or not, read as of every write
     that landed (a concurrent first sign-in may have just written it)."""
     from server.core.ch import own_write_reads
@@ -38,7 +38,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     return None if row is None else dict(row)
 
 
-async def _accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
+async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     """Every registry row in `org` whose contact is `ident`, active or not
     (deleted ones keep it; a released one has it cleared), read as of every
     write that landed."""
@@ -98,7 +98,7 @@ _JIT_RANDOM_TRIES = 5
 _JIT_WAIT_S = 10.0
 
 
-class _Name(enum.Enum):
+class Name(enum.Enum):
     """What the walk over a JIT sign-up's names found."""
 
     FREE = enum.auto()  # a name for the new account
@@ -164,7 +164,7 @@ async def finish_unfinished_account(email: str) -> None:
         return
     org, ident = _settings.oidc_jit_org, email.strip().lower()
     try:
-        await _finish_provisioning(org, await _accounts_naming(org, ident))
+        await _finish_provisioning(org, await accounts_naming(org, ident))
     except Exception as e:  # a read or write that failed or ran out of time: retryable
         log.error("oidc jit: finishing %r in %s failed: %s", ident, org, e, exc_info=True)
         raise login.SignInUnavailable from e
@@ -175,17 +175,17 @@ async def _provision_jit(org: str, ident: str, base: str) -> login.Identity | No
     from server.auth.self_signup import provision_account
     from server.observability import audit
 
-    accounts = await _accounts_naming(org, ident)
+    accounts = await accounts_naming(org, ident)
     # A password account naming the email is no proof the person owns it
     # (self-signup never verified the address), so it is not theirs here.
     if any(a["active"] and a["sso"] for a in accounts):
         return await _resolve_as_written(ident)  # their account, whatever its name
-    if await _refuses_new_account(org, ident, accounts):
+    if await refuses_new_account(org, ident, accounts):
         return None
-    found, name = await _free_name(org, ident, base)
-    if found is _Name.THEIRS:
+    found, name = await free_name(org, ident, base)
+    if found is Name.THEIRS:
         return await _resolve_as_written(ident)
-    if found is _Name.NONE_FREE:
+    if found is Name.NONE_FREE:
         log.warning("oidc jit: no free name for %r in %s", ident, org)
         return None
     # On a cell, an account is written only in an org it holds (recorded, or 503 for a
@@ -214,7 +214,7 @@ async def _provision_jit(org: str, ident: str, base: str) -> login.Identity | No
     return await _resolve_as_written(ident)
 
 
-async def _refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any]]) -> bool:
+async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any]]) -> bool:
     """Whether `ident` gets no new SSO account in `org` beside `accounts`, the
     registry rows naming it there, none of them an active SSO account."""
     # A password account is someone else's to sit beside: a password sign-in
@@ -222,19 +222,19 @@ async def _refuses_new_account(org: str, ident: str, accounts: list[dict[str, An
     # reaches both (`aliases.spellings`). The address is freed by releasing
     # that account (`loom claim-release`).
     if any(a["active"] for a in accounts):
-        log.info("oidc jit: a password account names %r in %s; not provisioning", ident, org)
+        log.info("a password account names %r in %s; no new SSO account", ident, org)
         return True
     # Any account naming the email counts, a password one too: its owner may
     # be the person offboarded. A squatter's is released (`loom claim-release`
     # clears its email), not revoked, to free the address.
     if await _any_revoked(accounts):
         # Offboarded: a fresh name would be a new subject past the revoke.
-        log.info("oidc jit: an account of %r in %s is revoked; not provisioning", ident, org)
+        log.info("an account of %r in %s is revoked; no new SSO account", ident, org)
         return True
     return False
 
 
-async def _free_name(org: str, ident: str, base: str) -> tuple[_Name, str]:
+async def free_name(org: str, ident: str, base: str) -> tuple[Name, str]:
     """The first name free for a new account: `base`, `base-2` and on, then
     random suffixes, so taking every predictable name cannot lock the person
     out. A taken name is never rebuilt: that would hand back its data and an
@@ -243,13 +243,19 @@ async def _free_name(org: str, ident: str, base: str) -> tuple[_Name, str]:
     predictable = [base, *(f"{base}-{n}" for n in range(2, _JIT_SUFFIX_TRIES + 2))]
     random_names = (f"{base}-{secrets.token_hex(4)}" for _ in range(_JIT_RANDOM_TRIES))
     for ns in itertools.chain(predictable, random_names):
-        row = await _registry_row(org, ns)
+        row = await registry_row(org, ns)
         if row is None:
             if not await _admin_row_live(org, ns):
-                return _Name.FREE, ns
-        elif row["active"] and row["sso"] and row["contact_email"] == ident:
-            return _Name.THEIRS, ns
-    return _Name.NONE_FREE, ""
+                return Name.FREE, ns
+        elif is_their_account(row, ident):
+            return Name.THEIRS, ns
+    return Name.NONE_FREE, ""
+
+
+def is_their_account(row: dict[str, Any] | None, ident: str) -> bool:
+    """Whether registry `row` is an active SSO-only account naming `ident`: one only the
+    email's sign-in reaches."""
+    return row is not None and bool(row["active"] and row["sso"]) and row["contact_email"] == ident
 
 
 async def _admin_row_live(org: str, namespace: str) -> bool:

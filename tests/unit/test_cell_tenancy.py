@@ -2562,13 +2562,13 @@ def test_jit_writes_no_account_in_an_org_the_cell_does_not_hold(
         return []
 
     async def _free(*_a: Any) -> tuple[Any, str]:
-        return jit._Name.FREE, "alice"
+        return jit.Name.FREE, "alice"
 
     async def _provision(**kw: Any) -> None:
         written.append(kw["org"])
 
-    monkeypatch.setattr(jit, "_accounts_naming", _none)
-    monkeypatch.setattr(jit, "_free_name", _free)
+    monkeypatch.setattr(jit, "accounts_naming", _none)
+    monkeypatch.setattr(jit, "free_name", _free)
     monkeypatch.setattr(self_signup, "provision_account", _provision)
     monkeypatch.setattr(
         tenancy,
