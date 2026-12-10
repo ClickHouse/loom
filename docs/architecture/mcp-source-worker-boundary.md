@@ -905,24 +905,27 @@ erasures ask the worker to delete the token before they delete the row
 (`mcp_worker_credentials.revoke_accounts`). The accounts are read 200 at a time in
 connection order, a namespace erasure's by organization and namespace and an owner's by
 organization and subject under the owner's cutoff, so an account written at or after the
-cutoff is neither asked about nor deleted. Each is asked about in turn with the
-`authorize_revoke` grant a disconnect sends. A row whose worker answered `deleted` or
-`kept` is deleted at once, under its namespace's document lock, so a retry asks only
-about the accounts not yet confirmed and an erasure of any size completes over retries.
-While an account is unconfirmed the erasure fails with the retryable error
-`worker-credential cleanup is incomplete; retry` and keeps every row that still names a
-token: an owner's deletion stops before the owner's other worker rows, sources and
-copies, and a namespace erasure records the step as failed without a checkpoint, so the
-recovery worker runs it again. The namespace step stops asking after 30 seconds, and the
-owner pass one second before the owner erasure's window
+cutoff is neither asked about nor deleted. An account its owner disconnects while an
+owner's pass is between the worker's answer and the delete is written after the cutoff
+and kept: it is inactive and its token is deleted, which is what the disconnect leaves,
+so a read through it answers the owner `reconnect` and the owner connects again. Each
+account is asked about in turn with the `authorize_revoke` grant a disconnect sends. A
+row whose worker answered `deleted` or `kept` is deleted at once, under its namespace's
+document lock, so a retry asks only about the accounts not yet confirmed and an erasure
+of any size completes over retries. While an account is unconfirmed the erasure fails
+with the retryable error `worker-credential cleanup is incomplete; retry` and keeps
+every row that still names a token: an owner's deletion stops before the owner's other
+worker rows, sources and copies, and a namespace erasure records the step as failed
+without a checkpoint, so the recovery worker runs it again. The namespace step stops
+asking after 30 seconds, and the owner pass one second before the owner erasure's window
 (`knowledge_connected_stop_timeout_s`) ends, or halfway through a window shorter than
-two seconds. A namespace pass that deleted rows and left
-more does not count against the erasure's attempts (`CleanupProgressed`), so a namespace
-that needs more passes than the attempts budget still ends; a pass that deleted none
-counts, so a worker that never confirms ends the erasure abandoned. A process whose
-routes file is configured and not loaded fails the same way and asks nobody. The step
-runs only under the Postgres authority, and a restore replay never runs it: a worker's
-secret mount is not a restored store.
+two seconds. A namespace pass that deleted rows and left more does not count against the
+erasure's attempts (`CleanupProgressed`), so a namespace that needs more passes than the
+attempts budget still ends; a pass that deleted none counts, so a worker that never
+confirms ends the erasure abandoned. A process whose routes file is configured and not
+loaded fails the same way and asks nobody. The step runs only under the Postgres
+authority, and a restore replay never runs it: a worker's secret mount is not a restored
+store.
 
 Three kinds of account are skipped, and the delete that follows removes their rows: an
 account on a profile no person authorizes, whose record is the operator's; an account
@@ -936,13 +939,20 @@ A browser finish whose connection Loom did not link has its token deleted too. W
 worker answered the finish `ok` and the link then failed or was refused, or when the
 worker's answer was a timeout, a failure or unreadable, Loom sends the worker an
 `authorize_revoke` grant for that connection at generation 1 before it answers
-`unavailable`: up to three times, 200 ms apart, inside the finish's 30 seconds. The
+`unavailable`: up to three times, 200 ms apart, inside the finish's 30 seconds. A
+request cancelled once the code was sent (the client went away, the server is stopping)
+does the same and asks for 3 seconds at most, inside the 5 seconds a stopping server
+waits for such work: the cleanup runs to its end in a task of its own, however often the
+request is cancelled meanwhile, and the cancellation is raised once it is done. The
 worker's revocation marks or creates the revoked binding record, so a finish still
 running there stores nothing that stays. Nothing is asked after `denied` or
-`overloaded`, which the worker answers before it writes. When no ask is confirmed, or
-the finish's 30 seconds end first, the token may stay in the worker's mount and Loom
-writes one audit row, `worker_account.orphaned`, with the worker's and the connection's
-ids; the operator deletes that token record.
+`overloaded`, which the worker answers before it writes. Only the worker's answer
+`deleted` ends the cleanup without a record. After any other outcome (three asks
+unanswered, the finish's 30 seconds over, a record the worker kept, or routes that do
+not name the worker or the profile or give the profile no person's authorization) the
+token may stay in the worker's mount and Loom writes one audit row,
+`worker_account.orphaned`, with the worker's and the connection's ids; the operator
+deletes that token record.
 
 ## Stored copies and refresh
 

@@ -445,6 +445,88 @@ async def test_an_owners_account_written_after_the_cutoff_is_neither_asked_about
 
 
 @pytest.mark.asyncio
+async def test_an_account_its_owner_disconnects_during_the_pass_is_kept_as_disconnected(
+    fleet: _Fleet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An owner who signed in again after the cutoff disconnects an account once the pass
+    has asked its worker and before the pass deletes its row. The row is then written
+    after the cutoff and is kept, inactive, and its token is deleted: what a disconnect
+    leaves. A read through it answers the owner `reconnect`, and the owner connects
+    again."""
+    from types import SimpleNamespace
+
+    from server.auth import revocation
+    from server.knowledge.app import mcp_worker_pg_directory as directory
+    from server.knowledge.app.mcp_worker_authority import CurrentRead, RequestedResource
+    from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+    from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
+
+    world = fleet.world
+    team = await fleet.seed("team", ("owner", "other"))
+    async with asyncio.timeout(10), fleet.conn.transaction():
+        await fleet.conn.execute(
+            "UPDATE loom.mcp_worker_accounts SET updated_at = updated_at - interval '1 hour'"
+            " WHERE org = $1",
+            fleet.org,
+        )
+    key = enrollment.AccountKey(
+        fleet.org, "team", "owner", world.worker_id, _PROFILE, team["owner"]
+    )
+    origin = enrollment.WriteOrigin("pg-erasure", "-", "human:owner", "asserted")
+    delete_accounts = enrollment.delete_accounts
+    disconnected: list[bool] = []
+
+    async def disconnected_first(org: str, connections: Any, **kwargs: Any) -> int:
+        # The disconnect's own write commits once the worker has answered the pass.
+        assert fleet.worker.asked == [team["owner"]] and connections == (team["owner"],)
+        async with enrollment.owner_transaction(key) as conn:
+            disconnected.append(
+                await enrollment.revoke_account(conn, key, generation=1, origin=origin)
+            )
+        return await delete_accounts(org, connections, **kwargs)
+
+    monkeypatch.setattr(enrollment, "delete_accounts", disconnected_first)
+    await fleet.erase_owner("owner", before=int(time.time()) - 60)
+    assert disconnected == [True]
+    rows = await fleet.conn.fetch(
+        "SELECT connection_id, subject, generation, active FROM loom.mcp_worker_accounts"
+        " WHERE org = $1 ORDER BY subject",
+        fleet.org,
+    )
+    assert [tuple(row) for row in rows] == [
+        (team["other"], "other", 1, True),
+        (team["owner"], "owner", 1, False),
+    ]
+    record = fleet.worker.binding(team["owner"])
+    assert record is not None and record["state"] == "revoked"
+    assert fleet.tokens() == {team["other"]}
+
+    # The owner's read of a source on the account is refused before any worker call.
+    unused: Any = None
+    read = CurrentRead(
+        RequestedResource(fleet.org, "team", "source", "doc:one"),
+        standing=unused,
+        source=unused,
+        connection=directory.current_connection,
+        enrollment=unused,
+        worker_approval=unused,
+        owner_standing=unused,
+    )
+    registered = SimpleNamespace(worker_id=world.worker_id, profile_digest=_PROFILE)
+    with pytest.raises(WorkerReadRefused) as refused:
+        await read._current_connection(registered, "owner", team["owner"], 1, refusal="reconnect")
+    assert refused.value.reason == "reconnect"
+
+    # The owner connects again: a new connection with a token of its own.
+    await revocation.load_at_boot()  # a token is refused until the list has loaded
+    person = world.person("owner")
+    state, cookie = await world.started(person)
+    assert (await world.finish(person, state, cookie))[:2] == world.connected
+    (again,) = await fleet.accounts() - set(team.values())
+    assert fleet.tokens() == {team["other"], again}
+
+
+@pytest.mark.asyncio
 async def test_namespace_erasure_revokes_each_account_before_it_deletes_the_rows(
     fleet: _Fleet, monkeypatch: pytest.MonkeyPatch
 ) -> None:
