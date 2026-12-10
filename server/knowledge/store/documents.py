@@ -626,8 +626,8 @@ async def copies_owed(
 
 
 async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
-    """Which of `uris`, in order, have a live newest commit written by `actor` that still
-    waits on its publication to ClickHouse under the Postgres authority
+    """Which of `uris`, in address order, have a live newest commit written by `actor`
+    that still waits on its publication to ClickHouse under the Postgres authority
     (`pg_documents.owed_heads_at`); none under the ClickHouse authority."""
     from server.core import pg
 

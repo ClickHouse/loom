@@ -677,8 +677,8 @@ async def owed_heads(
 
 
 async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
-    """Which of `uris`, in order, have a live head `actor` wrote whose own delivery is
-    owed or parked (`owed_heads`). One primary-key lookup per address."""
+    """Which of `uris`, in address order, have a live head `actor` wrote whose own
+    delivery is owed or parked (`owed_heads`). One primary-key lookup per address."""
     if pg.unstorable([org, namespace]):
         return []
     # No delivery holds an address Postgres cannot store.
