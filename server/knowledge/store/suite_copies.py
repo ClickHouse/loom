@@ -1,7 +1,7 @@
 """The ClickHouse reads that copy the suite rows of a build that writes ClickHouse alone
-(`id` '') into Postgres when this build boots (`server/knowledge/app/suites_boot.py`).
-A missing table holds no row: the release after this one drops the three tables while
-this build may still boot.
+(`id` '') into Postgres when this build boots (`server/knowledge/app/suites_boot.py`),
+and that find each Postgres row's ClickHouse twin for the boot's clean-up after an
+erasure such a build ran.
 
 A copied row's id is derived from its columns (`derived_id`), the same way by every
 reader, so a second copy of a row conflicts with the first and inserts nothing."""
@@ -147,3 +147,19 @@ def _bound(value: Any) -> Any:
 def key_of(table: str, row: dict[str, Any]) -> tuple[Any, ...]:
     """`row`'s sort key after `(org, namespace)`, as `tail_page` takes it."""
     return tuple(row[name] for name, _ in TABLES[table].key)
+
+
+async def twin_ids(
+    table: str, org: str, namespace: str, *, ch: _CHClient | None = None
+) -> set[str]:
+    """The id of every row `table` holds in the namespace: its own, or for a row sent
+    with none the id its copy has."""
+    ch = ch or _default_client()
+    columns = pg_suites.TABLES[TABLES[table].pg_table]
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"SELECT id, {', '.join(columns)} FROM {table} "
+            "WHERE org = {org:String} AND namespace = {ns:String}",
+            params={"org": org, "ns": namespace},
+        )
+    return {str(r["id"]) or derived_id(table, r) for r in rows}

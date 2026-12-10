@@ -340,6 +340,25 @@ async def copy(conn: Any, table: str, org: str, namespace: str, rows: list[dict[
     return len(fresh)
 
 
+async def stored_ids(conn: Any, table: str, org: str, namespace: str) -> set[str]:
+    """Every id `table` holds in the namespace."""
+    rows = await conn.fetch(
+        f"SELECT id::text AS id FROM {table} WHERE org = $1 AND namespace = $2", org, namespace
+    )
+    return {str(r["id"]) for r in rows}
+
+
+async def delete_ids(conn: Any, table: str, org: str, namespace: str, ids: list[str]) -> int:
+    """Delete the namespace's rows of `table` with these ids; how many."""
+    status = await conn.execute(
+        f"DELETE FROM {table} WHERE org = $1 AND namespace = $2 AND id = ANY($3::uuid[])",
+        org,
+        namespace,
+        ids,
+    )
+    return int(status.split()[-1])
+
+
 # --- the copy at boot -------------------------------------------------------------------
 
 

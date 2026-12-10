@@ -806,6 +806,7 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.held_keys(ORG, NS, model="m", keys=[own, ("doc://b", 1, 2)], ch=ch)
     await V.orphans(ch=ch)
     await instances.read_below(ch, 155)
+    await instances.live_below(ch, 155)
     await steps_ledgers.delete_chunk_vector_build_row(ORG, NS, ch=ch)
 
 
@@ -1934,7 +1935,8 @@ async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _suite_copies(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads that copy a ClickHouse-only build's suite rows into Postgres at boot."""
+    """The reads that copy a ClickHouse-only build's suite rows into Postgres at boot and
+    find each Postgres row's twin."""
     from server.knowledge.store import suite_copies
 
     await suite_copies.tail_namespaces(None, ("", ""), ch=ch)
@@ -1948,6 +1950,7 @@ async def _suite_copies(ch: RecordingCH, c: dict[str, Any]) -> None:
     for table in suite_copies.TABLES:
         await suite_copies.tail_page(table, ORG, NS, None, None, ch=ch)
         await suite_copies.tail_page(table, ORG, NS, at, after[table], ch=ch)
+        await suite_copies.twin_ids(table, ORG, NS, ch=ch)
 
 
 def cases() -> list[Case]:

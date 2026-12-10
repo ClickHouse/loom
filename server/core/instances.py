@@ -324,6 +324,24 @@ async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
     return int(row["newest_age_ms"]), bool(row["live"])
 
 
+async def live_below(ch: Any, migration: int) -> list[dict[str, Any]]:
+    """The live processes of every deployment sharing this ClickHouse that run a schema
+    below `migration`, as `read_below` judges them: deployment, label, host and schema,
+    up to ten."""
+    rows = await ch.query_all(
+        f"""
+        SELECT deployment, label, host, schema_version
+        FROM {TABLE}
+        WHERE schema_version < {{migration:UInt32}} AND stopped = 0
+          AND heartbeat_at > now64(3) - toIntervalMillisecond({{live:UInt32}})
+        ORDER BY deployment, label, host
+        LIMIT 10
+        """,
+        params={"live": int(live_window_s() * 1000), "migration": migration},
+    )
+    return [dict(r) for r in rows]
+
+
 def live_rows() -> list[dict[str, Any]]:
     """The live rows as of the last read; none before the first read or once
     that read is older than the live window (ClickHouse unreachable)."""

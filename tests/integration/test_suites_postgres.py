@@ -142,13 +142,12 @@ async def test_a_publish_lands_in_postgres_alone(stores: Any, scope: tuple[str, 
     out = await _publish(org, ns, 0, "no-legal-advice")
     assert (out.written, out.revision) == (True, 1)
     row = await stores.fetchrow(
-        "SELECT revision, case_ids, id, copied FROM loom.suite_revisions "
+        "SELECT revision, case_ids, copied FROM loom.suite_revisions "
         "WHERE org = $1 AND namespace = $2",
         org,
         ns,
     )
     assert (row["revision"], row["case_ids"], row["copied"]) == (1, ["no-legal-advice"], False)
-    assert row["id"] is not None
     assert await _ch_rows("loom.knowledge_suites", org, ns) == []
     assert await _served(org, ns) == [("billing", 1, ["no-legal-advice"])]
     assert (await _publish(org, ns, 0, "other")).conflict
@@ -193,6 +192,69 @@ async def test_the_boot_copies_a_clickhouse_only_builds_rows_once(
     assert await _pg_count(stores, "loom.suite_revisions", org, ns) == 1
     assert await _pg_count(stores, "loom.suite_result_sets", org, ns) == 1
     assert (await pg_suites.marker(stores))[1] == since
+
+
+async def test_a_boot_keeps_a_marker_ahead_of_its_clock(
+    stores: Any, scope: tuple[str, str]
+) -> None:
+    """Another boot moved the marker past this one's clock read: the marker stays."""
+    await stores.execute(
+        "INSERT INTO loom.suites_backfill (id, copied_through) "
+        "VALUES (true, clock_timestamp() + interval '1 hour')"
+    )
+    ahead, _ = await pg_suites.marker(stores)
+    await suites_boot.copy_at_boot(get_client())
+    assert (await pg_suites.marker(stores))[0] == ahead
+
+
+async def _pg_revision(conn: Any, org: str, ns: str, revision: int) -> None:
+    """A revision the build before this one committed to both stores, whose ClickHouse
+    row is gone."""
+    await conn.execute(
+        "INSERT INTO loom.suite_revisions (org, namespace, suite, revision, memory_keys, "
+        "memory_key_prefixes, case_ids, case_kinds, cases, required, written_by, "
+        "written_at, id) VALUES ($1, $2, 'billing', $3, ARRAY['billing/refunds'], "
+        "ARRAY[]::text[], ARRAY['a'], ARRAY['decline'], '[]', 0, 'human:lead', "
+        "clock_timestamp(), $4)",
+        org,
+        ns,
+        revision,
+        uuid.uuid4(),
+    )
+
+
+async def _completed_erasure(org: str, ns: str) -> None:
+    await get_client().execute(
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, "
+        "status, requested_at, completed_at, verified_at, version) SELECT generateUUIDv4(), "
+        "{org:String}, 'namespace', {ns:String}, 'ops@loom.test', 'completed', "
+        "now() - INTERVAL 1 HOUR, now(), now(), 1",
+        params={"org": org, "ns": ns},
+    )
+
+
+async def test_the_first_boot_deletes_the_rows_an_older_builds_erasure_left(
+    stores: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rule 14: an erasure of a ClickHouse-only build deleted the namespace's ClickHouse
+    rows and kept the Postgres ones. The first boot deletes a row with no twin in a
+    namespace a completed erasure named, and keeps a row with a twin, a row in a
+    namespace no erasure named, and every row once a boot was recorded."""
+    org, ns = scope
+    await _pg_revision(stores, org, ns, 5)
+    await _completed_erasure(org, ns)
+    with clickhouse_only(monkeypatch):
+        assert (await _publish(org, ns, 0, "b")).revision == 1
+    await _pg_revision(stores, org, "other", 1)
+    await suites_boot.copy_at_boot(get_client())
+    copied = await stores.fetch(
+        "SELECT copied FROM loom.suite_revisions WHERE org = $1 AND namespace = $2", org, ns
+    )
+    assert [r["copied"] for r in copied] == [True]
+    assert await _pg_count(stores, "loom.suite_revisions", org, "other") == 1
+    await _pg_revision(stores, org, ns, 6)
+    await suites_boot.copy_at_boot(get_client())
+    assert await _pg_count(stores, "loom.suite_revisions", org, ns) == 2
 
 
 async def test_an_erasure_leaves_no_row_in_either_store(

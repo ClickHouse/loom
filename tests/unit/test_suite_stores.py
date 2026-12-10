@@ -65,12 +65,11 @@ def _no_clickhouse(*a: Any, **k: Any) -> Any:
 
 class _T:
     """A dedicated session: records each statement in `log`; `busy` refuses the lock
-    past lock_timeout; `taken` answers the INSERT with a primary-key conflict."""
+    past lock_timeout."""
 
     def __init__(self, log: list[str]) -> None:
         self.log = log
         self.busy = False
-        self.taken = False
         self.timeouts: list[float | None] = []
         self.settings: tuple[Any, ...] = ()
         self.after_insert: Any = None
@@ -85,8 +84,6 @@ class _T:
                 raise asyncpg.LockNotAvailableError("lock timeout")
             self.log.append("pg: lock shared" if "_shared" in sql else "pg: lock")
         elif sql.startswith("INSERT INTO loom.suite_"):
-            if self.taken:
-                raise asyncpg.UniqueViolationError("duplicate key")
             self.log.append("pg: INSERT " + sql.split()[2])
             if self.after_insert:
                 await self.after_insert()
@@ -236,14 +233,6 @@ def test_a_publish_numbers_its_revision_above_the_postgres_head(both: _Stores) -
     out = _publish(expected=2)
     assert (out.written, out.revision) == (True, 3)
     assert _publish(expected=1).conflict is True
-
-
-def test_a_primary_key_conflict_answers_conflict(both: _Stores) -> None:
-    both.heads = [_head(2)]
-    both.conn.taken = True
-    out = _publish(expected=2)
-    assert (out.written, out.conflict, out.revision) == (False, True, 2)
-    assert "pg: COMMIT" not in both.log
 
 
 @pytest.mark.parametrize("write", [_submit, _add_draft, _dismiss])

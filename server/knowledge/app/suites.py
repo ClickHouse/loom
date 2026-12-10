@@ -34,8 +34,6 @@ import hmac
 import json
 from typing import Any
 
-import asyncpg
-
 from server.auth import machines
 from server.auth.authz import CachedGate
 from server.auth.context import current_auth
@@ -118,18 +116,8 @@ async def _publish(
 ) -> KnowledgeSuitesPublishOutput:
     if pg.enabled():
         # Exclusive: no other publish reads the head before this one's revision commits.
-        try:
-            async with suite_stores.writing(input.org, input.namespace, exclusive=True) as write:
-                return await _publish_held(input, keys, prefixes, cases, write)
-        except asyncpg.UniqueViolationError:
-            # Another publish wrote this revision number first.
-            head = await suite_stores.head(input.org, input.namespace, input.suite)
-            return KnowledgeSuitesPublishOutput(
-                written=False,
-                conflict=True,
-                revision=int(head["revision"]) if head else 0,
-                required=bool(head["required"]) if head else False,
-            )
+        async with suite_stores.writing(input.org, input.namespace, exclusive=True) as write:
+            return await _publish_held(input, keys, prefixes, cases, write)
     name = "knowledge-suites:" + json.dumps([input.org, input.namespace])
     # A lease has no fencing: `settle_writes` keeps the claim until an insert whose
     # reply was lost can no longer land, so the next publish never reads a head that

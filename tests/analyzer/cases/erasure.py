@@ -155,6 +155,7 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_ledger.list_failed_requests(ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), org=ORG, ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), ch=ch)
+    await erasure_ledger.completed_namespace_scopes(ch=ch)
     await erasure_ledger.list_stuck_in_progress(
         stale_threshold_seconds=300, max_attempts=5, batch_size=10, ch=ch
     )

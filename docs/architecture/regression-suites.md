@@ -63,8 +63,8 @@ and every read and write is Postgres's alone ([rolling upgrades](rolling-upgrade
 - A write (publish, `submit_results`, `add_draft`, `dismiss_drafts`) runs one Postgres
   transaction on a short dedicated session that holds the namespace's suite lock, waited
   for 2 s, then 503. A publish holds it exclusive and takes no claim: it numbers its
-  revision one above the Postgres head, and a primary-key conflict answers as a
-  conflict. The other writes hold it shared, so they do not wait for each other. A
+  revision one above the Postgres head, which no other write can move while it holds
+  the lock. The other writes hold it shared, so they do not wait for each other. A
   cancelled request still runs the transaction to its end.
 - A pending draft is one no row dismisses and no revision of its suite holds, read in
   one statement.
@@ -73,10 +73,13 @@ and every read and write is Postgres's alone ([rolling upgrades](rolling-upgrade
   (`server/knowledge/app/suites_boot.py`). It refuses to start while such a build serves
   in any deployment sharing the ClickHouse, and waits until the newest one's last beat or
   stop is older than the live window plus a send's bound. The copy starts an hour before
-  the marker `loom.suites_backfill.copied_through` (every row with none), moves the
-  marker, and records `pg_only_since`, the first boot of a Postgres-only build, in the
-  same transaction. A copy keeps an id derived from the row's columns, so a second copy
-  inserts nothing.
+  the marker `loom.suites_backfill.copied_through` (every row with none). The first boot
+  then deletes, in each namespace a completed erasure in the ledger names and under its
+  lock held exclusive, the Postgres rows with no ClickHouse twin of their id: an erasure
+  a ClickHouse-only build ran left them ([rolling upgrades](rolling-upgrades.md), rule
+  14). Last it moves the marker and records `pg_only_since`, the first boot of a
+  Postgres-only build, in one transaction. A copy keeps an id derived from the row's
+  columns, so a second copy inserts nothing.
 
 The table sets `index_granularity = 64`: it is small and every read names one namespace,
 so a small granule keeps a read from loading other namespaces' rows. The value is set

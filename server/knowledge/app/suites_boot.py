@@ -7,23 +7,26 @@ and writes Postgres alone, so it boots only once no such build can still land a 
 refuses while one is live in any deployment that shares the ClickHouse, then waits until
 the newest beat or stop of one is older than the live window plus a send's bound. It then
 copies, a page at a time under each namespace's suite lock, the rows such a build left
-since the marker less `pg_suites.BACKFILL_MARGIN_S` (every row with no marker), moves the
-marker, and records `pg_only_since`, the first boot of a Postgres-only build, in the same
-transaction (docs/architecture/rolling-upgrades.md, "The regression suites in Postgres").
-A copy keeps the row's derived id, so a second copy inserts nothing. A deployment
-installed at this build has no such row and copies nothing.
+since the marker less `pg_suites.BACKFILL_MARGIN_S` (every row with no marker). On the
+first boot it also deletes the Postgres rows an erasure of such a build left (rule 14).
+Last it moves the marker and records `pg_only_since`, the first boot of a Postgres-only
+build, in one transaction (docs/architecture/rolling-upgrades.md, "The regression suites
+in Postgres"). A copy keeps the row's derived id, so a second copy inserts nothing. A
+deployment installed at this build has no such row and copies nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Iterable
 from datetime import datetime
 from typing import Any
 
 from server.core import instances, pg, rmt_carry
-from server.core.ch import BEFORE_MIGRATIONS_CODES, query_tag
-from server.core.ch_errors import error_code
+from server.core.ch import query_tag
+from server.core.ch_errors import table_absent
+from server.erasure.app import ledger_reads
 from server.knowledge.store import pg_suites, suite_copies
 
 log = logging.getLogger("loom.knowledge.suites_boot")
@@ -45,10 +48,12 @@ async def copy_at_boot(ch: Any) -> int:
     with query_tag("boot.suites_copy"):
         await _wait_out_clickhouse_only_builds(ch)
         async with pg.transaction() as conn:
-            through, _ = await pg_suites.marker(conn)
+            through, pg_only_since = await pg_suites.marker(conn)
             started = await conn.fetchval("SELECT clock_timestamp()")
         start = None if through is None else pg_suites.edge_of(through)
         copied = await _copy_since(start, ch)
+        if pg_only_since is None:
+            await _drop_rows_erased_in_clickhouse(ch)
         async with pg.transaction() as conn:
             await pg_suites.close_boot(conn, started)
     if copied:
@@ -64,9 +69,16 @@ async def _wait_out_clickhouse_only_builds(ch: Any) -> None:
     while True:
         age_ms, live = await instances.read_below(ch, SUITE_IDS_MIGRATION)
         if live:
+            rows = await instances.live_below(ch, SUITE_IDS_MIGRATION)
+            names = ", ".join(
+                f"{r['label'] or '-'} on {r['host'] or '-'} (deployment {r['deployment']}, "
+                f"migration {r['schema_version']})"
+                for r in rows
+            )
             raise ClickHouseOnlyBuildLive(
-                f"a Loom process below migration {SUITE_IDS_MIGRATION} still serves; finish "
-                "the rollout of the previous release before starting this one"
+                f"a Loom process below migration {SUITE_IDS_MIGRATION} still serves "
+                f"({names or 'not named'}); finish the rollout of the previous release "
+                "before starting this one"
             )
         if age_ms >= bound_ms:
             return
@@ -108,12 +120,45 @@ async def _copy_namespace(org: str, namespace: str, start: datetime | None, ch: 
     return copied
 
 
-async def _absent_is_empty(read: Any) -> list[Any]:
+async def _drop_rows_erased_in_clickhouse(ch: Any) -> None:
+    """Delete the Postgres rows whose ClickHouse twin an erasure of a ClickHouse-only
+    build deleted (rule 14): that erasure kept the rows the build before this one wrote
+    to Postgres too, case text included. That build commits a row only after its
+    ClickHouse insert, so in a namespace a completed erasure named, a row with no twin is
+    one the erasure asked to delete. Each namespace runs under its exclusive suite lock,
+    and the walk stops once another process of this build has booted: its rows have no
+    twin."""
+    dropped = 0
+    for org, namespace in sorted(await ledger_reads.completed_namespaces(ch=ch)):
+        if pg.unstorable(org) or pg.unstorable(namespace):
+            continue
+        async with pg.transaction() as conn:
+            await conn.execute(
+                f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
+            )
+            await pg.lock_suites(conn, org, [namespace], exclusive=True)
+            _, pg_only_since = await pg_suites.marker(conn)
+            if pg_only_since is not None:
+                break
+            for table, spec in suite_copies.TABLES.items():
+                held = await pg_suites.stored_ids(conn, spec.pg_table, org, namespace)
+                if not held:
+                    continue
+                twins = await suite_copies.twin_ids(table, org, namespace, ch=ch)
+                if orphans := sorted(held - twins):
+                    dropped += await pg_suites.delete_ids(
+                        conn, spec.pg_table, org, namespace, orphans
+                    )
+    if dropped:
+        log.info("deleted %d regression suite rows an older build's erasure left", dropped)
+
+
+async def _absent_is_empty(read: Awaitable[Iterable[Any]]) -> list[Any]:
     """`read`'s rows, none when its table is gone: the release after this one drops the
     ClickHouse suite tables while this build may still boot."""
     try:
         return list(await read)
     except Exception as e:
-        if error_code(e) in BEFORE_MIGRATIONS_CODES:
+        if table_absent(e):
             return []
         raise

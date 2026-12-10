@@ -449,12 +449,11 @@ def _doctor_reader_probe(settings: Any) -> tuple[str, str]:
     import httpx
 
     from server.core.ch import (
-        BEFORE_MIGRATIONS_CODES,
         READER_PROBE_SQL,
         caller_shaped,
         statement_settings,
     )
-    from server.core.ch_errors import error_code
+    from server.core.ch_errors import table_absent
 
     if not settings.ch_reader_user or not settings.ch_host:
         return "not_probed", ""
@@ -468,7 +467,7 @@ def _doctor_reader_probe(settings: Any) -> tuple[str, str]:
     except httpx.HTTPError:
         return "not_probed", ""
     if r.status_code != 200:
-        if error_code(r.text) in BEFORE_MIGRATIONS_CODES:
+        if table_absent(r.text):
             return "not_probed", "reader user not probed: loom.memory missing"
         return "failing", r.text.strip()
     if r.text.split("\t")[0] != settings.ch_reader_user:

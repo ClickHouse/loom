@@ -20,12 +20,11 @@ from typing import Any
 
 from server.core import authority_copy, object_store, pg
 from server.core.ch import (
-    BEFORE_MIGRATIONS_CODES,
     class_timeout_s,
     sequential_reads,
     statement_timeout,
 )
-from server.core.ch_errors import error_code
+from server.core.ch_errors import table_absent
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import (
     namespaces_of,
@@ -1220,7 +1219,7 @@ async def table_residue(
                     params=params,
                 )
             except Exception as e:
-                if not (sub.absent_is_empty and error_code(e) in BEFORE_MIGRATIONS_CODES):
+                if not (sub.absent_is_empty and table_absent(e)):
                     raise
                 row = None
         out[table] = int((row or {}).get("n") or 0)

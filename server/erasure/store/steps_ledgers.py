@@ -14,13 +14,12 @@ from typing import Any
 
 from server.core import lease_writes, leases, pg, rmt_carry
 from server.core.ch import (
-    BEFORE_MIGRATIONS_CODES,
     class_timeout_s,
     sequential_reads,
     statement_timeout,
     write_limit_s,
 )
-from server.core.ch_errors import error_code
+from server.core.ch_errors import table_absent
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -935,7 +934,7 @@ async def _delete_suite_rows(
     try:
         return await delete_scoped(table, org=org, scope_where=NS_EQ, params={"ns": ns}, ch=ch)
     except Exception as e:
-        if error_code(e) in BEFORE_MIGRATIONS_CODES:
+        if table_absent(e):
             return 0
         raise
 

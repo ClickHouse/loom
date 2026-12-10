@@ -260,9 +260,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     build after it wrote (rule 161): run on that build, for a namespace saga, the command
     deletes, under each namespace's suite lock, the Postgres suite rows with no
     ClickHouse twin of their id, and refuses once a build that writes Postgres alone has
-    booted (`loom.suites_backfill.pg_only_since`). It runs once the ClickHouse-only build
-    stops serving and before the Postgres-only build rolls out, which no longer has the
-    step.
+    booted (`loom.suites_backfill.pg_only_since`). The first boot of the Postgres-only
+    build runs the same deletion, before it records `pg_only_since`, in each namespace a
+    completed erasure in the ledger names, so a rollout that skips the command still
+    removes those rows.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
     conflict resolver's queue lives on `memory_embeddings.conflict_checked_at`, where an
     N-1 with the per-write judge on reads the epoch itself as a judgement it owes and
@@ -3032,7 +3033,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      build below migration 169 serves in any deployment sharing the ClickHouse, waits
      until the newest such process's last beat or stop is older than the live window
      plus a send's bound, copies N-1's rows stamped since the marker less an hour (every
-     one with no marker) and records `pg_only_since` in the transaction that moves the
+     one with no marker), deletes on the first boot the Postgres rows an erasure of N-1
+     left (rule 14) and records `pg_only_since` in the transaction that moves the
      marker. N beside N+1 reads N+1's rows from Postgres and N+1 reads N's, and N+1's
      erasure still deletes the ClickHouse rows and waits out N's send rows, counting a
      ClickHouse suite table that is gone as empty. The release after N+1 drops the three
@@ -3040,9 +3042,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      rollback from N needs no step: ClickHouse stays written throughout N; from N+1 to N
      neither, since N reads Postgres.
      `tests/unit/test_suite_stores.py` checks the reads, writes and erasure,
-     `tests/unit/test_suites_boot.py` the copy at boot, and
-     `tests/integration/test_suites_postgres.py` the writes, the copy at boot and an
-     erasure that waits out a send row; the mixed-version gate does not check this rule.
+     `tests/unit/test_suites_boot.py` the copy at boot and its deletion of what an N-1
+     erasure left, and `tests/integration/test_suites_postgres.py` the writes, both of
+     those and an erasure that waits out a send row; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

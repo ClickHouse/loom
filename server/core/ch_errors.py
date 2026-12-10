@@ -191,6 +191,15 @@ def error_code(e: BaseException | str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+# How ClickHouse answers a statement on a table or database that does not exist.
+ABSENT_TABLE_CODES = frozenset({60, 81})  # UNKNOWN_TABLE, UNKNOWN_DATABASE
+
+
+def table_absent(e: BaseException | str) -> bool:
+    """Whether `e` is ClickHouse's answer that the table, or its database, does not exist."""
+    return error_code(e) in ABSENT_TABLE_CODES
+
+
 def error_name(e: BaseException | str) -> str | None:
     """The error name a ClickHouse server error carries before its version, as
     `(BAD_ARGUMENTS) (version …)`, or None. A nested message ends with the outer

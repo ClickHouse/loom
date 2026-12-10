@@ -1339,9 +1339,10 @@ async def lock_suites(
 ) -> None:
     """The advisory lock of each of `namespaces`' regression suites, to the end of the
     transaction. A result or draft write and a page of the boot copy hold it shared, so
-    they do not wait for each other; a publish and an erasure hold it exclusive, so no
-    write of the namespace commits beside them. One per distinct key, in ascending key
-    order, so two holders of several never wait in a cycle."""
+    they do not wait for each other; a publish, an erasure and the boot's deletion of
+    what an older erasure left hold it exclusive, so no write of the namespace commits
+    beside them. One per distinct key, in ascending key order, so two holders of several
+    never wait in a cycle."""
     fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
     keys = await conn.fetch(
         "SELECT DISTINCT hashtextextended('loom.suites/' || $1::text || '/' || n, 0) AS k "

@@ -13,7 +13,6 @@ regression suites in Postgres").
 from __future__ import annotations
 
 import uuid
-from collections import Counter
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -145,7 +144,7 @@ async def pending_counts(
     """`suite_drafts.pending_counts` in the store that holds the drafts."""
     if not pg.enabled():
         return await suite_drafts.pending_counts(org, namespace, suite)
-    return dict(Counter(await pg_suites.pending_counts(org, namespace, suite, conn=conn)))
+    return await pg_suites.pending_counts(org, namespace, suite, conn=conn)
 
 
 async def pending_ids(

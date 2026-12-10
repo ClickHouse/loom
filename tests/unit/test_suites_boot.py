@@ -1,7 +1,8 @@
 """The copy a server process runs before it serves the regression suites from Postgres
 alone: it refuses while a ClickHouse-only build serves, waits until no insert of one can
-still land, copies what such builds left under each namespace's suite lock and records
-the boot (docs/architecture/rolling-upgrades.md, rule 161)."""
+still land, copies what such builds left under each namespace's suite lock, deletes on
+the first boot the Postgres rows an erasure of such a build left, and records the boot
+(docs/architecture/rolling-upgrades.md, rules 14 and 161)."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.core import instances, pg, rmt_carry
+from server.erasure.app import ledger_reads
 from server.knowledge.app import suites_boot
 from server.knowledge.store import pg_suites, suite_copies
 
@@ -35,11 +37,17 @@ class _Boot:
         self.starts: list[datetime | None] = []
         self.ch_error: Exception | None = None
         self.closed: tuple[str, tuple[Any, ...]] = ("", ())
+        # `pg_only_since` as each read of the marker finds it
+        self.since: list[datetime | None] = [None]
+        self.erased: set[tuple[str, str]] = set()
+        self.held: dict[str, set[str]] = {}
+        self.twins: dict[str, set[str]] = {}
         boot = self
 
         class _Conn:
             async def fetchrow(self, sql: str, *a: Any) -> Any:
-                return {"copied_through": boot.marker, "pg_only_since": None}
+                since = boot.since.pop(0) if len(boot.since) > 1 else boot.since[0]
+                return {"copied_through": boot.marker, "pg_only_since": since}
 
             async def fetchval(self, sql: str, *a: Any) -> Any:
                 return NOW
@@ -50,6 +58,8 @@ class _Boot:
             async def execute(self, sql: str, *a: Any, **k: Any) -> str:
                 if "pg_advisory_xact_lock_shared" in sql:
                     boot.log.append("lock shared")
+                elif "pg_advisory_xact_lock" in sql:
+                    boot.log.append("lock")
                 elif sql.startswith("INSERT INTO loom.suites_backfill"):
                     boot.log.append("close")
                     boot.closed = (sql, a)
@@ -58,6 +68,9 @@ class _Boot:
         @asynccontextmanager
         async def transaction() -> AsyncIterator[Any]:
             yield _Conn()
+
+        async def live_below(ch: Any, migration: int) -> list[dict[str, Any]]:
+            return [{"deployment": 2, "label": "web-0", "host": "10.0.0.7", "schema_version": 168}]
 
         async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
             assert migration == suites_boot.SUITE_IDS_MIGRATION
@@ -81,15 +94,34 @@ class _Boot:
             self.log.append(f"copy {table} {len(rows)}")
             return len(rows)
 
+        async def erased(*, ch: Any = None) -> set[tuple[str, str]]:
+            return self.erased
+
+        async def held(conn: Any, table: str, org: str, ns: str) -> set[str]:
+            return self.held.get(table, set())
+
+        async def twins(table: str, org: str, ns: str, *, ch: Any = None) -> set[str]:
+            self.log.append(f"twins {table} {ns}")
+            return self.twins.get(table, set())
+
+        async def delete(conn: Any, table: str, org: str, ns: str, ids: list[str]) -> int:
+            self.log.append(f"delete {table} {ids}")
+            return len(ids)
+
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg, "transaction", transaction)
         monkeypatch.setattr(instances, "read_below", read_below)
+        monkeypatch.setattr(instances, "live_below", live_below)
         monkeypatch.setattr(instances, "live_window_s", lambda: 30.0)
         monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 60.0)
         monkeypatch.setattr(suites_boot.asyncio, "sleep", sleep)
         monkeypatch.setattr(suite_copies, "tail_namespaces", namespaces)
         monkeypatch.setattr(suite_copies, "tail_page", page)
         monkeypatch.setattr(pg_suites, "copy", copy)
+        monkeypatch.setattr(ledger_reads, "completed_namespaces", erased)
+        monkeypatch.setattr(pg_suites, "stored_ids", held)
+        monkeypatch.setattr(suite_copies, "twin_ids", twins)
+        monkeypatch.setattr(pg_suites, "delete_ids", delete)
 
     def run(self) -> int:
         return asyncio.run(suites_boot.copy_at_boot(object()))
@@ -105,10 +137,11 @@ def test_the_migration_number_names_the_ids_migration() -> None:
     assert list((ROOT / "schemas" / "migrations").glob(f"{n}_knowledge_suite_ids.sql"))
 
 
-def test_a_live_clickhouse_only_build_refuses_the_boot(boot: _Boot) -> None:
+def test_a_live_clickhouse_only_build_refuses_the_boot_and_is_named(boot: _Boot) -> None:
     boot.below = [(1000, True)]
-    with pytest.raises(suites_boot.ClickHouseOnlyBuildLive):
+    with pytest.raises(suites_boot.ClickHouseOnlyBuildLive) as refused:
         boot.run()
+    assert "web-0 on 10.0.0.7 (deployment 2, migration 168)" in str(refused.value)
     assert "close" not in boot.log and boot.starts == []
 
 
@@ -142,12 +175,40 @@ def test_with_a_marker_the_tail_since_the_margin_is_copied(boot: _Boot) -> None:
     assert boot.starts[0] == boot.marker - timedelta(seconds=pg_suites.BACKFILL_MARGIN_S)
 
 
-def test_the_boot_moves_the_marker_and_keeps_an_earlier_boots_mark(boot: _Boot) -> None:
+def test_the_boot_moves_the_marker_to_the_clock_read_before_the_copy(boot: _Boot) -> None:
     boot.run()
-    sql, args = boot.closed
-    assert args == (NOW,)  # the Postgres clock read before the copy
-    assert "copied_through = greatest(loom.suites_backfill.copied_through, $1)" in sql
-    assert "pg_only_since = coalesce(loom.suites_backfill.pg_only_since, clock_timestamp())" in sql
+    assert boot.closed[1] == (NOW,)
+
+
+def test_the_first_boot_deletes_the_rows_an_erasure_left_without_a_twin(boot: _Boot) -> None:
+    boot.erased = {("o", "a")}
+    boot.held = {"loom.suite_revisions": {"r1", "r2"}, "loom.suite_drafts": {"d1"}}
+    boot.twins = {"loom.knowledge_suites": {"r1"}, "loom.knowledge_suite_drafts": {"d1"}}
+    boot.run()
+    i = boot.log.index("lock")
+    assert boot.log[i + 1 :] == [
+        "twins loom.knowledge_suites a",
+        "delete loom.suite_revisions ['r2']",
+        "twins loom.knowledge_suite_drafts a",
+        "close",
+    ]
+
+
+def test_a_later_boot_deletes_nothing(boot: _Boot) -> None:
+    boot.since = [NOW - timedelta(days=1)]
+    boot.erased = {("o", "a")}
+    boot.held = {"loom.suite_revisions": {"r1"}}
+    boot.run()
+    assert "lock" not in boot.log and boot.log[-1] == "close"
+
+
+def test_the_clean_up_stops_once_another_process_has_booted(boot: _Boot) -> None:
+    # unset when this boot read the marker, set by the time it holds the namespace's lock
+    boot.since = [None, NOW]
+    boot.erased = {("o", "a"), ("o", "b")}
+    boot.held = {"loom.suite_revisions": {"r1"}}
+    boot.run()
+    assert boot.log.count("lock") == 1 and not any(e.startswith("twins") for e in boot.log)
 
 
 def test_a_fresh_stack_copies_nothing_and_starts(boot: _Boot) -> None:
