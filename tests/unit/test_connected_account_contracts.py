@@ -647,9 +647,9 @@ async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
 async def test_an_owner_whose_worker_does_not_answer_fails_as_retryable_inside_the_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The owner pass stops asking a second before its window ends: a worker that does
-    not answer ends it with the retryable error, not with the window's `TimeoutError`,
-    and the owner's rows stay."""
+    """The owner pass stops asking before its window ends, halfway through one shorter
+    than two seconds: a worker that does not answer ends it with the retryable error,
+    not with the window's `TimeoutError`, and the owner's rows stay."""
     import asyncio
     from types import SimpleNamespace
     from uuid import uuid4
@@ -687,6 +687,52 @@ async def test_an_owner_whose_worker_does_not_answer_fails_as_retryable_inside_t
     monkeypatch.setattr(accounts.settings, "knowledge_connected_stop_timeout_s", 1.2)
     with pytest.raises(OverloadedError, match="worker-credential cleanup is incomplete; retry"):
         await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
-    # The first ask had the window less its last second; the second came after the bound.
-    assert len(left) == 2 and 0 < left[0] <= 0.2 and left[1] <= 0
+    # The first ask had the first half of the window; the second came after the bound.
+    assert len(left) == 2 and 0 < left[0] <= 0.6 and left[1] <= 0
     assert order == []
+
+
+async def test_an_owner_whose_worker_confirms_is_erased_in_a_window_shorter_than_the_margin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A window shorter than the pass's margin is asked for its first half: a worker
+    that confirms lets the owner's deletion complete."""
+    import asyncio
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from server.knowledge.app import mcp_worker_credentials as credentials
+    from server.knowledge.store.pg_mcp_worker_enrollment import AccountKey
+
+    order = _one_worker_owner(monkeypatch)
+    account = AccountKey("team", "A", "person", uuid4(), "a" * 64, uuid4())
+    left: list[float] = []
+    deleted: list[object] = []
+
+    async def accounts_of_owner(
+        org: str, subject: str, *, before: int | None, after: object
+    ) -> list[tuple[AccountKey, int]]:
+        return [(account, 1)] if after is None else []
+
+    async def confirming(
+        routes: object, account: AccountKey, generation: int, *, until: float
+    ) -> str:
+        # As `revoke_at_worker` answers: `pending` without a call once `until` has passed.
+        left.append(until - asyncio.get_running_loop().time())
+        return "deleted" if left[-1] > 0 else "pending"
+
+    async def delete_accounts(org: str, ids: tuple[object, ...], *, before: object) -> int:
+        deleted.extend(ids)
+        return len(ids)
+
+    profile = SimpleNamespace(person_authorization=True)
+    routes = SimpleNamespace(profile=lambda *args: profile)
+    monkeypatch.setattr(credentials, "current_routes", lambda: routes)
+    monkeypatch.setattr(credentials, "revoke_at_worker", confirming)
+    monkeypatch.setattr(credentials.enrollment, "accounts_of_owner", accounts_of_owner)
+    monkeypatch.setattr(credentials.enrollment, "delete_accounts", delete_accounts)
+    monkeypatch.setattr(accounts.settings, "knowledge_connected_stop_timeout_s", 0.5)
+    await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
+    assert len(left) == 1 and 0 < left[0] <= 0.25
+    assert deleted == [account.connection_id]
+    assert order == [("postgres", "person"), ("registry", "person")]

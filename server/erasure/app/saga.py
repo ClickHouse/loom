@@ -530,7 +530,8 @@ async def run_saga(
                 )
             census = _census(verify)
             completed_at = datetime.now(UTC).replace(tzinfo=None)
-            if _gives_back_attempt(e):  # another erasure's work, not this one's failure
+            # a wait on another's work or a pass that progressed, not a failure to count
+            if _gives_back_attempt(e):
                 row["attempts"] = max(0, int(row["attempts"]) - 1)
             await checkpoint(
                 row=row,

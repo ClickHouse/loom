@@ -183,14 +183,16 @@ async def revoke_for_owner(org: str, subject: str, *, before: int | None, until:
     """Revoke at their workers, then delete, the accounts an owner erasure deletes: those
     `subject` holds in the org, last written before the cutoff `before` when given. An
     account written at or after it is neither asked about nor deleted. `until` is the
-    loop time the caller's window ends: the asking stops `_WINDOW_MARGIN_S` before it, so
-    an unconfirmed account raises the retryable error and not the window's
-    `TimeoutError`."""
+    loop time the caller's window ends: the asking stops `_WINDOW_MARGIN_S` before it, or
+    halfway through a shorter window, so an unconfirmed account raises the retryable
+    error and not the window's `TimeoutError`."""
 
     async def page(after: UUID | None) -> list[tuple[AccountKey, int]]:
         return await enrollment.accounts_of_owner(org, subject, before=before, after=after)
 
-    return await _revoke_pages(org, page, before=before, until=until - _WINDOW_MARGIN_S)
+    left = until - asyncio.get_running_loop().time()
+    margin = min(_WINDOW_MARGIN_S, left / 2)
+    return await _revoke_pages(org, page, before=before, until=until - margin)
 
 
 async def revoke_for_namespaces(org: str, namespaces: Sequence[str], *, wait_s: float) -> int:

@@ -915,7 +915,8 @@ token: an owner's deletion stops before the owner's other worker rows, sources a
 copies, and a namespace erasure records the step as failed without a checkpoint, so the
 recovery worker runs it again. The namespace step stops asking after 30 seconds, and the
 owner pass one second before the owner erasure's window
-(`knowledge_connected_stop_timeout_s`) ends. A namespace pass that deleted rows and left
+(`knowledge_connected_stop_timeout_s`) ends, or halfway through a window shorter than
+two seconds. A namespace pass that deleted rows and left
 more does not count against the erasure's attempts (`CleanupProgressed`), so a namespace
 that needs more passes than the attempts budget still ends; a pass that deleted none
 counts, so a worker that never confirms ends the erasure abandoned. A process whose
