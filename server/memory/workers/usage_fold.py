@@ -938,7 +938,8 @@ async def run_pass(
             after = cursor
             if time.monotonic() - started >= float(cfg.pass_time_budget_seconds):
                 log.info("usage fold: time budget spent, resuming next pass")
-                pass_context.mark_behind()
+                # A failed `acted` leg never stops the fold, so the fold keeps its pace.
+                pass_context.mark_behind(despite_failures=True)
                 break
 
         log.info(
