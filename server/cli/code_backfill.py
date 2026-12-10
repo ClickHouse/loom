@@ -127,8 +127,7 @@ def unwritten(counters: dict[str, int]) -> dict[str, int]:
 
 
 def write_failed(counters: dict[str, int]) -> str:
-    """The reason a batch stops its run when a failed write left rows out of it, else
-    ""."""
+    """Why a batch stops before publishing its cursor or completion."""
     if unwritten(counters):
         return "a write failed"
     return "file ingest unfinished" if counters.get("retryable") else ""
@@ -247,7 +246,7 @@ class _Run:
 
     async def batch(self, paths: list[str]) -> str:
         """One cursor batch of the index phase: "" once written, else why it stops the
-        run: the org's switch held it, or a write of it failed."""
+        run: the org's switch held it, or file work remains unfinished."""
         held = await _held_batch(
             self.repo,
             self.org,

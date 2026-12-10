@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 219 tables + 5 views + 22 materialized views.
+-- Counts: 221 tables + 5 views + 22 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (219)
+-- Tables (221)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -104,6 +104,9 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     `budget_ms` UInt32 DEFAULT 0,
     `ingested_at` DateTime64(3) DEFAULT now64(3),
     `mirror_marked` UInt8 DEFAULT 0,
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX ingested_at_idx ingested_at TYPE minmax GRANULARITY 1,
     CONSTRAINT ordinary_events_only CHECK (mirror_marked = 0) AND (NOT match(namespace, '^acl-[0-9a-f]{24}$'))
@@ -111,7 +114,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, agent, ts)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
 
 -- loom.agent_events_private
 CREATE TABLE IF NOT EXISTS loom.agent_events_private
@@ -153,13 +156,16 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     `budget_ms` UInt32 DEFAULT 0,
     `ingested_at` DateTime64(3) DEFAULT now64(3),
     `mirror_marked` UInt8 DEFAULT 0,
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX ingested_at_idx ingested_at TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, agent, ts)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
 
 -- loom.agent_run_claims
 CREATE TABLE IF NOT EXISTS loom.agent_run_claims
@@ -333,7 +339,7 @@ CREATE TABLE IF NOT EXISTS loom.audit_log
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, event_type, ts)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
 
 -- loom.auth_attempts
 CREATE TABLE IF NOT EXISTS loom.auth_attempts
@@ -547,6 +553,9 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `embed_input_sha256` String DEFAULT '',
     `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') < toDateTime64('1970-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC'))),
     `doc_len` UInt32 MATERIALIZED length(splitByNonAlpha(context_lc)) + length(splitByNonAlpha(content_lc)),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX content_text content_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX context_text context_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
@@ -556,7 +565,7 @@ CREATE TABLE IF NOT EXISTS loom.chunks
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, embedding_model, source_uri, chunk_idx)
-SETTINGS index_granularity = 8192, exclude_materialize_skip_indexes_on_merge = 'content_text,context_text', non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 8192, exclude_materialize_skip_indexes_on_merge = 'content_text,context_text', non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
 
 -- loom.code_answers
 CREATE TABLE IF NOT EXISTS loom.code_answers
@@ -1540,12 +1549,15 @@ CREATE TABLE IF NOT EXISTS loom.conversations
     `reasoning` String DEFAULT '',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `is_saved` Bool DEFAULT false,
-    `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL)
+    `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, thread_id, ts, msg_id)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
 
 -- loom.corrections
 CREATE TABLE IF NOT EXISTS loom.corrections
@@ -1830,13 +1842,16 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `access_keys` Array(String) MATERIALIZED arrayDistinct(arrayConcat(arrayMap(x -> concat('e:', lowerUTF8(trimBoth(x, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32)))), JSONExtract(access_json, 'emails', 'Array(String)')), arrayMap(x -> concat('d:', lowerUTF8(trimBoth(x, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32)))), JSONExtract(access_json, 'domains', 'Array(String)')), if(JSONExtractString(access_json, 'owner') != '', ['owner'], []), if(notEmpty(JSONExtract(access_json, 'groups', 'Array(String)')), ['group'], []), if(JSONExtractBool(access_json, 'anyone'), ['anyone'], []), if(arrayExists(x -> (NOT isASCII(x)), JSONExtract(access_json, 'emails', 'Array(String)')), ['email_unicode'], []), if(arrayExists(x -> (NOT isASCII(x)), JSONExtract(access_json, 'domains', 'Array(String)')), ['domain_unicode'], []))),
     `source_link` String MATERIALIZED JSONExtractString(metadata, 'source_link'),
     `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') < toDateTime64('1970-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC'))),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(ingested_at)
 ORDER BY (org, namespace, source_uri)
-SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
 
 -- loom.embedder_calibration
 CREATE TABLE IF NOT EXISTS loom.embedder_calibration
@@ -2847,6 +2862,9 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `sensitivity` LowCardinality(String) DEFAULT '',
     `value_preview` String MATERIALIZED substring(value, 1, 2048),
     `value_len` UInt32 MATERIALIZED length(value),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -2862,7 +2880,7 @@ CREATE TABLE IF NOT EXISTS loom.memory
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, agent, user_id, session_id, memory_key)
-SETTINGS index_granularity = 128, deduplicate_merge_projection_mode = 'rebuild', enable_block_number_column = 1, enable_block_offset_column = 1, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 128, deduplicate_merge_projection_mode = 'rebuild', enable_block_number_column = 1, enable_block_offset_column = 1, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
 
 -- loom.memory_ask_precedents
 CREATE TABLE IF NOT EXISTS loom.memory_ask_precedents
@@ -3174,6 +3192,9 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `expires_at` Nullable(DateTime) DEFAULT NULL,
     `content_sha256` String DEFAULT '',
     `embed_retry_at` Nullable(DateTime64(3, 'UTC')) DEFAULT NULL,
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX conflict_checked_at_skip conflict_checked_at TYPE minmax GRANULARITY 4,
     INDEX tags_skip tags TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -3189,7 +3210,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key)
-SETTINGS index_granularity = 256, min_bytes_for_wide_part = 134217728, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw_idx', enable_block_number_column = 1, enable_block_offset_column = 1, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 256, min_bytes_for_wide_part = 134217728, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw_idx', enable_block_number_column = 1, enable_block_offset_column = 1, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
 
 -- loom.memory_evidence
 CREATE TABLE IF NOT EXISTS loom.memory_evidence
@@ -3639,13 +3660,16 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `sensitivity` LowCardinality(String) DEFAULT '',
     `value_preview` String MATERIALIZED substring(value, 1, 2048),
     `value_len` UInt32 MATERIALIZED length(value),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, agent, user_id, session_id, memory_key, version)
-SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
 
 -- loom.memory_webhook_attempts
 CREATE TABLE IF NOT EXISTS loom.memory_webhook_attempts
@@ -3971,7 +3995,9 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `daily_user_cost_cap_usd` Float64 DEFAULT 0,
     `budget_alert_inbox` String DEFAULT '',
     `curator_mode` LowCardinality(String) DEFAULT '',
-    `reminder_inbox` String DEFAULT ''
+    `reminder_inbox` String DEFAULT '',
+    `retention_changed_at` DateTime64(3) DEFAULT 0,
+    `retention_lowered_at` DateTime64(3) DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -4061,6 +4087,21 @@ CREATE TABLE IF NOT EXISTS loom.org_model_calls
     `updated_at` DateTime64(3, 'UTC'),
     `locked` UInt8,
     `locked_by` String,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_retention
+CREATE TABLE IF NOT EXISTS loom.org_retention
+(
+    `org` String,
+    `retention_days` UInt16,
+    `retention_changed_at` DateTime64(3),
+    `retention_lowered_at` DateTime64(3),
+    `updated_by` String,
+    `updated_at` DateTime64(3),
     `version` UInt64
 )
 ENGINE = ReplacingMergeTree(version)
@@ -4395,6 +4436,21 @@ PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, kind, item_key, ts)
 TTL ts + toIntervalDay(190)
 SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
+
+-- loom.retention_restamps
+CREATE TABLE IF NOT EXISTS loom.retention_restamps
+(
+    `org` String,
+    `namespace` String,
+    `table_name` LowCardinality(String),
+    `recalc_lowered_at` DateTime64(3),
+    `recalc_issued_lowered_at` DateTime64(3),
+    `recalc_issued_at` DateTime64(3),
+    `updated_at` DateTime64(3)
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (org, namespace, table_name)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.revoked_tokens
 CREATE TABLE IF NOT EXISTS loom.revoked_tokens
@@ -6794,7 +6850,10 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `locked_by` String,
     `locked_at` Nullable(DateTime),
     `on_expire` LowCardinality(String),
-    `expire_reason` String
+    `expire_reason` String,
+    `retention_days` UInt16,
+    `org_retention_days` UInt16,
+    `warm_days` UInt16
 )
 AS SELECT
     org,
@@ -6858,7 +6917,10 @@ AS SELECT
     locked_by,
     locked_at,
     on_expire,
-    expire_reason
+    expire_reason,
+    retention_days,
+    org_retention_days,
+    warm_days
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

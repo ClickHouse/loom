@@ -3091,6 +3091,31 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      rollout, and a rollback needs no step. `tests/unit/test_knowledge_use_guidance.py`
      checks the value, and the mixed-version gate does not check this rule.
 
+168. **Rows carry their retention stamps** (migration 171: `retention_days`,
+     `org_retention_days` and `warm_days` on the tables under namespace retention,
+     `retention_changed_at` and `retention_lowered_at` on `loom.namespaces`,
+     `loom.org_retention` and `loom.retention_restamps`): N-1 inserts without the stamp
+     columns. Its rows read 0 there, and so does a `memory_versions_mv` copy of one,
+     except on the tables whose writes keep a newer build's columns (rule 2): an N-1
+     write to `loom.memory` or `loom.documents` takes the previous version's stamps.
+     N-1's `namespace.register` writes a directory row without the two change times, so
+     any N-1 register sets them back to 0, and an N-1 retention change sets neither. No
+     TTL reads a stamp in this release: every clause still names each namespace, so a
+     wrong stamp expires nothing. The release whose clauses read the stamps trusts
+     neither the stamps nor the change times written while N-1 served. Before a clause
+     reads a table's stamps, it sets every row's stamps to its namespace's current
+     values: each nonzero value where the stamp differs, and 0 on the rows of namespaces
+     whose own value is 0. It starts that only once no process older than itself is live.
+     An N-1 lowering is not recalculated, as before this migration, and an N-1 register
+     that resets `retention_lowered_at` drops a pending recalculation; those parts record
+     the new expiry at their next merge. Only the lease holder runs the reconcile pass
+     and the `retention_recalc` worker; an N-1 holder still holds a table's MODIFY TTL
+     behind unfinished mutations, an N holder sends it at once. A rollback needs no step:
+     N-1 ignores the columns and the two tables.
+     `tests/unit/test_retention_stamp_census.py` checks that every insert outside
+     `ch.insert` sets its target's stamps; the mixed-version gate does not check this
+     rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

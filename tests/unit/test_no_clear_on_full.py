@@ -165,6 +165,7 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/namespace_classification.py::_closed": _PER_ORG,
     "server/identity/app/namespace_kinds.py::_cache": _PER_ORG,
     "server/identity/app/restricted_access.py::_TASKS": _IN_FLIGHT,
+    "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,
     "server/insights/app/analysis.py::_running": _PER_ORG,
     "server/insights/app/incidents.py::_cache": _FOLLOW_UP_KEYED,
     "server/insights/app/mentor.py::_profile_shown": _FOLLOW_UP_KEYED,
