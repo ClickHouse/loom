@@ -918,6 +918,28 @@ async def test_a_replacement_changes_nothing_but_the_selection(setup, monkeypatc
     assert len(setup.inserted) == 1
 
 
+@pytest.mark.asyncio
+async def test_a_copy_written_between_the_two_counts_retires_nothing(setup, monkeypatch) -> None:
+    """Fails when a copy a running turn writes for a selected resource, after the stored
+    copies were counted and before the selected ones were read, makes the count of copies
+    to retire negative."""
+    await setup.register(await setup.preview())
+    row = _held(setup, monkeypatch)
+    config, selected = decode_worker_source(row)
+    held = setup_source.HeldRegistration(
+        source=row, config=config.model_copy(update={"mode": "snapshot"}), selection=selected
+    )
+    monkeypatch.setattr(setup_source.mirrors, "live_mirror", AsyncMock(return_value="mirror"))
+    monkeypatch.setattr(setup_source.source_store, "count_documents", AsyncMock(return_value=1))
+
+    async def copies_at(_org: str, _mirror: str, _tag: str, uris: list[str]) -> dict[str, bool]:
+        return dict.fromkeys(uris, False)
+
+    monkeypatch.setattr(setup_source.source_store, "copies_at", copies_at)
+    assert len(selected) == 2
+    assert await setup_source.copies_outside(held, selected) == (2, 0)
+
+
 def test_a_new_registrations_fingerprint_is_unchanged() -> None:
     """Fails when a new registration's plan hashes to another fingerprint than a build
     without `paused` in the setup state computes: a preview made on one build of a

@@ -408,7 +408,9 @@ async def copies_outside(
     """How many live copies the sync wrote for the registration its namespace's mirror
     stores, and how many of them `selection` does not hold, which the source's next turn
     retires. (0, 0) for a `live` registration, which keeps none, and for a namespace
-    without a mirror."""
+    without a mirror. The two counts are two reads: a copy a running turn writes for a
+    selected resource between them is counted as stored, so the second count is never
+    negative."""
     source = held.source
     if held.config.mode == "live":
         return 0, 0
@@ -422,6 +424,7 @@ async def copies_outside(
             return 0, 0
         uris = [resource_uri(source.source_id, item.id) for item in selection]
         inside = await source_store.copies_at(source.org, mirror, tag, uris)
+    stored = max(stored, len(inside))
     return stored, stored - len(inside)
 
 
