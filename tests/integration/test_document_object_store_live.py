@@ -230,6 +230,49 @@ async def test_user_erasure_keeps_an_in_flight_upload_of_the_same_bytes_live(
     assert await _records(ch, org, "alice") == []
 
 
+@pytest.mark.asyncio
+async def test_user_erasure_keeps_the_late_row_of_a_young_record_only_live(
+    s3: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bob has two records of alice's bytes that no catalog row names, one older than
+    the sweep's minimum age and one fresh: the delete of alice's rows keeps the fresh
+    record's write only, and his row for it, landing right before the delete, stays."""
+    org, ns, raw = unique_org("objstore-erase-young"), "docs", b"the same file"
+    sha = await blobs.put(org, ns, raw, uploader="alice", ch=ch)
+    old, fresh = object_store.new_location(org, ns, sha), object_store.new_location(org, ns, sha)
+    s3[0].put_object(Bucket=s3[1], Key=fresh.key, Body=raw)
+    aged = datetime.now(UTC) - timedelta(seconds=settings.document_blob_min_age_seconds + 60)
+    record = {"org": org, "namespace": ns, "sha256": sha, "user_id": "bob"}
+    await ch.insert(
+        "loom.blob_uploads",
+        [{**record, "location": old.uri(), "created_at": aged}],
+        settings={"async_insert": 0},
+    )
+    await ch.insert(
+        "loom.blob_uploads", [{**record, "location": fresh.uri()}], settings={"async_insert": 0}
+    )
+    real = steps_memory.count_then_mutate
+    kept: list[str] = []
+
+    async def row_lands_first(table: str, **kw: Any) -> int:
+        if "kept" in kw["params"]:
+            kept.extend(kw["params"]["kept"])
+            row = {"org": org, "namespace": ns, "sha256": sha, "size": len(raw), "data": b""}
+            await ch.insert(
+                "loom.document_blobs",
+                [{**row, "location": fresh.uri()}],
+                settings={"async_insert": 0},
+            )
+        return await real(table, **kw)
+
+    monkeypatch.setattr(steps_memory, "count_then_mutate", row_lands_first)
+    await steps_memory.erase_blobs_by_user(org, "alice", ch=ch)
+    assert kept == [fresh.key.rsplit("/", 1)[-1]]
+    assert [r["location"] for r in await _rows(ch, org, ns)] == [fresh.uri()]
+    await _document(ch, org, ns, sha, user="bob")
+    assert await _read(ch, org, ns, sha) == raw
+
+
 async def _records(ch: Any, org: str, user: str) -> list[str]:
     rows = await ch.query_all(
         "SELECT location FROM loom.blob_uploads WHERE org = {org:String} AND user_id = {u:String}",

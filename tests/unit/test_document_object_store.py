@@ -16,11 +16,12 @@ import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pytest
 
-from server.core import object_store, pg
+from server.core import ch_params, object_store, pg
 from server.erasure.store import census as erasure_census
 from server.erasure.store import steps_memory
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
@@ -742,12 +743,13 @@ def test_user_erasure_keeps_another_users_catalog_row_whose_document_is_not_in(
     ch.named = [_uri(bobs)]
     asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
     [(sql, params)] = _blob_deletes(ch)
-    assert params["kept"] == [_uri(bobs)] and "location NOT IN {kept:Array(String)}" in sql
+    assert params["kept"] == ["bob"]
+    assert "splitByChar('/', location)[-1] NOT IN {kept:Array(String)}" in sql
     assert "SELECT" not in sql
     assert s3.keys() == [bobs]
 
 
-def test_the_mutation_binds_only_the_kept_locations_a_catalog_row_names(
+def test_the_mutation_binds_only_the_kept_writes_a_catalog_row_names(
     s3: FakeS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Bob uploaded alice's bytes many times and deleted his documents: his records
@@ -760,7 +762,7 @@ def test_the_mutation_binds_only_the_kept_locations_a_catalog_row_names(
     ch.named = [_uri(_key(sha, "alice")), _uri(_key(sha, "bob7"))]
     asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
     [(_, params)] = _blob_deletes(ch)
-    assert params["kept"] == [_uri(_key(sha, "bob7"))]
+    assert params["kept"] == ["bob7"]
 
 
 def test_the_mutation_keeps_a_record_read_right_before_it(
@@ -783,7 +785,7 @@ def test_the_mutation_keeps_a_record_read_right_before_it(
     ch.named = [_uri(bobs)]
     asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
     [(_, params)] = _blob_deletes(ch)
-    assert params["kept"] == [_uri(bobs)]
+    assert params["kept"] == ["bob"]
 
 
 def test_the_mutation_keeps_a_young_record_whose_row_is_not_read_yet(
@@ -801,7 +803,7 @@ def test_the_mutation_keeps_a_young_record_whose_row_is_not_read_yet(
     ch.uploads = [_bobs(sha, bobs, young=True), _bobs(sha, _key(sha, "old"))]
     asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
     [(_, params)] = _blob_deletes(ch)
-    assert params["kept"] == [_uri(bobs)]
+    assert params["kept"] == ["bob"]
     assert s3.keys() == [bobs]
 
 
@@ -825,38 +827,56 @@ def test_the_catalog_rows_are_read_before_the_records_that_keep_them(
     ch = _LandsAtTheRowRead(0, [{"namespace": "ns", "sha": sha}])
     asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
     [(_, params)] = _blob_deletes(ch)
-    assert params["kept"] == [_uri(bobs)]
+    assert params["kept"] == ["bob"]
 
 
-def test_a_batch_whose_kept_locations_outgrow_a_parameter_splits_and_reads_each_part_again(
+def test_a_batch_whose_kept_writes_outgrow_a_parameter_splits_and_reads_each_later_part_again(
     s3: FakeS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Bob uploaded alice's files after her and deleted his documents: his rows stay
-    as each original's latest, so every pair binds a kept location. The batch's delete
-    splits where those outgrow one parameter, and each part keeps its own."""
-    from functools import partial
-
-    from server.core import ch_params
-
+    """Bob uploaded each of alice's files four times within the sweep's minimum age:
+    every pair binds four kept writes. The batch's delete splits where those outgrow
+    one parameter, and each part keeps its own."""
     _no_wait(monkeypatch)
-    monkeypatch.setattr(steps_memory, "chunks_multi", partial(ch_params.chunks_multi, limit=600))
+    monkeypatch.setattr(steps_memory, "chunks_multi", partial(ch_params.chunks_multi, limit=400))
     shas = [f"{i:x}" * 64 for i in range(6)]
+    writes = [f"{j}" * 32 for j in range(4)]
     for sha in shas:
         _store(s3, _key(sha, "alice"))
-        _store(s3, _key(sha, "bob"))
+        for w in writes:
+            _store(s3, _key(sha, w))
     ch = _Deletes(0, [{"namespace": "ns", "sha": sha} for sha in shas])
-    ch.uploads = [_bobs(sha, _key(sha, "bob")) for sha in shas]
-    ch.named = [_uri(_key(sha, "bob")) for sha in shas]
+    ch.uploads = [_bobs(sha, _key(sha, w), young=True) for sha in shas for w in writes]
     asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
     sent = [p for sql, p in _blob_deletes(ch) if "NOT IN" in sql]
     assert len(sent) > 1
     for p in sent:
-        assert p["kept"] == sorted(_uri(_key(sha, "bob")) for _, sha in p["pairs"])
-        assert len(ch_params.format_bind_value(p["kept"]).encode()) <= 600
+        assert p["kept"] == writes
+        assert len(ch_params.format_bind_value(p["kept"]).encode()) <= 400
     assert [pair for p in sent for pair in p["pairs"]] == [("ns", sha) for sha in shas]
-    # The listing's read, the batch's, one per part, the second listing's.
-    assert ch.upload_reads == 3 + len(sent)
-    assert sorted(s3.keys()) == sorted(_key(sha, "bob") for sha in shas)
+    # The listing's read, the batch's, one per later part, the second listing's.
+    assert ch.upload_reads == 2 + len(sent)
+    assert sorted(s3.keys()) == sorted(_key(sha, w) for sha in shas for w in writes)
+
+
+def test_an_original_whose_kept_writes_alone_outgrow_a_parameter_fails_the_step(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Other users uploaded alice's file more times within the sweep's minimum age than
+    one parameter binds: no cut of the batch fits, so the step fails with that cause and
+    sends no delete, and a retry once the uploads are older goes through."""
+    _no_wait(monkeypatch)
+    monkeypatch.setattr(steps_memory, "fits", partial(ch_params.fits, limit=200))
+    sha = "a" * 64
+    _store(s3, _key(sha, "alice"))
+    ch = _Deletes(0, [{"namespace": "ns", "sha": sha}])
+    ch.uploads = [_bobs(sha, _key(sha, f"{j}" * 32), young=True) for j in range(6)]
+    with pytest.raises(RuntimeError, match="more than one ClickHouse parameter carries"):
+        asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
+    assert _blob_deletes(ch) == []
+    ch.uploads = [{**u, "young": False} for u in ch.uploads]
+    asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
+    [(_, params)] = [d for d in _blob_deletes(ch) if "NOT IN" in d[0]]
+    assert params["kept"] == []
 
 
 def test_another_users_object_does_not_fail_the_recount(

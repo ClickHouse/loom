@@ -381,8 +381,8 @@ flowchart TD
   document has named since stays. A row naming an object while no bucket is configured, or
   one outside the configured bucket and prefix, fails the step rather than leaving the
   bytes. On either store, a user erasure deletes the rows in as few mutations as its
-  originals and the locations it keeps fit in (each binds as many as one ClickHouse
-  parameter carries). Moving originals from ClickHouse to the bucket
+  originals and the writes it keeps fit in (each binds as many as one ClickHouse parameter
+  carries). Moving originals from ClickHouse to the bucket
   (`loom knowledge migrate-originals`) is fenced by this ledger: it does not move an
   original an unfinished erasure covers, and a move an erasure overtakes ends as that
   erasure decides
@@ -390,6 +390,10 @@ flowchart TD
   erasure does not cover:
   - Another user's upload whose record, object and row all land between the step's last
     read of the records and its delete of the rows loses its row.
+  - Each upload of one original by other users within `LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS`
+    binds its write's id (36 bytes) in the delete of the rows. Past about 1,800 of them,
+    more than one parameter carries, the step fails and says so, and a retry goes through
+    once those uploads are older.
   - An upload with no record (a service's) loses its object, and its row, if it lands
     after the step, names a deleted object. So does a row of the user's own upload of
     those bytes that lands after the step's last delete, or between its two deletes of

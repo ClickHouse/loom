@@ -13,7 +13,7 @@ from typing import Any, NamedTuple
 from server.core import object_store
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks, chunks_multi, rendered_width
+from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
@@ -1056,6 +1056,7 @@ _USERS_OWN_BLOBS = (
     "org = {org:String} AND (namespace, toString(sha256)) IN {pairs:Array(Tuple(String, String))}"
 )
 _USERS_UNERASED = ORG_UID + " AND blob_path != '' AND blob_erased_at IS NULL"
+_Original = tuple[str, str]  # (namespace, sha)
 
 
 async def _erasure_bucket(scope_where: str, params: dict[str, object], ch: _CHClient) -> str:
@@ -1089,7 +1090,7 @@ async def _erasure_bucket(scope_where: str, params: dict[str, object], ch: _CHCl
 
 
 async def _listed(
-    org: str, pairs: list[tuple[str, str]], bucket: str
+    org: str, pairs: list[_Original], bucket: str
 ) -> tuple[list[str], list[list[str]]]:
     """Each original's prefix of `pairs` and the keys listed under it; a prefix holds
     a write or two, and the listings share the store's listing threads."""
@@ -1112,8 +1113,6 @@ _OTHERS_UPLOADS = (
     " AND location != ''"
     " GROUP BY namespace, sha, location"
 )
-
-_Original = tuple[str, str]  # (namespace, sha)
 
 
 class _Upload(NamedTuple):
@@ -1184,39 +1183,48 @@ async def _erase_user_objects(
 async def _kept(
     org: str, user_id: str, pairs: list[_Original], ch: _CHClient
 ) -> dict[_Original, set[str]]:
-    """The locations the delete of `pairs`' catalog rows keeps, by original: each one
+    """The writes the delete of `pairs`' catalog rows keeps, by original: each one
     another user's upload record locates, where a row read here names it or the record
     is young enough that its row may still land. The rows are read first: a row's
-    record is in before it."""
+    record is in before it. A write is its id, the last segment of its location: a
+    uuid, so one id is one write."""
     named = await _named(org, pairs, ch)
     kept: dict[_Original, set[str]] = {}
     for up in await _others_uploads(org, user_id, pairs, ch):
         if up.young or (up.original, up.location) in named:
-            kept.setdefault(up.original, set()).add(up.location)
+            kept.setdefault(up.original, set()).add(up.location.rsplit("/", 1)[-1])
     return kept
 
 
 async def _delete_user_rows(
     org: str, user_id: str, pairs: list[_Original], bucket: str, ch: _CHClient
 ) -> int:
-    """Delete the catalog rows of `pairs` but those naming an object another user's
+    """Delete the catalog rows of `pairs` but those naming a write another user's
     upload record locates, so that user's row stays while their document is still to
-    land. The kept locations are read right before the mutation and bound by value, as
-    a replicated table refuses a subquery in a mutation. Old records bind only the
-    locations a row names, so the batch splits only where those and the young records
-    outgrow one parameter; each part is then read again right before its delete."""
+    land. The kept writes are read right before the mutation and bound by value, as a
+    replicated table refuses a subquery in a mutation. An old record binds a write only
+    when a row names it; a young one binds its write either way, so an original binds
+    one write per upload other users made of it within the sweep's minimum age. The
+    batch splits where those outgrow one parameter, each later part read again right
+    before its delete. One original's writes alone (about 1,800 of them) fail the step
+    until they age."""
     kept = await _kept(org, user_id, pairs, ch) if bucket else {}
 
     def widths(pair: _Original) -> tuple[int, int]:
-        return rendered_width(pair), sum(rendered_width(loc) for loc in kept.get(pair, ()))
+        return rendered_width(pair), sum(rendered_width(w) for w in kept.get(pair, ()))
 
-    parts = list(chunks_multi(pairs, widths=widths))
-    where = _USERS_OWN_BLOBS + " AND location NOT IN {kept:Array(String)}"
+    where = _USERS_OWN_BLOBS + " AND splitByChar('/', location)[-1] NOT IN {kept:Array(String)}"
     n = 0
-    for part in parts:
-        if bucket and len(parts) > 1:
-            kept = await _kept(org, user_id, part, ch)
-        keep = sorted({loc for pair in part for loc in kept.get(pair, ())})
+    for i, part in enumerate(chunks_multi(pairs, widths=widths)):
+        part_kept = await _kept(org, user_id, part, ch) if bucket and i else kept
+        keep = sorted({w for pair in part for w in part_kept.get(pair, ())})
+        if not fits(keep):
+            raise RuntimeError(
+                f"other users' uploads keep {len(keep)} writes of {len(part)} original(s),"
+                " more than one ClickHouse parameter carries: each upload of the same bytes"
+                f" in the last {settings.document_blob_min_age_seconds} s keeps one; retry"
+                " once they are older"
+            )
         # A mutation: a row from before a store switch holds its bytes in `data`.
         n += await count_then_mutate(
             "loom.document_blobs",
@@ -1231,7 +1239,7 @@ async def _delete_user_rows(
 
 
 async def _clear_unnamed_user_objects(
-    org: str, user_id: str, pairs: list[tuple[str, str]], bucket: str, ch: _CHClient
+    org: str, user_id: str, pairs: list[_Original], bucket: str, ch: _CHClient
 ) -> list[str]:
     """After the batch's rows are gone: delete the objects under `pairs`' prefixes
     that no catalog row names and no other user's upload record locates. A write
@@ -1251,7 +1259,7 @@ async def _clear_unnamed_user_objects(
 
 
 async def _delete_rows_naming(
-    org: str, pairs: list[tuple[str, str]], gone: list[str], ch: _CHClient
+    org: str, pairs: list[_Original], gone: list[str], ch: _CHClient
 ) -> int:
     """Delete the catalog rows of `pairs` naming an object the step deleted: a write
     of the user's bytes, or one with no record, whose row landed after the mutation.
@@ -1314,8 +1322,8 @@ async def erase_blobs_by_user(org: str, user_id: str, *, ch: _CHClient | None = 
 
 
 async def _still_own(
-    org: str, user_id: str, pairs: list[tuple[str, str]], ch: _CHClient
-) -> list[tuple[str, str]]:
+    org: str, user_id: str, pairs: list[_Original], ch: _CHClient
+) -> list[_Original]:
     """The originals of `pairs` that are still the user's alone. Under the Postgres
     authority another writer's commit whose document row has not landed (owed, or
     parked) may name one; it is read before ClickHouse, so a row it publishes in
@@ -1329,9 +1337,7 @@ async def _still_own(
     return sorted(pair for r in rows if (pair := (str(r["namespace"]), str(r["sha"]))) not in owed)
 
 
-async def _others_owed_originals(
-    org: str, user_id: str, pairs: list[tuple[str, str]]
-) -> set[tuple[str, str]]:
+async def _others_owed_originals(org: str, user_id: str, pairs: list[_Original]) -> set[_Original]:
     """Under the Postgres authority, which of `pairs` (namespace, sha) the originals and
     extraction artifacts of other writers' unpublished commits in the org are, or the
     originals their open ingestion jobs read: one batch's worth at most, however many
