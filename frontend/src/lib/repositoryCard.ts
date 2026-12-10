@@ -172,6 +172,8 @@ export interface RecordFacet {
   pending: RecordNamespace[];
   /** Admin held (`heldRole`) on one of the namespaces. */
   maintained: boolean;
+  /** The caller is a delegated token: the states are `namespaceState(ns, delegated)`. */
+  delegated: boolean;
 }
 
 function scopeOf(ns: Pick<TrackerSourceNamespace, "classification">): RecordScope {
@@ -213,6 +215,7 @@ export function buildRecordFacet(
     joined: namespaces.filter((n) => n.state === "member"),
     pending: namespaces.filter((n) => n.state === "pending"),
     maintained: namespaces.some((n) => heldRole(n.ns) === "admin"),
+    delegated,
   };
 }
 

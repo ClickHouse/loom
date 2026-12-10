@@ -678,21 +678,56 @@ describe("RepositoryCard: the branch table", () => {
     );
   });
 
-  it.each([
-    ["a delegated token", { readable: false, classification: "standard" as const }, true, "the account that created this token joins"],
-    ["any other caller", { readable: false, classification: "standard" as const }, false, "not joined"],
-    ["a delegated token on a closed rule", { readable: false, join_policy: "closed" as const }, true, "not joined"],
-  ])("the collapsed summary tells %s who joins a repository it cannot read", (_who, over, delegated, words) => {
-    mount([branch(over)], [], null, { open: false, delegated });
-    expect(screen.getByText(`1 branch · 31,539 files · indexed 2h ago · ${words}`)).toBeInTheDocument();
+  const UNREAD = { readable: false, classification: "standard" as const };
+  const CREATOR = "not joined — the account that created this token joins";
+  it.each<[string, Partial<CodeRepoSummary>[], boolean, string]>([
+    ["a delegated token", [UNREAD], true, `1 branch · 31,539 files · indexed 2h ago · ${CREATOR}`],
+    ["any other caller", [UNREAD], false, "1 branch · 31,539 files · indexed 2h ago · not joined"],
+    [
+      "a delegated token on a closed rule",
+      [{ ...UNREAD, join_policy: "closed" }],
+      true,
+      "1 branch · 31,539 files · indexed 2h ago · not joined",
+    ],
+    [
+      "a delegated token a restricted branch does not name",
+      [{ readable: false, classification: "restricted", join_policy: "approval", unreadable_reason: "token_scope" }],
+      true,
+      "1 branch · 31,539 files · indexed 2h ago · not joined",
+    ],
+    [
+      "a delegated token holding a grant its gate ignores",
+      [
+        { ...UNREAD, my_status: "member" },
+        { ...UNREAD, namespace: "b", branch: "25.8" },
+      ],
+      true,
+      "2 branches · 31,539 files · indexed 2h ago · joined, not readable",
+    ],
+    [
+      "a delegated token whose request waits",
+      [{ ...UNREAD, my_status: "pending" }],
+      true,
+      "1 branch · 31,539 files · indexed 2h ago · 1 branch requested",
+    ],
+  ])("the collapsed summary tells %s who joins a repository it cannot read", (_who, overs, delegated, text) => {
+    mount(overs.map(branch), [], null, { open: false, delegated });
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
+  it("the collapsed summary says not joined beside a tracker scope a delegated token can request", () => {
+    // The public scope is the creator's to join; the private one takes the token's own request.
+    mount([branch(UNREAD)], [source()], null, { open: false, delegated: true });
+    expect(screen.getByText("1 branch · 31,539 files · indexed 2h ago · not joined")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Request access" })).toBeInTheDocument();
   });
 
   it("the collapsed summary tells a delegated token who joins a tracker scope it cannot read", () => {
     mount([], [source({ namespaces: [ns()] })], null, { open: false, delegated: true });
-    expect(screen.getByText(/· the account that created this token joins$/)).toBeInTheDocument();
+    expect(screen.getByText(`22,583 issues · 65,334 PRs · ${CREATOR}`)).toBeInTheDocument();
     cleanup();
     mount([], [source({ namespaces: [ns()] })], null, { open: false });
-    expect(screen.getByText(/· not joined$/)).toBeInTheDocument();
+    expect(screen.getByText("22,583 issues · 65,334 PRs · not joined")).toBeInTheDocument();
   });
 
   it("Join all sends the branches a join reaches, not every branch", async () => {

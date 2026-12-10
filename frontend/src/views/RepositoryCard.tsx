@@ -281,7 +281,7 @@ function StandingChip({
 const TOKEN_SCOPE_HINT = "Restricted, and this token does not name it";
 const CREATOR_HINT = "Not joinable with this token — the account that created it joins";
 /** The summary's standing where nothing is joinable and a scope waits on the creator. */
-const CREATOR_JOINS = "the account that created this token joins";
+const CREATOR_JOINS = "not joined — the account that created this token joins";
 
 /** A delegated token is told its creator joins where its own join would admit nothing. A
  *  closed rule admits no join at all, so its chip keeps the rule's own hint. */
@@ -745,6 +745,9 @@ function requestable(card: CardModel): boolean {
 export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
   const parts: string[] = [];
   const c = card.code;
+  const joinable =
+    (c?.joinable.length ?? 0) > 0 ||
+    !!card.record?.namespaces.some((n) => n.state === "open" || n.state === "approval");
   if (c) {
     const n = c.branches.length;
     parts.push(`${n} branch${n === 1 ? "" : "es"}`);
@@ -753,31 +756,30 @@ export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
     if (c.head.indexed_at && c.head.git_head) parts.push(`indexed ${listTime(c.head.indexed_at)}`);
     if (c.joinedCount > 0) parts.push(`you read ${c.joinedCount} of ${n}`);
     else if (c.pendingCount > 0) parts.push(`${c.pendingCount} branch${c.pendingCount === 1 ? "" : "es"} requested`);
-    // Held only when nothing is left to join, so the line never contradicts a Join.
-    else if (c.joinable.length === 0 && c.branches.some(leavable)) parts.push(STATE_META.held.word);
-    else if (c.joinable.length === 0 && c.branches.some((b) => closedHint(b, c.delegated) === CREATOR_HINT))
+    // Held, or the creator's join, only when nothing on the card is left to join (a tracker
+    // scope included), so the line never contradicts a Join or a Request.
+    else if (joinable) parts.push("not joined");
+    else if (c.branches.some(leavable)) parts.push(STATE_META.held.word);
+    else if (
+      c.branches.some(
+        (b) => branchState(b, c.delegated) === "closed" && creatorJoins(b.join_policy, b.classification, c.delegated),
+      )
+    )
       parts.push(CREATOR_JOINS);
     else parts.push("not joined");
   } else if (card.record) {
     const r = card.record;
     if (r.freshness) parts.push(`${fmtInt(r.freshness.issues)} issues`, `${fmtInt(r.freshness.prs)} PRs`);
     else if (r.unconfigured) parts.push(`${RECORD_NOUN}: no credential`);
-    const joinable = r.namespaces.some((n) => n.state === "open" || n.state === "approval");
-    const held = !joinable && r.namespaces.some((n) => n.state === "held");
-    // Closed under a rule that admits joins: only a delegated token's scope is
-    // (`namespaceState`), where its creator joins.
-    const creator = !joinable && r.namespaces.some((n) => n.state === "closed" && n.ns.join_policy !== "closed");
-    parts.push(
-      r.joined.length > 0
-        ? "reading"
-        : r.pending.length > 0
-          ? "requested"
-          : held
-            ? STATE_META.held.word
-            : creator
-              ? CREATOR_JOINS
-              : "not joined",
-    );
+    if (r.joined.length > 0) parts.push("reading");
+    else if (r.pending.length > 0) parts.push("requested");
+    else if (joinable) parts.push("not joined");
+    else if (r.namespaces.some((n) => n.state === "held")) parts.push(STATE_META.held.word);
+    else if (
+      r.namespaces.some((n) => n.state === "closed" && creatorJoins(n.ns.join_policy, n.ns.classification, r.delegated))
+    )
+      parts.push(CREATOR_JOINS);
+    else parts.push("not joined");
   }
   return parts.join(" · ");
 }
