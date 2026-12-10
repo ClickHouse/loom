@@ -8825,7 +8825,8 @@ async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluste
         assert made.status_code == 200, made.text
     # The third fact conflicts with the first, so its request commits the row again as
     # `conflicted`. A flush that read the head before that mark is refused the search
-    # document and leaves it to the delivery worker, which the server under test may not run.
+    # document and sends it once more onto the marked row; one refused again leaves it to
+    # the delivery worker, which the server under test may not run.
     await _published_or_delivered(pg_conn, org)
 
     async def previewed() -> dict[str, Any] | None:
