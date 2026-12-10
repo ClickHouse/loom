@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError, PreconditionFailedError
@@ -93,30 +93,41 @@ async def admit_named(
     """Refuse a namespace's own values when the TTL that names each namespace would
     then render past the server's `max_query_size` on some table: the ALTER would fail,
     and that table's retention would stop following any change."""
+    value: dict[str, Any] = {"org": org, "namespace": namespace}
+    value |= {"retention_days": retention_days, "warm_days": warm_days}
+    if past := await named_overflow(ch, [value]):
+        raise PreconditionFailedError(
+            f"{past.namespaces} namespaces with their own retention_days or warm_days "
+            f"would render the TTL of {past.table} past the server's max_query_size "
+            f"({past.limit} bytes) on this ClickHouse-only deployment; clear the value of a "
+            "namespace that no longer needs one, or raise max_query_size"
+        )
+
+
+class Overflow(NamedTuple):
+    table: str  # the first table whose TTL would pass the limit
+    namespaces: int  # namespaces with their own values, the given ones included
+    limit: int  # the server's max_query_size
+
+
+async def named_overflow(ch: Any, values: list[dict[str, Any]]) -> Overflow | None:
+    """The first table whose TTL that names each namespace would render past the
+    server's `max_query_size` once each of `values` (org, namespace, retention_days,
+    warm_days) replaces that namespace's own values; None when every table fits."""
+    given = {(v["org"], v["namespace"]) for v in values}
     overrides = [
         o
         for o in await retention_overrides.fetch_namespace_overrides(ch)
-        if (o["org"], o["namespace"]) != (org, namespace)
+        if (o["org"], o["namespace"]) not in given
     ]
-    overrides.append(
-        {
-            "org": org,
-            "namespace": namespace,
-            "retention_days": retention_days,
-            "warm_days": warm_days,
-        }
-    )
+    overrides += values
     limit = await _max_query_size(ch)
     for target, sql, _ in retention_overrides.compute_alters(
         settings, namespace_overrides=overrides
     ):
         if len(retention_overrides.alter_statement(sql).encode()) > limit:
-            raise PreconditionFailedError(
-                f"{len(overrides)} namespaces with their own retention_days or warm_days "
-                f"would render the TTL of {target.table} past the server's max_query_size "
-                f"({limit} bytes) on this ClickHouse-only deployment; clear the value of a "
-                "namespace that no longer needs one, or raise max_query_size"
-            )
+            return Overflow(target.table, len(overrides), limit)
+    return None
 
 
 async def _max_query_size(ch: Any) -> int:

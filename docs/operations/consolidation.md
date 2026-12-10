@@ -24,7 +24,19 @@ move a whole deployment onto new hosts, see
 
 A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox`, `reminder_inbox` and
-`released_aliases` are cleared for the target's owners to set again. Imported memories
+`released_aliases` are cleared for the target's owners to set again. A created
+namespace's own `retention_days` and `warm_days` land as `namespace.register` writes
+them, with change times of the landing's own. A `warm_days` is cleared, and counted as
+`warm_days_cleared` in the receipt, where no table of the target has the warm volume, as
+on ClickHouse Cloud: a warm tier only moves rows between disks. On a ClickHouse-only
+deployment (a server or chDB), where each namespace's value is a case of every table's
+TTL, the plan refuses values that would render a TTL past the target's `max_query_size`,
+and its memories, which keep the source's `created_at`, are written only once the
+installed TTL gives the namespace its value where it is longer than the memory default
+(`LOOM_RETENTION_MEMORY_DAYS`). The server's reconcile pass installs it, so the target's
+server must be running with `retention_reconcile_enabled`; an import that waits three
+reconcile intervals stops with nothing of the content written, and a rerun resumes. The
+CLI on chDB, the only process on its store, installs it itself. Imported memories
 and documents carry `source_class=imported` and the importing command
 (`process:cli:instance`), or the platform admin who asked the server for the import, as
 `actor`. A
