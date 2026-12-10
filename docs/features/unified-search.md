@@ -361,8 +361,9 @@ working memory, profile, pins or a guide change.
   `- [memory:<namespace>/<other key> by=<writer>] <lead> <text>`, directly after the definition's line and never
   under the definition's writer. These lines count in the section's budget and are dropped before the definition's
   line is: one that does not fit is left out and the list goes on. A definition whose state is `suspected` or
-  `confirmed`, and whose other definitions are not all printed, ends with
-  `(disputed: other definitions of this name are not shown)`. Another definition that is itself a hit is printed
+  `confirmed` ends with `(disputed: the definitions of this name may not all be shown in full)` when one of the
+  listed definitions is not printed or its dispute object reads `incomplete`: a definition is left out of the
+  list, a text is cut or withheld, or the name's definitions were not all compared. Another definition that is itself a hit is printed
   once, where it ranks, and its text starts with the lead. A definition whose other definition is already printed
   under an earlier hit starts with the lead that names it. A printed other definition is a served row: the pack's
   receipts name its version and hash, and the `use_guidance` list holds no entry for it. Under a memory search

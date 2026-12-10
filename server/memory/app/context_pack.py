@@ -73,6 +73,7 @@ from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import memory_value, states_reason
 from server.memory.domain.evidence_pack import (
     EvidenceItem,
+    OtherDefinitions,
     PackedEvidence,
     cut_to_fit,
     pack_evidence,
@@ -1368,10 +1369,11 @@ class _MemoryLines:
         self.row_of[item.citation] = hit_row(hit, self.home)
         self.hit_of.setdefault(item.citation, hit)
 
-    def with_other_claims(self) -> tuple[list[EvidenceItem], dict[str, list[str]]]:
+    def with_other_claims(self) -> tuple[list[EvidenceItem], dict[str, OtherDefinitions]]:
         """The section's items with the other claims of its disputed definitions, as the
-        dispute mark of each definition hit serves them, and for `pack_evidence` the
-        citations of each disputed definition's other claims.
+        dispute mark of each definition hit serves them, and for `pack_evidence` each
+        disputed definition's other claims: their citations, and whether the mark lists
+        them all, each with its whole text.
 
         Another claim is data: an item of its own after its definition's line, under a
         lead that prefers no claim, with its own writer label, never the definition's.
@@ -1391,7 +1393,7 @@ class _MemoryLines:
             if key:
                 cited.setdefault(key, item.citation)
         lines: list[EvidenceItem] = []
-        others: dict[str, list[str]] = {}
+        others: dict[str, OtherDefinitions] = {}
         for hit, item, detail, lead, claims in zip(
             self.hits, self.items, details, leads, under, strict=True
         ):
@@ -1410,10 +1412,13 @@ class _MemoryLines:
                 self.row_of[other.citation] = (home, claim.memory_key)
                 self.receipt_of[id(other)] = versions.get(claim.memory_key)
             if detail is not None and disputed(detail):
-                others[item.citation] = [
-                    cited.get(o.memory_key) or f"memory:{home}/{o.memory_key}"
-                    for o in detail.others
-                ]
+                others[item.citation] = OtherDefinitions(
+                    tuple(
+                        cited.get(o.memory_key) or f"memory:{home}/{o.memory_key}"
+                        for o in detail.others
+                    ),
+                    incomplete=detail.incomplete,
+                )
         return lines, others
 
 

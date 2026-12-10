@@ -75,9 +75,10 @@ def author_label(actors: Any) -> str:
 # What the first other claim printed in one pack or one search text ends with: the read
 # that lists every claim of a name.
 DISPUTE_READ = " (every claim: memory.definitions.disputes)"
-# What a disputed definition's line ends with when the pack printed not all of its other
-# claims.
-DISPUTE_UNSHOWN = " (disputed: other definitions of this name are not shown)"
+# What a disputed definition's line ends with when the pack printed not all of the other
+# claims its dispute object lists, or the object is `incomplete`: a claim is left out, a
+# text is cut or withheld, or the name's definitions were not all compared.
+DISPUTE_UNSHOWN = " (disputed: the definitions of this name may not all be shown in full)"
 _NO_TEXT = "(text not shown)"
 
 

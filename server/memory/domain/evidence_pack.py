@@ -7,7 +7,7 @@ bounded bullets for context.pack and future search/evidence surfaces.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 from server.memory.domain import code_change, session_change
@@ -75,6 +75,16 @@ class PackedEvidence:
     # The item printed for each of `citations`, in their order: of the items that share a
     # citation one is printed.
     kept: list[EvidenceItem] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class OtherDefinitions:
+    """The other claims of one disputed definition, as the list that prints it reads its
+    dispute object."""
+
+    citations: tuple[str, ...]  # of the claims the object lists
+    # The object's `incomplete`: it lists not every claim, or not every text whole.
+    incomplete: bool = False
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
@@ -212,8 +222,8 @@ class _Lines:
     """The lines of one list as they are fitted inside its budget."""
 
     char_budget: int
-    # By the citation of a disputed definition, the citations of its other claims.
-    others: Mapping[str, Collection[str]]
+    # By the citation of a disputed definition, its other claims.
+    others: Mapping[str, OtherDefinitions]
     lines: list[str] = field(default_factory=list)
     kept: list[EvidenceItem] = field(default_factory=list)
     served: list[str] = field(default_factory=list)  # the code state of each kept line
@@ -221,12 +231,16 @@ class _Lines:
     printed: set[str] = field(default_factory=set)
 
     def unshown(self, kept: list[EvidenceItem], printed: set[str]) -> list[bool]:
-        """For each of `kept`, whether it is a disputed definition with another claim
-        that is not in `printed`."""
-        return [
-            not item.follows and not printed.issuperset(self.others.get(item.citation, ()))
-            for item in kept
-        ]
+        """For each of `kept`, whether it is a disputed definition whose other claims
+        the list does not show whole: one its dispute object lists is not in `printed`,
+        or the object is incomplete."""
+        owed: list[bool] = []
+        for item in kept:
+            other = None if item.follows else self.others.get(item.citation)
+            owed.append(
+                other is not None and (other.incomplete or not printed.issuperset(other.citations))
+            )
+        return owed
 
     def add(self, item: EvidenceItem, line: str) -> bool:
         """Keep `line` when it fits with the sentences the list then opens with and the
@@ -256,7 +270,7 @@ def pack_evidence(
     *,
     char_budget: int,
     max_per_group: int = 3,
-    others: Mapping[str, Collection[str]] | None = None,
+    others: Mapping[str, OtherDefinitions] | None = None,
 ) -> PackedEvidence:
     """Render a bounded, source-diverse evidence list.
 
@@ -272,9 +286,10 @@ def pack_evidence(
     An item that `follows` another is outside the sort and the group cap: it is printed
     directly after that item's line when that line was kept, inside the budget, and one
     that does not fit is skipped without ending the list. The first one printed ends
-    with `DISPUTE_READ`. `others` names, by the citation of a disputed definition, the
-    citations of its other claims: a kept definition with one of them not printed ends
-    with `DISPUTE_UNSHOWN`, whose room is counted from when its line is fitted.
+    with `DISPUTE_READ`. `others` holds, by the citation of a disputed definition, its
+    other claims: a kept definition ends with `DISPUTE_UNSHOWN` when one of them is not
+    printed or its dispute object is incomplete, and the room of that note is counted
+    from when its line is fitted.
     """
 
     if char_budget <= 0 or not items:

@@ -21,7 +21,7 @@ from server.memory.domain.context_layout import (
     dispute_items,
     place_dispute_items,
 )
-from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
+from server.memory.domain.evidence_pack import EvidenceItem, OtherDefinitions, pack_evidence
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.use_guidance import (
     DefinitionDisputeDetail,
@@ -233,20 +233,54 @@ async def test_dropped_items_leave_the_disputed_suffix(monkeypatch: pytest.Monke
         ]
 
 
+async def test_an_incomplete_dispute_owes_the_note_with_every_listed_definition_printed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = [_other(B), _other(C), _other(D)]
+    keys = ["[memory:n/definition/a", *(f"[memory:n/{o.memory_key}" for o in listed)]
+    # The search left a definition out of the three it lists, or cut or withheld a text.
+    state = await _memories(monkeypatch, [_hit(A, _detail(*listed, incomplete=True))])
+    lines = _items(state.sections["memories"])
+    assert [line.split(" ")[1] for line in lines] == keys
+    assert lines[0] == f"- [memory:n/definition/a by=unknown] thirty days{DISPUTE_UNSHOWN}"
+    assert state.sections["memories"].count(DISPUTE_UNSHOWN) == 1
+    assert DISPUTE_UNSHOWN == (
+        " (disputed: the definitions of this name may not all be shown in full)"
+    )
+    assert not state.section_meta["memories"]["evidence_truncated"]
+    # A dispute that lists every definition whole, all printed, owes no note.
+    state = await _memories(monkeypatch, [_hit(A, _detail(*listed))])
+    assert [line.split(" ")[1] for line in _items(state.sections["memories"])] == keys
+    assert DISPUTE_UNSHOWN not in state.sections["memories"]
+    # Definitions that both stand say nothing of what is not shown.
+    for standing in ("alternatives", "allowed"):
+        detail = _detail(*listed, state=standing, incomplete=True)
+        state = await _memories(monkeypatch, [_hit(A, detail)])
+        assert DISPUTE_UNSHOWN not in state.sections["memories"]
+
+
 def test_the_suffix_room_is_counted_when_the_definition_is_fitted() -> None:
     served = EvidenceItem(citation="memory:n/a", text="thirty days", score=1.0)
     line = "- [memory:n/a] thirty days"
-    others = {"memory:n/a": ["memory:n/b"]}
+    others = {"memory:n/a": OtherDefinitions(("memory:n/b",))}
     # The line alone fits, the line with the suffix it would owe does not.
     short = pack_evidence([served], char_budget=len(line) + len(DISPUTE_UNSHOWN) - 1, others=others)
     assert (short.rendered, short.truncated) == ("", True)
-    fits = pack_evidence([served], char_budget=len(line) + len(DISPUTE_UNSHOWN), others=others)
+    room = len(line) + len(DISPUTE_UNSHOWN)
+    fits = pack_evidence([served], char_budget=room, others=others)
     assert fits.rendered == line + DISPUTE_UNSHOWN
     # A printed claim frees the room: the same budget holds the pair with no suffix.
     claim = EvidenceItem(citation="memory:n/b", text="x", follows="memory:n/a")
     pair = f"{line}\n- [memory:n/b] x{DISPUTE_READ}"
-    packed = pack_evidence([served, claim], char_budget=len(pair), others=others)
+    packed = pack_evidence([served, claim], char_budget=room, others=others)
     assert (packed.rendered, packed.citations) == (pair, ["memory:n/a", "memory:n/b"])
+    # An incomplete dispute owes the suffix with its claim printed, and counts its room.
+    partial = {"memory:n/a": OtherDefinitions(("memory:n/b",), incomplete=True)}
+    noted = f"{line}{DISPUTE_UNSHOWN}\n- [memory:n/b] x{DISPUTE_READ}"
+    packed = pack_evidence([served, claim], char_budget=len(noted) - 1, others=partial)
+    assert (packed.rendered, packed.truncated) == (line + DISPUTE_UNSHOWN, True)
+    packed = pack_evidence([served, claim], char_budget=len(noted), others=partial)
+    assert (packed.rendered, packed.truncated) == (noted, False)
 
 
 async def test_a_claim_that_is_also_a_hit_is_printed_once_with_the_lead(
