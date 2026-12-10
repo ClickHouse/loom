@@ -1350,6 +1350,18 @@ def test_a_claude_plugin_from_before_is_left_as_it_is(
     assert "Your agents keep the Loom setup they had." in result.stdout
 
 
+def test_both_claude_plugins_listed_name_the_old_one(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, _ = install
+    _start_stubs(installer_env)
+    listing = "  ❯ clickhouse-loom@loom\\n  ❯ loom@loom\\n    Status: ✔ enabled"
+    _agent_cli(installer_env, "claude", listing)
+    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
+    assert result.returncode == 0, result.stderr
+    assert "claude plugin uninstall loom@loom" in result.stdout
+
+
 def test_a_clickhouse_loom_plugin_is_left_as_it_is(install, installer_env: dict[str, str]) -> None:
     """An install of the renamed plugin is reconfigured in place, not removed."""
     run, _ = install

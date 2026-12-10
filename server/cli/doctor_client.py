@@ -475,30 +475,37 @@ def claude_code_checks(
                 f"no user-scope MCP server in ~/.claude.json points at {base_url} "
                 "and the plugin is not installed. Fix: `claude plugin marketplace add "
                 "ClickHouse/loom && claude plugin install clickhouse-loom@loom --config "
-                f'"server_url={base_url.rstrip("/")}/mcp?toolset=coding&schema_profile=plugin"`,'
+                f'"server_url={_plugin_endpoint(base_url)}"`,'
                 " or `loom install --client claude-code`.",
             )
         )
-    out.append(
-        (
-            "client:claude-code:plugin",
-            WARN,
-            "`loom@loom` is installed: the marketplace lists the plugin as "
-            "clickhouse-loom, so this install gets no updates, and beside "
-            "clickhouse-loom@loom both load. Fix: " + _claude_reinstall("loom@loom") + ".",
+    name = "client:claude-code:plugin"
+    if "loom@loom" in _claude_plugin_ids(home) and (
+        _claude_settings(home, "enabledPlugins").get("loom@loom") is not False
+    ):
+        reinstall = _claude_reinstall("loom@loom", _plugin_endpoint(base_url))
+        out.append(
+            (
+                name,
+                WARN,
+                "`loom@loom` is installed: the marketplace lists the plugin as "
+                "clickhouse-loom, so this install gets no updates, and beside "
+                f"clickhouse-loom@loom both load. Fix: {reinstall}.",
+            )
         )
-        if "loom@loom" in _claude_plugin_ids(home)
-        else ("client:claude-code:plugin", PASS, "the loom plugin (hooks + skills) is present")
-        if plugin
-        else (
-            "client:claude-code:plugin",
-            WARN,
-            "the loom plugin is not installed: no hooks, no primer, no capture. Fix: "
-            "`claude plugin marketplace add ClickHouse/loom && "
-            "claude plugin install clickhouse-loom@loom --config "
-            f'"server_url={base_url.rstrip("/")}/mcp?toolset=coding&schema_profile=plugin"`.',
+    elif plugin:
+        out.append((name, PASS, "the loom plugin (hooks + skills) is present"))
+    else:
+        out.append(
+            (
+                name,
+                WARN,
+                "the loom plugin is not installed: no hooks, no primer, no capture. Fix: "
+                "`claude plugin marketplace add ClickHouse/loom && "
+                "claude plugin install clickhouse-loom@loom --config "
+                f'"server_url={_plugin_endpoint(base_url)}"`.',
+            )
         )
-    )
     return out
 
 
@@ -513,8 +520,8 @@ def claude_plugin_installed(home: Path) -> bool:
     mount from `.mcp.json`) — the same three signals the doctor always read."""
     data = home / ".claude" / "plugins" / "data"
     return (
-        (data / "clickhouse-loom").is_dir()
-        or (data / "loom").is_dir()
+        (data / "loom").is_dir()
+        or bool(_claude_plugin_ids(home))
         or _mentions(
             home / ".claude" / "plugins" / "known_marketplaces.json", "ClickHouse/loom", "loom"
         )
@@ -950,13 +957,19 @@ def claude_plugin_install(home: Path) -> Path | None:
     return found[1] if found else None
 
 
-def _claude_reinstall(plugin_id: str) -> str:
+def _plugin_endpoint(base_url: str) -> str:
+    return f"{base_url.rstrip('/')}/mcp?toolset=coding&schema_profile=plugin"
+
+
+def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:
     """The command that replaces `plugin_id`. Installing `clickhouse-loom@loom`
     beside `loom@loom` loads both plugins, so the old id is removed first, and a
-    marketplace cloned before it listed `clickhouse-loom` is refreshed."""
+    marketplace cloned before it listed `clickhouse-loom` is refreshed. Options
+    are stored per plugin id, so `server_url` is given again."""
     return (
         "`claude plugin marketplace update loom && claude plugin uninstall "
-        f"{plugin_id} && claude plugin install clickhouse-loom@loom`"
+        f"{plugin_id} && claude plugin install clickhouse-loom@loom "
+        f'--config "server_url={endpoint}"`'
     )
 
 

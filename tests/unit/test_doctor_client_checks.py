@@ -397,10 +397,19 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
     assert _grades(checks)["client:claude-code:plugin"] == "WARN"
     assert _detail(checks, "client:claude-code:plugin").endswith(
         "Fix: `claude plugin marketplace update loom && claude plugin uninstall loom@loom "
-        "&& claude plugin install clickhouse-loom@loom`."
+        "&& claude plugin install clickhouse-loom@loom "
+        '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`.'
     )
+    # a disabled loom@loom does not load, so it is not named
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"loom@loom": False}})
+    )
+    assert (
+        _grades(dc.claude_code_checks(tmp_path, "https://loom.test"))["client:claude-code:plugin"]
+        == "PASS"
+    )
+    (tmp_path / ".claude" / "settings.json").unlink()
     record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
-    (tmp_path / ".claude" / "plugins" / "data" / "clickhouse-loom").mkdir(parents=True)
     assert (
         _grades(dc.claude_code_checks(tmp_path, "https://loom.test"))["client:claude-code:plugin"]
         == "PASS"

@@ -259,7 +259,8 @@ def test_a_renamed_install_is_told_its_own_commands(home: Path) -> None:
     shutil.rmtree(install)
     assert _checks(home)["client:claude-code:node"][1].endswith(
         "Fix: `claude plugin marketplace update loom && claude plugin uninstall "
-        "clickhouse-loom@loom && claude plugin install clickhouse-loom@loom`."
+        "clickhouse-loom@loom && claude plugin install clickhouse-loom@loom "
+        '--config "server_url=<endpoint>"`.'
     )
 
 
@@ -329,7 +330,8 @@ def test_a_plugin_with_the_launcher_wiring_is_named(home: Path) -> None:
         dc.WARN,
         f"the installed plugin at {install} starts its hooks through an older wiring this "
         "check does not judge. Fix: `claude plugin marketplace update loom && "
-        "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom`.",
+        "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
+        '--config "server_url=<endpoint>"`.',
     )
 
 
@@ -340,7 +342,8 @@ def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
         dc.WARN,
         f"the installed plugin at {launcher.parent.parent} is not on disk. Fix: "
         "`claude plugin marketplace update loom && claude plugin uninstall loom@loom && "
-        "claude plugin install clickhouse-loom@loom`.",
+        "claude plugin install clickhouse-loom@loom "
+        '--config "server_url=<endpoint>"`.',
     )
 
 

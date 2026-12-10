@@ -23,7 +23,7 @@ adapters).
 | AX sandboxed tasks                         | [`ax/`](ax/README.md)                                                                                | none: the agent calls Loom over MCP or the SDK                                                            | steps 1–4 of [`ax/README.md`](ax/README.md)                                                                                                                  | the task's image                            | writer token in a Kubernetes Secret, injected by Substrate's egress gateway; never in the Task |                                                                                              |
 | Git repositories holding OKF bundles       | [`okf-ci/`](okf-ci/README.md)                                                                        | push, pull request                                                                                        | copy `okf-lint.yml` to `.github/workflows/`, pin `LOOM_REF`                                                                                                  | GitHub Actions, uv                          | none: the lint is offline; `contents: read`                                                    | actionlint; `loom okf-lint` is covered by `tests/unit/test_okf_lint.py`                      |
 
-Install either the `loom` plugin or `loom-code-skill`, not both: each ships a
+Install either the `clickhouse-loom` plugin or `loom-code-skill`, not both: each ships a
 skill named `loom-code`, and the model would see two. The `loom` skill is the
 usage guide for an agent with no plugin; the plugin's own skills cover the same
 ground, and an SDK or HTTP agent fetches the guide with the experimental `mentor.guide`.
