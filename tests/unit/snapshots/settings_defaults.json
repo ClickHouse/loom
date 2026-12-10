@@ -1130,6 +1130,7 @@
  "otel_exporter": "",
  "otel_exporter_otlp_endpoint": "",
  "otel_gauge_heartbeat_s": 0,
+ "otel_invariants_orgs_per_pass": 200,
  "otel_invariants_probe_s": 3600,
  "otel_metrics_cardinality_limit": 20000,
  "otel_metrics_delta_temporality": false,

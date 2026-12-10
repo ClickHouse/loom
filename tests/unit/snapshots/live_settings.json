@@ -384,6 +384,7 @@
  "observe_skip_tools",
  "org_registry_required",
  "org_reserved_names",
+ "otel_invariants_orgs_per_pass",
  "pg_acquire_wait_ms",
  "pg_erasure_page_rows",
  "pg_payload_restore_horizon_minutes",

@@ -11,8 +11,8 @@ from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespac
 
 # Every (org, namespace) holding a live memory row and no loom.namespaces row of any
 # version: a FINAL scan of every tenant's memory, run by hand from `loom namespaces-adopt`.
-# The invariants census in server/observability/otel_probes.py must count the same names
-# (tests/integration/test_state_census_one_pass.py).
+# Over a full rotation, the invariants census in server/observability/otel_probes.py must
+# count the same names (tests/integration/test_state_census_one_pass.py).
 UNREGISTERED_LIVE_SQL = """
 SELECT m.org AS org, m.namespace AS namespace, count() AS live_rows,
        max(m.created_at) AS last_write
