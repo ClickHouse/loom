@@ -945,14 +945,14 @@ class AnalysisUnavailableError(LoomServerError):
 
 
 class AssistantUnavailableError(LoomServerError):
-    """The native assistant cannot answer: it is disabled, lacks a provider, model, model
-    price or credentials, has a zero answer ceiling, or uses a route the required inference
-    gateway refuses. That gateway refuses Bedrock, Vertex and a local model at a host it
-    does not list. With auth off the assistant also refuses while the revocation list or
-    signing keyring its answer tokens are checked against is not fresh, retryable since
-    each clears once the process next reads its own table
-    (loom.revoked_tokens or loom.signing_keys) from ClickHouse. `detail.reason` names the
-    refusal; `/v1/health` reports a configured assistant that cannot answer."""
+    """The native assistant cannot answer: it is disabled, lacks a provider, model, price or
+    credentials, has a zero answer ceiling, or uses a route Loom refuses while the inference
+    gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
+    LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
+    the revocation list or signing keyring its answer tokens are checked against is not fresh,
+    retryable since each clears once the process next reads its own table (loom.revoked_tokens
+    or loom.signing_keys) from ClickHouse. `detail.reason` names the refusal; `/v1/health`
+    reports a configured assistant that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503

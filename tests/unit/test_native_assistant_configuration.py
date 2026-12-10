@@ -194,9 +194,9 @@ def test_a_local_model_behind_a_gateway_needs_its_price_reference(configured, mo
     if route == "workload_bearer":
         monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
         monkeypatch.setattr(service.gateway, "keyless", service.gateway.bearing)
-    else:
-        monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
-        monkeypatch.setattr(settings, "local_llm_base_url", "https://gateway.example/v1")
+        monkeypatch.setattr(type(settings), "gateway_required", lambda _: True)
+    monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
+    monkeypatch.setattr(settings, "local_llm_base_url", "https://gateway.example/v1")
     assert service.current_definition().price_model == "routed-model-alias"
     assert service.configuration_error() == "model_price_unknown"
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
