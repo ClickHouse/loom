@@ -224,6 +224,11 @@ def test_identity_merge_needs_the_same_kind_and_an_equal_key() -> None:
         "fuzzy",
         1.0,
     )
+    # Of the spellings stored apart, the plain one takes the join.
+    decision = choose_canonical_candidate(
+        "server/x.py:469", ["/server/x.py", "a/server/x.py", "server/x.py"]
+    )
+    assert (decision.canonical_text, decision.confidence) == ("server/x.py", 1.0)
     # A diff prefix on a directory without a file extension: two kinds, no identity
     # merge, and the score (0.93) keeps them apart.
     decision = choose_canonical_candidate("a/docs/api", ["docs/api"])
@@ -333,4 +338,37 @@ async def test_evidence_never_renames_a_file_onto_a_line_of_it(
     assert resolved == {"src/app/x.py:470": "src/app/x.py"}
     assert ch.inserted("loom.entity_canonical_map") == [
         {**_written("src/app/x.py:470", "src/app/x.py", 1.0, "fuzzy", 1), "created_at": NOW}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_line_as_long_as_the_files_spelling_never_renames_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _map_ch(monkeypatch, [_row("a/server/x.py", "a/server/x.py", 0)])
+    resolved = await resolve_entities_for_write(
+        ch, org="o", namespace="n", entity_texts=["server/x.py:9"]
+    )
+    assert resolved == {"server/x.py:9": "a/server/x.py"}
+    assert ch.inserted("loom.entity_canonical_map") == [
+        {**_written("server/x.py:9", "a/server/x.py", 1.0, "fuzzy", 1), "created_at": NOW}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_evidence_still_picks_between_a_urls_schemes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _map_ch(monkeypatch, [_row("http://example.com/api", "http://example.com/api", 0)])
+    resolved = await resolve_entities_for_write(
+        ch, org="o", namespace="n", entity_texts=["https://example.com/api"]
+    )
+    assert resolved == {"https://example.com/api": "https://example.com/api"}
+    score = entity_resolution.entity_similarity("http://example.com/api", "https://example.com/api")
+    assert sorted(ch.inserted("loom.entity_canonical_map"), key=lambda r: r["mention_text"]) == [
+        _written("http://example.com/api", "https://example.com/api", score, "fuzzy", 0),
+        {
+            **_written("https://example.com/api", "https://example.com/api", 1.0, "self", 1),
+            "created_at": NOW,
+        },
     ]

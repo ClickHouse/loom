@@ -207,13 +207,16 @@ class PreparedCandidates(list[PreparedCandidate]):
         return got
 
     def candidate_with_key(self, kind: str, key: str) -> str | None:
-        """The candidate of this kind with this identity key, the first in sort
-        order; the index is built on the first identifier-shaped mention."""
+        """The candidate of this kind with this identity key, the shortest (the
+        plain `x.py` over `a/x.py` or `x.py:9`), the first in sort order on a tie; the
+        index is built on the first identifier-shaped mention."""
         if self._identities is None:
             self._identities = {}
             for canon, _compact, _l, _cl in self:
                 if found := identifier_kind(canon):
-                    self._identities.setdefault((found, identifier_key(canon)), canon)
+                    held = self._identities.get(at := (found, identifier_key(canon)))
+                    if held is None or len(canon) < len(held):
+                        self._identities[at] = canon
         return self._identities.get((kind, key))
 
 
@@ -405,9 +408,14 @@ def _redirected(
 
 
 def _decorates(mention: str, canonical: str) -> bool:
-    """Whether the mention is a longer spelling of the canonical's identifier
-    (`src/x.py:469` or `a/src/x.py` for `src/x.py`): evidence never renames a node onto it."""
-    return len(mention) > len(canonical) and identifier_key(mention) == identifier_key(canonical)
+    """Whether the mention spells the canonical's file no shorter (`src/x.py:469` or
+    `a/src/x.py` for `src/x.py`; `x.py:9` for `a/x.py`): evidence never renames a node onto
+    it. A URL's two schemes are left to the evidence."""
+    return (
+        len(mention) >= len(canonical)
+        and identifier_kind(mention) == "file"
+        and identifier_key(mention) == identifier_key(canonical)
+    )
 
 
 async def resolve_entities_for_write(
