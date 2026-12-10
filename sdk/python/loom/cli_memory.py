@@ -746,8 +746,9 @@ def _run_consolidate_preview(args: argparse.Namespace, base_url: str | None) -> 
     """`--out FILE`: one dry run, written to the file as answered and printed."""
     if args.only:
         raise ValueError("--only names clusters of --apply <file>")
-    # Checked before the model calls are paid for.
-    folder = Path(args.out).resolve().parent
+    # Checked before the model calls are paid for. The write replaces a symbolic link
+    # with the file, so the folder it needs is the link's, not its target's.
+    folder = Path(args.out).parent
     if not folder.is_dir():
         raise ValueError(f"--out: the folder of {_line(args.out)} does not exist")
     if Path(args.out).is_dir() or not os.access(folder, os.W_OK | os.X_OK):

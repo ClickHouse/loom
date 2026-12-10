@@ -1393,6 +1393,30 @@ def test_out_and_apply_together_are_refused(
     assert wire.calls == [] and not (tmp_path / "other.json").exists()
 
 
+def test_out_that_is_a_link_is_checked_in_the_folder_of_the_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The write replaces a symbolic link with the file, so the folder that must be
+    writable is the link's: the folder of the link's target is not read."""
+    answer = _previewed(1)
+    wire = _wired(monkeypatch, tmp_path, _Merges(answer))
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "kept.json").write_text("kept", encoding="utf-8")
+    (locked / "link.json").symlink_to(tmp_path / "elsewhere.json")
+    locked.chmod(0o500)
+    link = tmp_path / "latest.json"
+    link.symlink_to(locked / "kept.json")
+    code, _, _ = _merge(capsys, "--out", str(link))
+    assert code == 0 and len(wire.calls) == 1
+    assert not link.is_symlink() and json.loads(link.read_text(encoding="utf-8")) == answer
+    assert (locked / "kept.json").read_text(encoding="utf-8") == "kept"
+    if os.geteuid():  # the superuser writes to a folder of any mode
+        code, out, err = _merge(capsys, "--out", str(locked / "link.json"))
+        assert (code, out) == (1, "") and "cannot be written" in err
+        assert len(wire.calls) == 1 and not (tmp_path / "elsewhere.json").exists()
+
+
 @pytest.mark.parametrize(
     ("status", "reason", "line", "counts"),
     [
