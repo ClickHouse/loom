@@ -503,12 +503,17 @@ def _new_table_layout(ch: Client, codec: CodecSettings) -> tuple[int | None, str
         )
     if not codec.codec:
         return None, (
-            f"vector tables created plain: {CODEC_SETTING} is held at 0 here; "
+            f"vector tables created plain: {CODEC_SETTING} is held at 0 here (on ClickHouse "
+            "Cloud a settings-profile override turns it on, "
+            "docs/operations/deployment.md#recommended-clickhouse-settings); "
             "scripts/ops/vector_codec_rebuild.py codes them once it is on"
         )
     width = _install_vector_width(ch)
     if width is None:
-        return None, "vector tables created plain, as the install's existing ones are"
+        return None, (
+            "vector tables created plain, as the install's existing ones are; "
+            "scripts/ops/vector_codec_rebuild.py codes them in a maintenance window"
+        )
     if not codable(width):
         return None, (
             f"vector tables created plain: width {width} is not a multiple of 8, "
@@ -520,6 +525,21 @@ def _new_table_layout(ch: Client, codec: CodecSettings) -> tuple[int | None, str
             f"general codec after it ({CHAIN_SETTING} is held at 0 here)"
         )
     return width, "Quantized codec available: fresh vector tables are created coded"
+
+
+def _plain_install_refused(ch: Client) -> bool:
+    """With LOOM_VECTOR_CODEC_REQUIRED on, whether new vector tables would be created
+    plain, said on stderr. A property of the install, not of the pending files: `main`
+    asks before the lease and the migrator's own tables, so a refused run sends nothing."""
+    from server.settings import settings
+
+    if not settings.vector_codec_required:
+        return False
+    width, layout = _new_table_layout(ch, _codec_settings(ch))
+    if width is not None:
+        return False
+    print(f"  ✗ LOOM_VECTOR_CODEC_REQUIRED is on: {layout}", file=sys.stderr)
+    return True
 
 
 DIMENSIONS_SETTING = "allow_dimensions_outside_sorting_key"
@@ -1006,6 +1026,9 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
     if report.stranded:
         # Fail closed: running the baseline would skip the replaced files this
         # database lacks, and recording it would claim their schema.
+        return 1
+
+    if _plain_install_refused(ch):
         return 1
 
     # The ledger is classified against every file; the target limits only what runs.

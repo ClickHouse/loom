@@ -222,7 +222,11 @@ def test_the_journal_files() -> None:
         "173_memory_embeddings_dim_index.sql",
         "174_memory_vectors.sql",
         "175_local_org_directory.sql",
-        "176_code_file_corpus_revision.sql",
+        "176_retention_restamp.sql",
+        "177_org_usage.sql",
+        "178_ttl_merge_interval.sql",
+        "179_code_file_corpus_revision.sql",
+        "180_code_symbol_corpus_revision.sql",
     ]
 
 

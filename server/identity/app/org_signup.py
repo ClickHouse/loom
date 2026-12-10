@@ -84,13 +84,24 @@ def _refused(status: int, *, code: str, message: str) -> HTTPException:
 
 
 def _gate() -> None:
-    """The routes' one gate: on, on the first cell or with no router, with mail."""
+    """The routes' one gate: on, on the first cell or with no router, with mail; with no
+    router, with the default org limits set."""
     here = org_admins.local() or (bool(settings.cell) and cell.is_first() is not False)
     if not settings.self_signup_new_org or not here:
         raise _refused(
             404,
             code="ORG_SIGNUP_DISABLED",
             message="org sign-up is off; ask a platform admin for an org",
+        )
+    if org_admins.local() and not (
+        settings.org_default_max_memories and settings.org_default_max_documents
+    ):
+        # Every signed-up org is held to the default limits: with no router both are set.
+        raise _refused(
+            503,
+            code="ORG_SIGNUP_NEEDS_QUOTA",
+            message="org sign-up needs LOOM_ORG_DEFAULT_MAX_MEMORIES and "
+            "LOOM_ORG_DEFAULT_MAX_DOCUMENTS set; ask the operator",
         )
     if settings.cell and cell.is_first() is None:
         raise _refused(503, code="BACKEND_UNAVAILABLE", message="this cell is starting; retry")
@@ -228,7 +239,10 @@ async def verify(request: Request) -> Response:
             return _page(f"<h2>Org {html.escape(org)} exists</h2><p>Sign up for another.</p>", 409)
         raise
     metrics.record_org_signup()
-    return _claim_page(org, email, claim)
+    # An org the router placed on another cell is claimed at that cell's host: this page
+    # links to its claim form, since this server refuses a form posting across sites.
+    elsewhere = row.get("host", "") if row.get("cell", "") != settings.cell else ""
+    return _claim_page(org, email, claim, elsewhere)
 
 
 async def _admitted(email: str, address: str) -> Response | None:
@@ -257,21 +271,32 @@ async def _admitted(email: str, address: str) -> Response | None:
     return None
 
 
-def _claim_page(org: str, email: str, claim: str) -> Response:
+def _claim_page(org: str, email: str, claim: str, host: str = "") -> Response:
+    """The page a link's create answers: the claim, shown once, and a form posting it to
+    this host's landing, or with `host` a link to the claim form on the org's cell."""
     if not claim:
         return _page(
             f"<h2>Org {html.escape(org)} was created</h2><p>Its owner claim is shown only "
             "when this link creates the org. If you do not have it, a platform admin can "
             "reissue it.</p>"
         )
+    shown = (
+        f"<h2>Org {html.escape(org)} was created</h2><p>Its owner claim, shown once:</p>"
+        f"<p><code>{html.escape(claim)}</code></p>"
+    )
+    if host:
+        url = html.escape(f"https://{host}{org_claims.CLAIM_PATH}")
+        return _page(
+            f"{shown}<p>Your org is served at <b>{html.escape(host)}</b>. Open "
+            f'<a href="{url}">its claim form</a> and enter the org, this claim and '
+            f"{html.escape(email)}; you sign in there from then on.</p>"
+        )
     hidden = "".join(
         f'<input type="hidden" name="{k}" value="{html.escape(v)}">'
         for k, v in (("org", org), ("claim", claim), ("email", email))
     )
     return _page(
-        f"<h2>Org {html.escape(org)} was created</h2><p>Its owner claim, shown once:</p>"
-        f"<p><code>{html.escape(claim)}</code></p>"
-        f'<form method="post" action="{org_claims.CLAIM_PATH}">{hidden}'
+        f'{shown}<form method="post" action="{org_claims.CLAIM_PATH}">{hidden}'
         '<button type="submit">Claim it now</button></form>'
     )
 

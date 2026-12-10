@@ -95,6 +95,7 @@ CACHE_NAMES = frozenset(
         "identity.visibility",
         "llm.gateway_held",
         "llm.identity",
+        "storage.retention_backfills",
         "storage.warm_volume_tables",
         "transport.budget_windows",
         "transport.mcp_agents",

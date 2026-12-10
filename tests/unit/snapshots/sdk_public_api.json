@@ -1173,6 +1173,10 @@
               "body",
               "options"
             ],
+            "source_worker_disconnect": [
+              "body",
+              "options"
+            ],
             "source_worker_enroll": [
               "body",
               "options"
@@ -1853,7 +1857,15 @@
               "body",
               "options"
             ],
+            "retention": [
+              "body",
+              "options"
+            ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_retention": [
               "body",
               "options"
             ],
@@ -2938,6 +2950,9 @@
               "body"
             ],
             "sso_unlink": [
+              "body"
+            ],
+            "tenant_quota_set": [
               "body"
             ],
             "token_mint": [
@@ -4064,6 +4079,7 @@
         "revision_runs": [
           "key",
           "kind",
+          "report_id",
           "since",
           "until",
           "limit",

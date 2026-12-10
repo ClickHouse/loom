@@ -129,14 +129,16 @@ def test_reconciliation_stub_carries_the_embedder_model() -> None:
     src = (
         Path(__file__).resolve().parents[2] / "server" / "memory" / "workers" / "embedding.py"
     ).read_text()
-    block = src.split("orphans = await memory_repo.find_memories_without_embedding_rows", 1)
-    assert len(block) == 2, "reconciliation pass is missing"
-    stub_build = block[1].split("find_embedding_stubs", 1)[0]
-    assert "embedding_model=embedder.model_name" in stub_build, (
-        "the reconciliation stub must carry the embedder's model name; an empty or "
-        "mismatched model makes the row unreplaceable and re-embedded forever"
-    )
-    assert 'embedding_model=""' not in stub_build
+    assert "await _queue_orphans(cfg, embedder.model_name" in src, "reconciliation is missing"
+    body = src.split("async def _queue_orphans(", 1)[1].split("\nasync def ", 1)[0]
+    queues = body.split("queue_heads_for_embedding(")[1:]
+    assert queues, "the reconciliation queues no stub"
+    for call in queues:
+        assert call.split(")", 1)[0].endswith("embedding_model=model"), (
+            "the reconciliation stub must carry the embedder's model name; an empty or "
+            "mismatched model makes the row unreplaceable and re-embedded forever"
+        )
+    assert 'embedding_model=""' not in body
 
 
 def test_embedder_is_available_before_reconciliation() -> None:

@@ -516,7 +516,7 @@ def _raise_router_refusal(
     if status == 409 and code == "ORG_EXISTS":
         raise OrgExistsError(reason, org)
     if status == 409 and code == "CELL_FULL":
-        raise CellFullError(reason, settings.cell)
+        raise CellFullError(reason)
     if status == 409 and code == "PRECONDITION_FAILED":
         raise PreconditionFailedError(reason, reason="version")
     if status == 409 and code == "OWNER_CLAIM_SPENT":

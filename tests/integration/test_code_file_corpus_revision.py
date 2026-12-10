@@ -218,6 +218,8 @@ async def _settle(repo, cfg):
         "corpus_revision": revision,
         "hierarchy_revision": await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace),
         "symbol_revision": await repo.symbol_resolution_revision(cfg.org, cfg.namespace),
+        "symbol_corpus_revision": await repo.symbol_corpus_revision(cfg.org, cfg.namespace),
+        "symbol_checked_at": repair.time.time(),
         "corpus_checked_at": repair.time.time(),
     }
     await repair.write(repo, cfg, detail)
@@ -350,3 +352,172 @@ async def test_abandoned_view_failure_is_found_by_periodic_validation(
         assert (await _prepare(repo, cfg))["completed"]
     clock.now = settled["corpus_checked_at"] + 10
     assert not (await _prepare(repo, cfg))["completed"]
+
+
+@pytest.mark.parametrize("tier", ["treesitter", "scip"])
+@pytest.mark.parametrize("direct", [False, True], ids=["repo", "direct"])
+async def test_symbol_counter_observes_direct_writes_tombstones_and_restore(corpus, tier, direct):
+    repo, cfg = corpus
+    row = build_row(
+        "code_symbols",
+        org=cfg.org,
+        namespace=cfg.namespace,
+        path="a.cpp",
+        tier=tier,
+        qualified_name="helper",
+        symbol_id="helper",
+        name="helper",
+        kind="function",
+    )
+    assert await repo.symbol_corpus_revision(cfg.org, cfg.namespace) == 0
+    for number, tombstoned in enumerate((None, naive_utc_now(), None), 1):
+        changed = {**row, "version": row["version"] + number, "tombstoned_at": tombstoned}
+        if direct:
+            await repo._ch.insert("loom.code_symbols", [changed])
+        else:
+            await repo.insert_rows("code_symbols", [changed])
+        assert await CodeRepo().symbol_corpus_revision(cfg.org, cfg.namespace) == number
+    assert await repo.symbol_corpus_revision(cfg.org, "other") == 0
+    assert await repo.symbol_corpus_revision(unique_org("symbols"), cfg.namespace) == 0
+
+
+@pytest.mark.parametrize("change", ["span", "signature"])
+async def test_symbol_only_write_invalidates_completed_receipt(corpus, monkeypatch, change):
+    repo, cfg = corpus
+    row = build_row(
+        "code_symbols",
+        org=cfg.org,
+        namespace=cfg.namespace,
+        path="a.cpp",
+        tier="scip",
+        qualified_name="helper",
+        symbol_id="helper",
+        name="helper",
+        kind="function",
+    )
+    await repo.insert_rows("code_symbols", [row])
+    settled = await _settle(repo, cfg)
+    digest = AsyncMock(wraps=repo.symbol_resolution_revision)
+    monkeypatch.setattr(repo, "symbol_resolution_revision", digest)
+    changed = {**row, "version": row["version"] + 1}
+    changed.update({"start_line": 10} if change == "span" else {"signature": "helper(int)"})
+    await repo._ch.insert("loom.code_symbols", [changed])
+    detail = await _prepare(repo, cfg)
+    assert digest.await_count == 1
+    assert detail["symbol_corpus_revision"] > settled["symbol_corpus_revision"]
+    assert detail["completed"] is (change == "span")
+
+
+@pytest.mark.destructive
+async def test_symbol_view_failure_is_found_by_final_and_periodic_validation(
+    corpus, ch_client, monkeypatch
+):
+    from server.settings import settings
+
+    repo, cfg = corpus
+    row = build_row(
+        "code_symbols",
+        org=cfg.org,
+        namespace=cfg.namespace,
+        path="a.cpp",
+        tier="scip",
+        qualified_name="helper",
+        symbol_id="helper",
+        name="helper",
+        kind="function",
+    )
+    await repo.insert_rows("code_symbols", [row])
+    settled = await _settle(repo, cfg)
+    changed = {**row, "signature": "helper(int)", "version": row["version"] + 1}
+    ch_client.command(
+        "ALTER TABLE loom.code_symbol_corpus_revision ADD CONSTRAINT symbol_test_failure "
+        "CHECK org != {org:String}",
+        parameters={"org": cfg.org},
+    )
+    try:
+        with pytest.raises(DatabaseError, match="VIOLATED_CONSTRAINT"):
+            ch_client.insert(
+                "loom.code_symbols", [list(changed.values())], column_names=list(changed)
+            )
+    finally:
+        ch_client.command(
+            "ALTER TABLE loom.code_symbol_corpus_revision DROP CONSTRAINT symbol_test_failure"
+        )
+    assert (
+        await repo.symbol_corpus_revision(cfg.org, cfg.namespace)
+        == settled["symbol_corpus_revision"]
+    )
+    clock = SimpleNamespace(now=settled["symbol_checked_at"] + 1)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 10)
+    assert (await _prepare(repo, cfg))["completed"]
+    checked = await repair.validated_symbols(repo, cfg, settled, force=True)
+    assert checked["symbol_revision"] != settled["symbol_revision"]
+    from server.code.app.index.dependents import DependentsResult
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    cfg.git_dir = ""
+    monkeypatch.setattr(
+        "server.code.app.index.dependents.reextract_paths",
+        AsyncMock(return_value=DependentsResult()),
+    )
+    monkeypatch.setattr(
+        "server.code.app.index.denylist.load_denylist", AsyncMock(return_value=None)
+    )
+    page = {**settled, "through": "", "completed": False}
+    assert not await repair.repair(repo, cfg, "", page, CodeIngestResult(), None)
+    assert page["symbol_revision"] == settled["symbol_revision"]
+    assert not page["completed"]
+    # Frequent file checks must not postpone the independent symbol validation.
+    settled["corpus_checked_at"] = clock.now + 9
+    await repair.write(repo, cfg, settled)
+    clock.now = settled["symbol_checked_at"] + 10
+    assert not (await _prepare(repo, cfg))["completed"]
+
+
+@pytest.mark.destructive
+async def test_symbol_counter_receives_retry_after_failed_view_delivery(
+    corpus, ch_client, monkeypatch
+):
+    repo, cfg = corpus
+    driver = repo._ch.client._inner
+    insert = driver.insert
+    sent = []
+
+    async def measured_insert(*args, **kwargs):
+        sent.append(kwargs["settings"])
+        return await insert(*args, **kwargs)
+
+    monkeypatch.setattr(driver, "insert", measured_insert)
+    row = build_row(
+        "code_symbols",
+        org=cfg.org,
+        namespace=cfg.namespace,
+        path="a.cpp",
+        tier="scip",
+        qualified_name="helper",
+        symbol_id="helper",
+        name="helper",
+        kind="function",
+    )
+    ch_client.command(
+        "ALTER TABLE loom.code_symbol_corpus_revision ADD CONSTRAINT symbol_retry_failure "
+        "CHECK org != {org:String}",
+        parameters={"org": cfg.org},
+    )
+    try:
+        with pytest.raises(DatabaseError, match="VIOLATED_CONSTRAINT"):
+            await repo.insert_rows("code_symbols", [row])
+    finally:
+        ch_client.command(
+            "ALTER TABLE loom.code_symbol_corpus_revision DROP CONSTRAINT symbol_retry_failure"
+        )
+    assert await repo.symbol_corpus_revision(cfg.org, cfg.namespace) == 0
+    await repo.insert_rows("code_symbols", [row])
+    assert await repo.symbol_corpus_revision(cfg.org, cfg.namespace) == 1
+    assert sent
+    for settings in sent:
+        assert settings["async_insert"] == 0
+        assert settings["wait_for_async_insert"] == 1
+        assert settings["insert_deduplicate"] == 1
+        assert settings["deduplicate_blocks_in_dependent_materialized_views"] == 1

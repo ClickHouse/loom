@@ -935,9 +935,9 @@ async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Stewardship's read of a document target's head. Under the Postgres authority it
-    reads deleted rows too and then asks Postgres for the heads, which this drive
-    answers with none."""
+    """Stewardship's read of a document target's head, then the read that returns a
+    deleted head too. Under the Postgres authority both read deleted rows and then ask
+    Postgres for the heads, which this drive answers with none."""
     from server.knowledge.store import documents as D
     from server.knowledge.store import pg_documents
 
@@ -948,6 +948,7 @@ async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     pg_documents.head_hashes = _no_heads  # type: ignore[assignment]
     try:
         await D.document_heads(ORG, NS, ["doc://a"], ch=ch)
+        await D.document_heads(ORG, NS, ["doc://a"], deleted=True, ch=ch)
     finally:
         pg_documents.head_hashes = real  # type: ignore[assignment]
 
@@ -1482,12 +1483,14 @@ async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The grants `collection.create` reads to find another holder of the name, the
-    member count `namespace.inventory` takes over a collection's lineage, and the requests
-    `grants.pending_for_me` reads, here an org admin's second window under a claim;
-    `grants.list` reads through its handler."""
+    member count `namespace.inventory` takes over a collection's lineage, the requests
+    `grants.pending_for_me` reads, here an org admin's second window under a claim, and
+    the admins a draft skill's answer counts besides its contributors; `grants.list`
+    reads through its handler."""
     from server.identity.store import grants as grants_repo
 
     await grants_repo.list_active(ORG, NS, ch=ch)
+    await grants_repo.count_active_admins(ORG, NS, excluding=["alice", "sa:nightly"], ch=ch)
     await grants_repo.member_count(ORG, ["col-a", "col-b"], ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
     await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
@@ -1677,6 +1680,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     pin = "00000000-0000-0000-0000-000000000001"
     await store.pinned_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
     await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    await store.citing_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
+    await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
     await store.served_days_of(ORG, NS, [pin], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
@@ -1693,11 +1698,13 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A namespace's open reports: the count by kind, then the targets they are about."""
+    """A namespace's open reports: the count by kind, then the targets they are about;
+    then what the reports on one of the namespace's own items state."""
     from server.knowledge.store import reports as store
 
     await store.open_counts(ORG, NS, ch=ch)
     await store.open_on_targets(ORG, NS, 20, ch=ch)
+    await store.item_report_refs(ORG, NS, "memory", "k1", limit=501, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1767,9 +1774,10 @@ _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads behind `memory.proposals`: the count, the locate in either order and the
-    preview fetch, with and without the prefix, tags and keys, under the whole namespace or
-    a narrowed scope, and the keys that hold a page's hashes. The handlers case fills
+    """The reads behind `memory.proposals`: the count, the locate in either order, from
+    the start of the queue and from a cursor's position, and the preview fetch, with and
+    without the prefix, tags and keys, under the whole namespace or a narrowed scope, and
+    the keys that hold a page's hashes. The handlers case fills
     `count_only` and its stub locates no row, which leaves the filtered locate, the fetch
     and the comparison undriven. Then the reads of the
     sources a page states: the live threads, the kinds of the review candidates and the
@@ -1796,6 +1804,7 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=scope,
         cap=2000,
         oldest_first=c["order"] == "oldest",
+        after=(_DT.replace(tzinfo=None), _UUID) if c["cursor"] else None,
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
@@ -2086,6 +2095,7 @@ def cases() -> list[Case]:
                 "filters": (False, True),
                 "scope": ("namespace", "own_session"),
                 "order": ("newest", "oldest"),
+                "cursor": (False, True),
             },
         )
     )

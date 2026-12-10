@@ -81,14 +81,18 @@ def _cursor_of(text: str) -> tuple[datetime, str, str, int] | None:
         return None
 
 
+def configured_horizon_minutes() -> int:
+    """The horizon setting; 0 is twice the backup interval plus the margin."""
+    interval = settings.ch_backup_interval_minutes
+    return settings.pg_payload_restore_horizon_minutes or 2 * interval + BACKUP_MARGIN_MINUTES
+
+
 def effective_horizon_minutes() -> int:
     """The configured horizon, never under the backup interval plus the margin, nor under
-    the insert bound plus the margin; 0 configured is twice the backup interval plus
-    the margin."""
-    interval = settings.ch_backup_interval_minutes
-    configured = settings.pg_payload_restore_horizon_minutes or 2 * interval + BACKUP_MARGIN_MINUTES
+    the insert bound plus the margin."""
+    floor = settings.ch_backup_interval_minutes + BACKUP_MARGIN_MINUTES
     insert_bound = math.ceil(pg.insert_bound_s() / 60)
-    return max(configured, interval + BACKUP_MARGIN_MINUTES, insert_bound + BACKUP_MARGIN_MINUTES)
+    return max(configured_horizon_minutes(), floor, insert_bound + BACKUP_MARGIN_MINUTES)
 
 
 async def _held(

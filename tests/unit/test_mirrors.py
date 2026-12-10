@@ -303,6 +303,21 @@ async def test_any_other_fetch_failure_still_raises(monkeypatch, tmp_path) -> No
     assert pass_fetch.unpinned(str(tmp_path)) == set()
 
 
+@pytest.mark.parametrize("workers", ["off", "on"])
+def test_doctor_warns_of_a_missing_mirror_only_on_a_host_that_clones_it(
+    monkeypatch, tmp_path, workers: str
+) -> None:
+    """A web pod beside workers pods (warm-up and clone on read off) clones no mirror,
+    so a missing one is no mistyped path; a host that runs the workers clones it."""
+    monkeypatch.setattr(settings, "code_mirror_warmup", False)
+    monkeypatch.setattr(settings, "code_history_clone_on_read", False)
+    monkeypatch.setattr(settings, "git_history", "local")
+    monkeypatch.setattr(settings, "background_workers", workers)
+    _repos(monkeypatch, [_Cfg(str(tmp_path / "a.git"))])
+    ((name, status, _),) = mirrors.doctor_checks()
+    assert (name, status) == ("code_mirrors", "PASS" if workers == "off" else "WARN")
+
+
 def test_mirror_status_counts_and_names_no_entry(monkeypatch, tmp_path) -> None:
     """`/v1/health?include=mirrors` answers without a token: no org or namespace label."""
     ready = _Cfg(str(tmp_path / "a.git"), "code-a")

@@ -625,11 +625,26 @@ the full file-hash read until `code_reconcile_interval_seconds` elapses. A chang
 revision validates content; metadata-only writes do not restart the frontier.
 When a completed walk's captured head changes, its primary and consulted external Git paths
 are checked even when the publication count is unchanged.
-Active pages read live file hashes and a digest of live symbol identities, names,
-kinds, signatures, return types and paths before work and after buffered writes
-flush. Spans, comments and publication versions do not change the symbol digest.
+Active pages read live file hashes and the `code_symbol_corpus_revision` publication
+hint before work and after buffered writes flush. The receipt retains the
+validated symbol digest, publication hint and time of the full validation.
+An unchanged hint reuses that digest until `code_reconcile_interval_seconds`
+elapses. A changed hint, invalid receipt metadata or expired validation reads
+the live symbol identities, names, kinds, signatures, return types and paths.
+Spans, comments and publication versions do not change the symbol digest.
 The symbol digest combines a row count and two sums of disjoint SHA-256 halves,
-with fixed aggregate storage. Each check still scans the namespace's live symbols.
+with fixed aggregate storage. Each full validation scans the namespace's live symbols.
+Validation samples the hint before and after the digest; differing samples leave
+the page pending. Completion always requires a full validation after the last
+page's work. A stable sweep within the validation interval needs two full scans;
+longer sweeps also validate periodically. Completed receipts check the symbol hint
+and its independent validation interval even when file publications are unchanged.
+The insert-triggered view observes direct writers and both symbol tiers without
+backfill. Symbol writes use synchronous dependent-view retry settings.
+The hint cannot fence a source insert whose view delivery failed, a mutation or a
+purge. Final and periodic scans detect persistent semantic changes visible to those
+reads, without supplying a transaction snapshot or fencing an unnotified transient
+change or a publication after final validation.
 Pages also retain the external text paths used by resolution, including barrels,
 headers and configuration, and compare their indexed hashes and pinned Git blob
 identities. The completed primary prefix contributes its pinned blob identities,

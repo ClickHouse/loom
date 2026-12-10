@@ -8,6 +8,7 @@ one; revocation is a separate INSERT with `revoked_at` populated
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -537,18 +538,25 @@ async def count_active_admins(
     org: str,
     namespace: str,
     *,
+    excluding: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> int:
-    """Live admin grants on (org, namespace). A pending admin request is not an admin: it
-    neither keeps a namespace owned nor blocks an operator adopting an orphaned one."""
+    """Live admin grants on (org, namespace), without those of the subjects in
+    `excluding`, compared whatever their case. A pending admin request is not an admin:
+    it neither keeps a namespace owned nor blocks an operator adopting an orphaned one."""
     ch = ch or _default_client()
+    live = LIVE_GRANT
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    if excluding:
+        live += " AND lower(subject) NOT IN {subs:Array(String)}"
+        params["subs"] = [s.lower() for s in excluding]
     row = await ch.query_one(
         """
         SELECT count() AS n FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND role = 'admin' AND {live}
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "ns": namespace},
+        """.replace("{live}", live),
+        params=params,
     )
     return int((row or {}).get("n") or 0)
 

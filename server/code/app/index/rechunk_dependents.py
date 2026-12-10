@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import math
 import time
 from hashlib import sha256
 from typing import Any
@@ -99,6 +100,49 @@ def clear_inputs(detail: dict[str, Any]) -> None:
     detail.pop("input_blobs", None)
 
 
+async def validated_symbols(
+    repo: Any, cfg: Any, detail: dict[str, Any], *, force: bool = False
+) -> dict[str, Any]:
+    """Return a validated tuple without changing the caller's comparison baseline."""
+    from server.settings import settings
+
+    before = await repo.symbol_corpus_revision(cfg.org, cfg.namespace)
+    if getattr(repo, "unwritten", None):
+        raise RuntimeError("dependency symbol writes remain unwritten")
+    now = time.time()
+    if not math.isfinite(now):
+        raise RuntimeError("symbol validation clock unavailable")
+    checked = detail.get("symbol_checked_at")
+    valid = (
+        isinstance(detail.get("symbol_revision"), str)
+        and bool(detail["symbol_revision"])
+        and type(detail.get("symbol_corpus_revision")) is int
+        and detail["symbol_corpus_revision"] >= 0
+        and isinstance(checked, (int, float))
+        and not isinstance(checked, bool)
+        and math.isfinite(checked)
+        and 0 <= now - checked < settings.code_reconcile_interval_seconds
+    )
+    if not force and valid and before == detail["symbol_corpus_revision"]:
+        return {
+            key: detail[key]
+            for key in ("symbol_revision", "symbol_corpus_revision", "symbol_checked_at")
+        }
+    digest = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    if not isinstance(digest, str) or not digest:
+        raise RuntimeError("symbol resolution revision unavailable")
+    after = await repo.symbol_corpus_revision(cfg.org, cfg.namespace)
+    if getattr(repo, "unwritten", None):
+        raise RuntimeError("dependency symbol writes remain unwritten")
+    if before != after:
+        raise RuntimeError("symbol publications changed during validation")
+    return {
+        "symbol_revision": digest,
+        "symbol_corpus_revision": before,
+        "symbol_checked_at": now,
+    }
+
+
 async def refresh_completed(
     repo: Any, cfg: Any, state: Any, detail: dict[str, Any], head: str = ""
 ) -> None:
@@ -112,6 +156,7 @@ async def _refresh_completed(
     from server.settings import settings
 
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
+    symbol_inputs = await validated_symbols(repo, cfg, detail)
     checked_at = time.time()
     due = checked_at - float(detail.get("corpus_checked_at") or 0) >= (
         settings.code_reconcile_interval_seconds
@@ -122,12 +167,12 @@ async def _refresh_completed(
         not pending(state)
         and detail.get("corpus_revision") == corpus
         and "hierarchy_revision" in detail
-        and "symbol_revision" in detail
+        and all(detail.get(key) == value for key, value in symbol_inputs.items())
         and not due
         and not changed_head
     ):
         return
-    symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    symbols = symbol_inputs["symbol_revision"]
     hierarchy = await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace)
     hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
     files = file_revision(hashes)
@@ -148,7 +193,7 @@ async def _refresh_completed(
         detail.update(phase="edges", completed=False, hierarchy_dirty=False)
     elif "input_revision" in detail:
         detail["input_head"] = head
-    detail.update(corpus_revision=corpus, corpus_checked_at=checked_at, symbol_revision=symbols)
+    detail.update(corpus_revision=corpus, corpus_checked_at=checked_at, **symbol_inputs)
     detail["hierarchy_revision"] = hierarchy
     await write(repo, cfg, detail)
 
@@ -200,7 +245,8 @@ async def _checkpoint(
 ) -> tuple[dict[str, str], str, str]:
     state = await repo.all_state(cfg.org, cfg.namespace)
     revision = name_revision(state)
-    symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    symbol_inputs = await validated_symbols(repo, cfg, detail)
+    symbols = symbol_inputs["symbol_revision"]
     hierarchy = await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace)
     # The final definition page may have changed file rows after the caller's read.
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
@@ -227,7 +273,7 @@ async def _checkpoint(
     detail.update(
         file_revision=files,
         name_revision=revision,
-        symbol_revision=symbols,
+        **symbol_inputs,
         hierarchy_revision=hierarchy,
         through=through,
         prefix_revision=prefix_revision(hashes, through),
@@ -267,12 +313,6 @@ async def _repair_page(
     result: Any,
     budget: Any,
 ) -> bool:
-    from server.code.app.index.denylist import load_denylist
-    from server.code.app.index.dependents import reextract_paths
-    from server.code.app.index.gitrepo import file_at
-    from server.code.app.index.ingest import ingest_file
-    from server.code.app.index.ingest_resolve import forget_index_reads
-    from server.embedding.embedder import get_embedder
     from server.settings import settings
 
     hashes, revision, symbols = await _checkpoint(repo, cfg, head, detail)
@@ -280,22 +320,8 @@ async def _repair_page(
     through = str(detail["through"])
     cursor = bisect.bisect_right(paths, through) if through else 0
     batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
-    forget_index_reads()  # definitions may have been repaired by another process
     result.files_planned += len(batch)
-    with rechunk_inputs.capture() as inputs:
-        repaired = await reextract_paths(
-            rechunk_inputs.MembershipRepo(repo),
-            cfg.org,
-            cfg.namespace,
-            batch,
-            commit_sha=head,
-            git_dir=cfg.git_dir,
-            show_file=file_at,
-            ingest_file=ingest_file,
-            embedding_model=get_embedder().model_name,
-            denylist=await load_denylist(cfg, head, file_at),
-            stop_after=budget.stop_after if budget is not None else None,
-        )
+    repaired, inputs = await _reextract_batch(repo, cfg, head, batch, budget)
     result.dependents_reingested += repaired.reingested
     result.files_done += repaired.reingested + repaired.skipped
     if repaired.errors:
@@ -305,11 +331,14 @@ async def _repair_page(
     candidate = batch[completed - 1] if completed else through
     # Only changed resolution inputs or covered paths invalidate durable work.
     after = await repo.all_state(cfg.org, cfg.namespace)
-    after_symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
     after_hierarchy = await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace)
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
     checked_at = time.time()
     after_hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
+    # Deleting a suffix can make this the final page while its work is running.
+    finished = not any(path > candidate for path in after_hashes)
+    symbol_inputs = await validated_symbols(repo, cfg, detail, force=finished)
+    after_symbols = symbol_inputs["symbol_revision"]
     text_paths = set(detail["input_paths"]) | inputs.text_paths
     git_paths = set(detail["git_input_paths"]) | inputs.git_paths | set(batch[:completed])
     selected = text_paths | git_paths
@@ -324,9 +353,14 @@ async def _repair_page(
         or input_revision(after_hashes, blobs, selected, membership) != inputs_before
     ):
         clear_inputs(detail)
+        detail["completed"] = False
+        if after_symbols != symbols:
+            # A missed notification must also invalidate reuse on the next page.
+            detail.pop("symbol_checked_at", None)
         await write(repo, cfg, detail)
         return False
     detail.update(
+        **symbol_inputs,
         corpus_revision=corpus,
         corpus_checked_at=checked_at,
         file_revision=file_revision(after_hashes),
@@ -342,7 +376,6 @@ async def _repair_page(
             bool(detail.get("hierarchy_dirty")) or after_hierarchy != detail["hierarchy_revision"]
         ),
     )
-    finished = not any(path > candidate for path in after_hashes)
     replay = finished and detail["hierarchy_dirty"]
     if replay:
         # Finish repairing bases before replaying callers, so small pages reach every base.
@@ -353,3 +386,31 @@ async def _repair_page(
         result.cut(f"{cfg.namespace}:rechunk-dependents@{cursor + completed}/{len(paths)}", cfg=cfg)
         return False
     return finished and not replay
+
+
+async def _reextract_batch(
+    repo: Any, cfg: Any, head: str, batch: list[str], budget: Any
+) -> tuple[Any, rechunk_inputs.Inputs]:
+    from server.code.app.index.denylist import load_denylist
+    from server.code.app.index.dependents import reextract_paths
+    from server.code.app.index.gitrepo import file_at
+    from server.code.app.index.ingest import ingest_file
+    from server.code.app.index.ingest_resolve import forget_index_reads
+    from server.embedding.embedder import get_embedder
+
+    forget_index_reads()  # definitions may have been repaired by another process
+    with rechunk_inputs.capture() as inputs:
+        repaired = await reextract_paths(
+            rechunk_inputs.MembershipRepo(repo),
+            cfg.org,
+            cfg.namespace,
+            batch,
+            commit_sha=head,
+            git_dir=cfg.git_dir,
+            show_file=file_at,
+            ingest_file=ingest_file,
+            embedding_model=get_embedder().model_name,
+            denylist=await load_denylist(cfg, head, file_at),
+            stop_after=budget.stop_after if budget is not None else None,
+        )
+    return repaired, inputs

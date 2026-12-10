@@ -13,7 +13,9 @@ server lists none for, and when the advice, one of its reasons, a contradicted r
 state of the suite's checks is missing from `list` or `show`, misplaced, derived by the
 command or printed with a control character unescaped, and when the counts of a
 proposal's citations, a cited document or the server's note is missing, misplaced, or
-printed for a proposal whose answer carries no check.
+printed for a proposal whose answer carries no check. They fail too when a listing that
+goes on does not name its cursor, when `--all` stops before the queue ends or reads a page
+twice, and when an answer that ignored the cursor is printed or exits 0.
 """
 
 from __future__ import annotations
@@ -70,7 +72,10 @@ class _Server:
     by id from `rows`, and decides every key sent with a hash except those in
     `undecided`, which map to the code and reason it answers. Each body is kept and
     read through the operation's input model, and each answer is its output model's. A
-    decision the input model refuses is answered 422 with the model's errors."""
+    decision the input model refuses is answered 422 with the model's errors. A listing
+    that leaves proposals answers a cursor, `after-<n>`, and reads on from it. After
+    `current` listings a replica a release behind answers: it does not know `cursor`, so
+    it names a cursor sent in `ignored_args`, lists its first page and answers none."""
 
     def __init__(
         self,
@@ -78,7 +83,9 @@ class _Server:
         rows: dict[str, dict[str, Any]] | None = None,
         undecided: dict[str, tuple[str, str]] | None = None,
         refusal: dict[str, Any] | None = None,
+        current: int | None = None,
     ) -> None:
+        self.current = current
         self.pending = pending or []
         self.rows = rows or {}
         self.undecided = undecided or {}
@@ -98,10 +105,17 @@ class _Server:
             asked = MemoryProposalsInput.model_validate(body)
             keys = asked.memory_keys
             listed = [p for p in self.pending if not keys or p["memory_key"] in keys]
+            behind = self.current is not None and len(self.sent(op)) > self.current
+            if asked.cursor and not behind:
+                listed = listed[int(asked.cursor.removeprefix("after-")) :]
+            read = len(self.pending) - len(listed) + asked.limit
             answer = MemoryProposalsOutput(
-                proposals=[MemoryProposal(**p) for p in listed[: asked.limit]], total=len(listed)
+                proposals=[MemoryProposal(**p) for p in listed[: asked.limit]],
+                total=len(listed),
+                next_cursor=f"after-{read}" if len(listed) > asked.limit and not behind else "",
             )
-            return httpx.Response(200, json=answer.model_dump(mode="json"))
+            ignored = {"ignored_args": ["cursor"]} if behind and "cursor" in body else {}
+            return httpx.Response(200, json=answer.model_dump(mode="json") | ignored)
         if op == "memory.get_by_id":
             read = MemoryGetByIdInput.model_validate(body)
             row = MemoryGetByIdOutput(**self.rows.get(read.memory_id, {"found": False}))
@@ -399,7 +413,156 @@ def test_list_prints_no_hash_for_a_sensitive_row(
     assert (filtered["memory_keys"], filtered["order"]) == (["pager_secret", "absent"], "oldest")
     assert limited["limit"] == 1 and "order" not in limited
     code, out, _ = _run(capsys, "list", "--limit", "1")
-    assert out.split("\n")[-2] == "1 of 2 pending"
+    assert out.split("\n")[-3] == "1 of 2 pending"
+
+
+_MORE = "More: --cursor {} lists the next page, --all lists every page."
+
+
+def _queue(n: int) -> list[dict[str, Any]]:
+    return [_proposal(f"key_{i:04d}") for i in range(n)]
+
+
+def _keys(out: str) -> list[str]:
+    """The key of each proposal line of a printed listing."""
+    return [line.split()[0] for line in out.split("\n") if line.startswith("key_")]
+
+
+def test_list_prints_the_cursor_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a listing that goes on does not end with the line that names its
+    cursor, when a listing that ends prints one, when `--cursor` is not sent as the
+    operation's field, or when `--json` drops `next_cursor`."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(5)))
+    code, out, err = _run(capsys, "list", "--limit", "2")
+    assert (code, err) == (0, "")
+    assert _keys(out) == ["key_0000", "key_0001"]
+    assert out.split("\n")[-3:] == ["2 of 5 pending", _MORE.format("after-2"), ""]
+    # The default listing sends no cursor: a server that does not know the field is
+    # never told of one.
+    assert "cursor" not in server.sent("memory.proposals")[0]
+
+    code, out, _ = _run(capsys, "list", "--limit", "2", "--cursor", "after-2", "--order", "newest")
+    assert _keys(out) == ["key_0002", "key_0003"]
+    assert out.split("\n")[-3:] == ["2 of 3 pending", _MORE.format("after-4"), ""]
+    sent = server.sent("memory.proposals")[-1]
+    assert (sent["limit"], sent["cursor"], sent["order"]) == (2, "after-2", "newest")
+    # The last page ends at its count.
+    code, out, _ = _run(capsys, "list", "--limit", "2", "--cursor", "after-4")
+    assert out.split("\n")[-3:] == [out.split("\n")[0], "1 pending", ""]
+    assert "More:" not in out
+    code, out, _ = _run(capsys, "list", "--limit", "2", "--json")
+    assert json.loads(out)["next_cursor"] == "after-2"
+
+
+def test_list_all_pages_until_no_cursor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--all` stops while an answer still carries a cursor, sends a cursor
+    twice, prints a listing a page, or does not start from the `--cursor` given."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(7)))
+    code, out, err = _run(capsys, "list", "--all", "--limit", "3")
+    assert (code, err) == (0, "")
+    assert _keys(out) == [f"key_{i:04d}" for i in range(7)]
+    # One listing: one count, the whole queue's, and no cursor line.
+    assert out.split("\n")[-2:] == ["7 pending", ""] and out.count("pending") == 1
+    assert [body.get("cursor") for body in server.sent("memory.proposals")] == [
+        None,
+        "after-3",
+        "after-6",
+    ]
+
+    server.calls.clear()
+    code, out, _ = _run(capsys, "list", "--all", "--limit", "3", "--cursor", "after-3")
+    assert _keys(out) == [f"key_{i:04d}" for i in range(3, 7)]
+    assert out.split("\n")[-2] == "4 pending"
+    assert [body["cursor"] for body in server.sent("memory.proposals")] == ["after-3", "after-6"]
+
+    # An empty queue is one call and the empty listing.
+    server.pending = []
+    server.calls.clear()
+    assert _run(capsys, "list", "--all") == (0, "No pending proposals.\n", "")
+    assert len(server.calls) == 1
+
+
+def test_all_with_json_prints_one_answer_a_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--all --json` prints anything but each page's answer on its own line,
+    in the order read."""
+    _wired(monkeypatch, tmp_path, _Server(pending=_queue(5)))
+    code, out, err = _run(capsys, "list", "--all", "--limit", "2", "--json")
+    assert (code, err) == (0, "")
+    pages = [json.loads(line) for line in out.split("\n") if line]
+    assert out.count("\n") == 3 and len(pages) == 3
+    assert [[p["memory_key"] for p in page["proposals"]] for page in pages] == [
+        ["key_0000", "key_0001"],
+        ["key_0002", "key_0003"],
+        ["key_0004"],
+    ]
+    assert [page["next_cursor"] for page in pages] == ["after-2", "after-4", ""]
+
+
+def test_limit_is_the_page_size_under_all(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--all` sends another page size than `--limit`, or without `--limit`
+    another than 500, the operation's largest page."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(501)))
+    code, out, _ = _run(capsys, "list", "--all")
+    assert code == 0 and out.split("\n")[-2] == "501 pending"
+    assert [body["limit"] for body in server.sent("memory.proposals")] == [500, 500]
+    [limit] = MemoryProposalsInput.model_fields["limit"].metadata[1:]
+    assert limit.le == cli_proposals._ALL_PAGE
+
+    server.calls.clear()
+    _run(capsys, "list", "--all", "--limit", "200")
+    assert [body["limit"] for body in server.sent("memory.proposals")] == [200, 200, 200]
+    # Without `--all` the command sends no limit of its own.
+    server.calls.clear()
+    _run(capsys, "list")
+    assert "limit" not in server.sent("memory.proposals")[0]
+
+
+def test_an_older_replica_stops_the_paging_with_a_notice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an answer that names the cursor in `ignored_args`, a first page read
+    again, is printed or counted, when the paging goes on after it, or when the command
+    exits 0 for a list that is cut."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    notice = "loom proposals list: a server a release behind ignored the cursor; the list is cut"
+    # Two pages from this build, then a replica a release behind answers the third call.
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(7), current=2))
+    code, out, err = _run(capsys, "list", "--all", "--limit", "2")
+    assert code == 1
+    assert err == f"{notice} after 4 proposals\n"
+    # The four proposals read before it, each once, and no count of a whole queue.
+    assert _keys(out) == [f"key_{i:04d}" for i in range(4)] and "pending" not in out
+    assert len(server.sent("memory.proposals")) == 3
+
+    server.current = 1
+    server.calls.clear()
+    code, out, err = _run(capsys, "list", "--all", "--limit", "2", "--json")
+    assert (code, err) == (1, f"{notice} after 2 proposals\n")
+    [page] = [json.loads(line) for line in out.split("\n") if line]
+    assert [p["memory_key"] for p in page["proposals"]] == ["key_0000", "key_0001"]
+
+    # One page asked by its cursor: nothing is printed.
+    server.current = 0
+    for more in ((), ("--json",)):
+        assert _run(capsys, "list", "--cursor", "after-2", *more) == (
+            1,
+            "",
+            f"{notice} after 0 proposals\n",
+        )
+    # That replica's first page, asked with no cursor, is a listing like any other.
+    code, out, err = _run(capsys, "list", "--limit", "2")
+    assert (code, err) == (0, "") and out.split("\n")[-2] == "2 of 7 pending"
 
 
 def test_list_json_carries_the_citation_check(

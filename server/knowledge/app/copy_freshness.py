@@ -62,7 +62,8 @@ class SourceStamp(NamedTuple):
 
 
 class StampsUnread(RuntimeError):
-    """One read found more assigned sources than it may return."""
+    """A namespace's stamps were not read: one read found more assigned sources than
+    it may return, or a reader that cannot answer without them found them unread."""
 
 
 def bound_seconds() -> int:

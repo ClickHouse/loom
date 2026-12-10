@@ -539,7 +539,11 @@ cut at its bound (see above). `loom knowledge source list`, `add` and `update` c
 these ops on a running server as the token's principal, with repeatable `--link` and
 `--item-json` (and `--remove-link`, `--remove-item-json` for `update`); `add` reads the
 credential from a file (`--credential-file`). The `worker-*` commands call the source
-worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#command-line)).
+worker setup ops, and `loom knowledge source live --name <source> --resource <id>` reads
+one selected resource of a worker source through the caller's linked account and prints
+it, storing nothing. The server answers them only to a call that declares session
+protection, which a command does when its output is a terminal
+([command line](../architecture/mcp-source-worker-boundary.md#command-line)).
 
 On a source worker profile whose operator allows it, a member of the collection connects
 their own account in a browser. `knowledge.source.worker_accounts` marks such a profile
@@ -553,6 +557,18 @@ already used, or was started in another browser or by another person; start agai
 the worker could not finish; start again). Loom passes the code to the worker and never
 holds the token
 ([a person's own authorization](../architecture/mcp-source-worker-boundary.md#a-persons-own-authorization)).
+
+A member disconnects their own account on a profile with
+`knowledge.source.worker_disconnect`, or `loom knowledge source worker-disconnect
+--namespace <ns> --worker-id <id> --profile-digest <digest>`. Loom stops reading through
+the account at once, then asks the worker to delete the stored token, and answers what
+became of the credential: `deleted`; `kept`, for a credential an operator wrote, which
+the operator removes; `pending`, when the worker has not confirmed the deletion yet, so
+run it again; or `none`, when you have no account there. Sources that read through the
+account stop. Their stored copies are kept, stop being served at once, and are removed
+when the source is retired, so a disconnect deletes no document. Connecting again
+creates a new connection
+([worker account stores](../architecture/mcp-source-worker-boundary.md#worker-account-stores)).
 
 | Code                     | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -597,16 +613,18 @@ answered to the owner alone), then previews and registers the new selection with
 ```bash
 loom knowledge source worker-preview --namespace handbook --name wiki \
   --worker-id <worker> --profile-digest <digest> --connection-id <account> \
-  --mode snapshot --selection-file selection.json --replaces <source id> > preview.json
+  --mode snapshot --selection-file selection.json --replaces <source id> \
+  --save preview.json
 loom knowledge source worker-register --namespace handbook --name wiki \
   --worker-id <worker> --profile-digest <digest> --connection-id <account> \
   --mode snapshot --selection-file selection.json --replaces <source id> \
   --preview-file preview.json
 ```
 
-Each prints its answer as JSON on standard output and one or two sentences on standard
-error. The preview checks the new selection through the owner's account, writes nothing
-and says what the change does:
+The preview saves its answer to the new file `--save` names and prints a summary; the
+registration prints its answer as JSON on standard output. Each adds one or two sentences
+on standard error. The preview checks the new selection through the owner's account,
+writes nothing on the server and says what the change does:
 
 ```text
 Adds 2, removes 1, keeps 3; 1 stored copies will be removed.
@@ -626,10 +644,11 @@ profile, connection, mode, interval and team access must be the source's own."; 
 also what a source the caller does not own answers. `stale` means the source changed
 since the preview (it was paused, resumed or replaced again), so preview again.
 `name_taken` adds "The server that answered does not replace selections yet. Try
-again." The CLI declares no session protection, so the server answers both commands
-`denied` as it answers every worker setup command; a caller in a declared session sends
-the same fields to `knowledge.source.worker_preview` and
-`knowledge.source.worker_register`. The operations and their checks are in
+again." Both commands declare session protection at a terminal, so the preview's answer
+is saved with `--save` and never through a redirect, which does not declare and is
+answered `denied`. A caller in a declared session sends the same fields to
+`knowledge.source.worker_preview` and `knowledge.source.worker_register`. The operations
+and their checks are in
 [replacing a selection](../architecture/mcp-source-worker-boundary.md#replacing-a-selection).
 
 ### A source assigned to a worker subject
@@ -1508,6 +1527,9 @@ the worker's failure streak only as part of an outage of most orgs:
   so dormant orgs never hide an outage of the active ones. A refusal every org's
   credentials share, such as a provider refusing every token exchange of a host whose
   clock is off, is not counted either.
+- A copied source whose owner disconnected the worker account it reads through fails
+  each turn `owner_unavailable` until it is removed. The disconnect is the owner's own
+  act, so that turn is left out the same way.
 - A folder or shared drive the account no longer sees ends its turn `failed`, as a
   provider's error does, and counts: Loom asking for an item by a wrong id gets the same
   answer. The cost: a lost folder fails every turn of its source until it is shared

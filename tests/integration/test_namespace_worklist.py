@@ -1696,12 +1696,18 @@ def test_reports_filed_and_resolved_during_the_read_never_fail_it(
     tenant = lone_tenant
     # The reads draw from the namespace's `default` bucket and the report writes from
     # its `knowledge.add` bucket: the operator's override raises both on this namespace,
-    # which no other test holds.
+    # which no other test holds. A report write also draws from the org's `knowledge.add`
+    # bucket, whose default does not cover a hundred writes on a fast host: the override
+    # raises that one bucket on the org, which is this tenant's alone.
     platform = mint_test_token(org="*", roles=["platform_admin"], subject="worklist-operator")
-    for op_class in ("default", "knowledge.add"):
+    for scope, op_class in (
+        ({"namespace": tenant.ns}, "default"),
+        ({"namespace": tenant.ns}, "knowledge.add"),
+        ({"org": tenant.org}, "knowledge.add"),
+    ):
         raised = httpx.post(
             f"{control_plane_url}/v1/admin/ratelimit.set",
-            json={"namespace": tenant.ns, "op_class": op_class, "capacity": 2000, "rate": 200},
+            json={**scope, "op_class": op_class, "capacity": 2000, "rate": 200},
             headers={"Authorization": f"Bearer {platform}"},
             timeout=30.0,
         )

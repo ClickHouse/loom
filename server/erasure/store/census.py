@@ -659,6 +659,7 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_doc_stats",
     "loom.code_edges",
     "loom.code_file_corpus_revision",
+    "loom.code_symbol_corpus_revision",
     "loom.code_files",
     "loom.code_gh_items",
     "loom.code_index_state",
@@ -848,9 +849,12 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "counters, a bounded error text and a resume cursor; `namespace` is the label of "
         "the namespace a pass reached, not a tenant axis over memory rows; the sensitivity "
         "sweep's cursor names an org, a namespace and an agent, never a user or a memory "
-        "key; the document_blob_gc cursor is a bucket key: an org, a namespace and an "
-        "original's sha256, no bytes; the knowledge_source_requests cursor names an org, a "
-        "namespace and a document source, no document; the knowledge_source_retire cursor "
+        "key, and so do the repair walk cursors of embedding_worker and entity_extractor, "
+        "beside the walk's start time and a count of the agent's keys passed; the "
+        "document_blob_gc cursor is a bucket key: an "
+        "org, a namespace and an original's sha256, no bytes; the knowledge_source_requests "
+        "cursor names an org, a namespace and a document source, no document; the "
+        "knowledge_source_retire cursor "
         "names a queued source's id and its org's hash, and for the copy age scan an org's "
         "hash, a namespace and an assigned document source, no document; no user axis, no "
         "memory row; 30-day TTL."
@@ -876,6 +880,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "with no router, each org's row: display name, origin, version and its owner claim's "
         "hash and times; no memory, no subject or email."
     ),
+    "loom.org_usage": (
+        "with no router under the ClickHouse authority, each org's counts of live memories "
+        "and sources and when they were taken; no memory, no subject."
+    ),
     "loom.org_admins": (
         "auth plane, with no router: the account subjects a redeemed owner claim made org "
         "admins of an org, and when each was granted or revoked; no memory content. A revoked "
@@ -884,7 +892,16 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.retention_restamps": (
         "the retention ledger: org, namespace and table names with the times of the "
-        "lowerings each table's TTL recalculation covered; no memory."
+        "changes each table's restamp and the lowerings its TTL recalculation covered; "
+        "no memory."
+    ),
+    "loom.retention_backfills": (
+        "per table and stamp, how far the retention backfill got: an org and namespace "
+        "name as its resume point and times; no memory."
+    ),
+    "loom.retention_tables": (
+        "per managed table, its default retention and when its restamp runs and TTL "
+        "recalculations started; no tenant, no memory."
     ),
     "loom.extraction_policies": "the operator's rules for what extraction stores; no memory.",
     "loom.sso_links": (

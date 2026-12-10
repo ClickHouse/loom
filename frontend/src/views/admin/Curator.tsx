@@ -39,6 +39,31 @@ const reasonOf = (code: string) => UNAVAILABLE[code] ?? "Not available";
 /** The startup budget lists no row: its `too_large` names what was not measured. */
 const primerReasonOf = (code: string) => (code === "too_large" ? "Too many pinned facts to measure" : reasonOf(code));
 
+/** Why the "Out of date" card shows no fact for its cited document, by the server's code. */
+const CITING_UNAVAILABLE: Record<string, string> = {
+  too_large:
+    "More facts cite a document than this list reads, so facts whose cited document changed or was deleted are not shown.",
+  unavailable:
+    "The cited documents could not be read, so facts whose cited document changed or was deleted are not shown.",
+};
+/** A code this build has no words for still says those facts are not shown. */
+const citingReasonOf = (code: string) =>
+  CITING_UNAVAILABLE[code] ?? "Facts whose cited document changed or was deleted are not shown.";
+/** What lists a fact for its cited document, and what takes it off the list. */
+const CITING_RULE =
+  "A fact that cites a document is listed when the document's title or text changes or the document is deleted. Saving the fact's text takes it off the list.";
+
+/** Under the "Out of date" table: why the facts that cite a document are not shown, when
+ *  they are not, then the rule that lists such a fact. */
+function CitingNote({ code }: { code: string }) {
+  return (
+    <div className="mt-2 space-y-1">
+      {code && <Line>{citingReasonOf(code)}</Line>}
+      <p className="text-xs text-text-muted">{CITING_RULE}</p>
+    </div>
+  );
+}
+
 /** The findings the tab asks each section for. The answer carries no total, so a list
  *  this long says it holds the first of them. */
 const LISTED = 20;
@@ -446,17 +471,19 @@ function PrimerCard({ primer }: { primer: CuratorPrimer }) {
  *  words, and what the reason counts. A pin candidate says under its reason the days it was
  *  served on and the readers and sessions it was served to, and a section that leaves
  *  findings out says which above its table. A key that did not open its fact says why under it.
- *  A section the answer does not hold draws nothing. */
+ *  `note` is drawn under the list. A section the answer does not hold draws nothing. */
 function FindingsCard({
   title,
   section,
   onOpen,
   unopened,
+  note,
 }: {
   title: string;
   section: CuratorFindings | null | undefined;
   onOpen: (finding: CuratorFinding) => void;
   unopened: Unopened | null;
+  note?: ReactNode;
 }) {
   if (!section) return null;
   return (
@@ -528,6 +555,7 @@ function FindingsCard({
       {section.items.length >= LISTED && (
         <p className="mt-2 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>
       )}
+      {note}
     </Card>
   );
 }
@@ -655,7 +683,12 @@ export function CuratorPanel() {
       {status.drafts && <DraftedAnswersCard drafts={status.drafts} />}
       {status.stewardship && <StewardshipCard section={status.stewardship} />}
       <FindingsCard title="Needs a second look" section={status.flagged} {...list} />
-      <FindingsCard title="Out of date" section={status.stale} {...list} />
+      <FindingsCard
+        title="Out of date"
+        section={status.stale}
+        note={<CitingNote code={status.stale?.citing_unavailable ?? ""} />}
+        {...list}
+      />
       {status.primer && <PrimerCard primer={status.primer} />}
       <FindingsCard title="Worth pinning" section={status.pin} {...list} />
       <FindingsCard title="Pins to remove" section={status.unpin} {...list} />

@@ -6,6 +6,7 @@ import {
   checkSkill,
   countListedSkills,
   decideSkill,
+  forkSkill,
   getLatestSkill,
   getSkill,
   listGrants,
@@ -37,6 +38,7 @@ vi.mock("../api", async (importOriginal) => ({
   saveSkill: vi.fn(),
   deleteSkill: vi.fn(),
   decideSkill: vi.fn(),
+  forkSkill: vi.fn(),
   skillUsage: vi.fn(),
   listGrants: vi.fn(),
 }));
@@ -1380,6 +1382,45 @@ describe("Skills", () => {
     expect(within(dialog).queryByText(/other than you publishes this draft/)).toBeNull();
   });
 
+  const WAITS = "Waits for an administrator other than its author, signed in as a person.";
+  /** The cell of the State row. */
+  const stateCell = () => screen.getByText("State", { selector: "dt" }).nextElementSibling as HTMLElement;
+
+  // Fails if the State row prints the waiting line while the decision bar prints why the
+  // draft may have nobody to publish it, or the two print different sentences.
+  it("the State row and the bar say the same", async () => {
+    const reason =
+      "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.";
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished", no_publisher: "no_other_admin" });
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    const decision = await screen.findByRole("region", { name: "Decision" });
+    expect(within(decision).getByText(reason)).toBeVisible();
+    expect(within(stateCell()).getByText(reason)).toBeVisible();
+    expect(screen.queryByText(WAITS)).toBeNull();
+    // Over a published skill too, where the row prints no waiting line.
+    cleanup();
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, no_publisher: "no_other_admin" });
+    render(<Skills />);
+    await screen.findByRole("region", { name: "Decision" });
+    expect(within(stateCell()).getByText(reason)).toBeVisible();
+  });
+
+  // Fails if a server that answers no code, or one this page has no words for, changes what
+  // the State row prints.
+  it("prints the waiting line when the server answers no code", async () => {
+    at("/skills?skill=ns/deploy-notes");
+    for (const answered of [{}, { no_publisher: "" }, { no_publisher: "a_later_code" }]) {
+      vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished", ...answered });
+      render(<Skills />);
+      const decision = await screen.findByRole("region", { name: "Decision" });
+      expect(within(stateCell()).getByText(WAITS)).toBeVisible();
+      expect(screen.queryByText(/a_later_code/)).toBeNull();
+      expect(within(decision).queryByRole("button", { name: "Members…" })).toBeNull();
+      cleanup();
+    }
+  });
+
   /** `count` published skills of the header's namespace, named by their place from `from`. */
   const many = (count: number, from = 0): SkillRow[] =>
     Array.from({ length: count }, (_, i) => ({
@@ -1699,5 +1740,263 @@ describe("Skills", () => {
     render(<Skills />);
     expect(await screen.findByText(/Revision 2 is the published revision/)).toBeInTheDocument();
     expect(await sourceRow()).toHaveTextContent(/^Repository-backed/);
+  });
+
+  const FORK = "Fork to another namespace…";
+  const fork = () => screen.getByRole("button", { name: FORK });
+
+  // Fails if the fork control is hidden where it cannot be used, or says another reason
+  // than the first that applies.
+  it("the fork control is visible with its reason", async () => {
+    // A built-in skill's page: the control, its reason, and where a skill of one's own is added.
+    grants([grant("ns", "writer"), grant("other", "writer")]);
+    at("/skills?skill=builtin/loom-code");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "loom-code" });
+    expect(fork()).toHaveAttribute("aria-disabled", "true");
+    expect(fork()).toHaveAccessibleDescription("A built-in skill is not forked: add a skill of your own beside it.");
+    expect(screen.getByRole("link", { name: /Add a skill of your own beside it/ })).toHaveAttribute(
+      "href",
+      "https://loom.clickhouse.com/docs/features/skills#fork-a-skill-to-another-namespace",
+    );
+    cleanup();
+
+    // A skill that serves no revision: its page, then its row.
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished" });
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(fork()).toHaveAttribute("aria-disabled", "true");
+    expect(fork()).toHaveAccessibleDescription("Only a published skill is forked.");
+    cleanup();
+
+    at("/skills");
+    listed([...TEAM, ...BUILTINS]);
+    const user = userEvent.setup();
+    render(<Skills />);
+    await screen.findByRole("list", { name: "Skills" });
+    await user.click(screen.getByRole("button", { name: "Actions for oncall-handover" }));
+    const unserved = await screen.findByRole("menuitem", { name: FORK });
+    expect(unserved).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Only a published skill is forked.")).toBeInTheDocument();
+    // After Edit and before Archive.
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Edit…", FORK, "Archive…", "Delete…"]);
+    await user.keyboard("{Escape}");
+    // A served skill of a namespace the user writes, with another to fork it into.
+    await user.click(screen.getByRole("button", { name: "Actions for deploy-notes" }));
+    expect(await screen.findByRole("menuitem", { name: FORK })).not.toHaveAttribute("aria-disabled");
+    // A built-in row keeps having no menu.
+    expect(screen.queryByRole("button", { name: "Actions for loom-code" })).toBeNull();
+    cleanup();
+
+    // A user who writes no other namespace.
+    grants([grant("ns", "writer"), grant("other", "viewer")]);
+    vi.mocked(getLatestSkill).mockResolvedValue(DRAFT);
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(fork()).toHaveAttribute("aria-disabled", "true");
+    expect(fork()).toHaveAccessibleDescription("You write no other namespace.");
+    await userEvent.click(fork());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  const SHA = "a".repeat(64);
+  /** The original a fork of `ns/deploy-notes` records, with the hash of the text copied. */
+  const original = (sha: string) => ({ namespace: "platform", name: "deploy-notes", revision: 5, content_sha256: sha });
+  const forkRow = () => screen.queryByText("Fork", { selector: "dt" })?.nextElementSibling ?? null;
+
+  // Fails if a fork's page does not say where its text came from, says an edited fork is
+  // the original's text, names an original the server withheld, or shows the row on a
+  // skill that is no fork.
+  it("shows forked from, changed since, and a fork whose original is not readable", async () => {
+    const page = async (lineage: Partial<SkillDetail>) => {
+      cleanup();
+      vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, content_sha256: SHA, ...lineage });
+      at("/skills?skill=ns/deploy-notes");
+      const rendered = render(<Skills />);
+      await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+      return rendered;
+    };
+    const { container } = await page({ forked: true, forked_from: original(SHA) });
+    expect(forkRow()?.textContent).toBe("Forked from platform/deploy-notes, revision 5");
+    expect(await axeViolations(container)).toEqual([]);
+    // The name opens the original's page.
+    await userEvent.click(screen.getByRole("button", { name: "platform/deploy-notes" }));
+    expect(new URLSearchParams(window.location.search).get("skill")).toBe("platform/deploy-notes");
+    expect(new URLSearchParams(window.location.search).get("revision")).toBeNull();
+
+    await page({ forked: true, forked_from: original("f".repeat(64)) });
+    expect(forkRow()?.textContent).toBe("Changed since it was forked from platform/deploy-notes, revision 5");
+
+    await page({ forked: true, forked_from: null });
+    expect(forkRow()?.textContent).toBe("A fork. The original is in a namespace you cannot read.");
+    expect(screen.queryByRole("button", { name: /platform/ })).toBeNull();
+
+    // A skill that is no fork, and the answer of a server that answers no such field.
+    await page({ forked: false, forked_from: null });
+    expect(forkRow()).toBeNull();
+    await page({});
+    expect(forkRow()).toBeNull();
+  });
+
+  const AGAIN = "Fork the original's new revision";
+  /** `ns/deploy-notes` as a fork of `platform/deploy-notes`, with these stale codes. */
+  const forkedPage = async (codes: string[], lineage: Partial<SkillDetail>) => {
+    cleanup();
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, content_sha256: SHA, ...lineage });
+    vi.mocked(skillUsage).mockResolvedValue(stale(codes));
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    await waitFor(() => expect(vi.mocked(skillUsage)).toHaveBeenCalled());
+  };
+  /** The original's served revision, as the dialog reads it. */
+  const PLATFORM: SkillDetail = {
+    ...DRAFT,
+    namespace: "platform",
+    revision: 6,
+    content_sha256: "b".repeat(64),
+    revision_state: "published",
+    content: TEAM_TEXT,
+    unserved_content: "",
+    unserved_files: [],
+    history: [],
+  };
+  const CHECKED = {
+    ok: true,
+    refusals: [],
+    findings: [],
+    name: "deploy-notes",
+    description: "How this team deploys.",
+    content_sha256: "b".repeat(64),
+    bytes: 80,
+    file_count: 1,
+    operations: [],
+  };
+  /** Revision 4 of `ns/deploy-notes`, saved after the revision the page drew. */
+  const NEWER: SkillDetail = {
+    ...DRAFT,
+    revision: 4,
+    history: [...(DRAFT.history ?? []), { act: "save", revision: 4, actor: "human:carol", at: "2026-01-03 00:00:00" }],
+  };
+
+  // Fails if the button shows without the stale code or without `forked_from`, if the
+  // dialog lets another namespace be picked, or if the call sends another
+  // `expected_revision` than the latest revision the page shows.
+  it("offers the original's new revision when the original changed", async () => {
+    grants([grant("ns", "writer"), grant("other", "writer"), grant("platform", "viewer")]);
+    await forkedPage(["fork_original_gone"], { forked: true, forked_from: original(SHA) });
+    await screen.findByText("Original gone");
+    expect(screen.queryByRole("button", { name: AGAIN })).toBeNull();
+    await forkedPage(["fork_original_changed"], { forked: true, forked_from: null });
+    await screen.findByText("Original changed");
+    expect(screen.queryByRole("button", { name: AGAIN })).toBeNull();
+
+    await forkedPage(["fork_original_changed"], { forked: true, forked_from: original(SHA) });
+    const again = await screen.findByRole("button", { name: AGAIN });
+    // The dialog reads the original, and this namespace's skill at a revision the page
+    // has not drawn: the number sent stays the page's.
+    vi.mocked(getSkill).mockResolvedValue(PLATFORM);
+    vi.mocked(getLatestSkill).mockResolvedValue(NEWER);
+    vi.mocked(checkSkill).mockResolvedValue(CHECKED);
+    vi.mocked(forkSkill).mockResolvedValue({
+      written: false,
+      conflict: true,
+      namespace: "ns",
+      name: "deploy-notes",
+      revision: 4,
+      refusals: [],
+      current: { revision: 4, content_sha256: "e".repeat(64) },
+      forked_from: { ...original("b".repeat(64)), revision: 6 },
+    });
+    await userEvent.click(again);
+    const dialog = await screen.findByRole("dialog", { name: "Fork deploy-notes to another namespace" });
+    expect(dialog).toHaveTextContent("saved as a draft in ns. It records where it came from.");
+    expect(within(dialog).queryByRole("button", { name: "Namespace to fork into" })).toBeNull();
+    const send = within(dialog).getByRole("button", { name: "Fork" });
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    // The dialog says what the press does: the revision named is the page's, which the
+    // namespace has moved past, never that the fork replaces the newer revision.
+    const said = within(dialog).getByTestId("fork-target");
+    expect(said).toHaveTextContent(
+      "ns/deploy-notes is at revision 4 now, and its page showed revision 3. A fork made from revision 3 saves nothing.",
+    );
+    expect(said).not.toHaveTextContent("replaces revision 4");
+    await userEvent.click(send);
+    await waitFor(() => expect(vi.mocked(forkSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(forkSkill).mock.calls[0]).toEqual([
+      { org: "dev", namespace: "ns" },
+      "platform",
+      "deploy-notes",
+      3,
+    ]);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "ns/deploy-notes is at revision 4 now, and this fork was made from revision 3. Nothing was saved.",
+    );
+    // After the conflict the dialog names the revision it read, which the next press sends.
+    await waitFor(() => expect(said).toHaveTextContent("replaces revision 4 by bob"));
+    expect(said).not.toHaveTextContent("its page showed revision 3");
+    // Cancel after the conflict: the page reads the skill again, so it shows the revision
+    // the dialog named and the next fork starts from it.
+    const reads = vi.mocked(getLatestSkill).mock.calls.length;
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(vi.mocked(getLatestSkill).mock.calls.length).toBeGreaterThan(reads));
+    expect(vi.mocked(getLatestSkill).mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      { org: "dev", namespace: "ns" },
+      "deploy-notes",
+    ]);
+
+    // A reader of the namespace: the button stays in view with the role it needs.
+    grants([grant("ns", "viewer"), grant("platform", "viewer")]);
+    await forkedPage(["fork_original_changed"], { forked: true, forked_from: original(SHA) });
+    const unavailable = await screen.findByRole("button", { name: AGAIN });
+    expect(unavailable).toHaveAttribute("aria-disabled", "true");
+    expect(unavailable).toHaveAccessibleDescription("Needs writer on ns. An admin of it can grant that.");
+  });
+
+  // Fails if a fork made again leaves the page on the revision it showed, or on another
+  // tab than the one that compares the new draft with the served revision.
+  it("opens Changes on the new draft after forking again", async () => {
+    grants([grant("ns", "writer"), grant("platform", "viewer")]);
+    await forkedPage(["fork_original_changed"], { forked: true, forked_from: original(SHA) });
+    const again = await screen.findByRole("button", { name: AGAIN });
+    // The draft the fork stores, as the page and the Changes tab read it afterwards.
+    const stored: SkillDetail = {
+      ...NEWER,
+      content_sha256: "b".repeat(64),
+      forked: true,
+      forked_from: { ...original("b".repeat(64)), revision: 6 },
+    };
+    vi.mocked(getSkill).mockImplementation(async (id, _skill, opts = {}) =>
+      id.namespace === "platform" ? PLATFORM : opts.revision === 4 ? stored : SERVED,
+    );
+    vi.mocked(checkSkill).mockResolvedValue(CHECKED);
+    vi.mocked(forkSkill).mockResolvedValue({
+      written: true,
+      conflict: false,
+      namespace: "ns",
+      name: "deploy-notes",
+      revision: 4,
+      refusals: [],
+      current: null,
+      forked_from: { ...original("b".repeat(64)), revision: 6 },
+    });
+    await userEvent.click(again);
+    const dialog = await screen.findByRole("dialog", { name: "Fork deploy-notes to another namespace" });
+    const send = within(dialog).getByRole("button", { name: "Fork" });
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    // The page's next read answers the draft the fork stored.
+    vi.mocked(getLatestSkill).mockResolvedValue(stored);
+    await userEvent.click(send);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Changes" })).toHaveAttribute("aria-selected", "true"));
+    const address = new URLSearchParams(window.location.search);
+    expect(address.get("tab")).toBe("changes");
+    expect(address.get("revision")).toBeNull();
+    // The served revision against the new draft.
+    expect(await screen.findByTestId("skill-changes-summary")).toHaveTextContent("Revision 2 to revision 4.");
+    expect(forkRow()?.textContent).toBe("Forked from platform/deploy-notes, revision 6");
   });
 });

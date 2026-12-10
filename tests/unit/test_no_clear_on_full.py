@@ -160,6 +160,7 @@ UNBOUNDED: dict[str, str] = {
     "server/embedding/embedder.py::_secondary": _CODE_KEYED,
     "server/erasure/app/saga.py::_DETACHED": _IN_FLIGHT,
     "server/erasure/store/health.py::_OTEL_INDEX_CACHE": "code-keyed: one entry per telemetry database",
+    "server/erasure/workers/retention_restamp.py::_refusals": _CODE_KEYED,
     "server/identity/app/history_policy.py::_count_tasks": _IN_FLIGHT,
     "server/identity/app/namespace_classification.py::_cache": _PER_ORG,
     "server/identity/app/namespace_classification.py::_closed": _PER_ORG,
@@ -213,9 +214,12 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/instance.py::_cache": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_failure_streaks": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,
+    "server/observability/metrics_gauges.py::_repair_walk_started": _CODE_KEYED,
     "server/observability/provider_health.py::_state": _CODE_KEYED,
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,
     "server/storage/frontend_assets.py::_CACHE": "code-keyed: dashboard bundle paths, bounded by _CACHE_MAX_BYTES",
+    "server/storage/retention_state.py::_published_at": _CODE_KEYED,
+    "server/storage/retention_state.py::_readings": _CODE_KEYED,
     "server/tasks/app/budget_notifications.py::_serial": _PER_ORG,
     "server/tasks/app/wakeups.py::_waiters": _IN_FLIGHT,
     "server/tasks/store/runs.py::_keeper_errors_logged": _CODE_KEYED,
@@ -232,9 +236,7 @@ UNBOUNDED: dict[str, str] = {
 
 # Census 4.
 HAND_WRITTEN_LRU: dict[str, str] = {
-    "server/core/ratelimit.py::self._actor_buckets": "limiter: per-key state of a rate limiter",
-    "server/core/ratelimit.py::self._ns_buckets": "limiter: per-key state of a rate limiter",
-    "server/core/ratelimit.py::self._org_buckets": "limiter: per-key state of a rate limiter",
+    "server/core/ratelimit.py::buckets": "limiter: per-key state of a rate limiter",
     "server/router/limits.py::self._calls": "limiter: per-key state of a rate limiter",
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/memory/app/code_link_pass.py::self": "a parsed-file map built per link pass",

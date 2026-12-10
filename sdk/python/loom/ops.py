@@ -249,6 +249,7 @@ OpName = Literal[
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
@@ -407,7 +408,9 @@ OpName = Literal[
     "org.get",
     "org.list",
     "org.model_calls",
+    "org.retention",
     "org.set_model_calls",
+    "org.set_retention",
     "org.update",
     "policy.check",
     "policy.decisions",
@@ -716,6 +719,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
@@ -874,7 +878,9 @@ OP_NAMES: tuple[str, ...] = (
     "org.get",
     "org.list",
     "org.model_calls",
+    "org.retention",
     "org.set_model_calls",
+    "org.set_retention",
     "org.update",
     "policy.check",
     "policy.decisions",
@@ -3455,6 +3461,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "knowledge.source.worker_disconnect": OpSpec(
+        "knowledge.source.worker_disconnect",
+        "KnowledgeSourceWorkerDisconnectInput",
+        "KnowledgeSourceWorkerDisconnectBody",
+        "KnowledgeSourceWorkerDisconnectOutput",
+        True,
+        "viewer",
+        "experimental",
+        5000,
+        True,
+        False,
+    ),
     "knowledge.source.worker_enroll": OpSpec(
         "knowledge.source.worker_enroll",
         "KnowledgeSourceWorkerEnrollInput",
@@ -5353,6 +5371,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.retention": OpSpec(
+        "org.retention",
+        "OrgRetentionInput",
+        "OrgRetentionBody",
+        "OrgRetentionOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
     "org.set_model_calls": OpSpec(
         "org.set_model_calls",
         "OrgSetModelCallsInput",
@@ -5362,6 +5392,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         100,
+        True,
+        False,
+    ),
+    "org.set_retention": OpSpec(
+        "org.set_retention",
+        "OrgSetRetentionInput",
+        "OrgSetRetentionBody",
+        "OrgRetentionOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
         True,
         False,
     ),
@@ -11318,6 +11360,7 @@ class CuratorFindings(TypedDict, total=False):
     items: NotRequired[list["CuratorFinding"]]
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
+    citing_unavailable: NotRequired[str]
 
 
 class CuratorFinding(TypedDict, total=False):
@@ -16073,6 +16116,31 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     changed: NotRequired[bool]
 
 
+class KnowledgeSourceWorkerDisconnectInput(TypedDict, total=False):
+    "Disconnect the caller's own worker accounts on one profile of a collection."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerDisconnectBody(TypedDict, total=False):
+    "Disconnect the caller's own worker accounts on one profile of a collection."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerDisconnectOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "unavailable"]]
+    accounts: NotRequired[int]
+    credential: NotRequired[Literal["deleted", "kept", "pending", "none"]]
+    copies: NotRequired[Literal["kept", "none"]]
+
+
 class KnowledgeSourceWorkerEnrollInput(TypedDict, total=False):
     "Link the caller's own operator-provisioned worker account to an approved profile."
 
@@ -20319,6 +20387,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
     order: NotRequired[Literal["newest", "oldest"]]
+    cursor: NotRequired[str]
     count_only: NotRequired[bool]
 
 
@@ -20331,12 +20400,14 @@ class MemoryProposalsBody(TypedDict, total=False):
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
     order: NotRequired[Literal["newest", "oldest"]]
+    cursor: NotRequired[str]
     count_only: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
     proposals: NotRequired[list["MemoryProposal"]]
     total: NotRequired[int]
+    next_cursor: NotRequired[str]
     policy: NotRequired["ProposalPolicy"]
 
 
@@ -22825,6 +22896,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     namespace: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
     visibility: NotRequired[Literal["private", "public"]]
+    retention_applies_by: NotRequired[Optional[str]]
 
 
 class NamespaceRegisterCategoryInput(TypedDict, total=False):
@@ -23870,6 +23942,22 @@ class OrgModelCallsOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
 
 
+class OrgRetentionInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgRetentionBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgRetentionOutput(TypedDict, total=False):
+    org: Required[str]
+    retention_days: NotRequired[int]
+    updated_by: NotRequired[str]
+    retention_changed_at: NotRequired[Optional[str]]
+    retention_applies_by: NotRequired[Optional[str]]
+
+
 class OrgSetModelCallsInput(TypedDict, total=False):
     org: Required[str]
     enabled: Required[bool]
@@ -23882,6 +23970,16 @@ class OrgSetModelCallsBody(TypedDict, total=False):
     enabled: Required[bool]
     reason: NotRequired[str]
     locked: NotRequired[Optional[bool]]
+
+
+class OrgSetRetentionInput(TypedDict, total=False):
+    org: Required[str]
+    retention_days: Required[int]
+
+
+class OrgSetRetentionBody(TypedDict, total=False):
+    org: NotRequired[str]
+    retention_days: Required[int]
 
 
 class OrgUpdateInput(TypedDict, total=False):
@@ -24974,7 +25072,8 @@ class RunRevisionRunsInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     kind: NotRequired[Literal["memory", "document", "skill"]]
-    key: Required[str]
+    key: NotRequired[str]
+    report_id: NotRequired[str]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     limit: NotRequired[int]
@@ -24987,7 +25086,8 @@ class RunRevisionRunsBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     kind: NotRequired[Literal["memory", "document", "skill"]]
-    key: Required[str]
+    key: NotRequired[str]
+    report_id: NotRequired[str]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     limit: NotRequired[int]
@@ -24998,12 +25098,23 @@ class RunRevisionRunsOutput(TypedDict, total=False):
     found: Required[bool]
     kind: Required[str]
     key: Required[str]
+    report: NotRequired[Optional["RunRevisionRunsReport"]]
+    reason: NotRequired[str]
     since: Required[str]
     until: Required[str]
     revisions: NotRequired[list["RunRevisionRunsRevision"]]
     revisions_total: NotRequired[Optional[int]]
     truncated: NotRequired[bool]
+    reports_on_other_revisions: NotRequired[Optional[int]]
+    reports_truncated: NotRequired[bool]
     statement: Required[str]
+
+
+class RunRevisionRunsReport(TypedDict, total=False):
+    report_id: Required[str]
+    state: Required[str]
+    target_version: NotRequired[str]
+    resolution_revision: NotRequired[str]
 
 
 class RunRevisionRunsRevision(TypedDict, total=False):
@@ -25023,11 +25134,19 @@ class RunRevisionRunsRevision(TypedDict, total=False):
     reliance_unknown: NotRequired[Optional[int]]
     runs_elsewhere: NotRequired[int]
     runs_ambiguous: NotRequired[int]
+    reports: NotRequired[Optional["RunRevisionRunsReports"]]
+    resolved_reports: NotRequired[Optional[list[str]]]
     flags: NotRequired[list["RunRevisionRunsFlag"]]
     runs_listed: NotRequired[list["RunRevisionRunsListedRun"]]
     session_runs: Required[int]
     readers: Required[int]
     statement: Required[str]
+
+
+class RunRevisionRunsReports(TypedDict, total=False):
+    open: Required[int]
+    closed: Required[int]
+    ids: NotRequired[list[str]]
 
 
 class RunRevisionRunsFlag(TypedDict, total=False):
@@ -25546,6 +25665,7 @@ class SkillForkOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
+    no_publisher: NotRequired[str]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
 
 
@@ -25617,6 +25737,7 @@ class SkillGetOutput(TypedDict, total=False):
     contributors: NotRequired[list[str]]
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
+    no_publisher: NotRequired[str]
     forked: NotRequired[bool]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
     history: NotRequired[list["SkillHistoryEntry"]]
@@ -25765,6 +25886,7 @@ class SkillSaveOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
+    no_publisher: NotRequired[str]
 
 
 class SkillUsageInput(TypedDict, total=False):

@@ -319,7 +319,10 @@ far it has got, and `is_done` is 1 once it has run.
    `LOOM_PG_PAYLOAD_CLEAR_ENABLED`, no sooner than one clearing horizon after the new
    build serves alone, since the previous build does not stamp a late delivery (rule 43);
    and `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, since the previous build's git jobs
-   could write the mirror's packs through a tier checkout (rule 64).
+   could write the mirror's packs through a tier checkout (rule 64). Save a local
+   embedder in Admin › Models only then as well, when the previous build cannot read
+   one: a process of that build refuses to start on one, and one already running stops
+   applying model changes (rule 177).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
    that moves from a build whose cached `code.ask` answers do not name the memory they
    quoted (one before `086_code_answer_memory_scope.sql`) to one that does, a roll
@@ -533,7 +536,7 @@ far it has got, and `is_done` is 1 once it has run.
     job still configured with `LOOM_CELL` unset; the rotation cuts off any the rollout
     missed before it can write an org's rows
     past attach's last scan. Name the new user with `--ch-allow-user`
-    ([attaching the first cell](./cell-attach.md)).
+    ([attaching a cell](./cell-attach.md)).
 
 19. Moving to a build whose erasure reaches the usage labels' principal and run
     (`120_usage_label_provenance.sql`), a roll forward after a rollback included: once the
@@ -574,6 +577,20 @@ far it has got, and `is_done` is 1 once it has run.
         SELECT owner_subject FROM loom.knowledge_sources
         WHERE source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')
     ```
+
+21. Moving to a build whose first cell lets the router place created orgs on later cells:
+    every `loom router serve` replica runs it before any first cell's processes do. A first
+    cell of that build sends `any_cell` on every create, which a router of the build before
+    answers 400, so out of order every `org.create` and every verified self-service sign-up
+    on that first cell answers 400 until the last router replica runs it, and nothing is
+    written. Every later cell runs it before the first cell too: a later cell of the build
+    before refuses `org.update(remove_org_admin)` as not the first cell, while the first
+    cell of this build answers 409 and names the org's own cell, so out of order no cell
+    revokes an org admin of a created org placed on that later cell until it runs this
+    build. A first cell of the build before sends no `any_cell`, and the router keeps its
+    creates on the first cell. The next release treats every create as `any_cell` and
+    ignores the key, and requires every first cell on this build first; the release after it
+    drops the key ([where new orgs go](../architecture/cells.md#where-new-orgs-go)).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -774,7 +791,17 @@ newer build serves alone and the setting is raised
 index takes the same step before a rollback to a build without it: set
 `memory_vector_index_max_namespaces_per_org` to `0`, then run
 `SELECT count() FROM loom.memory_vectors` until it answers 0, with the
-`memory_vector_index` worker running (rule 173). A rollback to a
+`memory_vector_index` worker running (rule 173). Before rolling back to a build that cannot read a local embedder saved in
+Admin › Models, reset the model settings to the environment (Admin › Models, or
+`POST /v1/admin/models/reset`), once any model change in progress has finished: a
+queued, validating, rebuilding or failed change refuses the reset, and a failed one is
+retried (Retry in Admin › Models, or `POST /v1/admin/models/retry`) until it commits. The reset compares the saved model
+with the environment each process started with, not an edited `.env` file. Where that
+environment already names the saved local model and its width (the standalone stack's
+`LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild
+to the environment's embedder, and the rollback waits for it to finish. The reset drops
+the keys saved with the configuration, so the environment's LLM keys apply. Until it
+commits, a process of the previous build refuses to start (rule 177). A rollback to a
 build that does not know a curator's drafted answers is not supported while a
 `curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
 namespace and delete those rows first

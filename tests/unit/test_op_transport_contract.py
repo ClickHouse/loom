@@ -48,6 +48,7 @@ from pydantic import BaseModel
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
+from server.core import ratelimit
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -78,6 +79,8 @@ _BODIES: dict[str, dict[str, Any]] = {
         ]
     },
     "run.grade": {"run_id": "r", "grade": "pass"},
+    # The item is named by its key, or a report by its id: one of the two.
+    "run.revision_runs": {"key": "k"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
@@ -140,6 +143,11 @@ _BODIES: dict[str, dict[str, Any]] = {
     "knowledge.source.worker_link": {
         "name": "probe",
         "connection_id": "00000000-0000-4000-8000-000000000004",
+    },
+    # A disconnect names the worker and the profile of the caller's own accounts.
+    "knowledge.source.worker_disconnect": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
     },
     # An upload names the hash of its text and what the text is.
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
@@ -289,10 +297,14 @@ def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", _no)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
     monkeypatch.setattr(member_writes, "is_member", _no)
-    monkeypatch.setattr("server.transport.gates._admitted", _none)
+    monkeypatch.setattr("server.transport.gates.admitted", _none)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _none)
     monkeypatch.setattr(access_refusal, "is_plane_op", lambda name: False)
     monkeypatch.setattr(gates, "rate_limit", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "server.transport.gates.charge_call",
+        lambda op_name, *a: ratelimit.CallerCharge(None, None, op_name, "", None),
+    )
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NAMESPACE)

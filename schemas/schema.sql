@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 226 tables + 5 views + 22 materialized views.
+-- Counts: 230 tables + 5 views + 23 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (226)
+-- Tables (230)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, agent, ts)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1, merge_with_ttl_timeout = 86400;
 
 -- loom.agent_events_private
 CREATE TABLE IF NOT EXISTS loom.agent_events_private
@@ -165,7 +165,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, agent, ts)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1, merge_with_ttl_timeout = 86400;
 
 -- loom.agent_run_claims
 CREATE TABLE IF NOT EXISTS loom.agent_run_claims
@@ -1187,6 +1187,17 @@ CREATE TABLE IF NOT EXISTS loom.code_summaries
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, embedding_model, scope_type, scope_path)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.code_symbol_corpus_revision
+CREATE TABLE IF NOT EXISTS loom.code_symbol_corpus_revision
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `revision` AggregateFunction(count)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (org, namespace)
+SETTINGS allow_dimensions_outside_sorting_key = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.code_symbol_ids
 CREATE TABLE IF NOT EXISTS loom.code_symbol_ids
@@ -3575,7 +3586,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_events
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, memory_id, ts)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, merge_with_ttl_timeout = 86400, ttl_only_drop_parts = 1, materialize_ttl_recalculate_only = 1;
 
 -- loom.memory_usage_totals
 CREATE TABLE IF NOT EXISTS loom.memory_usage_totals
@@ -4037,7 +4048,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `curator_mode` LowCardinality(String) DEFAULT '',
     `reminder_inbox` String DEFAULT '',
     `retention_changed_at` DateTime64(3) DEFAULT 0,
-    `retention_lowered_at` DateTime64(3) DEFAULT 0
+    `retention_lowered_at` DateTime64(3) DEFAULT 0,
+    `retention_lengthened_at` DateTime64(3) DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -4174,6 +4186,20 @@ CREATE TABLE IF NOT EXISTS loom.org_retention
     `retention_lowered_at` DateTime64(3),
     `updated_by` String,
     `updated_at` DateTime64(3),
+    `version` UInt64,
+    `retention_lengthened_at` DateTime64(3) DEFAULT 0
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_usage
+CREATE TABLE IF NOT EXISTS loom.org_usage
+(
+    `org` String,
+    `memories` UInt64,
+    `documents` UInt64,
+    `measured_at` DateTime64(3),
     `version` UInt64
 )
 ENGINE = ReplacingMergeTree(version)
@@ -4509,6 +4535,25 @@ ORDER BY (org, namespace, kind, item_key, ts)
 TTL ts + toIntervalDay(190)
 SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
 
+-- loom.retention_backfills
+CREATE TABLE IF NOT EXISTS loom.retention_backfills
+(
+    `table_name` String,
+    `stamp` LowCardinality(String),
+    `started_at` DateTime64(3),
+    `finished_at` DateTime64(3),
+    `next_org` String,
+    `next_namespace` String,
+    `issued_tag` String,
+    `issued_at` DateTime64(3),
+    `issued_hi_org` String,
+    `issued_hi_namespace` String,
+    `updated_at` DateTime64(3)
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (table_name, stamp)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.retention_restamps
 CREATE TABLE IF NOT EXISTS loom.retention_restamps
 (
@@ -4518,10 +4563,32 @@ CREATE TABLE IF NOT EXISTS loom.retention_restamps
     `recalc_lowered_at` DateTime64(3),
     `recalc_issued_lowered_at` DateTime64(3),
     `recalc_issued_at` DateTime64(3),
-    `updated_at` DateTime64(3)
+    `updated_at` DateTime64(3),
+    `done_changed_at` DateTime64(3) DEFAULT 0,
+    `issued_changed_at` DateTime64(3) DEFAULT 0,
+    `issued_tag` String DEFAULT '',
+    `issued_at` DateTime64(3) DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (org, namespace, table_name)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.retention_tables
+CREATE TABLE IF NOT EXISTS loom.retention_tables
+(
+    `table_name` String,
+    `default_days` UInt16,
+    `default_lowered_at` DateTime64(3),
+    `recalc_lowered_at` DateTime64(3),
+    `recalc_issued_lowered_at` DateTime64(3),
+    `recalc_issued_at` DateTime64(3),
+    `daily_at` DateTime64(3),
+    `hold_at` DateTime64(3),
+    `fold_at` DateTime64(3),
+    `updated_at` DateTime64(3)
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY table_name
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.revoked_tokens
@@ -6012,7 +6079,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (22)
+-- Materialized views (23)
 -- ======================================================================
 
 -- loom.agent_cost_rollup_refresh
@@ -6390,6 +6457,22 @@ AS SELECT
     namespace,
     countState() AS revision
 FROM loom.code_files
+GROUP BY
+    org,
+    namespace;
+
+-- loom.code_symbol_corpus_revision_mv
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.code_symbol_corpus_revision_mv TO loom.code_symbol_corpus_revision
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `revision` AggregateFunction(count)
+)
+AS SELECT
+    org,
+    namespace,
+    countState() AS revision
+FROM loom.code_symbols
 GROUP BY
     org,
     namespace;

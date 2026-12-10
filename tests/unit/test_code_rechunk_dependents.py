@@ -77,6 +77,226 @@ async def _none():
 
 
 @pytest.mark.asyncio
+async def test_stable_large_sweep_scans_definitions_twice(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    walk.repo.paths = [f"{i:05}.cpp" for i in range(40000)]
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 200)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 100))
+    digest = AsyncMock(wraps=walk.repo.symbol_resolution_revision)
+    monkeypatch.setattr(walk.repo, "symbol_resolution_revision", digest)
+    monkeypatch.setattr(
+        walk.repo, "symbol_corpus_revision", AsyncMock(return_value=1), raising=False
+    )
+    detail = {"target": "new", "phase": "edges", "through": ""}
+    for page in range(200):
+        # Deserialize each page to exercise durable reuse after a worker restart.
+        if page:
+            detail = repair.read(walk.repo.state)
+        finished = await repair.repair(walk.repo, _cfg(), "head", detail, walk.result, None)
+        assert finished is (page == 199)
+    assert digest.await_count == 2
+    assert detail["through"] == walk.repo.paths[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("symbol_revision", None),
+        ("symbol_corpus_revision", None),
+        ("symbol_corpus_revision", "1"),
+        ("symbol_corpus_revision", True),
+        ("symbol_corpus_revision", -1),
+        ("symbol_checked_at", None),
+        ("symbol_checked_at", "100"),
+        ("symbol_checked_at", float("nan")),
+        ("symbol_checked_at", float("inf")),
+        ("symbol_checked_at", 101),
+        ("symbol_checked_at", 89),
+    ],
+)
+async def test_invalid_symbol_tuple_requires_full_validation(walk, monkeypatch, field, value):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 100))
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 10)
+    detail = dict(symbol_revision="symbols", symbol_corpus_revision=1, symbol_checked_at=100)
+    detail[field] = value
+    before = dict(detail)
+    digest = AsyncMock(return_value="symbols")
+    monkeypatch.setattr(walk.repo, "symbol_resolution_revision", digest)
+    monkeypatch.setattr(walk.repo, "symbol_corpus_revision", AsyncMock(return_value=1))
+    checked = await repair.validated_symbols(walk.repo, _cfg(), detail)
+    assert digest.await_count == 1
+    assert checked == dict(
+        symbol_revision="symbols", symbol_corpus_revision=1, symbol_checked_at=100
+    )
+    assert detail == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["hint", "digest", "interleaved", "empty", "unwritten"])
+async def test_failed_symbol_validation_never_adopts_later_hint(walk, monkeypatch, failure):
+    from unittest.mock import AsyncMock
+
+    hint = AsyncMock(return_value=2)
+    digest = AsyncMock(return_value="changed")
+    if failure == "hint":
+        hint.side_effect = RuntimeError("hint unavailable")
+    elif failure == "digest":
+        digest.side_effect = RuntimeError("digest unavailable")
+    elif failure == "interleaved":
+        hint.side_effect = [2, 3]
+    elif failure == "empty":
+        digest.return_value = None
+    else:
+        walk.repo.unwritten = {"code_symbols": 1}
+    monkeypatch.setattr(walk.repo, "symbol_corpus_revision", hint)
+    monkeypatch.setattr(walk.repo, "symbol_resolution_revision", digest)
+    detail = dict(symbol_revision="symbols", symbol_corpus_revision=1, symbol_checked_at=100)
+    before = dict(detail)
+    with pytest.raises(RuntimeError):
+        await repair.validated_symbols(walk.repo, _cfg(), detail)
+    assert detail == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("semantic", [False, True], ids=["editorial", "definition"])
+async def test_symbol_only_publication_revalidates_completed_receipt(walk, monkeypatch, semantic):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 100))
+    for _ in range(6):
+        await walk.step()
+    before = repair.read(walk.repo.state)
+    digest = AsyncMock(return_value="changed" if semantic else "symbols")
+    monkeypatch.setattr(walk.repo, "symbol_resolution_revision", digest)
+    monkeypatch.setattr(walk.repo, "symbol_corpus_revision", AsyncMock(return_value=1))
+    await walk.step()
+    saved = repair.read(walk.repo.state)
+    assert not walk.result.errors
+    assert saved["completed"] is (not semantic)
+    assert saved["symbol_corpus_revision"] == 1
+    assert saved["through"] == ("a.cpp" if semantic else before["through"])
+    assert digest.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_final_scan_rejects_a_change_without_counter_notification(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 100))
+    for _ in range(4):
+        await walk.step()
+    baseline = repair.read(walk.repo.state)
+    digest = AsyncMock(return_value="changed")
+    monkeypatch.setattr(walk.repo, "symbol_resolution_revision", digest)
+    await walk.step()
+    saved = repair.read(walk.repo.state)
+    assert digest.await_count == 1
+    assert not saved.get("completed") and saved["through"] == ""
+    assert saved["symbol_revision"] == baseline["symbol_revision"]
+    await walk.step()
+    assert repair.read(walk.repo.state)["symbol_revision"] == "changed"
+
+
+@pytest.mark.asyncio
+async def test_suffix_deletion_still_requires_after_work_final_symbol_scan(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import dependents
+
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 100))
+    for _ in range(3):
+        await walk.step()
+    original = dependents.reextract_paths
+    digest = AsyncMock(return_value="changed")
+
+    async def delete_suffix(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        walk.repo.paths.remove("c.py")
+        monkeypatch.setattr(walk.repo, "symbol_resolution_revision", digest)
+        return result
+
+    monkeypatch.setattr(dependents, "reextract_paths", delete_suffix)
+    await walk.step()
+    assert digest.await_count == 1
+    detail = repair.read(walk.repo.state)
+    assert not detail.get("completed") and detail["through"] == ""
+    assert detail["symbol_revision"] == "symbols"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("semantic", [False, True], ids=["editorial", "definition"])
+async def test_after_page_publication_compares_against_before_page_digest(
+    walk, monkeypatch, semantic
+):
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import dependents
+
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 100))
+    for _ in range(3):
+        await walk.step()
+    original = dependents.reextract_paths
+    digest = AsyncMock(return_value="changed" if semantic else "symbols")
+
+    async def publish(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        monkeypatch.setattr(walk.repo, "symbol_corpus_revision", AsyncMock(return_value=1))
+        monkeypatch.setattr(walk.repo, "symbol_resolution_revision", digest)
+        return result
+
+    monkeypatch.setattr(dependents, "reextract_paths", publish)
+    await walk.step()
+    detail = repair.read(walk.repo.state)
+    assert digest.await_count == 1
+    assert detail["through"] == ("" if semantic else "b.cpp")
+    assert detail["symbol_revision"] == "symbols"
+    assert detail["symbol_corpus_revision"] == (0 if semantic else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["before", "after"])
+@pytest.mark.parametrize("failure", ["hint", "digest"])
+async def test_failed_page_validation_retains_prefix_and_retries_work(
+    walk, monkeypatch, phase, failure
+):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 100))
+    for _ in range(3):
+        await walk.step()
+    hint = RuntimeError("hint unavailable") if failure == "hint" else 1
+    values = [hint] if phase == "before" else [0, hint]
+    monkeypatch.setattr(walk.repo, "symbol_corpus_revision", AsyncMock(side_effect=values))
+    if failure == "digest":
+        monkeypatch.setattr(
+            walk.repo,
+            "symbol_resolution_revision",
+            AsyncMock(side_effect=RuntimeError("digest unavailable")),
+        )
+    await walk.step()
+    detail = repair.read(walk.repo.state)
+    assert walk.result.errors
+    assert detail["through"] == "a.cpp" and not detail.get("completed")
+    monkeypatch.setattr(walk.repo, "symbol_corpus_revision", AsyncMock(return_value=0))
+    monkeypatch.setattr(walk.repo, "symbol_resolution_revision", AsyncMock(return_value="symbols"))
+    await walk.step()
+    assert repair.read(walk.repo.state)["through"] == "b.cpp"
+    assert walk.edges == (
+        [["a.cpp"], ["b.cpp"]]
+        if phase == "before"
+        else [
+            ["a.cpp"],
+            ["b.cpp"],
+            ["b.cpp"],
+        ]
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("path_count,page_size", [(3, 1), (600, 200)])
 async def test_git_metadata_is_sampled_once_per_path_and_pin(
     walk, monkeypatch, path_count, page_size
@@ -271,7 +491,7 @@ async def test_periodic_validation_finds_a_symbol_only_publication(walk, monkeyp
     for _ in range(6):
         await walk.step()
     detail = repair.read(walk.repo.state)
-    detail["corpus_checked_at"] = 100
+    detail.update(corpus_checked_at=100, symbol_checked_at=100)
     await repair.write(walk.repo, _cfg(), detail)
     monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 110))
     monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 10)
@@ -318,7 +538,7 @@ async def test_cheap_passes_do_not_delay_validation_of_a_lost_notification(walk,
     for _ in range(6):
         await walk.step()
     detail = repair.read(walk.repo.state)
-    detail.update(corpus_revision=7, corpus_checked_at=100)
+    detail.update(corpus_revision=7, corpus_checked_at=100, symbol_checked_at=100)
     await repair.write(walk.repo, _cfg(), detail)
     now = SimpleNamespace(value=101)
     monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: now.value), raising=False)
@@ -1411,6 +1631,11 @@ async def test_ordinary_definition_changes_restart_without_a_name_table_marker(w
         "symbol_resolution_revision",
         AsyncMock(side_effect=lambda *_: revision.value),
         raising=False,
+    )
+    monkeypatch.setattr(
+        walk.repo,
+        "symbol_corpus_revision",
+        AsyncMock(side_effect=lambda *_: 1 if revision.value == "before" else 2),
     )
     for _ in range(3):
         await walk.step()

@@ -1,17 +1,23 @@
 """`memory.proposals` locates the pending rows with no value and reads a preview only for
 the rows it returns: the fetch names the page, a `high` row is never fetched, the graded
 counts bind their keys in slices, and the answer is the one-statement listing's. Each
-returned row names the other keys whose pending proposal holds the same stored hash."""
+returned row names the other keys whose pending proposal holds the same stored hash. A
+cursor reads the page after a located row and reads back only in the request it was
+issued for."""
 
 from __future__ import annotations
 
+import base64
+import re
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from server.core import ch_params
+from server.core.errors import ValidationError as Refused
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import (
     MemoryProposalsInput,
@@ -189,7 +195,7 @@ _ONE_STATEMENT = """
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
-    ORDER BY created_at DESC, version DESC, memory_id
+    ORDER BY created_at DESC, memory_id DESC
     LIMIT {cap:UInt32}
 """
 
@@ -304,6 +310,8 @@ _OWN_SESSION_DEPLOY = _OWN_USER_DEPLOY | {
     "advice_reasons": _reasons("contradicts_fact", "harm_reported", "policy_unmet"),
 }
 _EVERY = list(_ANSWERS.values())
+# The cases whose answer leaves rows it could have returned: each carries a cursor.
+_CUT = {"a page", "a ready page"}
 _UNCHANGED: list[tuple[str, ReadFilters, dict[str, Any], list[dict[str, Any]], int]] = [
     ("every proposal", WHOLE_NAMESPACE, {}, _EVERY, 4),
     ("a page", WHOLE_NAMESPACE, {"limit": 2}, _EVERY[:2], 4),
@@ -555,11 +563,12 @@ async def test_the_answer_is_unchanged_for_the_fixture_namespace(listing: Any) -
     ch = LocalCH(*_SETUP)
     for name, scope, asked, expected, total in _UNCHANGED:
         out = await listing(ch, scope, usage=True, **asked)
-        assert out.model_dump(mode="json") == {
+        assert out.model_dump(mode="json", exclude={"next_cursor"}) == {
             "proposals": expected,
             "total": total,
             "policy": _POLICY.model_dump(mode="json"),
         }, name
+        assert bool(out.next_cursor) == (name in _CUT), name
 
 
 @needs_clickhouse
@@ -574,6 +583,7 @@ async def test_order_oldest_lists_the_longest_waiting_first(
         "proposals": _EVERY[::-1],
         "total": 4,
         "policy": _POLICY.model_dump(mode="json"),
+        "next_cursor": "",
     }
     page = await listing(ch, usage=True, order="oldest", limit=2)
     assert [p.memory_key for p in page.proposals] == ["lesson_long", "fact_tea"]
@@ -591,43 +601,44 @@ async def test_order_oldest_lists_the_longest_waiting_first(
     assert [p.memory_key for p in newest.proposals] == ["lesson_deploy", "lesson_secret"]
 
 
-# The namespace `ties`: proposals of one `created_at` second, whose versions are not in
-# the order of their keys, and two of them at one version.
+# The namespace `ties`: five proposals of one `created_at` second, stored in another
+# order than their ids, with versions that follow neither.
+_TIE_IDS = {
+    "a": "00000000-0000-0000-0000-000000000101",
+    "b": "00000000-0000-0000-0000-000000000102",
+    "c": "00000000-0000-0000-0000-000000000103",
+    "e": "00000000-0000-0000-0000-000000000104",
+    "d": "00000000-0000-0000-0000-000000000105",
+}
 _TIES = _INSERT_MEMORY + ", ".join(
-    _memory_row(mid, key, "a tie", ns="ties", created="2026-01-07 00:00:00", version=v)
-    for mid, key, v in (
-        ("00000000-0000-0000-0000-000000000101", "a", 2),
-        ("00000000-0000-0000-0000-000000000102", "b", 1),
-        ("00000000-0000-0000-0000-000000000103", "c", 3),
-        # One version: "e", stored after "d", has the lower id, so it comes first.
-        ("00000000-0000-0000-0000-000000000105", "d", 4),
-        ("00000000-0000-0000-0000-000000000104", "e", 4),
-    )
+    _memory_row(_TIE_IDS[key], key, "a tie", ns="ties", created="2026-01-07 00:00:00", version=v)
+    for key, v in (("c", 3), ("a", 2), ("d", 4), ("b", 1), ("e", 4))
 )
 
 
+async def _paged(listing: Any, ch: Any, **asked: Any) -> list[list[str]]:
+    """The keys of each page of a listing, read until an answer carries no cursor."""
+    pages: list[list[str]] = []
+    cursor = ""
+    for _ in range(50):
+        out = await listing(ch, cursor=cursor, **asked)
+        pages.append([p.memory_key for p in out.proposals])
+        cursor = out.next_cursor
+        if not cursor:
+            return pages
+    raise AssertionError("the listing never ended")
+
+
 @needs_clickhouse
-async def test_proposals_of_one_second_are_ordered_by_version_then_id() -> None:
-    """Fails when the proposals of one `created_at` second come back in the order they are
-    stored, not by version from the end `order` names, and those of one version by id."""
+async def test_rows_of_one_second_page_in_id_order(listing: Any) -> None:
+    """Fails when the proposals of one `created_at` second are not paged by id from the
+    end `order` names: a row is listed twice, or never, or the pages come in the order
+    the rows are stored."""
     ch = LocalCH(*_SETUP, _TIES)
-
-    async def keys(oldest_first: bool) -> list[str]:
-        rows = await store.locate_pending(
-            ch,
-            "o",
-            "ties",
-            prefix="",
-            tags=[],
-            keys=[],
-            scope=WHOLE_NAMESPACE,
-            cap=10,
-            oldest_first=oldest_first,
-        )
-        return [r["memory_key"] for r in rows]
-
-    assert await keys(oldest_first=True) == ["b", "a", "c", "e", "d"]
-    assert await keys(oldest_first=False) == ["e", "d", "c", "a", "b"]
+    oldest = await _paged(listing, ch, graded={}, namespace="ties", order="oldest", limit=2)
+    assert oldest == [["a", "b"], ["c", "e"], ["d"]]
+    newest = await _paged(listing, ch, graded={}, namespace="ties", order="newest", limit=2)
+    assert newest == [["d", "e"], ["c", "b"], ["a"]]
 
 
 async def test_count_only_reads_no_source(listing: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -773,7 +784,8 @@ _UNMARKED: tuple[list[str], int, bool] = ([], 0, False)
 async def test_two_keys_with_one_hash_name_each_other(listing: Any) -> None:
     """Fails when either row of a pair lacks the other's key, a total of 1 or the reason,
     or when a key with another hash is marked."""
-    rows = [_same(1, "a", "pair"), _same(2, "b", "pair"), _same(3, "c", "pair", sha="cd" * 32)]
+    # One second holds the three, so the listing goes by id: a row of the pair comes first.
+    rows = [_same(2, "a", "pair"), _same(3, "b", "pair"), _same(1, "c", "pair", sha="cd" * 32)]
     assert await _marks(listing, "pair", rows) == {
         "a@a": (["b"], 1, True),
         "b@a": (["a"], 1, True),
@@ -918,3 +930,218 @@ async def test_count_only_makes_no_same_text_read(listing: Any) -> None:
     out = await listing(ch, count_only=True)
     assert out.total == 3 and out.proposals == []
     assert ch.statements(_SAME_TEXT) == [] and len(ch.calls) == 1
+
+
+# ---------------------------------------------------------------- the cursor
+
+
+_GRADED = "FROM loom.agent_runs FINAL"
+
+
+def _queue(n: int) -> list[dict[str, Any]]:
+    """`n` located rows, newest first: one a second, `k000` the newest."""
+    return [
+        _located(f"00000000-0000-0000-0000-{i:012d}", f"k{i:03d}", 1)
+        | {"created": f"2026-01-01 00:{59 - i // 60:02d}:{59 - i % 60:02d}"}
+        for i in range(n)
+    ]
+
+
+def _keyset(rows: list[dict[str, Any]], graded: Any = ()) -> RecordingCH:
+    """A client whose locate answers the rows of `rows`, which are newest first, that
+    follow the position a statement binds, up to the cap it binds. Its graded-count
+    statement answers `graded`: no graded run unless given."""
+
+    def locate(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        after = (params["at"], params["mid"]) if "at" in params else None
+        left = [
+            r
+            for r in rows
+            if after is None or (datetime.fromisoformat(r["created"]), r["mid"]) < after
+        ]
+        return left[: params["cap"]]
+
+    return (
+        RecordingCH()
+        .on("FROM loom.knowledge_suites ", [])
+        .on(_SAME_TEXT, [])
+        .on(_GRADED, graded if callable(graded) else list(graded))
+        .on("FROM loom.memory FINAL", locate)
+        .on(_PAIRS, [])
+    )
+
+
+async def test_the_cursor_is_bound_to_scope_order_and_filters(listing: Any) -> None:
+    """Fails when a cursor issued under one order, `only`, prefix, tag list, key list or
+    read scope reads a page under another, or is refused under the request it was issued
+    for, with the tags and keys in another order and another `limit`."""
+    rows = _queue(6)
+    passed = {r["memory_key"]: proposals.GradedCounts(passes=2) for r in rows}
+    asked: dict[str, Any] = {
+        "order": "newest",
+        "only": "ready",
+        "prefix": "k",
+        "tags": ["x", "y"],
+        "memory_keys": ["k000", "k001", "k002", "k003"],
+    }
+    first = await listing(_keyset(rows), _OWN_USER, graded=passed, limit=2, **asked)
+    assert first.next_cursor
+    for other in (
+        {"order": "oldest"},
+        {"only": ""},
+        {"prefix": "k0"},
+        {"tags": ["x"]},
+        {"memory_keys": ["k000", "k001", "k002"]},
+    ):
+        ch = _keyset(rows)
+        with pytest.raises(Refused, match="cursor is not one this op issued for this request"):
+            await listing(ch, _OWN_USER, graded=passed, cursor=first.next_cursor, **asked | other)
+        # Refused before any read of proposals.
+        assert ch.calls == [], other
+    other_user = ReadFilters(scope="own_user", user_id="v", session_id=None)
+    for scope in (WHOLE_NAMESPACE, _OWN_SESSION, other_user):
+        with pytest.raises(Refused):
+            await listing(_keyset(rows), scope, graded=passed, cursor=first.next_cursor, **asked)
+    # An edited cursor, which names another row under the first one's MAC, and two that
+    # no deployment issued.
+    raw = base64.urlsafe_b64decode(first.next_cursor).decode()
+    assert rows[1]["mid"] in raw
+    edited = base64.urlsafe_b64encode(raw.replace(rows[1]["mid"], rows[3]["mid"]).encode())
+    for forged in (edited.decode(), "bm90IGEgY3Vyc29y", "?"):
+        with pytest.raises(Refused):
+            await listing(_keyset(rows), _OWN_USER, graded=passed, cursor=forged, **asked)
+
+    same = asked | {"tags": ["y", "x", "x"], "memory_keys": ["k003", "k002", "k001", "k000"]}
+    ch = _keyset(rows)
+    page = await listing(ch, _OWN_USER, graded=passed, limit=1, cursor=first.next_cursor, **same)
+    [locate] = ch.statements(_LOCATE)
+    assert "(created_at, memory_id) < ({at:DateTime}, {mid:UUID})" in locate.sql
+    assert (locate.params["at"], locate.params["mid"]) == (
+        datetime.fromisoformat(rows[1]["created"]),
+        rows[1]["mid"],
+    )
+    assert [p.memory_key for p in page.proposals] == ["k002"]
+
+
+async def test_a_full_page_below_the_scan_cap_skips_no_row(listing: Any) -> None:
+    """Fails when the cursor of a full page stands at the last located row, not the last
+    returned one: the second page of 120 pending rows would be empty."""
+    rows = _queue(120)
+    ch = _keyset(rows)
+    pages = await _paged(listing, ch, limit=50)
+    assert [len(page) for page in pages] == [50, 50, 20]
+    assert [key for page in pages for key in page] == [r["memory_key"] for r in rows]
+    # `total` counts from the cursor's position on.
+    second = (await listing(ch, limit=50)).next_cursor
+    assert (await listing(ch, limit=50, cursor=second)).total == 70
+    # The oldest order reads on with the other comparison.
+    old = _keyset(rows)
+    first = await listing(old, order="oldest", limit=50)
+    await listing(old, order="oldest", limit=50, cursor=first.next_cursor)
+    locate = old.statements(_LOCATE)[-1]
+    assert "(created_at, memory_id) > ({at:DateTime}, {mid:UUID})" in locate.sql
+    assert "ORDER BY created_at ASC, memory_id ASC" in locate.sql
+
+
+async def test_a_filter_that_empties_a_page_still_answers_a_cursor(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an answer whose `only` kept none of the rows a locate at the scan cap
+    read carries no cursor: the ready row past the cap would never be listed."""
+    monkeypatch.setattr(settings, "memory_proposals_scan_cap", 4)
+    rows = _queue(6)
+    ready = {"k005": proposals.GradedCounts(passes=2)}
+    ch = _keyset(rows)
+    first = await listing(ch, graded=ready, only="ready")
+    assert first.proposals == [] and first.total == 4 and first.next_cursor
+    second = await listing(ch, graded=ready, only="ready", cursor=first.next_cursor)
+    assert [p.memory_key for p in second.proposals] == ["k005"]
+    # Two rows located, under the cap: the queue ended.
+    assert second.total == 2 and second.next_cursor == ""
+
+
+async def test_a_cursor_of_another_namespace_is_refused(listing: Any) -> None:
+    """Fails when a cursor issued for one namespace or organization reads a page of
+    another."""
+    rows = _queue(3)
+    first = await listing(_keyset(rows), limit=1)
+    for other in ({"namespace": "n2"}, {"org": "o2"}):
+        ch = _keyset(rows)
+        with pytest.raises(Refused, match="cursor is not one this op issued for this request"):
+            await listing(ch, limit=1, cursor=first.next_cursor, **other)
+        assert ch.calls == []
+    assert (await listing(_keyset(rows), limit=1, cursor=first.next_cursor)).proposals
+
+
+async def test_without_only_the_counts_are_read_for_the_page(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the graded-count statement binds a key that is not on the returned
+    page, or the usage counters are asked for a row that is not."""
+    rows = _queue(120)
+    ch = _keyset(rows)
+    asked: list[list[str]] = []
+
+    async def _usage(_ch: Any, _org: str, _ns: str, ids: list[str]) -> dict[str, Any]:
+        asked.append(ids)
+        return {}
+
+    out = await listing(ch, limit=50)
+    [counts] = ch.statements(_GRADED)
+    assert counts.params["keys"] == sorted(p.memory_key for p in out.proposals)
+    # The second page, with the usage read recorded in place of the fixture's stand-in.
+    monkeypatch.setattr(proposals_ops, "_usage_counts", _usage)
+    out = await proposals_ops.handle_memory_proposals(
+        MemoryProposalsInput(org="o", namespace="n", limit=50, cursor=out.next_cursor)
+    )
+    assert asked == [[p.memory_id for p in out.proposals]] and len(asked[0]) == 50
+    assert ch.statements(_GRADED)[-1].params["keys"] == sorted(p.memory_key for p in out.proposals)
+
+
+async def test_with_only_the_counts_are_read_for_every_located_row(listing: Any) -> None:
+    """Fails when `only: "ready"` reads the graded counts of the first `limit` located
+    rows alone: a ready row past them would not be found."""
+    rows = _queue(120)
+
+    def _last_passed(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"key": key, "passes": 2, "fails": 0, "last_graded_at": ""}
+            for key in params["keys"]
+            if key == "k119"
+        ]
+
+    ch = _keyset(rows, _last_passed)
+    out = await listing(ch, only="ready", limit=50)
+    [counts] = ch.statements(_GRADED)
+    assert counts.params["keys"] == [r["memory_key"] for r in rows]
+    assert [p.memory_key for p in out.proposals] == ["k119"]
+    assert out.total == 120 and out.next_cursor == ""
+
+
+async def test_count_only_with_a_cursor_is_refused(listing: Any) -> None:
+    """Fails when a count sent with a cursor is answered: it would count the whole queue
+    for a caller who asked for the rest of one."""
+    rows = _queue(3)
+    first = await listing(_keyset(rows), limit=1)
+    ch = _keyset(rows)
+    with pytest.raises(Refused, match="count_only counts every pending proposal; send no cursor"):
+        await listing(ch, count_only=True, cursor=first.next_cursor)
+    assert ch.calls == []
+
+
+def test_the_rolling_upgrades_page_states_the_cursor_rule() -> None:
+    """Fails when the rule on the proposals cursor leaves the rolling-upgrades page, stops
+    naming the field and where an older build reports it, or carries a rule number in
+    its text."""
+    root = Path(__file__).resolve().parents[2]
+    page = (root / "docs/architecture/rolling-upgrades.md").read_text()
+    rule = re.search(
+        r"^\d+\. \*\*The cursor of `memory\.proposals`\*\*(.*?)(?=^\d+\. \*\*|^## )",
+        page,
+        re.S | re.M,
+    )
+    assert rule is not None
+    text = " ".join(rule.group(1).split())
+    assert "`cursor`" in text and "`ignored_args`" in text and "`next_cursor`" in text
+    assert "no migration" in text
+    assert not re.search(r"\brule \d+", text)

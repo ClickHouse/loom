@@ -18,6 +18,7 @@ INSERT_VIEWS = {
     "chunk_term_freq_mv": "chunk_term_freq",
     "code_doc_stats_mv": "code_doc_stats",
     "code_file_corpus_revision_mv": "code_file_corpus_revision",
+    "code_symbol_corpus_revision_mv": "code_symbol_corpus_revision",
     "code_symbol_ids_mv": "code_symbol_ids",
     "code_symbol_names_mv": "code_symbol_names",
     "code_term_freq_mv": "code_term_freq",

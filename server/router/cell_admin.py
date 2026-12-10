@@ -29,8 +29,7 @@ class Unprovisioned(InvalidAdministration):
 
 
 class NotReady(InvalidAdministration):
-    """The cell is not serving and enforced: a first cell mid-attach, or a later cell,
-    which stays attaching."""
+    """The cell is not serving and enforced: a cell whose attach has not finished."""
 
     def __init__(self, cell: str) -> None:
         super().__init__("Cell is not ready for administration")
@@ -112,8 +111,9 @@ def selected_record(raw: Any) -> dict[str, Any]:
 
 def provisioning_refusal(row: Any) -> str:
     """Why `loom cell automation` may not provision this row ('' when it may): a serving,
-    enforced cell, or a later cell that stays `attaching` with no placements, enforced, and
-    a complete registration whose addresses and fingerprints match."""
+    enforced cell, or a prepared later cell whose attach has not begun (`attaching` with no
+    placements, enforced), with a complete registration whose addresses and fingerprints
+    match."""
     if row.get("mode") != "enforced":
         return "automation provisioning requires enforced mode"
     if row.get("state") == "serving":

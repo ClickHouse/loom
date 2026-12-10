@@ -59,7 +59,7 @@ class CodeRepoBase:
             for target, part in twin_rows(rows).items():
                 await self._ch.insert(target, part)
             return
-        if table == "code_files":
+        if table in {"code_files", "code_symbols"}:
             await self._ch.insert(f"loom.{table}", rows, settings=mirrored_insert_settings())
         else:
             await self._ch.insert(f"loom.{table}", rows)

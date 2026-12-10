@@ -60,7 +60,7 @@ async def configured(dsn: str):
                 name,
                 name == "first",
                 f"{name}.example.test",
-                # A later cell stays attaching, with no routable issuer.
+                # A later cell not attached yet, with no routable issuer.
                 "serving" if name == "first" else "attaching",
                 ("a" if name == "first" else "b") * 64,
                 f"dep-{name}",
@@ -561,9 +561,102 @@ async def test_placement_proof_read_is_a_bounded_durable_noop(configured, monkey
     await asyncio.sleep(0)
     assert len(statements) == 9, statements
     assert directory._bound_s(len(statements)) == 120
-    assert directory.CONTROL_MAX_S == 131
+    assert directory.CONTROL_MAX_S == directory._bound_s(directory.LATER_PLACE_STATEMENTS) == 153
     assert directory._bound_s(len(statements)) <= directory.CONTROL_MAX_S
     assert sum("pg_logical_emit_message" in sql for sql in statements) == 1
     assert statements[0] == "BEGIN;" and statements[-1] == "COMMIT;"
     assert await configured.fetchval("SELECT pg_current_wal_insert_lsn()") > wal_before
     assert await stored(configured) == before
+
+
+def later_pair(partners: int) -> dict[str, Any]:
+    """The later cell's pair: two configured orgs and its end-user issuers' exact orgs."""
+    return cell.as_value(
+        {
+            "deployment_id": "dep-other",
+            "public_host": "other.example.test",
+            "oauth_issuer_host": "other.example.test",
+            "bearer_issuers": ["other"],
+            "configured_orgs": ["jit-other", "code-other"],
+            "end_user_orgs": [f"partner-{n}" for n in range(partners)],
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_later_cells_attach_batch_runs_beside_live_places_and_updates(
+    configured: Any,
+) -> None:
+    """The batch takes its orgs' name and placement locks before the directory lock and its
+    row, as live placements and configuration updates do, so the three run together with
+    no deadlock, each org placed once and every count right. Afterwards the later cell
+    holds every configured org, so its `loom cell update` passes, and a create of one of
+    them answers 409 ORG_EXISTS."""
+    from server.router import orgs
+
+    pair = later_pair(8)
+    await configured.execute(
+        "UPDATE loom_router.cells SET current_fp=$1::jsonb WHERE cell='other'", json.dumps(pair)
+    )
+    names = ["code-other", "jit-other", *(f"partner-{n}" for n in range(8))]
+    for n in range(8):
+        live = f"partner-{n}"
+        results = await asyncio.wait_for(
+            asyncio.gather(
+                directory.attach_place(
+                    "other", "dep-other", names, expected=await observed("other", claim=False)
+                ),
+                # An end-user's first sign-in on the later cell, and another on the first
+                # cell for the same name, and the first cell's configuration update.
+                directory.place(live, "other", lambda _row: "", actor="cell:other"),
+                directory.place(live.upper(), "first", lambda _row: "", actor="cell:first"),
+                change(fingerprint("first", f"issuer-{n}", (f"first-org-{n}",))),
+                return_exceptions=True,
+            ),
+            timeout=30,
+        )
+        deadlocks = [r for r in results if "deadlock" in repr(r).lower()]
+        assert deadlocks == [], results
+        await change(fingerprint("first", "first"), "revert")
+    placed = await configured.fetch(
+        "SELECT cell, count(*) AS n FROM loom_router.placements GROUP BY cell ORDER BY cell"
+    )
+    counts = await configured.fetch("SELECT cell, placed FROM loom_router.cells ORDER BY cell")
+    assert {r["cell"]: r["n"] for r in placed} == {r["cell"]: r["placed"] for r in counts}
+    held = await configured.fetch(
+        "SELECT org FROM loom_router.placements WHERE cell='other' ORDER BY org"
+    )
+    assert {"code-other", "jit-other"} <= {r["org"] for r in held}
+    registered = await configured.fetch(
+        "SELECT d.org, d.origin FROM loom_router.org_directory d "
+        "JOIN loom_router.placements p USING (org) WHERE p.cell='other' ORDER BY d.org"
+    )
+    assert {r["org"] for r in registered} >= {"code-other", "jit-other"}
+    # Serving, the later cell's configuration update finds every configured org held.
+    await directory.attach_serving(
+        "other", "dep-other", expected=await observed("other", claim=False)
+    )
+    found = await directory.update_configuration(
+        "other",
+        {**pair, "fields": {**pair["fields"], "bearer_issuers": ["other", "other-next"]}},
+        "config",
+        keys_fp="c" * 64,
+        refusal=app.placement_refusal,
+        expected=await observed("other"),
+    )
+    assert found.row.state == "serving"
+    held_orgs = await directory.configuration_placements(
+        "other", ["code-other", "jit-other"], expected=await observed("other"), keys_fp="c" * 64
+    )
+    assert held_orgs == ["code-other", "jit-other"]
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await orgs.create(
+            "first",
+            "a" * 64,
+            name="jit-other",
+            display_name="jit-other",
+            origin="admin",
+            actor="admin@example.com",
+            refusal=app.placement_refusal,
+        )
+    assert (refused.value.status, refused.value.code) == (409, "ORG_EXISTS")

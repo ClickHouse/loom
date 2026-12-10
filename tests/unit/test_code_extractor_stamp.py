@@ -524,6 +524,9 @@ class _Repo:
     async def symbol_resolution_revision(self, org, ns):
         return "symbols"
 
+    async def symbol_corpus_revision(self, org, ns):
+        return 0
+
     async def hierarchy_resolution_revision(self, org, ns):
         return "hierarchy"
 

@@ -16,6 +16,7 @@ import pytest
 
 from server.core import pg
 from server.memory import store as memory_repo
+from server.memory.domain.repair_walk import KeySlice
 from server.memory.store import pg_memory
 
 NUL = "a\x00b"
@@ -40,7 +41,7 @@ class _CH:
 
 async def _scan(ch: _CH) -> list[str]:
     rows = await memory_repo.find_memories_without_embedding_rows(
-        batch_size=10, embedding_model="served", ch=ch
+        batch_size=10, embedding_model="served", since_seconds=900, ch=ch
     )
     return [r["memory_key"] for r in rows]
 
@@ -61,6 +62,23 @@ async def test_the_scan_leaves_out_a_memory_whose_document_postgres_owes(
     monkeypatch.setattr(pg_memory, "keys_owed_document", owed)
     assert await _scan(_CH(["owed", "lost"])) == ["lost"]
     assert asked == [[("o", "n", "a", "u", "s", "owed"), ("o", "n", "a", "u", "s", "lost")]]
+
+
+@pytest.mark.asyncio
+async def test_a_slice_of_the_walk_leaves_out_a_memory_whose_document_postgres_owes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def owed(keys: list[tuple[str, ...]]) -> set[tuple[str, ...]]:
+        return {("o", "n", "a", "u", "s", "owed")}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "keys_owed_document", owed)
+    scan = await memory_repo.find_orphans_in_slice(
+        batch_size=10,
+        key_slice=KeySlice("o", None, None),
+        ch=_CH(["owed", "lost"]),  # type: ignore[arg-type]
+    )
+    assert [r["memory_key"] for r in scan.heads] == ["lost"]
 
 
 @pytest.mark.asyncio

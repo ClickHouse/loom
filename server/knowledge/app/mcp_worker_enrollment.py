@@ -109,8 +109,9 @@ def issue_enrollment_grant(
 
 @dataclass(frozen=True, repr=False)
 class AuthorizationBinding:
-    """The new connection a person authorizes, resolved from Loom's authenticated caller
-    and the collection's current approval; its generation is 1."""
+    """The connection a person authorizes or revokes, resolved from Loom's authenticated
+    caller. A new connection's generation is 1; a revocation names the generation of the
+    account row."""
 
     org: str
     requester: str
@@ -118,6 +119,7 @@ class AuthorizationBinding:
     profile_digest: str
     nonce: UUID
     connection_id: UUID
+    generation: int = 1
 
 
 def issue_authorization_grant(
@@ -130,15 +132,26 @@ def issue_authorization_grant(
     code: str = "",
     key_id: str = "",
 ) -> str:
-    """A grant that starts a person's authorization with Loom's `state`, or finishes it
-    with the `code` the browser returned and the `key_id` the start answered. The caller
-    holds current approval for the binding's authenticated owner."""
+    """A grant that starts a person's authorization with Loom's `state`, finishes it
+    with the `code` the browser returned and the `key_id` the start answered, or revokes
+    it with the family's claims alone. The caller of a start or a finish holds current
+    approval for the binding's authenticated owner; the caller of a revocation read the
+    binding from the owner's own account row."""
     now = int(time.time())
-    own: dict[str, str] = (
-        {"state": state} if operation == "authorize_start" else {"code": code, "key_id": key_id}
-    )
+    own: dict[str, str] = {
+        "authorize_start": {"state": state},
+        "authorize_finish": {"code": code, "key_id": key_id},
+        "authorize_revoke": {},
+    }[operation]
+    given = {"state": state, "code": code, "key_id": key_id}
     with private_work():
-        if not all(own.values()):
+        # A grant carries its operation's claims and no other, and only a revocation
+        # names an account that exists, at its stored generation.
+        if (
+            not all(own.values())
+            or any(value for name, value in given.items() if name not in own)
+            or (operation != "authorize_revoke" and binding.generation != 1)
+        ):
             raise EnrollmentRefused()
         try:
             claims = _Binding(
@@ -148,7 +161,7 @@ def issue_authorization_grant(
                 profile_digest=binding.profile_digest,
                 nonce=binding.nonce,
                 connection_id=binding.connection_id,
-                generation=1,
+                generation=binding.generation,
             )
             return jwt.encode(
                 {

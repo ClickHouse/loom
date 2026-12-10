@@ -106,14 +106,14 @@ def head_of(row: Mapping[str, Any] | None) -> Head | None:
     return Head(content_sha256=row["content_sha256"], version=int(row["version"]))
 
 
-def document_head_of(head: tuple[int, str, str] | None) -> Head:
+def document_head_of(head: tuple[int, str, str, *tuple[Any, ...]] | None) -> Head:
     """The head of a document target from its row version, stored content hash and
-    user; ABSENT for no live document and for one user's document, which is not the
-    namespace's own. A row stored without a hash is `unhashed`: no review can bind
-    it."""
+    user, the leading fields of the head a document read returns; ABSENT for no live
+    document and for one user's document, which is not the namespace's own. A row
+    stored without a hash is `unhashed`: no review can bind it."""
     if head is None:
         return ABSENT
-    version, content_sha256, user_id = head
+    version, content_sha256, user_id, *_ = head
     if user_id != "-":
         return ABSENT
     if not content_sha256:

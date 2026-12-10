@@ -29,6 +29,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.repo_base import _CHClient
 from server.knowledge.api.models_reports import (
     KnowledgeReport,
     KnowledgeReportDetail,
@@ -540,31 +541,74 @@ async def handle_knowledge_reports_submit(
     return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
 
 
+class ReportRead(NamedTuple):
+    """One report as its reader reads it now: the stored `row`, the caller's `person`
+    (None when the directory could not resolve it), whether the caller filed it (`mine`),
+    whether the caller administers the namespace (`admin`; None when it was not asked),
+    the `target` as the caller reads it (None when unreadable or gone) and whether the
+    caller may read the target's address (`known`)."""
+
+    row: dict[str, Any]
+    person: str | None
+    mine: bool
+    admin: bool | None
+    target: _Target | None
+    known: bool
+
+
+async def report_for_reader(org: str, namespace: str, report_id: str) -> ReportRead | None:
+    """The report for its reporter or a maintainer, None when it does not exist or the
+    caller is neither: the one rule every read addressed by a report's id answers under.
+    A mirrored copy's proof is kept for the response."""
+    # Resolved before the read, so a refusal never says whether the report exists.
+    person: str | None
+    try:
+        person = await record_writes.person(org)
+    except (AuthInsufficientError, BackendUnavailableError):
+        # A maintainer reads any report, so only the reporter match is lost.
+        if not await record_writes.maintainer(org, namespace):
+            raise
+        person = None
+    row = await reports_store.latest(org, namespace, report_id)
+    if row is None:
+        return None
+    mine = person is not None and _is_reporter(row, person)
+    # The admin check reads grants: it is asked only where the answer depends on it.
+    admin: bool | None = None
+    if not mine or _cites_gaps(row["evidence"]):
+        admin = await record_writes.maintainer(org, namespace)
+    if not mine and not admin:
+        return None
+    target = await _target_now(row, publish=True)
+    # The reporter wrote the address; anyone else reads it only if they may know of it.
+    known = (
+        mine or target is not None or _addressed(row, await _known_documents(org, namespace, [row]))
+    )
+    return ReportRead(row, person, mine, admin, target, known)
+
+
+async def reports_on_item(
+    org: str, namespace: str, kind: str, key: str, *, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]] | None:
+    """Up to `limit` of the reports about the namespace's own memory key or document at
+    `key`, newest filed first, for a maintainer: each report's id, state, named version
+    and hash, and resolving revision (`reports_store.item_report_refs`). None for anyone
+    else, and for a kind no report can name. A report on a mirrored copy at the address
+    is in no answer."""
+    if kind not in ("memory", "document") or not await record_writes.maintainer(org, namespace):
+        return None
+    return await reports_store.item_report_refs(org, namespace, kind, key, limit=limit, ch=ch)
+
+
 async def handle_knowledge_reports_get(
     input: KnowledgeReportsGetInput,
 ) -> KnowledgeReportsGetOutput:
     """One report for its reporter or a maintainer; anyone else is answered not found. A
     maintainer who cannot read the target now sees the report without its words."""
-    # Resolved before the read, so a refusal never says whether the report exists.
-    person: str | None
-    try:
-        person = await record_writes.person(input.org)
-    except (AuthInsufficientError, BackendUnavailableError):
-        # A maintainer reads any report, so only the reporter match is lost.
-        if not await record_writes.maintainer(input.org, input.namespace):
-            raise
-        person = None
-    row = await reports_store.latest(input.org, input.namespace, input.report_id)
-    if row is None:
+    read = await report_for_reader(input.org, input.namespace, input.report_id)
+    if read is None:
         return KnowledgeReportsGetOutput(found=False)
-    mine = person is not None and _is_reporter(row, person)
-    # The admin check reads grants: it is asked only where the answer depends on it.
-    admin: bool | None = None
-    if not mine or _cites_gaps(row["evidence"]):
-        admin = await record_writes.maintainer(input.org, input.namespace)
-    if not mine and not admin:
-        return KnowledgeReportsGetOutput(found=False)
-    target = await _target_now(row, publish=True)
+    row, person, mine, admin, target, known = read
     readable = target is not None
     # The memory row's identity as this read found it, never the stored one unread.
     agent, user_id, session_id = (target.identity if target else None) or ("", "", "")
@@ -572,12 +616,6 @@ async def handle_knowledge_reports_get(
     # A mirrored copy's access list can change with each revision: reading it now proves
     # access to the reported revision only while the copy still holds that revision.
     quotable = readable and not (row["target_copy"] and changed)
-    # The reporter wrote the address; anyone else reads it only if they may know of it.
-    known = (
-        mine
-        or readable
-        or _addressed(row, await _known_documents(input.org, input.namespace, [row]))
-    )
     # Each reference and related report is served only while this caller reads it.
     cited = set(
         await report_refs.readable(row, _cited(row["evidence"], row["run_id"]), admin=bool(admin))

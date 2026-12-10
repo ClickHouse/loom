@@ -36,6 +36,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_citations import CitationAnswer
 from server.knowledge.app import gap_drafts, gaps
 from server.knowledge.app.citation_passage import Passage
+from server.knowledge.app.document_state import HeadState
 from server.knowledge.domain.citations import EXCERPT_BREAK, joined_passages
 from server.memory.api.models_curator import (
     CuratorFinding,
@@ -44,6 +45,7 @@ from server.memory.api.models_curator import (
 )
 from server.memory.api.models_stewardship import StewardshipListInput
 from server.memory.app import (
+    curator_citing,
     curator_draft_status,
     curator_drafts,
     curator_opinions,
@@ -406,6 +408,8 @@ def _store(
     fleet: bool = True,
     newest: dict[str, Any] | None = None,
     request: dict[str, Any] | None = None,
+    citing: list[dict[str, Any]] | None = None,
+    heads: dict[str, HeadState] | Exception | None = None,
 ) -> None:
     """Answer the handler's reads from lists: `harmed` as (row number, reports), `failed`
     as (key, failed runs that relied on it), `rows` as the rows the namespace holds,
@@ -420,7 +424,10 @@ def _store(
     `switch` the deployment's, `fleet` whether every replica has the mode's migration
     and `newest` the namespace's newest pass row, `request` its newest request row; the
     clock reads NOW and the cadence is a day. Every other prerequisite is met but the
-    guide, which is `guide`."""
+    guide, which is `guide`. `citing` holds the facts that cite a document or are a
+    definition taken from one, newest write first (`_cites`, `_defined_from`), and
+    `heads` the head of each shared document by address, or the error the head read
+    raises."""
     live = rows or []
     pins = pinned or []
 
@@ -555,6 +562,28 @@ def _store(
     async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
         return (links or [])[:limit]
 
+    async def citing_rows(
+        org: str, ns: str, *, statuses: tuple[str, ...], limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        assert statuses == ("active", "conflicted")
+        return [{k: v for k, v in r.items() if k != "refs"} for r in (citing or [])][:limit]
+
+    async def cited_evidence(
+        org: str, ns: str, rows: list[dict[str, Any]], **_: Any
+    ) -> dict[str, list[tuple[str, str]]]:
+        # The evidence of the `cited` rows alone, and of no more than the scan cap.
+        assert all(r["grounding"] == "cited" for r in rows) and len(rows) <= store.SCAN_CAP
+        asked = {(r["id"], r["version"]) for r in rows}
+        return {r["id"]: r["refs"] for r in (citing or []) if (r["id"], r["version"]) in asked}
+
+    async def head_states(org: str, ns: str, keys: set[str]) -> dict[str, HeadState]:
+        assert keys, "no head is read for a namespace whose facts name no document"
+        if isinstance(heads, Exception):
+            raise heads
+        return {key: head for key, head in (heads or {}).items() if key in keys}
+
+    monkeypatch.setattr(curator_citing, "head_states", head_states)
+
     async def revisions_for(
         org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any
     ) -> dict[str, dict[str, Any]]:
@@ -571,6 +600,8 @@ def _store(
         ("failed_keys", failed_keys),
         ("rows_by_key", rows_by_key),
         ("rows_tagged", rows_tagged),
+        ("citing_rows", citing_rows),
+        ("cited_evidence", cited_evidence),
         ("pinned_rows", pinned_rows),
         ("shown_chars", shown_chars),
         ("unpinned_ids", unpinned_ids),
@@ -588,6 +619,30 @@ def _store(
 
 def _link(n: int, key: str, path: str, symbol: str = "") -> dict[str, Any]:
     return {"memory_id": _id(n), "memory_key": key, "path": path, "qualified_name": symbol}
+
+
+def _cites(n: int, *refs: tuple[str, str], version: int = 1) -> dict[str, Any]:
+    """A fact graded `cited` as the locate lists it, with what the evidence read
+    returns of its stored references: (document address, cited document hash)."""
+    return {
+        "id": _id(n),
+        "version": version,
+        "grounding": "cited",
+        "memory_type": "semantic",
+        "source_resource_id": refs[0][0] if refs else "",
+        "refs": list(refs),
+    }
+
+
+def _defined_from(n: int, source: str, version: int) -> dict[str, Any]:
+    """A definition that names `source` and stores no reference, as the locate lists it."""
+    return {
+        "id": _id(n),
+        "version": version,
+        "grounding": "",
+        "memory_type": "definition",
+        "source_resource_id": source,
+    }
 
 
 async def _status(**body: Any) -> CuratorStatusOutput:
@@ -648,8 +703,8 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "opinion_withheld": 0,
             "unavailable": "",
         },
-        "flagged": {"items": [], "unavailable": "", "partial": None},
-        "stale": {"items": [], "unavailable": "", "partial": None},
+        "flagged": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
+        "stale": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
         "primer": {
             "guide_tokens": 0,
             "guide_budget_tokens": 200,
@@ -659,9 +714,9 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "over": False,
             "unavailable": "",
         },
-        "pin": {"items": [], "unavailable": "", "partial": None},
+        "pin": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
         # No pin, so nothing to lift: the namespace's usage labels are not asked about.
-        "unpin": {"items": [], "unavailable": "", "partial": None},
+        "unpin": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
         # The mode is not `assist`: no pass stored an opinion, and none is read.
         "opinions": {"items": [], "withheld": [], "unavailable": "", "request": None},
         # No cap and nothing spent.
@@ -1264,6 +1319,9 @@ _READS = (
     (store, "unpinned_ids"),
     (store, "pinned_rows"),
     (store, "shown_chars"),
+    (store, "citing_rows"),
+    (store, "cited_evidence"),
+    (curator_citing, "head_states"),
     (store, "usage_labelled"),
     (store, "used_since"),
     (curator_status, "statuses_by_ids"),
@@ -2045,11 +2103,333 @@ async def test_only_accepted_facts_are_flagged_and_limit_cuts_each_section(
     assert [i.memory_key for i in cut.stale.items] == ["e", "a"]
 
 
+# ---------------------------------------------------------------- a cited document
+
+
+def test_a_changed_hash_is_source_changed_and_no_head_is_source_gone() -> None:
+    """Fails when the rule answers another code, or lists a head whose hash equals the
+    reference's."""
+    assert codes.citation_state(_sha(1), _sha(1)) == ""
+    assert codes.citation_state(_sha(1), _sha(2)) == "source_changed"
+    # A head stored without a hash differs from every reference.
+    assert codes.citation_state(_sha(1), "") == "source_changed"
+    assert codes.citation_state(_sha(1), None) == "source_gone"
+    # A reference without the document's hash is not judged, whatever the head.
+    assert [codes.citation_state("", head) for head in (None, "", _sha(2))] == ["", "", ""]
+    assert (codes.SOURCE_CHANGED, codes.SOURCE_GONE) == ("source_changed", "source_gone")
+    assert codes.document_ref("handbook/returns") == "document:handbook/returns"
+
+
+async def test_the_citing_facts_are_judged_against_the_heads_newest_write_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a fact whose document holds the cited hash is listed, a deleted or
+    absent head is not `source_gone`, a fact is listed twice, or the finding names
+    another reference than the first stale one in stored order."""
+    kept, changed, deleted = "docs/kept", "docs/changed", "docs/deleted"
+    _store(
+        monkeypatch,
+        citing=[
+            _cites(1, (kept, _sha(1)), version=9),
+            _cites(2, (changed, _sha(2)), version=8),
+            _cites(3, (deleted, _sha(3)), version=7),
+            _cites(4, ("docs/erased", _sha(4)), version=6),
+            # The first stale reference in stored order names the finding, once.
+            _cites(5, (kept, _sha(1)), (deleted, _sha(3)), (changed, _sha(2)), version=5),
+            # A `cited` row whose stored references name no document to compare.
+            _cites(6, version=4),
+        ],
+        heads={
+            kept: HeadState(3, _sha(1), False),
+            changed: HeadState(3, _sha(9), False),
+            # A deleted head is no live head, though it stores the cited hash.
+            deleted: HeadState(3, _sha(3), True),
+        },
+    )
+    findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
+    assert cut is False
+    assert [(f.memory_id, f.code, f.ref) for f in findings] == [
+        (_id(2), "source_changed", "document:docs/changed"),
+        (_id(3), "source_gone", "document:docs/deleted"),
+        (_id(4), "source_gone", "document:docs/erased"),
+        (_id(5), "source_gone", "document:docs/deleted"),
+    ]
+
+
+async def test_a_definition_whose_source_value_names_no_document_is_not_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a definition whose source is a gap id or a query group is listed, a
+    definition written after its document's head is listed, a deleted head included,
+    or one whose document was written again or deleted since is not."""
+    _store(
+        monkeypatch,
+        citing=[
+            # Written after the document was deleted: the newer row, so not listed.
+            _defined_from(5, "docs/deleted", 70),
+            _defined_from(1, "gap-00000000", 50),
+            _defined_from(2, "docs/glossary", 50),
+            _defined_from(3, "docs/rewritten", 50),
+            _defined_from(4, "docs/deleted", 50),
+        ],
+        heads={
+            "docs/glossary": HeadState(40, _sha(1), False),
+            "docs/rewritten": HeadState(60, _sha(2), False),
+            "docs/deleted": HeadState(60, _sha(3), True),
+        },
+    )
+    findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
+    assert cut is False
+    assert [(f.memory_id, f.code, f.ref) for f in findings] == [
+        (_id(3), "source_changed", "document:docs/rewritten"),
+        (_id(4), "source_gone", "document:docs/deleted"),
+    ]
+
+
+async def test_a_namespace_with_no_citing_fact_reads_no_evidence_and_no_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the empty case issues more than the locate: the fake head read
+    refuses a call without keys, and the fake evidence read is not reached."""
+    _store(monkeypatch)
+
+    async def unreached(*_: Any, **__: Any) -> Any:
+        raise AssertionError("no head is read")
+
+    monkeypatch.setattr(curator_citing, "head_states", unreached)
+    assert await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP) == ([], False)
+
+
+async def test_a_fact_tagged_and_citing_is_listed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a fact the tag lists as `source_changed` is listed a second time for
+    its cited document, or the citing facts are not after the two existing kinds."""
+    live = [_row(1, "a"), _row(2, "b"), _row(3, "c"), _row(4, "d")]
+    _store(
+        monkeypatch,
+        rows=live,
+        links=[_link(1, "a", "src/app.py")],
+        tagged=[live[1]],
+        citing=[
+            _cites(2, ("docs/changed", _sha(2)), version=9),
+            _cites(3, ("docs/changed", _sha(2)), version=8),
+            _cites(4, ("docs/gone", _sha(4)), version=7),
+        ],
+        heads={"docs/changed": HeadState(3, _sha(9), False)},
+    )
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None and stale.citing_unavailable == ""
+    assert [(i.memory_key, i.code, i.title, i.ref) for i in stale.items] == [
+        ("a", "stale_link", "Linked code changed", "src/app.py"),
+        ("b", "source_changed", "Source document changed", ""),
+        ("c", "source_changed", "Source document changed", "document:docs/changed"),
+        ("d", "source_gone", "Source document gone", "document:docs/gone"),
+    ]
+    # The write a stale fact carries: the fact's id and the hash the report read.
+    for n, item in zip((1, 2, 3, 4), stale.items, strict=True):
+        assert item.apply is not None and item.apply.op == "memory.update_by_id"
+        assert item.apply.args == {"org": ORG, "memory_id": _id(n), "if_match_sha256": _sha(n)}
+    # The section is cut at `limit`, as before.
+    cut = (await _status(sections=["stale"], limit=3)).stale
+    assert cut is not None and [i.memory_key for i in cut.items] == ["a", "b", "c"]
+
+
+async def test_a_failed_head_read_is_not_nothing_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails unless a head read that raises is served as `citing_unavailable:
+    unavailable`, the two existing kinds keep their items and the failure is noted."""
+    live = [_row(1, "a"), _row(2, "b"), _row(3, "c")]
+    _store(
+        monkeypatch,
+        rows=live,
+        links=[_link(1, "a", "src/app.py")],
+        tagged=[live[1]],
+        citing=[_cites(3, ("docs/changed", _sha(3)))],
+        heads=BackendUnavailableError("the store did not answer"),
+    )
+    degradations.begin()
+    out = await _status()
+    assert out.stale is not None
+    assert (out.stale.unavailable, out.stale.citing_unavailable) == ("", "unavailable")
+    assert [(i.memory_key, i.code) for i in out.stale.items] == [
+        ("a", "stale_link"),
+        ("b", "source_changed"),
+    ]
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: citing_unread"
+    ]
+    # No other section carries the code.
+    for other in (out.flagged, out.pin, out.unpin):
+        assert other is not None and other.citing_unavailable == ""
+    # A scheduled pass counts what the section lists.
+    counted = await curator_status.count_sections(ORG, NS, ["stale"], 20)
+    assert counted == {"stale": (2, "")}
+
+
+async def test_past_the_scan_cap_no_citing_fact_is_listed_and_the_section_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when more citing facts than the scan cap are served as a cut list, when the
+    locate asks for more than one row over the cap, or when the two existing kinds lose
+    their items."""
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    live = [_row(n, key) for n, key in enumerate("abcde", start=1)]
+    citing = [_cites(n, ("docs/gone", _sha(n)), version=9 - n) for n in (3, 4, 5)]
+    _store(
+        monkeypatch, rows=live, links=[_link(1, "a", "src/app.py")], tagged=[live[1]], citing=citing
+    )
+    findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
+    # The newest `cap` are judged, and the answer says they are not all.
+    assert cut is True and [f.memory_id for f in findings] == [_id(3), _id(4)]
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert (stale.unavailable, stale.citing_unavailable) == ("", "too_large")
+    assert [(i.memory_key, i.code) for i in stale.items] == [
+        ("a", "stale_link"),
+        ("b", "source_changed"),
+    ]
+    # At the cap nothing is cut.
+    _store(monkeypatch, rows=live, citing=citing[:2])
+    whole = (await _status(sections=["stale"])).stale
+    assert whole is not None and whole.citing_unavailable == ""
+    assert [i.memory_key for i in whole.items] == ["c", "d"]
+
+
+def _cited_fact(n: int, evidence: str, **kw: Any) -> str:
+    """One version of a memory row with a grade and a stored `evidence`."""
+    cols = {
+        "org": f"'{ORG}'",
+        "namespace": f"'{kw.get('ns', NS)}'",
+        "agent": "'writer'",
+        "user_id": f"'{kw.get('user_id', '-')}'",
+        "session_id": f"'{kw.get('session_id', '-')}'",
+        "memory_key": f"'k{n}'",
+        "memory_type": f"'{kw.get('memory_type', 'semantic')}'",
+        "value": f"'{VALUE}'",
+        "version": str(kw.get("version", n)),
+        "status": f"'{kw.get('status', 'active')}'",
+        "memory_id": f"'{_id(n)}'",
+        "grounding": f"'{kw.get('grounding', 'cited')}'",
+        "evidence": "'" + evidence.replace("\\", "\\\\").replace("'", "\\'") + "'",
+        "source_resource_id": f"'{kw.get('source', '')}'",
+        "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
+    }
+    return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
+
+
+def _document(uri: str, *, ns: str = NS, deleted: bool = False) -> str:
+    """A document row of the org at the address `uri`."""
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
+        f"superseded_at) VALUES ('{ORG}', '{ns}', '{uri}', 'text', 1, "
+        f"{'now()' if deleted else 'NULL'})"
+    )
+
+
+def _reference(key: str, **over: Any) -> dict[str, Any]:
+    """A stored reference to a document, with the document row's hash."""
+    ref = {"kind": "document", "key": key, "version": 3, "sha256": _sha(7), "recheck": []}
+    return {**ref, "doc_sha256": _sha(8), **over}
+
+
+def _stored(*references: dict[str, Any]) -> str:
+    return json.dumps({"citations": list(references)}, sort_keys=True, separators=(",", ":"))
+
+
+@needs_clickhouse
+async def test_a_reference_without_a_document_hash_is_not_judged() -> None:
+    """Fails when the evidence read returns a reference that has no document hash, is
+    of another kind or names another namespace, loses the stored order, or reads a
+    value that is not the stored shape."""
+    ch = LocalCH(
+        *MEMORY,
+        _cited_fact(
+            1,
+            _stored(
+                _reference("docs/unhashed", doc_sha256=""),
+                _reference("docs/second", namespace=NS),
+                _reference("https://example.test/page", kind="web"),
+                _reference("docs/elsewhere", namespace="other"),
+                _reference("docs/first", doc_sha256=_sha(9)),
+            ),
+        ),
+        # A pointer stored before a reference held the document's hash.
+        _cited_fact(
+            2, _stored({k: v for k, v in _reference("docs/old").items() if k != "doc_sha256"})
+        ),
+        # A transcript quote, another shape and a value over the bound hold no reference.
+        _cited_fact(3, "the returns window is 30 days"),
+        _cited_fact(4, json.dumps({"citations": "docs/first"})),
+        _cited_fact(5, _stored(*[_reference(f"docs/{'x' * 400}{i}") for i in range(40)])),
+        # Another namespace's row under an id the namespace asks for.
+        _cited_fact(6, _stored(_reference("docs/first")), ns="other"),
+    )
+    rows = [{"id": _id(n), "version": n} for n in range(1, 7)]
+    assert await store.cited_evidence(ORG, NS, rows, ch=ch) == {
+        _id(1): [("docs/second", _sha(8)), ("docs/first", _sha(9))],
+        _id(2): [],
+        _id(3): [],
+        _id(4): [],
+        _id(5): [],
+    }
+    # A version the table does not hold is not read, and no row asks nothing.
+    gone = [{"id": _id(1), "version": 70}]
+    assert await store.cited_evidence(ORG, NS, gone, ch=ch) == {}
+    assert await store.cited_evidence(ORG, NS, [], ch=ch) == {}
+
+
+@needs_clickhouse
+async def test_the_locate_lists_the_served_namespace_wide_citing_facts_newest_first() -> None:
+    """Fails when the locate lists a fact of one user or session, a deleted, proposed
+    or rejected one, a row of another grade that is no definition with a source, a
+    definition whose source is no document's address in its namespace, or another
+    namespace's row, or when it orders by anything but the newest write."""
+    ch = LocalCH(
+        *MEMORY,
+        ddl("documents"),
+        _document("docs/b"),
+        # A deleted document is still an address: its head decides what is listed.
+        _document("docs/deleted", deleted=True),
+        _document("docs/elsewhere", ns="other"),
+        _cited_fact(1, _stored(_reference("docs/a")), version=10),
+        _cited_fact(2, "", grounding="", memory_type="definition", source="docs/b", version=30),
+        _cited_fact(3, _stored(_reference("docs/a")), status="conflicted", version=20),
+        # Not judged: a user's and a session's fact, a deleted one, a proposal.
+        _cited_fact(4, _stored(_reference("docs/a")), user_id="u1"),
+        _cited_fact(5, _stored(_reference("docs/a")), session_id="s1"),
+        _cited_fact(6, _stored(_reference("docs/a")), deleted=True),
+        _cited_fact(7, _stored(_reference("docs/a")), status="proposed"),
+        # A quoted fact, a definition without a source, a fact that names a source.
+        _cited_fact(8, "a quote", grounding="verbatim", source="docs/a"),
+        _cited_fact(9, "", grounding="", memory_type="definition"),
+        _cited_fact(11, _stored(_reference("docs/a")), ns="other"),
+        # Revised since: the live version is no longer `cited`.
+        _cited_fact(12, _stored(_reference("docs/a")), version=1),
+        _cited_fact(12, "", grounding="", version=2),
+        # Definitions whose source is a gap id, or an address only another namespace holds.
+        _cited_fact(13, "", grounding="", memory_type="definition", source="gap-00000000"),
+        _cited_fact(14, "", grounding="", memory_type="definition", source="docs/elsewhere"),
+        _cited_fact(15, "", grounding="", memory_type="definition", source="docs/deleted"),
+    )
+    served = ("active", "conflicted")
+    rows = await store.citing_rows(ORG, NS, statuses=served, limit=10, ch=ch)
+    assert [(r["id"], int(r["version"]), r["grounding"], r["memory_type"]) for r in rows] == [
+        (_id(2), 30, "", "definition"),
+        (_id(3), 20, "cited", "semantic"),
+        (_id(15), 15, "", "definition"),
+        (_id(1), 10, "cited", "semantic"),
+    ]
+    assert [rows[0]["source_resource_id"], rows[2]["source_resource_id"]] == [
+        "docs/b",
+        "docs/deleted",
+    ]
+    assert len(await store.citing_rows(ORG, NS, statuses=served, limit=2, ch=ch)) == 2
+
+
 async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[CuratorFinding]:
     """The report's findings for a namespace that holds one fact for each code, in the
-    order the report lists them: rows 1, 2, 4, 3, 5, 6 and 7. Row 5 is served often,
-    row 6 is a pin nobody used, and row 7 a used pin larger than the pinned budget."""
-    live = [_row(n, key) for n, key in enumerate("abcdefg", start=1)]
+    order the report lists them: rows 1, 2, 4, 3, 8, 5, 6 and 7. Row 5 is served often,
+    row 6 is a pin nobody used, row 7 a used pin larger than the pinned budget and row 8
+    cites a document that is gone."""
+    live = [_row(n, key) for n, key in enumerate("abcdefgh", start=1)]
     _store(
         monkeypatch,
         harmed=[(1, 1)],
@@ -2060,6 +2440,7 @@ async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[Curator
         served=[(5, 4)],
         pinned=[(6, 40), (7, 4000)],
         used={7: 3},
+        citing=[_cites(8, ("handbook/returns", _sha(80)))],
     )
     out = await _status()
     lists = (out.flagged, out.stale, out.pin, out.unpin)
@@ -2072,7 +2453,7 @@ async def test_every_apply_names_a_registered_op_with_its_declared_role(
     items = await _one_finding_per_code(monkeypatch)
     assert sorted(i.code for i in items) == sorted(codes.FINDING_TITLES)
     row = {"namespace": NS, "agent": "writer", "user_id": "-", "session_id": "-"}
-    for n, item in zip((1, 2, 4, 3, 5, 6, 7), items, strict=True):
+    for n, item in zip((1, 2, 4, 3, 8, 5, 6, 7), items, strict=True):
         assert item.apply is not None
         op = OPERATIONS_BY_NAME[item.apply.op]
         fields = op.input_model.model_fields

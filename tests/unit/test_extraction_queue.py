@@ -1288,6 +1288,46 @@ async def test_a_held_replay_is_marked_held_with_its_reason_until_its_hold_ends(
     assert timedelta(seconds=hold - 1) < left <= timedelta(seconds=hold + 1)
 
 
+@pytest.fixture
+def at_limit(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Org `o` under the ClickHouse authority, with a memories limit of 1."""
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    org_quota.set_limit("o", org_quota.MEMORIES, 1)
+    yield org_quota
+    org_quota.reset()
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_after_the_extraction_spends_an_attempt(
+    monkeypatch: pytest.MonkeyPatch, at_limit: Any
+) -> None:
+    from server.core.errors import QuotaExceededError
+
+    # The org had room for one more: the extraction ran and its facts did not fit.
+    error = QuotaExceededError("memories", 1, 0, 3, None)
+    ch = _replaying(monkeypatch, error)
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    written = ch.inserts[-1][1][0]
+    assert (res.skipped, res.failures) == (0, ["q1: failed"])
+    assert (q.status_of(written), written["attempts"]) == (q.STATUS_FAILED, 3)
+    assert written["last_error"] == f"QUOTA_EXCEEDED: {error.message}"
+
+
+@pytest.mark.asyncio
+async def test_an_org_with_no_room_makes_no_extraction_call(
+    monkeypatch: pytest.MonkeyPatch, at_limit: Any
+) -> None:
+    ch = _replaying(monkeypatch, AssertionError("the extraction ran"))
+    at_limit.record("o", at_limit.MEMORIES, 1)
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    written = ch.inserts[-1][1][0]
+    assert (res.skipped, res.failures) == (1, [])
+    assert written["last_error"].startswith("held: QUOTA_EXCEEDED: this org holds 1 live memories")
+
+
 class _Queue:
     """loom.memory_extraction_queue as the claim reads it: each row's newest version,
     the waiting rows past their lease, less every enqueuer, namespace and user with

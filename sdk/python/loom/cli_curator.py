@@ -595,6 +595,10 @@ def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
         # What a listed section leaves out, in the server's words.
         partial = f" ({_titled(section['partial'])})" if section.get("partial") else ""
         out.append(f"{name}: {len(items)}{partial}")
+        if section.get("citing_unavailable"):
+            # The stale section lists its other facts and none for its cited document.
+            code = _line(section["citing_unavailable"])
+            out.append(f"  facts that cite a document: not computed ({code})")
         out += [_finding(i) for i in items]
         listed += len(items)
     if listed:

@@ -27,6 +27,7 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration._skills import draft_no_publisher
 
 SKILL_MD = "---\nname: {name}\ndescription: How this team deploys.\n---\n\n{body}\n"
 REFERENCE = "# Reference\n\nCall `memory.search` first, then `loom_search`.\n"
@@ -112,6 +113,8 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
         "findings": saved["findings"],
         "operations": saved["operations"],
         "current": None,
+        # The namespace holds no admin grant.
+        "no_publisher": draft_no_publisher(),
     }
     assert [(o["name"], o["kind"], o["known"]) for o in saved["operations"]] == [
         ("memory.search", "op", True),
@@ -187,6 +190,8 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
                 "note": "first cut",
             }
         ],
+        # A draft, read by a writer, in a namespace that holds no admin grant.
+        "no_publisher": draft_no_publisher(),
         # A save is no fork.
         "forked": False,
         "forked_from": None,
