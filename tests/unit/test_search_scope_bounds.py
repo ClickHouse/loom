@@ -1,7 +1,8 @@
 """Bounded search cost per tenant: an org's memory searches scanning vectors are capped per
 process at its share of LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS (429 past it, before a vector
-leg runs), and a write into a namespace whose vectors pass LOOM_NAMESPACE_SCAN_CEILING_ROWS
-says so on `degraded` without waiting for the count."""
+leg runs), a write into a namespace whose vectors pass LOOM_NAMESPACE_SCAN_CEILING_ROWS
+says so on `degraded` without waiting for the count, and a search that reads a whole
+namespace past LOOM_SEARCH_SCOPE_CEILING_ROWS answers 422 SCOPE_TOO_LARGE."""
 
 from __future__ import annotations
 
@@ -620,7 +621,35 @@ async def test_a_search_with_a_time_field_scans_its_vectors_on_the_requests_slot
     inp = _input().model_copy(update={"search_mode": "semantic"})
     instants = SimpleNamespace(world=None, record_ns=0)
     with tenant_slots.hold("o"):
-        await past_time._legs(inp, instants, None, [0.1], "m", 0)  # type: ignore[arg-type]
+        await past_time._legs(inp, instants, None, [0.1], "m", 0, 60)  # type: ignore[arg-type]
+    assert held == [{"o": 1}] and tenant_slots._VECTOR_SCANS == {}
+
+
+async def test_a_search_with_a_time_field_scans_the_shared_vectors_on_the_requests_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The vector leg over the shared copies of the time asked scans too."""
+    from server.memory.app import past_time as history
+    from server.memory.app.search import past_time
+
+    held: list[dict[str, int]] = []
+
+    async def candidates(sql: str, params: Any, pairs: Any, column: str) -> list[Any]:
+        held.append(dict(tenant_slots._VECTOR_SCANS))
+        return []
+
+    async def no_settings() -> str:
+        return ""
+
+    store = past_time.store
+    monkeypatch.setattr(store, "shared_vector_leg", lambda *args: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "codes_settings", no_settings)
+    monkeypatch.setattr(store, "shared_candidates", candidates)
+    inp = _input().model_copy(update={"search_mode": "semantic"})
+    search = SimpleNamespace(memory_type=None, excluded_types=())
+    shared = history.SharedSet({"k": history.SharedCopy("k", 300, "current", None)}, 100)
+    with tenant_slots.hold("o"):
+        await past_time._shared_legs(inp, search, shared, [0.1], "m", 60)  # type: ignore[arg-type]
     assert held == [{"o": 1}] and tenant_slots._VECTOR_SCANS == {}
 
 
@@ -681,7 +710,43 @@ async def test_a_refused_time_field_vector_leg_stops_its_words_leg(
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # filled since the check
     instants = SimpleNamespace(world=None, record_ns=0)
     with tenant_slots.hold("o"), pytest.raises(RateLimitedError):
-        await past_time._legs(_input(), instants, None, [0.1], "m", 0)  # type: ignore[arg-type]
+        await past_time._legs(_input(), instants, None, [0.1], "m", 0, 60)  # type: ignore[arg-type]
+    assert words_cancelled.is_set()
+
+
+async def test_a_refused_time_field_shared_vector_leg_stops_its_words_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `scope: "shared"` the vector leg over the shared copies is the request's first
+    scan: refused, it cancels the words leg over the copies."""
+    from server.memory.app import past_time as history
+    from server.memory.app.search import past_time
+
+    words_cancelled = asyncio.Event()
+
+    async def candidates(sql: str, params: Any, pairs: Any, column: str) -> list[Any]:
+        if column == "score":  # the words leg, still reading
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                words_cancelled.set()
+                raise
+        return []
+
+    async def no_settings() -> str:
+        return ""
+
+    store = past_time.store
+    monkeypatch.setattr(store, "shared_vector_leg", lambda *args: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "shared_words_leg", lambda *args: ("SELECT 2", {}))
+    monkeypatch.setattr(store, "codes_settings", no_settings)
+    monkeypatch.setattr(store, "shared_candidates", candidates)
+    monkeypatch.setattr(past_time, "_lexical_score_expr", lambda q, params: "1")
+    monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # filled since the check
+    search = SimpleNamespace(memory_type=None, excluded_types=())
+    shared = history.SharedSet({"k": history.SharedCopy("k", 300, "current", None)}, 100)
+    with tenant_slots.hold("o"), pytest.raises(RateLimitedError):
+        await past_time._shared_legs(_input(), search, shared, [0.1], "m", 60)  # type: ignore[arg-type]
     assert words_cancelled.is_set()
 
 
@@ -864,7 +929,8 @@ async def test_the_derived_probes_scan_on_the_requests_slot() -> None:
 async def test_the_anchor_and_key_match_pools_scan_on_the_requests_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The two additive pools read a namespace's embedding rows after the vector legs: each
+    """The two additive pools read a namespace's embedding rows apart from the vector legs
+    (the key-match pool beside them when its gate needs no pool, else after them): each
     statement runs on the request's slot, so the org's count covers them too."""
     import server.core.ch as ch_mod
     from server.memory.app.search.anchor_pool import _run_anchor_pool
@@ -1541,6 +1607,419 @@ async def test_the_counts_running_at_once_are_bounded(
     scan_ceiling.flag_write("o", "c")  # a later write counts it
     await _refreshed()
     assert counts["calls"] == 3 and ("o", "c") in scan_ceiling._counts
+
+
+# ---------------------------------------------------------------------------
+# The scope ceiling: a whole-namespace search past it answers 422.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ceiling(counts: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The search fakes with an embedder that counts its calls, the trace's vector leg
+    faked, and a scope ceiling of 1,000 vector rows."""
+    from server.memory.app import retrieval
+    from tests.unit._memory_search_pkg import patch_handler_name
+
+    state = install_search_fakes(monkeypatch)
+    state.embeds = 0
+    state.traces = []
+
+    class _Embedder:
+        model_name = "fake-embed"
+
+        async def embed(self, text: str) -> list[float]:
+            state.embeds += 1
+            return [0.1] * 8
+
+    async def trace_leg(q: Any) -> list[Any]:
+        state.traces.append(q)
+        return []
+
+    patch_handler_name(monkeypatch, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(retrieval, "vector_search_trace", trace_leg)
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 1000)
+    state.counts = counts
+    return state
+
+
+async def _keep(counts: dict[str, Any], rows: int) -> None:
+    """Keep a count of `rows` vector rows for the namespace "ns"."""
+    counts["rows"] = rows
+    await scan_ceiling.refresh("o", "ns")
+
+
+def _whole(**fields: Any) -> MemorySearchInput:
+    """A memory.search that names no agent, user or session: it reads the whole namespace."""
+    return MemorySearchInput(
+        org="o", namespace="ns", query="q", namespace_scope="this", auto_touch=False, **fields
+    )
+
+
+async def _op_search(inp: MemorySearchInput) -> Any:
+    from server.memory.app.search import handle_memory_search_op
+
+    with tenant_slots.hold(inp.org):
+        return await handle_memory_search_op(inp)
+
+
+async def _trace(**fields: Any) -> Any:
+    from server.memory.api.models_search import MemorySearchTraceInput
+    from server.memory.app.search import handle_memory_search_trace
+
+    inp = MemorySearchTraceInput(org="o", namespace="ns", query="q", **fields)
+    with tenant_slots.hold("o"):
+        return await handle_memory_search_trace(inp)
+
+
+async def test_a_whole_namespace_search_past_the_ceiling_answers_422_before_any_work(
+    ceiling: SimpleNamespace,
+) -> None:
+    from server.core.errors import ScopeTooLargeError, ValidationError
+
+    await _keep(ceiling.counts, 1001)
+    with pytest.raises(ScopeTooLargeError) as caught:
+        await _op_search(_whole())
+    e = caught.value
+    assert isinstance(e, ValidationError)
+    assert e.code == "SCOPE_TOO_LARGE" and e.status_code == 422
+    detail = e.to_detail()
+    assert detail["field"] == "read_scope"
+    assert detail["vector_rows"] == 1001 and detail["ceiling"] == 1000
+    assert "read_scope" in e.message and "user_id" in e.message
+    # refused before the slot, the embedding and the scan
+    assert ceiling.embeds == 0 and ceiling.search_queries == []
+    assert tenant_slots._VECTOR_SCANS == {}
+
+
+async def test_a_count_at_the_ceiling_serves_and_one_past_it_refuses(
+    ceiling: SimpleNamespace,
+) -> None:
+    from server.core.errors import ScopeTooLargeError
+
+    await _keep(ceiling.counts, 1000)
+    await _op_search(_whole())
+    assert ceiling.search_queries
+    await _keep(ceiling.counts, 1001)
+    with pytest.raises(ScopeTooLargeError):
+        await _op_search(_whole())
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"read_scope": "own_user", "user_id": "alice"},
+        {"read_scope": "own_session", "user_id": "alice", "session_id": "s1"},
+        {"user_id": "alice"},
+        {"session_id": "s1"},
+        {"session_ids": ["s1", "s2"]},
+        {"agent": "a"},
+        {"scope": "shared"},
+    ],
+)
+async def test_each_narrowing_serves_past_the_ceiling(
+    ceiling: SimpleNamespace, fields: dict[str, Any]
+) -> None:
+    await _keep(ceiling.counts, 5000)
+    await _op_search(_whole(**fields))
+    assert ceiling.search_queries
+
+
+async def test_a_token_pinned_to_its_user_serves_past_the_ceiling(
+    ceiling: SimpleNamespace,
+) -> None:
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    await _keep(ceiling.counts, 5000)
+    token = AuthInfo(
+        subject="sa:backend",
+        org="o",
+        namespaces=("ns",),
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+        read_user_id="alice",
+    )
+    pinned = gates.read_scope(OPERATIONS_BY_NAME["memory.search"], token, _whole())
+    assert pinned.user_id == "alice"
+    await _op_search(pinned)
+    assert ceiling.search_queries
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"memory_type": "semantic"},
+        {"tags": ["t"]},
+        {"run_id": "r1"},
+        {"category": "c"},
+        {"agent": "*"},
+        {"agent": "-"},
+        {"agent": ""},
+        # the wire's spellings of no user or session, which the read drops
+        {"user_id": "-"},
+        {"user_id": ""},
+        {"session_id": "-"},
+        {"session_id": ""},
+    ],
+)
+async def test_filters_off_the_sort_key_still_refuse(
+    ceiling: SimpleNamespace, fields: dict[str, Any]
+) -> None:
+    from server.core.errors import ScopeTooLargeError
+
+    await _keep(ceiling.counts, 5000)
+    with pytest.raises(ScopeTooLargeError):
+        await _op_search(_whole(**fields))
+
+
+@pytest.mark.parametrize("scope", ["private", "shared"])
+@pytest.mark.parametrize("agent", ["", "*", "-", "a"])
+@pytest.mark.parametrize("user_id", [None, "", "-", "u"])
+@pytest.mark.parametrize("session_id", [None, "", "-", "s"])
+@pytest.mark.parametrize("session_ids", [[], ["s1"]])
+async def test_the_op_refuses_exactly_the_searches_whose_where_reads_the_whole_namespace(
+    ceiling: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: str,
+    agent: str,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
+) -> None:
+    from server.core.errors import ScopeTooLargeError
+    from server.memory.domain.search_sql import _build_where
+
+    fields = {
+        "scope": scope,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "session_ids": session_ids,
+    }
+    # The search as it reads with the ceiling off, after the op settled its filters.
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 0)
+    await _op_search(_whole(**fields))
+    where, _ = _build_where(ceiling.search_queries[-1])
+    narrowing = ("e.agent =", "e.user_id =", "e.session_id =", "e.session_id IN")
+    narrowed = any(clause.startswith(narrowing) for clause in where)
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 1000)
+    await _keep(ceiling.counts, 5000)
+    try:
+        await _op_search(_whole(**fields))
+        refused = False
+    except ScopeTooLargeError:
+        refused = True
+    assert refused is (scope == "private" and not narrowed)
+
+
+async def test_the_first_search_serves_and_starts_the_count_the_next_one_is_judged_on(
+    ceiling: SimpleNamespace,
+) -> None:
+    from server.core.errors import ScopeTooLargeError
+
+    ceiling.counts["rows"] = 1001
+    await _op_search(_whole())  # nothing kept yet in this process: the count starts
+    assert ceiling.search_queries
+    await _refreshed()
+    assert ceiling.counts["calls"] == 1
+    with pytest.raises(ScopeTooLargeError):
+        await _op_search(_whole())
+    assert ceiling.counts["calls"] == 1
+
+
+async def test_a_failed_count_serves_until_its_ttl_passes(ceiling: SimpleNamespace) -> None:
+    from server.core.errors import ScopeTooLargeError
+
+    clock = ceiling.counts["clock"]
+    ceiling.counts["rows"] = 5000
+    ceiling.counts["fail"] = True
+    await _op_search(_whole())
+    await _refreshed()
+    ceiling.counts["fail"] = False
+    clock.advance(299)
+    await _op_search(_whole())  # the failed count is kept as 0 for a TTL
+    assert ceiling.counts["calls"] == 1 and not scan_ceiling._refreshing
+    clock.advance(1)
+    await _op_search(_whole())
+    await _refreshed()
+    with pytest.raises(ScopeTooLargeError):
+        await _op_search(_whole())
+    assert ceiling.counts["calls"] == 2
+
+
+async def test_an_expired_count_judges_while_its_one_refresh_runs(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import ScopeTooLargeError
+
+    await _keep(ceiling.counts, 5000)
+    ceiling.counts["clock"].advance(300)
+    for _ in range(2):  # one refresh at a time
+        with pytest.raises(ScopeTooLargeError):
+            await _op_search(_whole())
+    assert set(scan_ceiling._refreshing) == {("o", "ns")}
+    await _refreshed()
+    assert ceiling.counts["calls"] == 2
+    # nor while the process runs as many counts as it may
+    monkeypatch.setattr(settings, "namespace_scan_size_max_counts", 1)
+    held = asyncio.Event()
+
+    async def slow(org: str, namespace: str, *, ch: Any = None) -> int:
+        await held.wait()
+        return 0
+
+    monkeypatch.setattr(scan_ceiling.embeddings, "namespace_vector_rows", slow)
+    scan_ceiling.flag_write("o", "other")
+    ceiling.counts["clock"].advance(300)
+    with pytest.raises(ScopeTooLargeError):
+        await _op_search(_whole())
+    assert set(scan_ceiling._refreshing) == {("o", "other")}
+    held.set()
+    await _refreshed()
+
+
+async def test_the_ceiling_is_off_at_zero_and_read_live(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 0)
+    await _op_search(_whole())
+    assert not scan_ceiling._refreshing and ceiling.counts["calls"] == 0
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 1000)
+    await _keep(ceiling.counts, 1500)
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 2000)  # raised at run time
+    await _op_search(_whole())
+    assert ceiling.search_queries
+
+
+async def test_the_write_flag_and_the_search_ceiling_are_apart(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import ScopeTooLargeError
+
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 25_000)
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 1_000_000)
+    await _keep(ceiling.counts, 100_000)
+    scan_ceiling.flag_write("o", "ns")
+    assert _flagged()
+    await _op_search(_whole())  # flagged on a write, served on a search
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 0)
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 1000)
+    with pytest.raises(ScopeTooLargeError):
+        await _op_search(_whole())
+
+
+async def test_a_parked_page_serves_past_the_ceiling(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app.search import handler
+
+    served: list[str] = []
+
+    async def parked(inp: Any) -> Any:
+        served.append(inp.page)
+        return "kept hits"
+
+    monkeypatch.setattr(handler, "_serve_parked_page", parked)
+    await _keep(ceiling.counts, 5000)
+    assert await _op_search(_whole(page="p1")) == "kept hits"
+    assert served == ["p1"]
+
+
+async def test_a_whole_namespace_trace_past_the_ceiling_answers_422_before_any_work(
+    ceiling: SimpleNamespace,
+) -> None:
+    from server.core.errors import ScopeTooLargeError
+
+    await _keep(ceiling.counts, 5000)
+    for agent in ("*", "-", ""):  # the trace reads agent '' unrewritten: judged alike
+        with pytest.raises(ScopeTooLargeError):
+            await _trace(agent=agent)
+    assert ceiling.embeds == 0 and ceiling.traces == []
+    assert tenant_slots._VECTOR_SCANS == {}
+
+
+@pytest.mark.parametrize(
+    "fields", [{"user_id": "alice"}, {"session_id": "s1"}, {"agent": "a"}, {"scope": "shared"}]
+)
+async def test_a_narrowed_trace_serves_past_the_ceiling(
+    ceiling: SimpleNamespace, fields: dict[str, Any]
+) -> None:
+    await _keep(ceiling.counts, 5000)
+    await _trace(**fields)
+    assert len(ceiling.traces) == 1
+
+
+async def test_a_trace_under_a_token_pinned_to_its_user_serves_past_the_ceiling(
+    ceiling: SimpleNamespace,
+) -> None:
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    await _keep(ceiling.counts, 5000)
+    token = AuthInfo(
+        subject="sa:backend",
+        org="o",
+        namespaces=("ns",),
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+        read_user_id="alice",
+    )
+    bound = current_auth_var.set(token)
+    try:
+        await _trace()  # the trace pins the token's user before it is judged
+    finally:
+        current_auth_var.reset(bound)
+    assert [q.user_id for q in ceiling.traces] == ["alice"]
+
+
+async def test_an_internal_search_is_not_bounded(ceiling: SimpleNamespace) -> None:
+    from server.memory.app.search import handle_memory_search
+
+    await _keep(ceiling.counts, 5000)
+    with tenant_slots.hold("o"):  # as memory.ask's pool or context.pack calls it
+        await handle_memory_search(_whole())
+    assert ceiling.search_queries
+
+
+@pytest.mark.parametrize("name", ["memory.search", "memory.search_trace"])
+async def test_the_ops_handlers_refuse_and_http_answers_422(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.core.errors import ScopeTooLargeError
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http as http_mod
+
+    await _keep(ceiling.counts, 5000)
+    op = OPERATIONS_BY_NAME[name]
+    with tenant_slots.hold("o"), pytest.raises(ScopeTooLargeError):
+        await op.handler(op.input_model(org="o", namespace="ns", query="q"))
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    r = TestClient(app).post(f"/v1/{name}", json={"org": "o", "namespace": "ns", "query": "q"})
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "SCOPE_TOO_LARGE" and detail["field"] == "read_scope"
+    assert detail["vector_rows"] == 5000 and detail["ceiling"] == 1000
+
+
+def test_the_python_sdk_reads_it_as_a_validation_error_and_does_not_retry_it() -> None:
+    from loom.errors import ValidationError as SDKValidationError
+    from loom.errors import from_response
+    from loom.retry import RetryPolicy
+
+    body = {"detail": {"code": "SCOPE_TOO_LARGE", "message": "m", "field": "read_scope"}}
+    assert isinstance(from_response(body, 422), SDKValidationError)
+    assert 422 not in RetryPolicy().statuses
 
 
 # ---------------------------------------------------------------------------

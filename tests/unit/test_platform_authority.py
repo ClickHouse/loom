@@ -35,6 +35,7 @@ from server.erasure.app import handlers as erasure
 from server.identity.app import instance_transfers
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
+from server.identity.app import orgs as org_admin
 from server.insights.app import admin_routes
 from server.knowledge.app import sources
 from server.memory.api.models_copy_rules import (
@@ -362,8 +363,8 @@ def test_the_note_is_one_rule(repository: None) -> None:
     narrow = replace(session, write_namespaces=("personal",))
     assert not admits(narrow, Role.WRITER, HOME, "team", known=True)
     assert admits(narrow, Role.VIEWER, HOME, "team", known=True)
-    assert authz.unwielded_note("refused.", True) == f"refused. {authz.UNWIELDED_NOTE}"
-    assert authz.unwielded_note("refused.", False) == "refused."
+    assert authz.unwielded_note("refused.", True, None) == f"refused. {authz.UNWIELDED_NOTE}"
+    assert authz.unwielded_note("refused.", False, None) == "refused."
 
 
 async def test_a_write_on_a_repository_it_reads_gets_no_note_on_either_transport(
@@ -632,6 +633,7 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
         )
     ),
     "instance transfer": lambda a: _auth_on(instance_transfers._admin),
+    "org administration": lambda a: _auth_on(org_admin._admin),
     "memory copy, the source": lambda a: _copy("team", "personal"),
     "copy rule save": lambda a: copy_rules.handle_copy_rule_set(
         MemoryCopyRuleSetInput(
@@ -856,6 +858,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "erasure of a namespace list",
     ),
     "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
+    "server/identity/app/orgs.py:_admin": ("org administration",),
     "server/identity/app/namespace.py:require_admin_of_existing": (
         "namespace update",
         "restricted namespace update",

@@ -156,16 +156,19 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `q` | `str` | `''` | Only runs whose goal, run id or agent holds this text, in any case; "" is no filter. |
 | `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds runs that neither relied on nor wrote a memory. |
 | `grade` | `Literal['', 'ungraded', 'graded', 'pass', 'fail']` | `''` | `ungraded` / `graded` / a verdict (`pass`, `fail`); "" = every run. |
+| `served_key` | `str` | `''` | Only the runs whose read receipts name this item: a memory key, a document's source URI or a skill's name, by `served_kind`. "" is no filter. |
+| `served_kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `served_key` names; default `memory`. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `runs` | `list[RunRow]` | Matching runs in `order_by` order (newest `started_at` first by default), projected to `fields` when given. |
 | `total` | `int \| None` | How many runs match the filters; null on a full page after the first. |
+| `coverage` | `Coverage \| None` | With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs. |
 
 ## `run.reliance`
 
-What run `run_id` was served, at which revisions, and what its client reported relying on.
+What run `run_id`, or the one request `request_id`, was served, at which revisions, and what the run's client reported relying on.
 
 `POST /v1/run.reliance` · MCP `loom_run_reliance` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -173,14 +176,18 @@ What run `run_id` was served, at which revisions, and what its client reported r
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `run_id` | `str` | required | The run whose reads and report are listed. |
+| `run_id` | `str` | `''` | The run whose reads and report are listed. |
+| `request_id` | `str` | `''` | List what this one request served instead of a run: the id its answer carried. |
 | `namespaces` | `list[str]` | *(computed)* | Also list what the run was served from these namespaces (`@me` is the end user's personal collection). |
+| `include_content` | `bool` | `False` | True adds, to each revision, the text the run was served where the history still holds it (`match`, `served`) and, to each item, what it says now (`now`); at most 200 items. |
+| `keys` | `list[str]` | *(computed)* | Only the items with these keys (memory keys, document URIs, skill names), at most 200; empty lists every item. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when the namespace holds no run with this id; `items` is then empty. |
+| `found` | `bool` | False when the namespace holds no run with this id, or no receipt of the request id; `items` is then empty. |
 | `items` | `list[RunRelianceItem]` | One entry per item: `returned` (served, not reported), `reported` (the client's claim, for an item the record holds), `reported_and_served` (the claim names a served revision), `not_recorded` (reported, no record: not a mismatch). |
-| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all, and the 32 highest recorded (content hash, version) pairs of each. |
+| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all (200 with `include_content`), and the 32 highest recorded (content hash, version) pairs of each. |
+| `coverage` | `Coverage \| None` | What the answer covers and every reason it may be incomplete: a run with no receipt is never `complete`, so an empty list is not read as "nothing was served". |
 
 ## `run.retract_credit`
 
@@ -209,7 +216,7 @@ Cancel the usage credit of one run, or of the caller's labels over at most 30 da
 
 ## `run.revision_runs`
 
-The revisions of one memory, document or skill that reads were served in a window, with the reads, runs and readers of each.
+The revisions of one memory, document or skill that reads were served in a window, with the reads and readers of each and the runs that read it, by grade and by reliance.
 
 `POST /v1/run.revision_runs` · MCP `loom_run_revision_runs` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -217,22 +224,28 @@ The revisions of one memory, document or skill that reads were served in a windo
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace that holds the item. |
-| `kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `key` names. |
-| `key` | `str` | required | The memory key, the document's source URI or the skill's name. |
+| `kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `key` names; not sent with `report_id`. |
+| `key` | `str` | `''` | The memory key, the document's source URI or the skill's name; sent unless `report_id` is, and never with it. |
+| `report_id` | `str` | `''` | The id of a problem report (`knowledge.reports.submit`), sent instead of `kind` and `key`: the answer is the one for the memory key or document the report is about. |
 | `since` | `datetime \| None` | `None` | Start of the window; unset = 30 days before `until`. |
 | `until` | `datetime \| None` | `None` | End of the window, exclusive; unset or later than now = now. |
 | `limit` | `int` | `10` | Revisions listed, the most recently served first (1–50). |
+| `run_namespaces` | `list[str]` | *(computed)* | Also read run rows in these namespaces (`@me` is the end user's personal collection). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `found` | `bool` | False when the record holds no served read of the item in the window, whether or not the item exists; `revisions` is then empty. |
-| `kind` | `str` |  |
+| `kind` | `str` | The item's kind and key; both empty when `reason` is set. |
 | `key` | `str` |  |
+| `report` | `RunRevisionRunsReport \| None` | The problem report the call named by `report_id`; null when the call named none, or the caller may not read the report or the address of what it is about. |
+| `reason` | `str` | Why a call that named a report lists no revision: `report_not_found`, `report_names_no_item` or `report_names_a_mirrored_copy`; empty otherwise. |
 | `since` | `str` | The window read, ISO UTC: `until` is exclusive. |
 | `until` | `str` |  |
 | `revisions` | `list[RunRevisionRunsRevision]` | One entry per revision served, the most recently served first, at most `limit`. |
 | `revisions_total` | `int \| None` | The number of entries the window holds; null when the item has more than 512 served (version, content) pairs in the window, so the total is not known. |
 | `truncated` | `bool` | True when the pairs were cut at 512 (the oldest served are left out), or when there are more entries than `limit`. |
+| `reports_on_other_revisions` | `int \| None` | Problem reports on the item that name no revision listed here: one outside the window or past `limit`, a version two listed revisions hold, or no revision. |
+| `reports_truncated` | `bool` | True when the item has more than 500 problem reports: the counts cover the 500 filed most recently. |
 | `statement` | `str` | The same facts in sentences. |
 
 <!-- prettier-ignore-end -->

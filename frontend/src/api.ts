@@ -5,6 +5,7 @@
 import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
 import { claimsFromToken } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
+import { DECLARATION, observe } from "./lib/sessionProtection";
 export { ApiError } from "./lib/errors";
 // The two code-plane shapes the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeIndexStatus, CodeRepoSummary } from "./api/code";
@@ -214,6 +215,9 @@ export interface WhoAmI {
   /** The roles the server's checks count; absent from an older replica (`wieldedRoles`). */
   wielded_roles?: string[];
   is_service_account?: boolean;
+  /** The token carries a `creator` and acts within that account's live grants; absent from
+   *  an older replica. */
+  delegated?: boolean;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -222,7 +226,7 @@ export interface WhoAmI {
 /** Who the stored token signs in as; with `asToken`, who that token would, asked before
  *  anything is stored. */
 export async function whoami(asToken?: string): Promise<WhoAmI> {
-  const headers = asToken ? { Authorization: `Bearer ${asToken}` } : authHeader();
+  const headers = { ...DECLARATION, ...(asToken ? { Authorization: `Bearer ${asToken}` } : authHeader()) };
   const r = await fetch("/v1/whoami", { headers, signal: boundedSignal() });
   // A refused token answers 200 with authenticated=false. Anything else not ok (a replica
   // whose keys are still loading answers 503) says nothing about the token: it is kept.
@@ -393,10 +397,31 @@ export interface MemoryApplyBody {
   dry_run: true;
 }
 
-/** The write of a previewed bulk expire: the previewed rows to change, each at the
- *  version the preview showed. A row written since is refused, not written over. */
-export interface MemoryApplyWrite extends Omit<MemoryApplyBody, "target" | "limit" | "dry_run"> {
+/** The preview of a change to the memories of one writer that a page lists: the keys, read
+ *  under that writer's agent, user and session, with nothing written. */
+export interface MemoryApplyKeys {
+  agent: string;
+  user_id: string;
+  session_id: string;
+  target: { keys: string[] };
+  action: "delete" | "expire";
+  /** Sent with `expire`. */
+  expire?: { ttl_seconds: number };
+  reason: string;
+  dry_run: true;
+}
+
+/** The write of a previewed change: the previewed rows to change, each at the version the
+ *  preview showed. A row written since is refused, not written over. Without a user and a
+ *  session the rows are read under none, as a filter's preview reads them. */
+export interface MemoryApplyWrite {
+  agent: string;
+  user_id?: string;
+  session_id?: string;
   target: { rows: Array<{ memory_key: string; version: string }> };
+  action: "delete" | "expire";
+  expire?: { ttl_seconds: number };
+  reason: string;
   dry_run: false;
 }
 
@@ -467,8 +492,9 @@ function asDashboardCall(path: string, body: unknown): unknown {
 }
 
 /** The one request path every authenticated call rides: the inflight counter, the view's
- *  call count, the bounded signal, and a typed ApiError (status, server code, message,
- *  request id) for any non-2xx — never a "403: {json}" string. Answers the ok Response. */
+ *  call count, the bounded signal, the session protection declaration, and a typed ApiError
+ *  (status, server code, message, request id) for any non-2xx — never a "403: {json}"
+ *  string. Answers the ok Response. */
 async function request(
   method: "GET" | "POST",
   path: string,
@@ -513,12 +539,13 @@ async function send(
           headers: {
             "Content-Type": raw ? "application/octet-stream" : "application/json",
             ...headers,
+            ...DECLARATION,
             ...authHeader(),
           },
           body: raw ? body : JSON.stringify(asDashboardCall(path, body)),
           signal: boundedSignal(signal),
         }
-      : { method, headers: { ...headers, ...authHeader() }, signal: boundedSignal(signal) },
+      : { method, headers: { ...headers, ...DECLARATION, ...authHeader() }, signal: boundedSignal(signal) },
   );
   if (r.status === 401 && sent) {
     // The first refusal of the stored token ends the session, before any await, so
@@ -539,12 +566,15 @@ async function send(
   return r;
 }
 
-/** An ok answer's JSON body. A body that is not JSON (a proxy's page in place of Loom's
- *  answer) is an ApiError that says so, not the parser's words: the dashboard passes a
- *  SyntaxError through only for text the person typed or a file they picked. */
+/** An ok answer's JSON body, its privacy flag observed before anything shows it. A body
+ *  that is not JSON (a proxy's page in place of Loom's answer) is an ApiError that says so,
+ *  not the parser's words: the dashboard passes a SyntaxError through only for text the
+ *  person typed or a file they picked. */
 async function readJson<T>(r: Response): Promise<T> {
   try {
-    return (await r.json()) as T;
+    const body: unknown = await r.json();
+    observe(body);
+    return body as T;
   } catch (e) {
     // Only the parser's refusal is a body that is not JSON; anything else (a cut body, an
     // abort) keeps its own name. A DOMException is not an Error in every engine.
@@ -554,8 +584,17 @@ async function readJson<T>(r: Response): Promise<T> {
   }
 }
 
-export async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  return readJson(await request("POST", path, body, signal));
+/** POST an op's JSON body and parse the answer. `idempotencyKey` goes as the
+ *  `Idempotency-Key` header: a call sent again with the same key and body answers what the
+ *  first one did, so a retry after a lost answer writes nothing twice. */
+export async function post<T>(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+  opts: { idempotencyKey?: string } = {},
+): Promise<T> {
+  const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
+  return readJson(await request("POST", path, body, signal, headers));
 }
 
 /** POST JSON and answer the ok Response unread, for a body that streams (the assistant's
@@ -1093,10 +1132,10 @@ export interface MemoryProvenanceLink {
 export interface MemoryProvenance {
   found: boolean;
   source_trace: string;
-  source_kind: string; // conversation | extracted | observed | consolidated | app | manual | other
+  source_kind: string; // conversation | learning | run | contrast | document | extracted | observed | consolidated | app | manual | other
   source_label: string;
   thread_id: string;
-  thread_exists: boolean; // is the source conversation transcript still retained?
+  thread_exists: boolean; // is the source transcript retained where the caller's read scope reads it?
   thread_title: string;
   agent: string;
   session_id: string;
@@ -1122,6 +1161,15 @@ export interface SharingAgentRow {
 /** One agent's activity inside one namespace: the rows the Flow page filters to the namespace it is showing. */
 export interface SharingAgentNamespaceRow extends SharingAgentRow {
   namespace: string;
+  /** Median size, in tokens, of the context packs the agent received in the namespace;
+   *  null when no pack recorded a size, absent from a server that answers none. */
+  pack_tokens_p50?: number | null;
+  /** Largest size, in tokens, of the pack section of guides and pinned memories of
+   *  taken-up namespaces; null and absent as above. */
+  other_namespaces_tokens_max?: number | null;
+  /** Largest size, in tokens, of the pack section of recalled hits from taken-up
+   *  namespaces; null and absent as above. */
+  taken_up_memories_tokens_max?: number | null;
 }
 export interface SharingNamespaceRow {
   namespace: string;
@@ -1130,6 +1178,9 @@ export interface SharingNamespaceRow {
   member_count: number;
   writes_7d: number;
   recalls_7d: number;
+  /** Memories the namespace served to agents in the window, context packs included;
+   *  null when the read failed, absent from a server that answers none. */
+  served_7d?: number | null;
 }
 export interface SharingSummary {
   subject: string;

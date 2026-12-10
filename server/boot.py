@@ -338,8 +338,10 @@ async def require_keeper(ch: Any) -> None:
 
 
 def require_identity_settings() -> None:
-    """Refuse to start with SCIM that could not deactivate anyone, or as a cell without
-    what a cell needs. Settings only: run before anything touches a store."""
+    """Refuse to start with SCIM that could not deactivate anyone, as a cell without what
+    a cell needs, or with org hosts this configuration cannot serve. Settings only: run
+    before anything touches a store."""
+    from server.auth import org_host
     from server.auth.scim_routes import require_scim_settings
     from server.core import cell
 
@@ -347,6 +349,33 @@ def require_identity_settings() -> None:
         settings.scim_token, settings.oauth_login_provider, settings.auth_actually_required()
     )
     cell.require_settings()
+    org_host.require_settings()
+
+
+def warn_body_pools(memory: float | None = None) -> bool:
+    """Warn, and still start, when the request-body pools could take more than half of
+    this process's memory: the limit over the web workers on a server, half of it on chDB,
+    whose engine shares the process. Both pools count peak bytes (`server.core.admission`);
+    what a handler builds from a body is not counted. True when it warned."""
+    from server.core import admission, web_workers
+
+    if memory is None:
+        memory = web_workers.memory_limit()
+    if settings.storage == "chdb":
+        share = memory / 2
+    else:
+        share = memory / max(1, settings.web_workers)
+    pools = admission.limit(admission.BODY_BYTES) + admission.limit(admission.UPLOAD_BYTES)
+    if pools <= share / 2:
+        return False
+    logging.getLogger(__name__).warning(
+        "request bodies may hold %d MiB (LOOM_MAX_IN_FLIGHT_BODY_BYTES + "
+        "LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES), over half of this process's %d MiB of memory; "
+        "lower them or give the process more memory",
+        pools // admission.MIB,
+        share // admission.MIB,
+    )
+    return True
 
 
 async def require_session_protection(ch: Any) -> None:
@@ -743,9 +772,9 @@ _OVERRIDES_ADOPTED = False
 
 
 async def adopt_runtime_overrides() -> None:
-    """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget
-    and setting overrides."""
-    from server.core import runtime_overrides, settings_overrides
+    """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget,
+    setting, org-limit and org in-flight overrides."""
+    from server.core import org_quota, runtime_overrides, settings_overrides, tenant_slots
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
 
@@ -753,6 +782,8 @@ async def adopt_runtime_overrides() -> None:
     get_limiter().adopt(snapshot)
     get_overrides().adopt(snapshot)
     settings_overrides.adopt(snapshot)
+    org_quota.adopt(snapshot)
+    tenant_slots.adopt(snapshot)
 
 
 def start_transfer_scratch_sweep() -> asyncio.Task[None]:
@@ -900,13 +931,6 @@ async def drain_writes() -> None:
 
 # --- readiness, drain and the workers process ---------------------------------
 
-# The lifespan's shutdown drains (supervisor, write drains, judge, scores,
-# emitter, HTTP pool) together get at most this; participant retirement and
-# the client close run after it whatever happened. With the ready delay and
-# uvicorn's graceful timeout it sizes `stop_grace_period` (docs/operations/deployment.md).
-SHUTDOWN_DRAIN_BUDGET_S = 40.0
-
-
 # Of the final cleanup's budget, what retirement leaves for the withdrawal and the
 # client close.
 _CLOSE_S = 2.0
@@ -937,7 +961,7 @@ async def _disconnect(ch: Any) -> None:
 def register_readiness_checks(ch: Any) -> None:
     """The checks `/v1/health/ready` runs (server/core/readiness.py). Each
     module that keeps a piece of warm-up state owns its check; ClickHouse and
-    the ledger are cached."""
+    the ledger are startup gates, read until they first pass."""
     from server.assistant.app import service as assistant_service
     from server.auth import keyring, revocation
     from server.code.app.index import mirrors, repo_registry, sandbox
@@ -957,12 +981,20 @@ def register_readiness_checks(ch: Any) -> None:
             # The boot could not read the ledger: read it again on each probe, as the
             # ClickHouse ledger is.
             SKIPPED_PG_MIGRATIONS = tuple(f"pg:{n}" for n in await pg_profile.pending_files())
-        pending = SKIPPED_PENDING_MIGRATIONS or tuple((await schema_status()).get("pending") or ())
+        pending = SKIPPED_PENDING_MIGRATIONS
+        if not pending:
+            # A fresh read: the gate passes once, so only on a ledger read that succeeded.
+            status = await schema_status(ttl_s=0)
+            if "error" in status:
+                return readiness.CheckResult(
+                    False, f"migrations ledger unreadable: {status['error']}"
+                )
+            pending = tuple(status.get("pending") or ())
         pending += SKIPPED_PG_MIGRATIONS
         return readiness.result(not pending, "pending: " + ", ".join(map(str, pending)))
 
-    readiness.register("clickhouse", _clickhouse, ttl_s=2.0)
-    readiness.register("migrations", _migrations, ttl_s=5.0)
+    readiness.register("clickhouse", _clickhouse, ttl_s=2.0, startup=True)
+    readiness.register("migrations", _migrations, ttl_s=5.0, startup=True)
     readiness.register("revocation", revocation.readiness_check)
     readiness.register("keyring", keyring.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)

@@ -1273,6 +1273,25 @@ test("the code line says why the index is not read, as the server answered it", 
     `${held}and this session's token does not name that namespace.\n\n`,
   );
   assert.equal(line({ ...row, reason: "closed" }), `${held}and this session's principal may not read it.\n\n`);
+  // No reason: the listing could not read the grants.
+  for (const delegated of [false, true]) {
+    assert.equal(line({ ...row, reason: "", delegated }), `${held}and this session's principal may not read it.\n\n`);
+  }
+  // A delegated token is refused by its creator's grants: the line names that account, and
+  // not the token's own request, whose approval does not admit it.
+  const creator = `${held}and the account that created this session's token is not a reader of it`;
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "pending", delegated: true }),
+    `${creator} (a maintainer approves readers).\n\n`,
+  );
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "open", standing: "none", delegated: true }),
+    `${creator} (the namespace is open to join).\n\n`,
+  );
+  assert.equal(
+    line({ ...row, reason: "token_scope", delegated: true }),
+    `${held}and this session's token does not name that namespace.\n\n`,
+  );
   // No index of the repository at all, or an answer that names none.
   const none = "# Loom code index: x/y is not in this Loom's code index.\n\n";
   assert.equal(notIndexedLine(remotes, { indexed: false }), none);
@@ -1280,7 +1299,13 @@ test("the code line says why the index is not read, as the server answered it", 
   assert.equal(notIndexedLine(remotes), none);
   for (const reason of ["not_member", "token_scope", "closed", ""]) {
     for (const joinPolicy of ["open", "approval", "closed"]) {
-      assert.doesNotMatch(line({ ...row, reason, joinPolicy }), ASKS, `${reason}/${joinPolicy}`);
+      for (const delegated of [false, true]) {
+        assert.doesNotMatch(
+          line({ ...row, reason, joinPolicy, delegated }),
+          ASKS,
+          `${reason}/${joinPolicy}/${delegated}`,
+        );
+      }
     }
   }
 });

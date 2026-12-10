@@ -85,6 +85,7 @@ async def test_the_orphan_scan_keeps_the_oldest_heads_across_its_slices() -> Non
     out = await memory_repo.find_memories_without_embedding_rows(
         batch_size=100,
         embedding_model="m",
+        since_seconds=900,
         ch=ch,  # type: ignore[arg-type]
     )
     assert _fits(ch.sent)

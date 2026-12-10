@@ -47,7 +47,7 @@ PAST_HIT_FIELDS = {
     "withheld",
 }
 OPS = ("memory.search", "memory.ask", "search.query")
-NOT_READ = "this kind is not read at a past time"
+NOT_SEARCHED = "this search does not read this kind at a past time"
 
 
 @pytest.fixture
@@ -494,14 +494,16 @@ async def test_a_key_that_fills_the_judged_candidates_is_served_short_and_cut(
 # ---------------------------------------------------------------- one namespace, one ranking
 
 
-async def test_shared_copies_named_none_not_returned(client, me, ch_client) -> None:
-    """A search at another time returns no shared copy and names `shared` at level
-    `none` with the reason, with no gap for it."""
+async def test_a_namespace_that_shares_nothing_names_shared_exact(client, me, ch_client) -> None:
+    """A search at another time reads the namespace's shared copies: in a namespace that
+    shares none it names `shared` at level `exact`, undated, with no gap for it
+    (tests/integration/test_past_time_shared.py holds the copies it returns)."""
     now = _now()
     _put(ch_client, me, "k", "the Osaka office opens at nine", now - _h(3))
     out = await _search(client, me, "Osaka office", known_as_of=now - _h(2))
     kinds = {k["kind"]: k for k in out["coverage"]["kinds"]}
-    assert (kinds["shared"]["level"], kinds["shared"]["reason"]) == ("none", NOT_READ)
+    assert (kinds["shared"]["level"], kinds["shared"]["reason"]) == ("exact", None)
+    assert kinds["shared"]["retained_from"] is None
     assert kinds["memory"]["level"] == "exact"
     assert not [g for g in out["coverage"]["gaps"] if g["kind"] == "shared"]
     assert all(h["source"] == "fact" for h in out["results"])
@@ -578,7 +580,6 @@ async def test_unified_search_reads_the_addressed_namespace_only(
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("scope", "shared"),
         ("page", "p-123"),
         ("legs", ["sessions"]),
         ("bodies", "unit"),
@@ -612,8 +613,8 @@ async def test_search_trace_refuses_time_fields(client, me, field: str) -> None:
 
 
 async def test_unified_search_runs_memory_only_and_names_the_rest(client, me, ch_client) -> None:
-    """search.query with a time field returns memory hits alone and names every other
-    kind it returns today at level `none`."""
+    """search.query with a time field returns memory hits and shared copies alone and
+    names every other kind it returns today at level `none`."""
     now = _now()
     _put(ch_client, me, "k", "the Osaka office opens at nine", now - _h(3))
     r = await _call(client, me, "search.query", "Osaka office", known_as_of=now - _h(2))
@@ -623,9 +624,9 @@ async def test_unified_search_runs_memory_only_and_names_the_rest(client, me, ch
     assert "coverage" not in out["memory"]
     kinds = {k["kind"]: (k["level"], k["reason"]) for k in out["coverage"]["kinds"]}
     assert kinds.pop("memory") == ("exact", None)
-    assert kinds == {
-        kind: ("none", NOT_READ) for kind in ("shared", "documents", "conversations", "tracker")
-    }
+    assert kinds.pop("shared") == ("exact", None)
+    left_out = ("documents", "conversations", "tracker")
+    assert kinds == {kind: ("none", NOT_SEARCHED) for kind in left_out}
     for section in ("knowledge", "conversations", "tracker"):
         assert out.get(section, {}).get("results", []) == [], section
 
@@ -929,6 +930,55 @@ async def test_search_user_erasure_then_search_before_it(
         client, me, "Osaka office note", user_id=f"never-{uuid.uuid4().hex[:6]}", known_as_of=k
     )
     assert own["results"] == [] and own["coverage"] == never["coverage"]
+
+
+@pytest.mark.parametrize("erasure", ["finished", "running"])
+async def test_search_fills_top_k_past_a_row_an_erasure_reaches(
+    client,
+    admin,  # noqa: F811 — the imported fixture
+    me,
+    ch_client,
+    erasure: str,
+) -> None:
+    """Three rows match a search for two at a time when the best-ranked was a user's.
+    Once an erasure reaches that user the same search answers the two others: the row
+    takes neither place, and the answer counts two candidates, lists no gap and names
+    nothing of the user. `finished` is an erasure that has removed the row. `running`
+    is one still unfinished that names the user in another case than the rows carry, as
+    an erasure matches a user id: the row is ranked, chosen and then dropped by the
+    fence. Fails when a dropped row keeps its place: one hit comes back while a third
+    row matches."""
+    now = _now()
+    k = now - _h(2)
+    user = f"alice-{uuid.uuid4().hex[:6]}"
+    lease = "the Osaka office note on the harbor lease renewal"
+    _put(ch_client, me, "theirs", lease, now - _h(3), user_id=user)
+    _put(ch_client, me, "parking", "the Osaka office note on parking", now - _h(3), user_id="bob")
+    _put(ch_client, me, "badges", "the Osaka office note on badges", now - _h(3), user_id="carol")
+    asked = {"user_id": "*", "known_as_of": k, "top_k": 2}
+    query = "Osaka office note harbor lease renewal"
+    before = await _search(client, me, query, **asked)
+    assert _keys(before)[0] == "theirs" and len(before["results"]) == 2
+    assert before["candidates_total"] == 3
+    running = None
+    if erasure == "running":
+        running = _ledger_row(ch_client, me, "user_id", user.upper(), "in_progress")
+    else:
+        body = {"scope_type": "user_id", "scope_value": user, "requester": "o@l.test"}
+        r = await _post(admin, "erasure.request", {"org": me["org"], **body})
+        assert r.status_code == 200, r.text
+    try:
+        # The rows were written with no vector: the words leg ranks them in either mode.
+        for mode in ("hybrid", "lexical"):
+            out = await _search(client, me, query, search_mode=mode, **asked)
+            assert sorted(_keys(out)) == ["badges", "parking"], mode
+            assert out["candidates_total"] == 2, mode
+            assert out["coverage"]["gaps"] == [], mode
+            assert "theirs" not in str(out) and "harbor" not in str(out), mode
+            assert user not in str(out).lower(), mode
+    finally:
+        if running is not None:
+            _ledger_version(ch_client, me, running, "user_id", user.upper(), "completed", 2)
 
 
 @pytest.mark.parametrize("purge", [False, True])

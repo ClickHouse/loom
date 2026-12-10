@@ -6,6 +6,7 @@ import {
   copiesExpired,
   detailsHidden,
   credentialLabel,
+  cutLine,
   emptySourceForm,
   evidenceWords,
   folderIds,
@@ -24,6 +25,7 @@ import {
   syncCounts,
   toggleInclude,
   unconvertedDetail,
+  workerModeWords,
   type KnowledgeSourceSync,
   type SourceForm,
 } from "./knowledgeSources";
@@ -76,17 +78,87 @@ describe("syncBadge", () => {
   });
 
   it("reads an ok turn cut short as incomplete, one with another note as synced with a note", () => {
-    const cut = "pass bound reached";
-    expect(syncBadge(sync({ status: "ok", error: cut }))).toMatchObject({ text: "Incomplete", tone: "warn" });
-    expect(syncBadge(sync({ status: "ok", error: "listing: incomplete search" })).text).toBe("Incomplete");
-    expect(syncBadge(sync({ status: "ok", error: "listing: an item listed nothing; item 1: http_404" })).text).toBe(
-      "Incomplete",
-    );
+    const cut = sync({ status: "ok", error: "pass bound reached", cut_reason: "documents" });
+    expect(syncBadge(cut)).toEqual({
+      text: "Incomplete",
+      tone: "warn",
+      tip: "Stopped at the per-pass document limit; continues at the next sync pass.",
+    });
+    // A turn that left no note is still incomplete when the server names a bound.
+    expect(syncBadge(sync({ status: "ok", cut_reason: "reader_bound" })).text).toBe("Incomplete");
     expect(syncBadge(sync({ status: "ok", error: "item 2: http_404" }))).toMatchObject({
       text: "Synced with a note",
       tone: "warn",
     });
     expect(syncBadge(sync({ status: "no_transcript" }))).toMatchObject({ text: "no_transcript", tone: "warn" });
+  });
+
+  it("each word has its sentence", () => {
+    const line = (cut_reason: string) => cutLine(sync({ status: "ok", cut_reason }));
+    expect(line("documents")).toBe("Stopped at the per-pass document limit; continues at the next sync pass.");
+    expect(line("time")).toBe("Stopped at the per-pass time limit; continues at the next sync pass.");
+    expect(line("rate_limited")).toBe("Stopped by the source's rate limit; continues at the next sync pass.");
+    expect(line("reader_bound")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
+    );
+    // A word a later server sends is shown as it is.
+    expect(line("quota")).toBe("Stopped early (quota); continues at the next sync pass.");
+    expect(cutLine(sync({ status: "ok" }))).toBe("");
+    expect(cutLine(sync({ status: "ok", cut_reason: "" }))).toBe("");
+    // The three continuations: the end of a rate limit's back-off, an assigned source
+    // cut any other way, any other source.
+    const limited = sync({ status: "failed", cut_reason: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
+    expect(cutLine(limited, "worker")).toBe("Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.");
+    const partial = sync({ status: "importing", cut_reason: "reader_bound" });
+    // A partial listing is due at once, so the server answers the time of the list call:
+    // that is no time the turn goes on at.
+    expect(cutLine({ ...partial, next_due_at: "2026-03-01T12:30:00+00:00" }, "worker")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",
+    );
+    expect(cutLine(partial, "worker")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",
+    );
+    expect(cutLine(partial, "shared")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
+    );
+  });
+
+  it("no text of the error decides the badge", () => {
+    for (const error of ["pass bound reached", "listing: incomplete search", "listing: an item listed nothing"]) {
+      expect(syncBadge(sync({ status: "ok", error }))).toEqual({
+        text: "Synced with a note",
+        tone: "warn",
+        tip: `The last sync noted: ${error}.`,
+      });
+    }
+  });
+
+  it("says what stopped a turn on the statuses that keep their badge", () => {
+    const partial = sync({ status: "importing", cut_reason: "reader_bound" });
+    expect(syncBadge(partial, "worker")).toEqual({
+      text: "Importing",
+      tone: "muted",
+      tip: "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",
+    });
+    expect(syncBadge(sync({ status: "rate_limited", error: "rate_limited" }))).toEqual({
+      text: "Rate limited",
+      tone: "warn",
+      tip: "Stopped by the source's rate limit; continues at the next sync pass.",
+    });
+    const limited = sync({
+      status: "failed",
+      reason: "rate_limited",
+      cut_reason: "rate_limited",
+      next_due_at: "2026-03-01T12:30:00+00:00",
+    });
+    expect(syncBadge(limited, "worker")).toEqual({
+      text: "Sync failed",
+      tone: "danger",
+      tip: "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
+    });
+    // A turn that failed for another cause keeps its tip, whatever the server sends.
+    const failed = sync({ status: "failed", reason: "timeout", cut_reason: "reader_bound" });
+    expect(syncBadge(failed, "worker").tip).toBe("Retried by itself.");
   });
 
   // An assigned source's statuses: each says who acts next, and calls an MCP server
@@ -606,6 +678,112 @@ describe("accessRuleWords", () => {
     expect(words(null, null)).toMatchObject({ copy: "", later: "" });
     expect(words()).toMatchObject({ copy: "", later: "" });
     expect(words(true, null)).toMatchObject({ copy: "Loom keeps a copy of each document.", later: "" });
+  });
+
+  it("a live owner-only worker source's sentence does not mention copies", () => {
+    for (const noun of NOUNS) {
+      const live = accessRuleWords(
+        { reader_policy: "owner_only", stores_copy: false, later_matches: false },
+        noun,
+        true,
+      );
+      expect(live).toEqual({
+        stated: true,
+        policy: `Only the source's owner reads it, whoever can see this ${noun}.`,
+        limits: [],
+        // A worker source has no permission listing for a token to read through.
+        token: "",
+        copy: "Read from the provider when asked; no copy is kept.",
+        later: "Only the selected resources; nothing is added later.",
+      });
+      // One that keeps a copy words the copies, as any owner-only source does.
+      expect(accessRuleWords({ reader_policy: "owner_only", stores_copy: true }, noun, true)).toMatchObject({
+        policy: `Only the source's owner reads the copies, whoever can see this ${noun}.`,
+        token: "",
+        copy: "Loom keeps a copy of each document.",
+      });
+    }
+    // Without `worker` every sentence is the one any other source reads.
+    expect(
+      accessRuleWords({ reader_policy: "owner_only", stores_copy: false, later_matches: false }, "collection"),
+    ).toMatchObject({
+      policy: "Only the source's owner reads the copies, whoever can see this collection.",
+      token: TOKEN,
+      later: "Only the files selected are imported.",
+    });
+  });
+
+  it("words team access and each reason a worker source is read by nobody", () => {
+    for (const noun of NOUNS) {
+      const policy = (reader_policy: string, reason = "") => accessRuleWords({ reader_policy, reason }, noun, true);
+      expect(policy("current_team_access")).toMatchObject({
+        stated: true,
+        policy: `The source's owner reads it, and each member of this ${noun} who links their own account reads it through that account.`,
+        token: "",
+      });
+      expect(policy("unavailable", "worker_copies_off").policy).toBe(
+        "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
+      );
+      expect(policy("unavailable", "worker_paused").policy).toBe("Nobody can read this source while it is paused.");
+      // A live registration keeps no copy for the sentence to name.
+      expect(policy("unavailable", "mirrored_sources_off").policy).toBe(
+        "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs.",
+      );
+      // A reason it does not know keeps the fallback, and a registration that does not
+      // decode states no rule.
+      expect(policy("unavailable", "a_later_reason").policy).toBe(
+        "Nobody can read the copies on this deployment for now.",
+      );
+      expect(policy("not_stated")).toMatchObject({
+        stated: false,
+        policy: "This server does not say who can read the copies.",
+        later: "",
+      });
+    }
+  });
+});
+
+describe("workerModeWords", () => {
+  const row = (
+    worker: { mode: string; interval_seconds?: number | null } | null | undefined,
+    stores_copy: boolean | null = null,
+  ) =>
+    workerModeWords({
+      kind: "mcp",
+      // A mode a later server writes is still a string on the wire.
+      worker: worker as never,
+      access_rule: { reader_policy: "owner_only", stores_copy },
+    });
+
+  it("words each mode, its interval and a copy the rule says is kept", () => {
+    expect(row({ mode: "live" }, false)).toBe("read live");
+    expect(row({ mode: "snapshot" }, true)).toBe("snapshot, copy stored");
+    // The copy part is left out when the server does not say.
+    expect(row({ mode: "snapshot" })).toBe("snapshot");
+    expect(row({ mode: "selected_refresh", interval_seconds: 300 }, true)).toBe(
+      "refreshed every 5 minutes, copy stored",
+    );
+    expect(row({ mode: "selected_refresh", interval_seconds: 86_400 })).toBe("refreshed every 1 day");
+  });
+
+  it("names an interval by its largest whole unit", () => {
+    const every = (interval_seconds: number) => row({ mode: "selected_refresh", interval_seconds });
+    expect(every(3600)).toBe("refreshed every 1 hour");
+    expect(every(5400)).toBe("refreshed every 90 minutes");
+    expect(every(60)).toBe("refreshed every 1 minute");
+    expect(every(301)).toBe("refreshed every 301 seconds");
+    // No interval answered: the mode alone.
+    expect(row({ mode: "selected_refresh", interval_seconds: null }, true)).toBe("refreshed, copy stored");
+  });
+
+  it("prints nothing for a mode it does not know, a row with no registration, or another source", () => {
+    expect(row({ mode: "a_later_mode" }, true)).toBe("");
+    expect(row(null, true)).toBe("");
+    expect(row(undefined, true)).toBe("");
+    const worker = { mode: "live" } as const;
+    expect(workerModeWords({ kind: "gdrive", worker })).toBe("");
+    // An assigned source states who syncs it, not a registration's mode.
+    expect(workerModeWords({ kind: "mcp", worker, worker_subject: "sa:fleet:scout", managed_by: "sa:host" })).toBe("");
   });
 });
 

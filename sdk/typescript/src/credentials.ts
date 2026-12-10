@@ -657,6 +657,18 @@ async function endpoints(
   const r = await exchange(f, `${server}/.well-known/oauth-authorization-server`, {}, timeoutMs);
   if (r.status !== 200 && r.status !== 404) throw failed(r, "reading the server's sign-in endpoints");
   const meta = r.status === 200 ? json(r) : {};
+  const own = handedTo(r);
+  if (own) {
+    // An org host whose sign-in runs at the deployment's own host still serves its token
+    // and revocation endpoints, so a session signed in here keeps them.
+    if (signedIn)
+      return {
+        device_authorization_endpoint: "",
+        token_endpoint: `${server}/oauth/token`,
+        revocation_endpoint: `${server}/oauth/revoke`,
+      };
+    throw new LoomError(`sign in at ${own}: ${server} hands sign-in to it`);
+  }
   if (!("device_authorization_endpoint" in meta)) {
     // It signed this session in, so a previous build answered: ask again later.
     if (signedIn)
@@ -674,6 +686,18 @@ async function endpoints(
     out[name] = url;
   }
   return out as Endpoints;
+}
+
+/**
+ * The issuer a 404 for the sign-in metadata names (`authorization_server`): an org host
+ * that hands sign-in to its deployment's own host. "" for any other answer.
+ */
+function handedTo(r: Answer): string {
+  if (r.status !== 404) return "";
+  const body = parsed(r);
+  if (!body || typeof body !== "object" || Array.isArray(body)) return "";
+  const own = (body as Record<string, unknown>).authorization_server;
+  return typeof own === "string" ? own : "";
 }
 
 function hex(n: NodeModules, bytes: number): string {
@@ -911,7 +935,7 @@ export async function logout(profile?: string, opts: CredentialOptions = {}): Pr
 /** End a stored session at the server it signed in to; whether it confirmed. */
 async function endSession(f: FetchFn | undefined, entry: Entry): Promise<boolean> {
   try {
-    const meta = await endpoints(f, entry.server);
+    const meta = await endpoints(f, entry.server, true);
     const r = await exchange(f, meta.revocation_endpoint, {
       form: { token: entry.refresh_token || entry.access_token, client_id: CLIENT_ID },
     });

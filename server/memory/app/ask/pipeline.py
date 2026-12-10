@@ -20,6 +20,7 @@ from server.memory.app.ask.cascade import (
     _route_tier,
 )
 from server.memory.app.ask.context_blocks import (
+    AskBlock,
     AskKnowledge,
     CheckedAskLLM,
     knowledge_passages,
@@ -182,7 +183,7 @@ def _synthesized_result(
     premise: Any,
     premise_text: str,
     deferred_run: Any,
-    knowledge_hits: int,
+    block: AskBlock,
 ) -> MemoryAskResult:
     """The synthesized answer with every telemetry field the phases left."""
     _pool_facts, _pool_chunks = pool_composition(run.memories)
@@ -230,7 +231,8 @@ def _synthesized_result(
         context_tokens_est=run.context_tokens_est,
         context_trimmed=run.context_trimmed,
         summary_hits=run.summary_hits,
-        knowledge_hits=knowledge_hits,
+        knowledge_hits=block.hits,
+        knowledge_passages=list(block.passages),
         count_recomputed=bool(_LAST_COUNT_RECOMPUTED.get()),
         decomposed=list(run.decomposed),
         superseded_dropped=run.superseded_dropped,
@@ -298,8 +300,7 @@ async def _fill_pool(
 
 
 async def _generate_answer(
-    knowledge_block: str,
-    knowledge_hits: int,
+    block: AskBlock,
     checked: AskKnowledge | None,
     *,
     run: _AskRun,
@@ -318,7 +319,7 @@ async def _generate_answer(
     precedent_key: str,
     precedent_shape: str,
 ) -> MemoryAskResult:
-    reader = replace(reader, knowledge_block=knowledge_block)
+    reader = replace(reader, knowledge_block=block.text)
     if checked is not None:
         client = CheckedAskLLM(client, checked) if client is not None else None
         llm = CheckedAskLLM(llm, checked) if llm is not None else None
@@ -361,29 +362,29 @@ async def _generate_answer(
         premise=premise,
         premise_text=premise_text,
         deferred_run=_deferred_run,
-        knowledge_hits=knowledge_hits,
+        block=block,
     )
 
 
 async def _answer_with_knowledge(
-    generate: Callable[[str, int, AskKnowledge | None], Coroutine[Any, Any, MemoryAskResult]],
+    generate: Callable[[AskBlock, AskKnowledge | None], Coroutine[Any, Any, MemoryAskResult]],
     knowledge: AskKnowledge,
     *,
     marked: bool,
 ) -> MemoryAskResult:
-    block, hits = await knowledge.current()
+    block = await knowledge.current()
     if not marked:
-        return await generate(block, hits, None)
+        return await generate(block, None)
     if knowledge.mirrored:
         # The mirrored attempt's notes are named unless a lost document discards it: then
         # the ordinary attempt's are the answer's.
         try:
             with degradations.scoped() as noted:
-                result = await owned_attempt(generate(block, hits, knowledge))
+                result = await owned_attempt(generate(block, knowledge))
                 if not knowledge.fresh():
                     raise LostCorpus()
         except LostCorpus:
-            block, hits = await knowledge.ordinary()
+            block = await knowledge.ordinary()
         except BaseException:
             degradations.restore(noted)
             raise
@@ -395,7 +396,7 @@ async def _answer_with_knowledge(
                 for proof in knowledge.passages.publication_proofs():
                     source_publication.retain(proof)
             return result
-    return await owned_attempt(generate(block, hits, None))
+    return await owned_attempt(generate(block, None))
 
 
 async def ask(

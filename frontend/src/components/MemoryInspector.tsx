@@ -33,6 +33,7 @@ import {
   type MemoryEvidenceItem,
 } from "../api/memoryLifecycle";
 import type { StewardTarget } from "../api/stewardship";
+import type { ReportProblemProps } from "../flows/ReportProblemDialog";
 import { sharedTagVocabulary } from "../lib/sharedReads";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
@@ -93,6 +94,11 @@ import { GatedItem, menuReasons } from "./ui/GatedItem";
 // on the Review queue's Stewardship tab.
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
+);
+
+// A report of the memory opens on a click too: its chunk loads on the first open.
+const ReportProblemDialog = lazy(() =>
+  import("../flows/ReportProblemDialog").then((m) => ({ default: m.ReportProblemDialog })),
 );
 
 type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "links";
@@ -251,6 +257,9 @@ export function MemoryInspector({
   // holds the row left, and a dialog addressed by the drawer's key would read the new key
   // under that row's agent.
   const [stewardOf, setStewardOf] = useState<StewardTarget | null>(null);
+  // A report of the memory, filed in a dialog over the drawer. It holds the row and the
+  // revision it was opened on, as the stewardship dialog holds its row.
+  const [reportOf, setReportOf] = useState<Pick<ReportProblemProps, "target" | "read" | "owner"> | null>(null);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
   const menuHandsOff = useRef(false);
@@ -340,6 +349,7 @@ export function MemoryInspector({
   const dialogOver =
     copyOpen ||
     stewardOf !== null ||
+    reportOf !== null ||
     sourceThread !== null ||
     reasonDialog !== null ||
     redacting !== null ||
@@ -581,6 +591,7 @@ export function MemoryInspector({
   // Shown only to a role that can send it: the form is a rare, deliberate write.
   const mayAmend = why("memory.amend") === null;
   const judgeReason = why("memory.outcome");
+  const reportReason = why("knowledge.reports.submit");
   // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
   // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
   // the token's flat writer claim, which a token scoped per namespace never passes, and the
@@ -1159,8 +1170,36 @@ export function MemoryInspector({
             }),
           },
         { label: "Copy", icon: "copy", onSelect: onCopyAll },
+        // The Runs page lists the page's namespace: a memory read in another has no such list.
+        !elsewhere && {
+          label: "Runs that read this",
+          icon: "list-numbered",
+          onSelect: handOff(() =>
+            useStore.getState().navigate("runs", { query: { served_key: memoryKey }, back: `memory ${memoryKey}` }),
+          ),
+        },
         { label: "This helped", icon: "check", reason: judgeReason, onSelect: () => void onOutcome("positive") },
         { label: "This misled", icon: "warning", reason: judgeReason, onSelect: () => void onOutcome("negative") },
+        {
+          label: "Report a problem…",
+          icon: "flag",
+          reason: reportReason,
+          onSelect: handOff(() => {
+            const row = rowIdentity(identity, detail);
+            setReportOf({
+              target: { kind: "memory", key: memoryKey, agent: row.agent },
+              // The version as the text the read served: a number would round it.
+              read: {
+                write: {
+                  kind: "memory",
+                  version: detail.version_text ?? undefined,
+                  sha256: detail.content_sha256 ?? "",
+                },
+              },
+              owner: { user_id: row.user_id, session_id: row.session_id },
+            });
+          }),
+        },
         !detail.lock_mode && {
           label: "Mark as wrong…",
           icon: "cross",
@@ -1909,6 +1948,15 @@ export function MemoryInspector({
               />
             </Suspense>
           )}
+          {reportOf && (
+            <Suspense fallback={null}>
+              <ReportProblemDialog
+                place={{ org: identity.org, namespace: identity.namespace }}
+                {...reportOf}
+                onClose={() => setReportOf(null)}
+              />
+            </Suspense>
+          )}
           {redacting && (
             <RedactVersionDialog
               memoryKey={memoryKey}
@@ -2052,9 +2100,9 @@ function ProvenanceSection({
                 </Tip>
               ) : p.source_kind === "conversation" ? (
                 <>
-                  From a conversation · <span className="text-text-muted">transcript not retained</span>
+                  From a conversation · <span className="text-text-muted">transcript not available</span>
                   <div className="text-xs text-text-muted">
-                    Recording was off, or it expired past the 180-day window.
+                    Recording was off, it expired past the 180-day window, or you may not read it.
                   </div>
                 </>
               ) : (

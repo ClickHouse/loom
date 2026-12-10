@@ -302,6 +302,18 @@ def adopt(snapshot: ro.Snapshot) -> None:
     _adopted = True
 
 
+def reset() -> None:
+    """Test hook: put back each field an override set and forget the adoption, as at
+    import."""
+    global _adopted, _derived
+    for name in list(_applied):
+        _restore(name)
+    _started_with.clear()
+    _warned.clear()
+    _derived = set()
+    _adopted = False
+
+
 def _together(
     origin: Mapping[str, Any], fields: Mapping[str, Any], stored: Mapping[str, Any]
 ) -> dict[str, Any]:

@@ -16,10 +16,11 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
 
+from server.auth.context import caller_org
 from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import Delegated, ceiling_role, delegate
 from server.auth.jwt import AuthInfo
-from server.auth.public_url import public_base_url
+from server.auth.public_url import own_origin
 from server.auth.self_signup import AGENT_NAME_PREFIX
 from server.auth.service_accounts import hand_down_lineage, revoked_row
 from server.code.domain.index.repos import derived_once
@@ -27,7 +28,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.app import me_callers, namespace_classification, token_grants
-from server.identity.app.caller_home import caller_org, default_namespace, star_home
+from server.identity.app.caller_home import default_namespace, star_home
 from server.identity.app.restricted_access import note_restricted_grants
 from server.identity.app.token_clients import client_configs
 from server.identity.app.token_saves_to import asked_saves_to, saves_to_target
@@ -220,7 +221,7 @@ async def save_token(
     # revoked row from a host running ahead would otherwise replace this one.
     version = await next_version(ch, "loom.service_accounts", {"org": delegated.org, "name": name})
     lineage = {created_by, delegated.creator, *delegated.parent_subjects} - {""}
-    with identity_write():
+    with identity_write(delegated.org):
         await ch.insert(
             "loom.service_accounts",
             [
@@ -440,7 +441,7 @@ async def _create_token(
         # The token is minted and listed: hand it over without a name rather than
         # fail, or a retry would mint a second one. Each call resolves it.
         saves_to = None
-    mcp_url = f"{public_base_url(request)}/mcp"
+    mcp_url = f"{own_origin(request)}/mcp"
     return {
         "token": minted,
         "name": name,
@@ -630,7 +631,7 @@ async def me_service_accounts_revoke(
         # Revoked already (a retry, a second click): its revocation stands as it was.
         now = row["revoked_at"] or naive_utc_now_seconds()
         if not row["revoked_at"]:
-            with identity_write():
+            with identity_write(org):
                 await ch.insert(
                     "loom.service_accounts",
                     [

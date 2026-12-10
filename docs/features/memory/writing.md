@@ -263,6 +263,13 @@ returns the stored preview, so a preview takes a new key each time, or none.
 text it replaced answers only reads of the past. Use it when the fact changed or was
 wrong all along.
 
+A save of the text drops a fact's citation. On a fact that
+[cites a document](#citing-a-document-on-a-proposal), `memory.update` or
+`memory.update_by_id` with a `value`, changed or not, writes the new version without the
+stored references and without `source_resource_id`: the person who saves the text stands
+behind it without the old source. An edit that names only tags, concepts or relations
+keeps the citation.
+
 `memory.amend` corrects a period that is over and leaves the current text alone. "The
 on-call owner from 5 to 15 January was B, not A" is an amend: `value` is recorded for
 the half-open span `[valid_from, valid_to)`, the head stays the key's newest version,
@@ -472,6 +479,20 @@ are empty for every other proposal. A proposal rewritten at the key of a run's p
 names neither: text that a writer proposed there again, or revised, is the writer's and
 not the rule's. A server a release behind answers neither field.
 
+Each listed proposal names the other keys under which a pending proposal holds the same
+text: `same_text_keys` lists up to five of them in key order, and `same_text_total` counts
+all of them, also past the five listed. Equal text means an equal stored `content_sha256`:
+the listing reads no text for it and groups nothing by meaning, so two wordings of one
+fact do not name each other. Only pending proposals are compared, across the whole
+namespace, whatever `prefix`, `tags`, `memory_keys` or `limit` the listing was sent with.
+Two pending rows under one key are one key. A `high` row is left out: it names no key and
+no row names it. A token narrowed below the namespace is named only the keys of rows
+inside its read scope, and its total counts only those rows. When the comparison cannot be
+read, both fields stay empty, the answer's `degraded` names `same_text_unread`, and the
+listing still answers. Accepting both proposals stays possible: `memory.proposal_decide`
+reads neither field. `count_only` compares nothing. A server a release behind answers
+neither field.
+
 `memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
 after its commit, and the `memory.set` of a key with no live row can answer before that: its
 proposal is listed once it is published
@@ -493,12 +514,24 @@ The listing starts from the newest proposal. `order="oldest"`
 (`loom call memory.proposals order=oldest`) starts it from the proposal that waited longest,
 so `limit` and the scan cap (`memory_proposals_scan_cap`) keep the oldest rows in place of
 the newest. Both orders go by when each proposal was first written, to the second. Within
-one second they go by each row's last write, in the direction of the order, then by id, in
-one id order for both, so the same rows list in the same order every time. A later write
-moves a row among those of its second, and it can be Loom's own: entity extraction rewrites
-a batch of rows at one version, and those rows then go by id. `total` and `count_only`
+one second they go by id, in the direction of the order, so the same rows list in the same
+order every time and a later write to a row does not move it. `total` and `count_only`
 answer the same number in either order. A server a release behind lists the newest first,
-with no set order within one second, and names `order` in `ignored_args`.
+with another order within one second, and names `order` in `ignored_args`.
+
+An answer that leaves proposals carries `next_cursor`. Sent back as `cursor`, it reads the
+page after the last proposal of that answer, so a queue of any length is read a page at a
+time (`loom proposals list --all` does it). A cursor stands at a proposal, not at a count:
+a proposal decided or filed between two pages repeats no row and skips none. It is bound
+to the request it was issued for: the namespace, `order`, `only`, `prefix`, `tags`,
+`memory_keys` and the caller's read scope. Sent with another of these, edited, or issued
+by another deployment, it is refused with a 422; `limit` may change from page to page.
+With a cursor, `total` counts the proposals from the cursor's position on, up to the scan
+cap. Each call reads up to the scan cap from its position, so an answer under `only` can
+hold no proposal and still carry a cursor: the ready ones lie further on, and the client
+pages on until an answer carries none. `count_only` takes no cursor. A server a release
+behind names `cursor` in `ignored_args`, answers its first page again and carries no
+`next_cursor`: a client that sent a cursor appends nothing of that answer and stops.
 
 Each listed proposal carries `advice` and `advice_reasons`. `advice` is `ready` with
 `accept` emptied by a blocker; `reject` comes only from the policy's fail limit, and no
@@ -507,18 +540,20 @@ blocker removes it. `advice_reasons` is never empty: its entries, each a `code` 
 acceptance, then what informs. A client shows the server's `title`, also for a code it
 does not know.
 
-| Code               | Title                         | When                                                           | Effect           |
-| ------------------ | ----------------------------- | -------------------------------------------------------------- | ---------------- |
-| `policy_ready`     | Meets the evidence thresholds | `ready` is `accept`                                            | advises `accept` |
-| `policy_reject`    | At the failed-run limit       | `ready` is `reject`                                            | advises `reject` |
-| `contradicts_fact` | A conflict is recorded        | `conflict_with` is not empty                                   | blocks `accept`  |
-| `harm_reported`    | A harm report is recorded     | `harm_count` is above 0                                        | blocks `accept`  |
-| `usage_unread`     | Usage counters unread         | the usage counters could not be read                           | blocks `accept`  |
-| `sensitive`        | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
-| `checks_required`  | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
-| `policy_unmet`     | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
-| `untested`         | No graded run relied on it    | no graded pass or fail                                         | none             |
-| `stale`            | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
+| Code                 | Title                         | When                                                           | Effect           |
+| -------------------- | ----------------------------- | -------------------------------------------------------------- | ---------------- |
+| `policy_ready`       | Meets the evidence thresholds | `ready` is `accept`                                            | advises `accept` |
+| `policy_reject`      | At the failed-run limit       | `ready` is `reject`                                            | advises `reject` |
+| `contradicts_fact`   | A conflict is recorded        | `conflict_with` is not empty                                   | blocks `accept`  |
+| `harm_reported`      | A harm report is recorded     | `harm_count` is above 0                                        | blocks `accept`  |
+| `usage_unread`       | Usage counters unread         | the usage counters could not be read                           | blocks `accept`  |
+| `sensitive`          | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
+| `checks_required`    | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
+| `policy_unmet`       | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
+| `untested`           | No graded run relied on it    | no graded pass or fail                                         | none             |
+| `stale`              | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
+| `source_unavailable` | Source cannot be read         | `source.state` is `unavailable`                                | none             |
+| `same_text_pending`  | Same text also proposed       | another key's pending proposal holds the same text             | none             |
 
 Advice is not a decision: it changes nothing `memory.proposal_decide` allows. `only="ready"`
 filters on `ready`, so a proposal whose advice a blocker emptied stays in that listing with
@@ -530,6 +565,32 @@ also after a rejection, keeps that date, and a key deleted and proposed again st
 one. The reasons come from the fields the answer serves its caller: a token narrowed below
 the namespace reads no `contradicts_fact` for a conflict outside its read scope.
 `count_only` computes no advice.
+
+Each listed proposal carries `source`: where its writer said the text came from, and
+whether the caller can still read that source. It is the writer's statement: Loom stores
+the `source_trace` a write carried and does not verify that the text came from it.
+
+| Field          | Value                                                                                                                               |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `source_class` | The class the server stamped on the row, or "" for a row with none                                                                  |
+| `kind`         | What the trace names, as [`memory.provenance`](history-and-provenance.md#who-wrote-it-actor-and-source-class) answers `source_kind` |
+| `refs`         | At most two ids, in the trace's order; empty unless `state` is `readable`                                                           |
+| `state`        | `readable`, `unavailable`, `none`, `not_recorded`, or "" when the state could not be read                                           |
+
+`not_recorded` is a row with no trace. `none` is a kind with nothing Loom can look up
+(`extracted`, `observed`, `consolidated`, `app`, `other`), or a trace that names no id.
+`readable` means the caller can read every id of `refs`: a conversation with a live
+message, a review candidate, a run, both sessions of a contrast, or a document of the
+namespace. `unavailable` means at least one cannot be read. A source that does not
+exist and one the caller may not read are that one state, and it serves no id, so the
+answer confirms neither. A private review candidate is `unavailable` to everyone but the
+namespace's administrators, and a document address that an assigned source's copy holds
+is `unavailable` to every caller. A token narrowed below the namespace is served an id
+only for a document of the namespace. A `high` row lists `source` like any other: an id is
+never content. When a source read fails, the rows of that kind carry the state "" with no
+id, the answer's `degraded` names `sources_unread`, and no advice changes.
+`source_unavailable` blocks nothing: a proposal whose conversation was deleted, or was
+never recorded, keeps its advice. `count_only` reads no source.
 
 Each listed proposal whose key a [regression suite](../regression-suites.md) covers also
 carries `checks`: the suite, its current revision, the state of the row's stored content
@@ -564,7 +625,8 @@ at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it 
 its text, the advice on it and the reasons. A
 proposal's key opens its review, and `&key=<key>` in the address, the key percent-encoded,
 opens the pending proposal under that key. The review shows the key, for a copy the
-namespace it came from with the copy rule and revision that proposed it, the proposer, the
+namespace it came from with the copy rule and revision that proposed it, the source its
+writer stated and whether it can still be read, the proposer, the
 agent, when the fact was first proposed, its graded runs and the advice above the complete
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
@@ -765,16 +827,24 @@ scheduled job:
 
 ```console
 $ loom proposals list --namespace platform-team
-deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  satisfied  <listed hash>
-standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       missing    <listed hash>
-2 pending
+deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  2 found, 1 unchecked  satisfied  -            <listed hash>
+deploy_day     process:release-bot      3d  0 pass, 0 fail  -       -                     -          -            <listed hash>
+standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       -                     missing    unavailable  <listed hash>
+3 pending
 $ loom proposals show deploy_window --namespace platform-team
 deploy_window
   proposer        process:release-bot
   proposed        2027-01-12 09:00:00.000 (3d ago)
+  source          run <run id> (readable); class extracted
+  same text       also proposed under deploy_day
   graded runs     2 pass, 0 fail
   advice          accept
     Meets the evidence thresholds
+    Same text also proposed
+  citations       2 found, 1 unchecked (superseded 1)
+    runbooks/deploys.md @4  found
+    runbooks/freeze.md @2  unchecked (superseded)
+  note            <the quote check's note>
   checks          refunds revision 3: satisfied; 4 passed, 0 failed, 0 unavailable; required
   content_sha256  <hash of the read>
 
@@ -786,13 +856,38 @@ accept: 1 of 1 decided
 ```
 
 `list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
-`state` of its `checks` and listed hash, and takes `--key` (repeatable), `--order`,
-`--limit` and `--json`. The advice column is `-` for an empty `advice`, and the checks
-column is `-` where `checks` is null. `show` prints each pending proposal under the key
-whole, with the `content_sha256` that `memory.get_by_id` answered for that read: the
-command computes no hash. Above the hash it prints the `advice` with the `title` of each
-entry of `advice_reasons`, and the `checks`: the suite, its revision, the state, the
-cases by outcome, and `required` where the suite is required. For a proposal that
+`verdict_counts` of its `citation_check`, the `state` of its `checks`, a source column and
+the listed hash, and takes `--key` (repeatable), `--order`, `--limit`, `--cursor`, `--all`
+and `--json`. A listing that leaves proposals ends, after its count, with the line
+`More: --cursor <value> lists the next page, --all lists every page.`; `--cursor <value>`
+lists that page, with the same `--key` and `--order`. `--all` reads page after page until
+the queue ends and prints one listing that ends `<n> pending`; `--limit` is then the size
+of a page, 500 without it, and `--all --json` prints each page's answer on one line as it
+arrives. When a server a release behind ignores the cursor, the command prints nothing of
+that answer, writes `the list is cut after <n> proposals` to standard error and exits 1.
+The
+advice column is `-` for an empty `advice`, and the checks column is `-` where `checks`
+is null. The source column is `unavailable` where `source.state` is, and `-` otherwise.
+The
+citations column leaves out a verdict at 0, is `-` for a proposal with no
+`citation_check` and `not checked` for one the page's check did not read. `show` prints
+each pending proposal under the key whole, with the `content_sha256` that
+`memory.get_by_id` answered for that read: the command computes no hash. Under the
+`proposed` line it prints the `source`: the `kind`, the `refs` when there are any, the
+`state` in brackets (`not checked` for an empty state) and the `source_class`; a
+proposal with no trace prints `not recorded` in place of the kind and the state. Under
+the source, for a proposal whose `same_text_total` is above 0, it prints the
+`same_text_keys` (`same text       also proposed under <key>, <key>`), then the total in
+brackets (`(7 keys)`) when the server counted more keys than it listed. Above
+the hash it prints the `advice` with the `title` of each entry of `advice_reasons`, and the
+`checks`: the suite, its revision, the state, the cases by outcome, and `required` where
+the suite is required. Under the advice it prints the citations of a proposal that has a
+`citation_check`: the verdict counts with each entry of `reason_counts`, one line for
+each entry of `documents` and the `note`. A document's line holds its key, revision,
+`verdict` and `reason`, then its `missed` when above 0, the quotes not found at the write
+(`found, 1 not_in_cited_revision`), and names the document's namespace when that is not
+the proposal's (`returns.md @3 in namespace handbook`). `show` lists the proposal by its
+key, so the counts are that proposal's own. For a proposal that
 recorded a contradiction while on trial it also prints how many rows `conflict_with`
 names, the first five ids and the command that reads one:
 
@@ -801,11 +896,13 @@ $ loom proposals show standup_time --namespace platform-team
 standup_time
   proposer        human:alice@example.com
   proposed        2027-01-15 07:30:00.000 (4h ago)
+  source          conversation (unavailable); class extracted
   graded runs     2 pass, 0 fail
   advice          -
     Meets the evidence thresholds
     A conflict is recorded
     Required checks not satisfied
+    Source cannot be read
   contradicts     7 rows: <id>, <id>, <id>, <id>, <id> and 2 more
     read one with: loom call memory.get_by_id memory_id=<id>
   checks          refunds revision 3: missing; 0 passed, 0 failed, 0 unavailable; required
@@ -814,9 +911,10 @@ standup_time
 Standup starts at half past nine
 ```
 
-The advice, its reasons and the checks are the ones `memory.proposals` answered: the
-command derives none from the graded runs, and prints `-` for an advice or checks the
-server did not send. `accept` and `reject` send the key with the hash given in `--sha256`
+The advice, its reasons, the citation counts and the checks are the ones
+`memory.proposals` answered: the command derives none of them, and prints `-` for an
+advice, a citation check or checks the server did not send, no source line for an
+answer with no `source`, and no same-text line for an answer with no `same_text_total`. `accept` and `reject` send the key with the hash given in `--sha256`
 and fill none from a read, so a key with no hash is not sent.
 Without `--apply` a decision prints the keys and hashes it would send, or with `--json`
 the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
@@ -829,8 +927,9 @@ takes `--reason`.
 A decision prints one line per key, the status of a decided key or the `code` and
 `reason` of one left pending, and `--json` prints `decided` and `results`. The command
 exits 0 when every key named was decided, 1 when a key stays undecided, when no pending
-proposal holds the key `show` names or when the server refuses the call, and 2 when a
-key has no hash or the batch file cannot be read.
+proposal holds the key `show` names, when a server ignored the cursor `list` sent or when
+the server refuses the call, and 2 when a key has no hash or the batch file cannot be
+read.
 
 ```python
 from loom import Agent
@@ -958,6 +1057,10 @@ does not run under the Postgres memory authority; the run prints it as not run.
 pending and how long the oldest has waited, the accepted facts with a harm report or a
 failed graded run (`flagged`), the served facts whose linked code or source document
 changed (`stale`), and [what to pin and what to unpin](#what-to-pin-and-what-to-unpin).
+The `stale` list includes a fact whose
+[cited document](../../architecture/curator.md#a-cited-document) holds another title or
+text (`source_changed`) or was deleted (`source_gone`); saving the fact's text takes it
+off the list.
 It answers with counts, ids and keys, never a value, and changes nothing.
 
 Each `flagged` or `stale` finding names `memory.update_by_id` with the fact's id and, as `if_match_sha256`,
@@ -974,7 +1077,7 @@ flagged: 1
 stale: 0
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
 pin: 1
-  Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it (5): deploy-checklist  fix with memory.pin
+  Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it (served on 5 of 7 days to 4 readers in 9 sessions): deploy-checklist  fix with memory.pin
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
 stewardship: nothing waits
@@ -990,7 +1093,9 @@ all pins share. The same report lists the candidates:
 - `primer` gives the tokens the namespace's guide and its pinned facts spend against
   their startup budgets, and says when either is over.
 - `pin` lists the served facts that are not pinned and were served on at least 3 of the
-  last 7 days. Its finding names `memory.pin` with the fact's key, the identity that
+  last 7 days, or to at least 3 readers in them, each with its days, readers and
+  sessions as counts ([the `pin` section](../../architecture/curator.md#pin)). Its
+  finding names `memory.pin` with the fact's key, the identity that
   holds it and `if_match_sha256`. `memory.pin` writes a whole new version, so read the
   fact and send its `value` and the fields it should keep back with those arguments. The
   new version records you as its writer.
@@ -1010,6 +1115,12 @@ proposal: whether the fact fits the namespace's guide (`fits`, `does_not_fit` or
 revision of the guide, and `curator.status` serves the answers in its `opinions`
 section, with how many pending proposals have one in `proposals.with_opinion`.
 
+A verdict is served only for the text the proposal holds now, under the guide's current
+revision. An opinion on a proposal edited since, or given under an earlier revision of
+the guide, is withheld: `curator.status` lists the proposal under `opinions.withheld`
+with the reason, `proposal_changed` or `evidence_changed`, and no verdict, and counts
+it in `proposals.opinion_withheld`. The next pass asks about it again.
+
 In this mode the curator sends content of this namespace to the deployment's model
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking
@@ -1017,18 +1128,19 @@ that no search answered, and the passages of its shared documents that answer th
 namespace with no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
-and the `advice` of `memory.proposals` does not read it. An opinion on a proposal that
-was edited since is not served.
+and the `advice` of `memory.proposals` does not read it.
 
 ```console
 $ loom curator status --namespace support
 curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
-model: ok; the model answered; 2 calls, $0.0004
-proposals: 2 pending, oldest 3 days; 2 filed and 0 decided in the last 7 days
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3
+model: ok; the model answered; 3 calls, $0.0006
+proposals: 3 pending, oldest 3 days; 3 filed and 0 decided in the last 7 days
 opinions: 2
   Fits the guide (The guide covers it): refund-window
   Does not fit the guide (True for a moment, a task or one person only): lunch-order
+needs a new opinion: 1
+  Text changed since opinion: standup-time
 ```
 
 The calls are the namespace's spend, under the operation `worker.curator`, and stop at

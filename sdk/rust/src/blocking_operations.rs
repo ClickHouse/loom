@@ -1157,6 +1157,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryConsolidateOutput>, crate::CallFailure> {
         self.call("memory.consolidate", &request, options)
     }
+    /// Call `memory.consolidate_apply`.
+    pub fn memory_consolidate_apply(
+        &self,
+        request: crate::MemoryConsolidateApplyInput,
+    ) -> Result<crate::MemoryConsolidateApplyOutput, crate::Error> {
+        self.memory_consolidate_apply_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.consolidate_apply` with per-request options and metadata.
+    pub fn memory_consolidate_apply_with_options(
+        &self,
+        request: crate::MemoryConsolidateApplyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryConsolidateApplyOutput>, crate::CallFailure> {
+        self.call("memory.consolidate_apply", &request, options)
+    }
     /// Call `consolidations.list`.
     pub fn consolidations_list(
         &self,
@@ -2249,6 +2266,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::WorkerUnlinkOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker_unlink", &request, options)
+    }
+    /// Call `knowledge.source.worker_disconnect`.
+    pub fn knowledge_source_worker_disconnect(
+        &self,
+        request: crate::WorkerDisconnectInput,
+    ) -> Result<crate::WorkerDisconnectOutput, crate::Error> {
+        self.knowledge_source_worker_disconnect_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_disconnect` with per-request options and metadata.
+    pub fn knowledge_source_worker_disconnect_with_options(
+        &self,
+        request: crate::WorkerDisconnectInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerDisconnectOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_disconnect", &request, options)
     }
     /// Call `knowledge.source.worker_preview`.
     pub fn knowledge_source_worker_preview(
@@ -4175,6 +4209,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceTuneOutput>, crate::CallFailure> {
         self.call("namespace.tune", &request, options)
     }
+    /// Call `namespace.tune_apply`.
+    pub fn namespace_tune_apply(
+        &self,
+        request: crate::NamespaceTuneApplyInput,
+    ) -> Result<crate::NamespaceTuneApplyOutput, crate::Error> {
+        self.namespace_tune_apply_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.tune_apply` with per-request options and metadata.
+    pub fn namespace_tune_apply_with_options(
+        &self,
+        request: crate::NamespaceTuneApplyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceTuneApplyOutput>, crate::CallFailure> {
+        self.call("namespace.tune_apply", &request, options)
+    }
     /// Call `namespace.register_ontology`.
     pub fn namespace_register_ontology(
         &self,
@@ -4855,6 +4906,71 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::BundlePart>, crate::CallFailure> {
         self.call("instance.bundle.get_part", &request, options)
     }
+    /// Call `org.create`.
+    pub fn org_create(
+        &self,
+        request: crate::OrgCreateInput,
+    ) -> Result<crate::OrgClaimed, crate::Error> {
+        self.org_create_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.create` with per-request options and metadata.
+    pub fn org_create_with_options(
+        &self,
+        request: crate::OrgCreateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgClaimed>, crate::CallFailure> {
+        self.call("org.create", &request, options)
+    }
+    /// Call `org.get`.
+    pub fn org_get(&self, request: crate::OrgGetInput) -> Result<crate::Org, crate::Error> {
+        self.org_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.get` with per-request options and metadata.
+    pub fn org_get_with_options(
+        &self,
+        request: crate::OrgGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+        self.call("org.get", &request, options)
+    }
+    /// Call `org.list`.
+    pub fn org_list(
+        &self,
+        request: crate::OrgListInput,
+    ) -> Result<crate::OrgListOutput, crate::Error> {
+        self.org_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.list` with per-request options and metadata.
+    pub fn org_list_with_options(
+        &self,
+        request: crate::OrgListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgListOutput>, crate::CallFailure> {
+        self.call("org.list", &request, options)
+    }
+    /// Call `org.update`.
+    pub fn org_update(
+        &self,
+        request: crate::OrgUpdateInput,
+    ) -> Result<crate::OrgClaimed, crate::Error> {
+        self.org_update_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.update` with per-request options and metadata.
+    pub fn org_update_with_options(
+        &self,
+        request: crate::OrgUpdateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgClaimed>, crate::CallFailure> {
+        self.call("org.update", &request, options)
+    }
     /// Call `org.set_model_calls`.
     pub fn org_set_model_calls(
         &self,
@@ -4888,6 +5004,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::OrgModelCallsOutput>, crate::CallFailure> {
         self.call("org.model_calls", &request, options)
+    }
+    /// Call `org.set_retention`.
+    pub fn org_set_retention(
+        &self,
+        request: crate::OrgSetRetentionInput,
+    ) -> Result<crate::OrgRetentionOutput, crate::Error> {
+        self.org_set_retention_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.set_retention` with per-request options and metadata.
+    pub fn org_set_retention_with_options(
+        &self,
+        request: crate::OrgSetRetentionInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgRetentionOutput>, crate::CallFailure> {
+        self.call("org.set_retention", &request, options)
+    }
+    /// Call `org.retention`.
+    pub fn org_retention(
+        &self,
+        request: crate::OrgRetentionInput,
+    ) -> Result<crate::OrgRetentionOutput, crate::Error> {
+        self.org_retention_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.retention` with per-request options and metadata.
+    pub fn org_retention_with_options(
+        &self,
+        request: crate::OrgRetentionInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgRetentionOutput>, crate::CallFailure> {
+        self.call("org.retention", &request, options)
     }
     /// Call `facts.list`.
     pub fn facts_list(
@@ -7438,6 +7588,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CuratorStatusOutput>, crate::CallFailure> {
         self.call("curator.status", &request, options)
+    }
+    /// Call `curator.opinions_request`.
+    pub fn curator_opinions_request(
+        &self,
+        request: crate::CuratorOpinionsRequestInput,
+    ) -> Result<crate::CuratorOpinionsRequestOutput, crate::Error> {
+        self.curator_opinions_request_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `curator.opinions_request` with per-request options and metadata.
+    pub fn curator_opinions_request_with_options(
+        &self,
+        request: crate::CuratorOpinionsRequestInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CuratorOpinionsRequestOutput>, crate::CallFailure> {
+        self.call("curator.opinions_request", &request, options)
     }
     /// Call `skill.check`.
     pub fn skill_check(

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
+import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -14,6 +14,7 @@ import {
 } from "../api";
 import { errorLine } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
+import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { setViewParam, useStore } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { Alert } from "./ui";
@@ -61,10 +62,20 @@ const GAP_WORDS: Record<string, string> = {
   cut: "The read did not take everything that may answer, so more may exist.",
   date_not_stated: "The answer rests on a date the writer did not state.",
   below_precision: "A change is recorded in the very instant asked: it is counted, and may have come just after.",
+  todays: "Today's state stands in for part of the content.",
+};
+
+// The words of a gap of the shared copies. A count, when a gap carries one, is the
+// number of copies it leaves out.
+const SHARED_GAP_WORDS: Record<string, string> = {
+  before_retained_history: "Shared copies promoted before their history was kept are not shown.",
+  pending: "Shared copies still arriving in the history are not shown.",
+  cut: "The read did not take every shared copy that may answer, so more may exist.",
 };
 
 function gapLine(gap: CoverageGap): string {
-  const words = GAP_WORDS[gap.reason] ?? gap.reason;
+  const shared = gap.kind === "shared" ? SHARED_GAP_WORDS[gap.reason] : undefined;
+  const words = shared ?? GAP_WORDS[gap.reason] ?? gap.reason;
   return gap.count == null ? words : `${words} (${gap.count})`;
 }
 
@@ -80,6 +91,8 @@ const TODAYS_WORDS: Record<string, string> = {
   vectors: "the vectors",
   access: "the access check",
   state: "the state",
+  graph: "the graph",
+  title: "the titles",
 };
 
 /** What in the answer is today's, in one sentence. */
@@ -160,9 +173,11 @@ export function PastTimeControl({
   const kinds = stated?.kinds ?? [];
   // A search says what in its answer is today's.
   const todays = coverage?.todays ?? [];
-  // The gap names the kind whose history starts after the time asked: memory on a page
-  // of memory, the one kind read on a page of a skill or a guide.
-  const early = gaps.filter((gap) => gap.reason === "before_retained_history").map((gap) => gap.kind);
+  // An uncounted gap is a time asked before the history of its kind starts; a counted
+  // one counts the shared copies promoted before theirs began.
+  const early = gaps
+    .filter((gap) => gap.reason === "before_retained_history" && gap.count == null)
+    .map((gap) => gap.kind);
   const beforeHistory = early.length > 0;
   const earliest =
     (stated?.kinds ?? shown?.kinds ?? []).find((kind) => early.includes(kind.kind))?.retained_from ?? null;
@@ -261,11 +276,6 @@ export type PastRead =
   | { state: "answered"; answer: MemoryDetail; coverage: Coverage }
   | { state: "failed"; message: string };
 
-/** The answer without `coverage` is today's row from a server that did not read the time
- *  fields: it is an error, never shown as the value of then. */
-export const NOT_ANSWERED =
-  "The server did not answer for the time asked: its answer carries no coverage. Nothing is shown; try again.";
-
 /** Reads `memoryKey` at `time` while `enabled` and a time is chosen. */
 export function usePastRead(identity: Identity, memoryKey: string | null, time: PastTime, enabled: boolean): PastRead {
   const [read, setRead] = useState<PastRead>({ state: "idle" });
@@ -301,15 +311,6 @@ export function usePastRead(identity: Identity, memoryKey: string | null, time: 
   }, [enabled, memoryKey, org, namespace, agent, user_id, session_id, knownAsOf, asOf]);
   return read;
 }
-
-export const SINCE: Record<string, { text: string; state: BadgeState }> = {
-  current: { text: "unchanged since", state: "success" },
-  changed: { text: "changed since", state: "warning" },
-  deleted: { text: "deleted since", state: "danger" },
-};
-
-/** What stands in for a text a later deletion withholds. */
-export const WITHHELD_WORDS = "The text matches a deletion and is not shown.";
 
 /** What a read at a time or of a version says when it serves no text, by its verdict. */
 export const VERDICT_WORDS: Record<string, string> = {

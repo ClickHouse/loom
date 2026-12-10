@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import as_aware_utc
+from server.knowledge.domain.mcp_worker_source import copied_at
+from server.knowledge.domain.sources import CUT_RATE_LIMITED, CUT_READER_BOUND
 
 OK = "ok"
 IMPORTING = "importing"
@@ -24,6 +26,8 @@ REVOKED = "revoked"
 # A status only a person ends: by changing the assignment, or for the first two by
 # asking for a sync.
 NEEDS_PERSON = frozenset({NEEDS_RECONNECT, BLOCKED, REVOKED})
+# What a turn that ended without an error leaves.
+HEALTHY = frozenset({OK, IMPORTING})
 
 # What a turn's error code leaves: the status, and whether the code is its reason.
 _ERRORS: dict[str, tuple[str, bool]] = {
@@ -191,9 +195,36 @@ def silent(
     """Whether the source is silent: it is not paused, its last turn ended ok or
     importing, and nobody has verified it for more than SILENT_SECONDS and at most
     `max_age`, the copy age bound, so its copies are still stored."""
-    if paused or state.status not in (OK, IMPORTING):
+    if paused or state.status not in HEALTHY:
         return False
     return SILENT_SECONDS < unverified_seconds(state, created_at=created_at, now=now) <= max_age
+
+
+def source_freshness(
+    detail: dict[str, Any] | None, *, worker_copy_digest: str | None, now: datetime
+) -> str:
+    """Whether the source of a worker's copy is syncing, from the source's sync state
+    `detail` (None when it has no row or was not read): `unchanged`, `not_syncing` or
+    `unknown`. An MCP worker source's copy (`worker_copy_digest`, the resource digest
+    its address names) is judged by its own copied stamp alone: the state keeps one
+    per resource. An assigned source's copy is `not_syncing` when the source needs a
+    person, its last turn failed or nobody verified it for more than SILENT_SECONDS,
+    and `unchanged` only when a verified turn was read and the status is in HEALTHY.
+    A state with no stamp, or a status this build does not know, is `unknown`."""
+    if detail is None:
+        return "unknown"
+    if worker_copy_digest is not None:
+        status, stamp = OK, _time(copied_at(detail, worker_copy_digest))
+    else:
+        state = turn_state(detail)
+        if state.status in NEEDS_PERSON or state.status == FAILED:
+            return "not_syncing"
+        status, stamp = state.status, _time(state.verified_at)
+    if stamp is None:
+        return "unknown"
+    if (now - stamp).total_seconds() > SILENT_SECONDS:
+        return "not_syncing"
+    return "unchanged" if status in HEALTHY else "unknown"
 
 
 def expired_within(copies_expired_at: str, *, now: datetime) -> bool:
@@ -290,12 +321,23 @@ def ended(
     return after
 
 
+def cut_reason_of(state: TurnState) -> str:
+    """Which bound cut an assigned source's ended turn short; '' when it ran to its end.
+    A partial listing is the worker's or its reader's own bound: the commit says only
+    that the listing goes on."""
+    if state.turn_partial:
+        return CUT_READER_BOUND
+    if state.status == FAILED and state.reason == "rate_limited":
+        return CUT_RATE_LIMITED
+    return ""
+
+
 def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime) -> dict[str, Any]:
     """What every reader of the namespace sees of an assigned source's sync: the waiting
-    request, the last turn's end, status and reason, when the source was last verified
-    and when its next turn is due ('' while a person must act), when its copies were
-    last retired for their age, and the turn's counts and the copies it retired as the
-    sync block names them."""
+    request, the last turn's end, status and reason, which bound cut that turn short,
+    when the source was last verified and when its next turn is due ('' while a person
+    must act), when its copies were last retired for their age, and the turn's counts
+    and the copies it retired as the sync block names them."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -307,6 +349,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "last_synced_at": state.turn_ended_at,
         "status": state.status,
         "reason": state.reason,
+        "cut_reason": cut_reason_of(state),
         "verified_at": state.verified_at,
         "copies_expired_at": state.copies_expired_at,
         "next_due_at": ""
@@ -327,6 +370,7 @@ __all__ = [
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",
+    "HEALTHY",
     "IMPORTING",
     "MAX_BACKOFF_SECONDS",
     "MAX_CHECKPOINT_BYTES",
@@ -338,6 +382,7 @@ __all__ = [
     "TurnState",
     "backoff_seconds",
     "claimed_full",
+    "cut_reason_of",
     "due",
     "due_at",
     "ended",
@@ -349,6 +394,7 @@ __all__ = [
     "own_request",
     "shown",
     "silent",
+    "source_freshness",
     "turn_state",
     "unverified_seconds",
     "verified_stamp",

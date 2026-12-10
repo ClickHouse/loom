@@ -201,6 +201,17 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
     ),
     DefaultChange(
         version="1.5.0",
+        name="pg_pool_min_size",
+        old=2,
+        new=0,
+        why=(
+            "A process opens its pooled Postgres connections when it first needs them, so "
+            "a cell's connection budget counts the most each process can open, not the "
+            "ones it keeps idle. The first statement after an idle spell pays the connect."
+        ),
+    ),
+    DefaultChange(
+        version="1.5.0",
         name="observe_skip_tools",
         old=(
             "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,"

@@ -105,6 +105,20 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload of the Schema checks tab loses the states it is filtered to (boot
+  // rebuilds the address from the view's own keys), a link to the filtered tab drops them,
+  // or they ride into another page's address.
+  it("the review queue keeps check_state in its address", () => {
+    setLocation("/admin/review_queue?tab=schema_checks&check_state=drift%2Cunable&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe(
+      "/admin/review_queue?tab=schema_checks&check_state=drift%2Cunable",
+    );
+    expect(navigationHref("admin:review_queue", { tab: "schema_checks", check_state: "missing" })).toBe(
+      "/admin/review_queue?tab=schema_checks&check_state=missing",
+    );
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails if a reload of an open suite lands on the list, or the suite's name rides into
   // another page's address.
   it("Regression suites lives at /admin/suites and keeps its open suite", () => {

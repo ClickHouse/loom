@@ -148,11 +148,11 @@ async def extract_query_triples_llm(
     timeout_s: float = 3.0,
     on_llm_call: Callable[[int], None] | None = None,
 ) -> list[tuple[str, str, str]]:
-    """LLM-extracted (s, v, o) triples from a query. Used to look up
-    matching stored triples in loom.entity_triples for the triple-boost
-    leg of graph mode. Cached per org and query, fail-open ([] on error).
-    Wildcard '?' permitted for unknown subject or object — the matcher
-    treats it as a SQL LIKE %% on that field.
+    """At most six LLM-extracted (s, v, o) triples from a query. Used to
+    look up matching stored triples in loom.entity_triples for the
+    triple-boost leg of graph mode. Cached per org and query, fail-open
+    ([] on error). Wildcard '?' permitted for unknown subject or object —
+    the matcher treats it as a SQL LIKE %% on that field.
 
     `on_llm_call` fires only when a real completion is issued (cache
     hits cost nothing).
@@ -225,9 +225,8 @@ async def expand_verb_synonyms(
     3-5 synonyms, all canonicalized (stemmed + lowercased + underscore-
     joined). Cached per org by canonicalized form.
 
-    Fail-open: returns [verb] on any error so the matcher still works.
-    Used at query time to widen the relation filter in
-    fetch_triple_matched_memories.
+    Fail-open: returns [verb] on any error so the matcher still works. A
+    failure is not cached, so the next call for the verb asks again.
 
     `on_llm_call` fires only on a real completion (cache hits cost
     nothing).

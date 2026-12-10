@@ -6,6 +6,7 @@ Payloads stay byte-identical when nothing was hidden."""
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -96,14 +97,48 @@ def _ctx(hits: list[Any], **input_kw: Any) -> SimpleNamespace:
     return SimpleNamespace(input=MemorySearchInput(**base), all_hits=list(hits), actual_work={})
 
 
+_StatusRead = Callable[..., Awaitable[list[DuplicateStatus]]]
+
+
+@pytest.fixture(params=["clickhouse", "postgres"])
+def status_read(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Callable[[_StatusRead], None]]:
+    """Runs the test under each storage authority. `status_read(fake)` installs `fake` as
+    that authority's status read; the test fails if the other authority's read is called."""
+    from server.memory import store as memory_repo
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", request.param)
+    readers = {
+        "clickhouse": (memory_repo, "status_by_rows"),
+        "postgres": (pg_memory, "duplicate_status"),
+    }
+    stray: list[str] = []
+
+    async def other(*a: Any, **kw: Any) -> list[DuplicateStatus]:
+        stray.append(request.param)
+        raise RuntimeError("the other authority's status read")
+
+    for name, (module, attr) in readers.items():
+        if name != request.param:
+            monkeypatch.setattr(module, attr, other)
+    module, attr = readers[request.param]
+    yield lambda fake: monkeypatch.setattr(module, attr, fake)
+    assert stray == [], "the duplicate step read the other authority's status"
+
+
 @pytest.fixture
-def truth(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """Fake `loom.memory` truth: status per key and the canonical rows."""
+def truth(
+    monkeypatch: pytest.MonkeyPatch, status_read: Callable[[_StatusRead], None]
+) -> SimpleNamespace:
+    """Fake authority truth: status per key and the canonical rows."""
     from server.memory import store as memory_repo
 
     env = SimpleNamespace(status={}, canon={}, status_calls=0, canon_calls=0)
 
-    async def status_by_rows(
+    async def read_status(
         org: str, rows: list[tuple[str, ...]], *, scope: Any = None, ch: Any = None
     ) -> list[DuplicateStatus]:
         env.status_calls += 1
@@ -125,7 +160,7 @@ def truth(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             ]
         ]
 
-    monkeypatch.setattr(memory_repo, "status_by_rows", status_by_rows)
+    status_read(read_status)
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", canonical_rows_by_ids)
     return env
 
@@ -183,6 +218,46 @@ async def test_duplicate_is_replaced_by_its_canonical_in_its_slot(truth: SimpleN
 
 
 @pytest.mark.asyncio
+async def test_a_seated_canonical_carries_its_own_content_hash(
+    truth: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A seated canonical carries its own content hash, so the served-window check, which
+    keeps a hit only when the head holds the body it served, keeps it."""
+    from server.memory.app.search import guidance
+
+    dup_sha, canon_sha = "a" * 64, "b" * 64
+    truth.status = {"dup_a": _dup("c-1")}
+    truth.canon = {"c-1": dict(_canon("canon_a"), content_sha256=canon_sha)}
+    head = {
+        "version": 7,
+        "status": "active",
+        "source_class": "asserted",
+        "verified_by": "human:reviewer",
+        "verified_sha256": canon_sha,
+        "content_sha256": canon_sha,
+        "tags": [],
+        "files": [],
+    }
+
+    seen: list[list[tuple[str, ...]]] = []
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        # an assert here would be swallowed by the guidance read's broad except
+        seen.append(keys)
+        return {keys[0]: head}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    dup = _hit("dup_a", rank=0.9)
+    dup._row_content_sha256 = dup_sha
+    ctx = _ctx([dup])
+    await sd.hide_pool_duplicates(ctx)
+    kept = await guidance.attach_search_guidance(ctx.input, ctx.all_hits)
+    assert seen == [[("o", "ns", "a", "-", "s1", "canon_a")]]
+    assert [h.memory_key for h in kept] == ["canon_a"]
+    assert kept[0].use_guidance is not None and kept[0].use_guidance.review == "human"
+
+
+@pytest.mark.asyncio
 async def test_duplicate_whose_canonical_is_already_in_the_pool_is_dropped(
     truth: SimpleNamespace,
 ) -> None:
@@ -236,7 +311,7 @@ async def test_an_active_row_is_served(truth: SimpleNamespace) -> None:
 
 @pytest.mark.asyncio
 async def test_include_duplicates_and_failures(
-    truth: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    truth: SimpleNamespace, status_read: Callable[[_StatusRead], None]
 ) -> None:
     truth.status = {"dup_a": _dup("c-1")}
     truth.canon = {"c-1": _canon("canon_a")}
@@ -244,25 +319,29 @@ async def test_include_duplicates_and_failures(
     ctx = _ctx([_hit("dup_a", rank=0.9)], include_duplicates=True)
     await sd.hide_pool_duplicates(ctx)
     assert [h.memory_key for h in ctx.all_hits] == ["dup_a"] and truth.status_calls == 0
-    # a failed truth read leaves the pool as ranked.
-    from server.memory import store as memory_repo
+    # a failed truth read leaves the pool as ranked, and the response says so.
+    from server.observability import degradations
 
-    async def boom(*a: Any, **kw: Any) -> list[dict]:
-        raise RuntimeError("ch down")
+    async def boom(*a: Any, **kw: Any) -> list[DuplicateStatus]:
+        raise RuntimeError("store down")
 
-    monkeypatch.setattr(memory_repo, "status_by_rows", boom)
+    status_read(boom)
+    degradations.begin()
     ctx = _ctx([_hit("dup_a", rank=0.9)])
     await sd.hide_pool_duplicates(ctx)
     assert [h.memory_key for h in ctx.all_hits] == ["dup_a"] and ctx.actual_work == {}
+    assert degradations.current() == ["memory.search: duplicates_unhidden (RuntimeError)"]
 
 
 @pytest.mark.asyncio
 async def test_cross_namespace_pool_keys_the_truth_per_namespace(
-    truth: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    truth: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    status_read: Callable[[_StatusRead], None],
 ) -> None:
     from server.memory import store as memory_repo
 
-    async def status_by_rows(
+    async def read_status(
         org: str, rows: list[tuple[str, ...]], *, scope: Any = None, ch: Any = None
     ) -> list[DuplicateStatus]:
         assert sorted({row[0] for row in rows}) == ["ns", "other"]
@@ -277,7 +356,7 @@ async def test_cross_namespace_pool_keys_the_truth_per_namespace(
             for x in [dict(_canon("canon_k"), namespace="other", canonical_id="c-9")]
         ]
 
-    monkeypatch.setattr(memory_repo, "status_by_rows", status_by_rows)
+    status_read(read_status)
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", canonical_rows_by_ids)
     ctx = _ctx([_hit("k", rank=0.9, ns="other"), _hit("k", rank=0.8, ns="ns")])
     await sd.hide_pool_duplicates(ctx)
@@ -627,7 +706,7 @@ def test_collapse_is_a_writer_op_hidden_from_mcp() -> None:
 
 @pytest.mark.asyncio
 async def test_a_canonical_outside_the_read_scope_is_never_seated(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, status_read: Callable[[_StatusRead], None]
 ) -> None:
     """U's duplicate (its embedding still `active`) pointing at V's canonical:
     a search pinned to U drops the duplicate and never shows V's key or text."""
@@ -637,7 +716,7 @@ async def test_a_canonical_outside_the_read_scope_is_never_seated(
     only_u = ReadFilters(scope="own_user", user_id="u", session_id=None)
     seen: list[Any] = []
 
-    async def status_by_rows(
+    async def read_status(
         org: str, rows: list[tuple[str, ...]], *, scope: Any = None, ch: Any = None
     ) -> list[DuplicateStatus]:
         seen.append(scope)
@@ -653,7 +732,7 @@ async def test_a_canonical_outside_the_read_scope_is_never_seated(
             return []
         return [CanonicalRow.from_row(row)]
 
-    monkeypatch.setattr(memory_repo, "status_by_rows", status_by_rows)
+    status_read(read_status)
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", canonical_rows_by_ids)
     monkeypatch.setattr(sd, "request_scope", lambda: only_u)
     ctx = _ctx([_hit("k", rank=0.9), _hit("b", rank=0.5)])
@@ -737,13 +816,11 @@ async def test_repo_readers_never_alias_an_aggregate_to_its_source_column() -> N
 @pytest.mark.asyncio
 async def test_a_duplicate_is_hidden_though_another_writer_holds_its_key_active(
     truth: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
+    status_read: Callable[[_StatusRead], None],
     dup_row: tuple[str, str, str],
     live_row: tuple[str, str, str],
 ) -> None:
-    from server.memory import store as memory_repo
-
-    async def status_by_rows(
+    async def read_status(
         org: str, rows: list[tuple[str, ...]], *, scope: Any = None, ch: Any = None
     ) -> list[DuplicateStatus]:
         return [
@@ -751,7 +828,7 @@ async def test_a_duplicate_is_hidden_though_another_writer_holds_its_key_active(
             _status(("ns", *live_row, "k"), **_ACTIVE),
         ]
 
-    monkeypatch.setattr(memory_repo, "status_by_rows", status_by_rows)
+    status_read(read_status)
     truth.canon = {"c-1": _canon("canon_a")}
     ctx = _ctx([_hit("k", rank=0.9, who=dup_row), _hit("k", rank=0.8, who=live_row)])
     await sd.hide_pool_duplicates(ctx)

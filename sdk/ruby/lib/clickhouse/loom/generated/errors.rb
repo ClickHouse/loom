@@ -35,7 +35,7 @@ module ClickHouse
       CODE = "ASSISTANT_SELF_CALL"
     end
 
-    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, lacks a provider, model, model price or credentials, has a zero answer ceiling, or uses Bedrock or Vertex while the inference gateway is required.
+    # `ASSISTANT_UNAVAILABLE`: HTTP 503. The native assistant cannot answer: it is disabled, lacks a provider, model, price or credentials, has a zero answer ceiling, or uses a route Loom refuses while the inference gateway is required.
     class AssistantUnavailable < Error
       CODE = "ASSISTANT_UNAVAILABLE"
     end
@@ -225,6 +225,11 @@ module ClickHouse
       CODE = "CATEGORY_NOT_FOUND"
     end
 
+    # `CELL_FULL`: HTTP 409. 409 — `org.create` found every cell it may place the new org on closed, not attached, or at its placement limit (`loom cell limit`); the message names each cell and why.
+    class CellFull < Error
+      CODE = "CELL_FULL"
+    end
+
     # `CELL_NOT_READY`: Server code
     class CellNotReady < Error
       CODE = "CELL_NOT_READY"
@@ -383,6 +388,11 @@ module ClickHouse
     # `DEFINITION_PROMOTION_REFUSED`: HTTP 422. 422 — a definition is promoted only from its live namespace-wide row under a `definition/` key, to that same key, and a row of another type is never promoted under a `definition/` key.
     class DefinitionPromotionRefused < Error
       CODE = "DEFINITION_PROMOTION_REFUSED"
+    end
+
+    # `DIRECTORY_RECONCILING`: HTTP 409. 409 — the cell an org is placed on has not read the router's org directory to its end since its last control claim or a directory restore, so the directory writes no row of its orgs yet; the message…
+    class DirectoryReconciling < Error
+      CODE = "DIRECTORY_RECONCILING"
     end
 
     # `DUPLICATE_FIELD`: Server code
@@ -550,6 +560,11 @@ module ClickHouse
       CODE = "LOCKED"
     end
 
+    # `MAIL_UNAVAILABLE`: Server code
+    class MailUnavailable < Error
+      CODE = "MAIL_UNAVAILABLE"
+    end
+
     # `MAPPING_FAILED`: Server code
     class MappingFailed < Error
       CODE = "MAPPING_FAILED"
@@ -715,6 +730,11 @@ module ClickHouse
       CODE = "ORDER_RECENT_NO_RERANK"
     end
 
+    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name; with no router, a…
+    class OrgExists < Error
+      CODE = "ORG_EXISTS"
+    end
+
     # `ORG_MISMATCH`: Server code
     class OrgMismatch < Error
       CODE = "ORG_MISMATCH"
@@ -723,6 +743,26 @@ module ClickHouse
     # `ORG_NOT_FOUND`: HTTP 404. 404 — the org a call acts in has no row in this cell's org registry, which is required here (docs/architecture/cells.md, "The org registry").
     class OrgNotFound < Error
       CODE = "ORG_NOT_FOUND"
+    end
+
+    # `ORG_NOT_PLACED`: Server code
+    class OrgNotPlaced < Error
+      CODE = "ORG_NOT_PLACED"
+    end
+
+    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its `remove_org_admin`.
+    class OrgRegistryUnavailable < Error
+      CODE = "ORG_REGISTRY_UNAVAILABLE"
+    end
+
+    # `ORG_SIGNUP_DISABLED`: Server code
+    class OrgSignupDisabled < Error
+      CODE = "ORG_SIGNUP_DISABLED"
+    end
+
+    # `ORG_SIGNUP_NEEDS_QUOTA`: Server code
+    class OrgSignupNeedsQuota < Error
+      CODE = "ORG_SIGNUP_NEEDS_QUOTA"
     end
 
     # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry").
@@ -735,7 +775,7 @@ module ClickHouse
       CODE = "ORG_TOO_LONG"
     end
 
-    # `OVERLOADED`: HTTP 503. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the document bucket's…
+    # `OVERLOADED`: HTTP 503. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the process's Postgres…
     class Overloaded < Error
       CODE = "OVERLOADED"
     end
@@ -743,6 +783,11 @@ module ClickHouse
     # `OVERRIDE_NOT_STORED`: HTTP 409. 409 — ClickHouse refused to store the override (a read-only user, for example), so no process changed; the server log has the reason.
     class OverrideNotStored < Error
       CODE = "OVERRIDE_NOT_STORED"
+    end
+
+    # `OWNER_CLAIM_SPENT`: HTTP 409. 409 — an org's owner claim was redeemed, expired or reissued before this redeem spent it (docs/architecture/cells.md, "Owner claims").
+    class OwnerClaimSpent < Error
+      CODE = "OWNER_CLAIM_SPENT"
     end
 
     # `PASSWORD_LOGIN_SSO`: Server code
@@ -753,6 +798,11 @@ module ClickHouse
     # `PAST_TIME_UNSUPPORTED`: HTTP 422. 422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or combines one with an argument that only today's state answers.
     class PastTimeUnsupported < Error
       CODE = "PAST_TIME_UNSUPPORTED"
+    end
+
+    # `PAYLOAD_TOO_LARGE`: HTTP 413. 413 — the request body needs more memory than this server process admits for all bodies at once (`limit_bytes`); no retry would admit it.
+    class PayloadTooLarge < Error
+      CODE = "PAYLOAD_TOO_LARGE"
     end
 
     # `PERSONAL_NAMESPACE`: Server code
@@ -810,6 +860,11 @@ module ClickHouse
       CODE = "PUBLICATION_PENDING"
     end
 
+    # `QUOTA_EXCEEDED`: HTTP 409. 409 — the write would take its org past its limit on what it holds: `unit` (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the count taken at `measured_at` (UTC; null…
+    class QuotaExceeded < Error
+      CODE = "QUOTA_EXCEEDED"
+    end
+
     # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (for example the org's in-flight requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's retry layer honours.
     class RateLimited < Error
       CODE = "RATE_LIMITED"
@@ -845,7 +900,7 @@ module ClickHouse
       CODE = "REPO_NOT_INDEXED"
     end
 
-    # `REPO_QUOTA`: Server code
+    # `REPO_QUOTA`: HTTP 409. 409 — the org holds as many repository indexes as its limit (`limit`): an org's own limit set through `/v1/admin/tenant_quota.set`, else `code_self_service_max_repos`.
     class RepoQuota < Error
       CODE = "REPO_QUOTA"
     end
@@ -900,6 +955,11 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — a memory.search or memory.search_trace reads the whole namespace and the namespace holds more vector rows than `search_scope_ceiling_rows`.
+    class ScopeTooLarge < Error
+      CODE = "SCOPE_TOO_LARGE"
+    end
+
     # `SECTION_NOT_FOUND`: Server code
     class SectionNotFound < Error
       CODE = "SECTION_NOT_FOUND"
@@ -928,6 +988,11 @@ module ClickHouse
     # `SENSITIVE_DEFINITION_REFUSED`: HTTP 422. 422 — a definition labelled `medium`, or whose value reads as `medium` or `high`, is not promoted: the shared layer serves it to every reader of the namespace.
     class SensitiveDefinitionRefused < Error
       CODE = "SENSITIVE_DEFINITION_REFUSED"
+    end
+
+    # `SERVER_BUSY`: HTTP 429. 429 — this server process is at one of its in-flight limits (requests, held calls, body bytes, upload bytes or uploads, named in `reason`).
+    class ServerBusy < Error
+      CODE = "SERVER_BUSY"
     end
 
     # `SESSION_PROTECTION_REQUIRED`: HTTP 409. 409 — session-content operations need the client's protection promise; a protection proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead.
@@ -998,6 +1063,11 @@ module ClickHouse
     # `SOURCE_NOT_SERVED`: Server code
     class SourceNotServed < Error
       CODE = "SOURCE_NOT_SERVED"
+    end
+
+    # `SOURCE_PAUSED`: HTTP 409. 409 — the worker source is paused, so it takes no refresh request.
+    class SourcePaused < Error
+      CODE = "SOURCE_PAUSED"
     end
 
     # `SOURCE_QUOTA`: Server code
@@ -1130,7 +1200,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (225 codes); a code not
+    # The Error subclass for each server code (239 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1177,6 +1247,7 @@ module ClickHouse
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
+      "CELL_FULL" => CellFull,
       "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
       "CHECKS_REQUIRED" => ChecksRequired,
@@ -1209,6 +1280,7 @@ module ClickHouse
       "DEFINITION_CEILING" => DefinitionCeiling,
       "DEFINITION_NAME_TAKEN" => DefinitionNameTaken,
       "DEFINITION_PROMOTION_REFUSED" => DefinitionPromotionRefused,
+      "DIRECTORY_RECONCILING" => DirectoryReconciling,
       "DUPLICATE_FIELD" => DuplicateField,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
@@ -1242,6 +1314,7 @@ module ClickHouse
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
       "LOCKED" => Locked,
+      "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,
       "MISSING_IDENTITY_FIELD" => MissingIdentityField,
@@ -1275,14 +1348,21 @@ module ClickHouse
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
       "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
       "ORDER_RECENT_NO_RERANK" => OrderRecentNoRerank,
+      "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
       "ORG_NOT_FOUND" => OrgNotFound,
+      "ORG_NOT_PLACED" => OrgNotPlaced,
+      "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
+      "ORG_SIGNUP_DISABLED" => OrgSignupDisabled,
+      "ORG_SIGNUP_NEEDS_QUOTA" => OrgSignupNeedsQuota,
       "ORG_SUSPENDED" => OrgSuspended,
       "ORG_TOO_LONG" => OrgTooLong,
       "OVERLOADED" => Overloaded,
       "OVERRIDE_NOT_STORED" => OverrideNotStored,
+      "OWNER_CLAIM_SPENT" => OwnerClaimSpent,
       "PASSWORD_LOGIN_SSO" => PasswordLoginSso,
       "PAST_TIME_UNSUPPORTED" => PastTimeUnsupported,
+      "PAYLOAD_TOO_LARGE" => PayloadTooLarge,
       "PERSONAL_NAMESPACE" => PersonalNamespace,
       "PINNED_CONFLICT" => PinnedConflict,
       "POLICY_FORBIDDEN" => PolicyForbidden,
@@ -1294,6 +1374,7 @@ module ClickHouse
       "PROCESS_STOPPING" => ProcessStopping,
       "PROJECTION_BEHIND" => ProjectionBehind,
       "PUBLICATION_PENDING" => PublicationPending,
+      "QUOTA_EXCEEDED" => QuotaExceeded,
       "RATE_LIMITED" => RateLimited,
       "READS_LLM_FREE" => ReadsLlmFree,
       "RECALL_REQUIRES_FILTER" => RecallRequiresFilter,
@@ -1312,12 +1393,14 @@ module ClickHouse
       "SCHEMA_NOT_FOUND" => SchemaNotFound,
       "SCHEMA_PENDING" => SchemaPending,
       "SCHEMA_REQUIRES_KEY" => SchemaRequiresKey,
+      "SCOPE_TOO_LARGE" => ScopeTooLarge,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,
       "SELF_SERVICE_OFF" => SelfServiceOff,
       "SELF_SIGNUP_DISABLED" => SelfSignupDisabled,
       "SELF_SIGNUP_SSO" => SelfSignupSso,
       "SENSITIVE_DEFINITION_REFUSED" => SensitiveDefinitionRefused,
+      "SERVER_BUSY" => ServerBusy,
       "SESSION_PROTECTION_REQUIRED" => SessionProtectionRequired,
       "SHARED_CONFLICT" => SharedConflict,
       "SIGNUP_IN_PROGRESS" => SignupInProgress,
@@ -1332,6 +1415,7 @@ module ClickHouse
       "SOURCE_METADATA_LOCKED" => SourceMetadataLocked,
       "SOURCE_NOT_FOUND" => SourceNotFound,
       "SOURCE_NOT_SERVED" => SourceNotServed,
+      "SOURCE_PAUSED" => SourcePaused,
       "SOURCE_QUOTA" => SourceQuota,
       "SOURCE_REPLACED" => SourceReplaced,
       "SOURCE_RETIRING" => SourceRetiring,

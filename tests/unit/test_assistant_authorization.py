@@ -305,6 +305,37 @@ def test_a_refused_acted_for_caller_is_a_403_with_its_row(
     assert row["error_code"] == "AUTH_INSUFFICIENT" and runtime._running == {}
 
 
+def test_an_answer_over_its_orgs_rate_is_refused_before_its_namespace_is_read(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The org's and the credential's buckets come before the default namespace, the
+    acted-for check and the authorization; a refused answer gets its org token back."""
+    from server.assistant.app import routes
+    from server.core import ratelimit
+
+    async def unread(*_: Any) -> str:
+        raise AssertionError("the default namespace was read")
+
+    http, rows = client
+    limiter = ratelimit.get_limiter()
+    limiter.set_org_limit(ORG, "assistant.ask", ratelimit.Limit(capacity=1, rate=1e-9))
+    assert limiter.check_caller(ORG, None, "assistant.ask").allowed
+    monkeypatch.setattr(routes, "default_namespace", unread)
+    r = http.post(ROUTE, headers={"Authorization": "Bearer t"}, json={"messages": QUESTION})
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "RATE_LIMITED"
+    (row,) = rows
+    assert row["error_code"] == "RATE_LIMITED"
+
+    # Refused by its namespace's bucket: the org's token comes back.
+    limiter.reset()
+    limiter.set_org_limit(ORG, "assistant.ask", ratelimit.Limit(capacity=5, rate=1e-9))
+    limiter.set_namespace_limit(NS, "assistant.ask", ratelimit.Limit(capacity=1, rate=1e-9))
+    assert limiter.check(NS, "assistant.ask", org=ORG, org_tier=False).allowed
+    assert http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION}).status_code == 429
+    org = limiter._org_buckets[(ORG, "assistant.ask")]
+    assert org.tokens == pytest.approx(5, abs=0.01)
+
+
 def test_a_refused_on_behalf_of_header_is_a_403(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -386,7 +417,7 @@ def test_an_org_at_its_in_flight_limit_is_refused_before_the_stream(
     from server.core import tenant_slots
 
     http, rows = client
-    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda: 1)
+    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda org: 1)
     monkeypatch.setattr(tenant_slots, "_IN_FLIGHT", {ORG: 1})
     r = http.post(ROUTE, headers=HEADERS, json={"stream": True, "messages": QUESTION})
     assert r.status_code == 429 and r.json()["detail"]["code"] == "RATE_LIMITED"
@@ -1133,3 +1164,33 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
             assert not (asyncio.all_tasks() - {asyncio.current_task()})
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_an_answer_is_billed_once_and_a_refused_one_not_at_all(
+    client, world, native_model, monkeypatch, streamed
+):
+    from server.assistant.app import routes
+    from server.observability import usage_meter
+
+    def ledgered(**kw: Any) -> None:
+        # The ledger's meter hook, inside the answer's own request bag.
+        usage_meter.count_request(
+            SimpleNamespace(
+                kind="request",
+                status_class="ok" if kw["success"] else "client",
+                slo_class=kw["slo_class"],
+                org=kw["identity"]["org"],
+            )
+        )
+
+    monkeypatch.setattr(routes, "emit_agent_event", ledgered)
+    http, _ = client
+    body = {"messages": QUESTION, "stream": streamed}
+    assert http.post(ROUTE, headers=HEADERS, json=body).status_code == 200
+    world.over_cap = True  # refused by the cost check after authorization
+    assert http.post(ROUTE, headers=HEADERS, json=body).status_code == 429
+    totals = {(org, meter): t.value for (org, _, meter), t in usage_meter._totals.items()}
+    # assistant.ask is not read-only, so an answer is a `write` request.
+    assert totals.pop((ORG, "requests.write")) == 1
+    assert set(totals) == {(ORG, "provider.cost_nano_usd")}

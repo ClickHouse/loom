@@ -82,6 +82,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  window.history.replaceState(null, "", "/");
 });
 
 describe("StructureTab", () => {
@@ -533,5 +534,72 @@ describe("StructureTab", () => {
     expect(api.getProfileSchema).toHaveBeenCalledTimes(1);
     expect((field as HTMLTextAreaElement).value).toBe("");
     expect(screen.queryByText(/Set by/)).toBeNull();
+  });
+
+  const THEN = "2030-01-01T09:00:00Z";
+  const COVERAGE = {
+    clock: "record",
+    known_as_of: THEN,
+    namespace: "team",
+    complete: true,
+    gaps: [],
+    summary: "Memory as recorded at 2030-01-01T09:00:00Z in team: complete.",
+  };
+
+  // Fails if the time chosen is not sent with the query or not kept in the address, if a
+  // record of then carries no mark of what happened to it since, or if Today leaves the
+  // time in place.
+  it("reads the records of a time chosen in the control, keeps it in the address and marks each record", async () => {
+    signIn("viewer");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Records" }));
+    const table = await screen.findByRole("table", { name: "Records of invoice" });
+    expect(within(table).queryByRole("columnheader", { name: "Since then" })).toBeNull();
+    expect(vi.mocked(api.queryRecords).mock.lastCall?.[2]).toMatchObject({ known_as_of: null, as_of: null });
+
+    vi.mocked(api.queryRecords).mockResolvedValueOnce({
+      truncated: false,
+      coverage: COVERAGE,
+      rows: [
+        {
+          record_id: "r0",
+          memory_key: "inv-0",
+          record: { number: "A-0" },
+          status: "active",
+          valid_at: null,
+          valid_to: null,
+          recorded_at: "2029-12-30T10:00:00Z",
+          since: "changed",
+        },
+      ],
+    });
+    fireEvent.change(screen.getByLabelText("As recorded at"), { target: { value: THEN } });
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+
+    await waitFor(() =>
+      expect(vi.mocked(api.queryRecords).mock.lastCall?.[2]).toMatchObject({ known_as_of: THEN, as_of: null }),
+    );
+    expect(new URLSearchParams(window.location.search).get("known_as_of")).toBe(THEN);
+    await waitFor(() => expect(screen.getByText("inv-0")).toBeInTheDocument());
+    const then = screen.getByRole("table", { name: "Records of invoice" });
+    expect(within(then).getByRole("columnheader", { name: "Since then" })).toBeInTheDocument();
+    expect(within(then).getByText("changed since")).toBeInTheDocument();
+    expect(screen.getByTestId("past-time-coverage")).toHaveTextContent(COVERAGE.summary);
+
+    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("known_as_of")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("changed since")).toBeNull());
+  });
+
+  // Fails if today's records, answered by a server that did not read the time, are shown
+  // as the records of the time in the address.
+  it("shows no record when the answer for a time carries no coverage", async () => {
+    signIn("viewer");
+    window.history.replaceState(null, "", "/?known_as_of=" + THEN);
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Records" }));
+    expect(await screen.findByText(/its answer carries no coverage/)).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Records of invoice" })).toBeNull();
+    expect(screen.queryByText("inv-1")).toBeNull();
   });
 });

@@ -199,7 +199,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     answer = asked.json()
     starts = datetime.fromisoformat(answer.pop("starts_after"))
     assert abs(starts - datetime.now(UTC)) < timedelta(minutes=2)
-    assert answer == {"name": name, "enabled": False}
+    assert answer == {"name": name, "enabled": False, "copies": ""}
     [state] = _query(
         ch_client,
         "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -250,7 +250,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     body = {"org": org, "namespace": ns, "name": name, "confirm": name, "delete_documents": True}
     removed = _post(control_plane_url, "knowledge.source.remove", body)
     assert removed.status_code == 200, removed.text
-    assert removed.json() == {"name": name, "documents_pending": 0}
+    assert removed.json() == {"name": name, "documents_pending": 0, "copies": ""}
     rows = _query(
         ch_client,
         "SELECT kind, config_json, credential_enc, created_by, active FROM loom.knowledge_sources FINAL "
@@ -630,5 +630,107 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
         # The document is unchanged on the next pass: nothing is mined again.
         again = await run_sync(org=org, namespace=ns, only=name)
         assert (again.changed, again.extracted) == (0, 0)
+    finally:
+        await client.aclose()
+
+
+def _drive_of(files: dict[str, str]) -> httpx.AsyncClient:
+    """A shared-folder store holding native documents, file id -> text, every answer
+    written here."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == f"/drive/v3/files/{FOLDER}":
+            return httpx.Response(200, json={"mimeType": "application/vnd.google-apps.folder"})
+        if path == "/drive/v3/files":
+            listed = [
+                {
+                    "id": file_id,
+                    "name": f"Page {n}",
+                    "mimeType": "application/vnd.google-apps.document",
+                    "modifiedTime": f"2026-01-0{n}T00:00:00.000Z",
+                    "webViewLink": f"https://docs.example.com/document/d/{file_id}/edit",
+                }
+                for n, file_id in enumerate(files, start=1)
+            ]
+            return httpx.Response(200, json={"files": listed})
+        file_id = path.split("/")[-2] if path.endswith("/export") else ""
+        if file_id in files:
+            return httpx.Response(200, text=files[file_id])
+        return httpx.Response(404)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+
+@pytest.mark.asyncio
+async def test_five_pages_under_a_document_bound_of_two(
+    control_plane_url: str,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    _ch_connected: Any,
+) -> None:
+    """Five documents under a per-pass document bound of two take three turns, and the
+    source says which bound cut the first two. Each turn runs in this process; the list
+    and the search are answered by the server under test, which ran none of them, so
+    the reason it answers is the stored one."""
+    from server.clients import gdrive
+    from server.core.secrets_at_rest import seal
+    from server.knowledge.app.source_sync import run_sync
+    from server.settings import settings
+
+    org, ns, name = unique_org("kcut"), "team-kcut", "five-pages"
+    key = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
+    seed_source(ch_client, org, ns, name, credential=seal("knowledge_sources.credential", key))
+    words = {f"1{uuid.uuid4().hex}": f"zyx{uuid.uuid4().hex[:10]}" for _ in range(5)}
+    files = {
+        file_id: f"# Page of {word}\n\nThe page about {word} says to keep the {word} cache warm.\n"
+        for file_id, word in words.items()
+    }
+
+    async def _token(account: Any) -> str:
+        return "tok"
+
+    client = _drive_of(files)
+    monkeypatch.setattr(gdrive, "access_token", _token)
+    monkeypatch.setattr(gdrive, "get_client", lambda: client)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    named = {"org": org, "namespace": ns, "name": name}
+
+    def shown() -> tuple[dict[str, Any], list[str]]:
+        """The source's sync block from the list, and the addresses inspect lists."""
+        listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
+        assert listed.status_code == 200, listed.text
+        [entry] = [e for e in listed.json()["sources"] if e["name"] == name]
+        inspected = _post(control_plane_url, "knowledge.source.inspect", named)
+        assert inspected.status_code == 200, inspected.text
+        assert inspected.json()["sync"]["cut_reason"] == entry["sync"]["cut_reason"]
+        return entry["sync"], [d["source_uri"] for d in inspected.json()["documents"]]
+
+    try:
+        first = await run_sync(org=org, namespace=ns, only=name)
+        sync, documents = shown()
+        assert (first.changed, first.cut, first.cut_reason) == (2, True, "documents"), first.errors
+        assert (sync["status"], sync["changed"], len(documents)) == ("ok", 2, 2)
+        assert sync["cut_reason"] == "documents"
+
+        second = await run_sync(org=org, namespace=ns, only=name)
+        sync, documents = shown()
+        assert (second.changed, second.cut_reason) == (2, "documents"), second.errors
+        assert (sync["cut_reason"], len(documents)) == ("documents", 4)
+
+        third = await run_sync(org=org, namespace=ns, only=name)
+        sync, documents = shown()
+        assert third.changed == 1, third.errors
+        # The pass may itself be cut by its mining leg; the source's turn ran to its end.
+        assert (sync["status"], sync["cut_reason"], len(documents)) == ("ok", "", 5)
+        for file_id, word in words.items():
+            found = _post(
+                control_plane_url,
+                "knowledge.search",
+                {"org": org, "namespace": ns, "query": word, "top_k": 5},
+            )
+            assert found.status_code == 200, found.text
+            top = found.json()["results"][0]
+            assert top["source_uri"] == f"https://docs.example.com/document/d/{file_id}/edit"
     finally:
         await client.aclose()

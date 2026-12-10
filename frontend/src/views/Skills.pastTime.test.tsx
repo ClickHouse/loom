@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLatestSkill, getSkill, listGrants, skillUsage, type Coverage, type SkillDetail } from "../api";
-import { NOT_ANSWERED } from "../components/PastTimeControl";
+import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -118,6 +118,7 @@ describe("A skill at another time", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Archive/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Fork to another namespace/ })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Decision" })).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
   });

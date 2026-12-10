@@ -28,7 +28,8 @@ _DEDICATED = {
     "server/cli/cell_restore.py": 2,  # the restore session (`connect_dedicated`)
     "server/core/schema/pg_migrate.py": 4,  # the migration session (`pg.dedicated`)
     "server/core/schema/pg_online_index.py": 2,  # the migration session (`pg.dedicated`)
-    "server/knowledge/store/pg_source_lock.py": 6,  # the source lease (`pg.dedicated`)
+    "server/core/usage_counts.py": 1,  # the recount lock (`pg.dedicated`)
+    "server/knowledge/store/pg_source_lock.py": 3,  # the source lease (`pg.dedicated`)
 }
 
 

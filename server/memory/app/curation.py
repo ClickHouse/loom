@@ -27,7 +27,7 @@ from server.core.cursors import (
     sent_instant,
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
-from server.core.errors import ChecksRequiredError
+from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -73,6 +73,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
+from server.memory.domain.provenance import CURATED_DOC_UNNAMED
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.temporal_sql import served_status_sql
@@ -514,7 +515,8 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     tombstoned/redacted rows — the audit trail. Read from the append-only mirror
     loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
     the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
-    a write that answered at its commit among them, and reads sequentially when it waited.
+    a write that answered at its commit among them, and reads sequentially when the barrier
+    says so.
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
     continues below the last revision the page before covered. Every page passes the
@@ -541,10 +543,10 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    behind = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
     reach = input.limit
     while True:
-        with sequential_reads() if behind else nullcontext():
+        with sequential_reads() if sequential else nullcontext():
             rows = await memory_repo.list_history(
                 identity,
                 input.memory_key,
@@ -1101,7 +1103,7 @@ async def handle_memory_import_curated(
     rows: list[MemoryImportCuratedRow] = []
     written = merged = rejected = skipped = 0
 
-    source_uri = (input.source_uri or "").strip() or "curated_doc"
+    source_uri = (input.source_uri or "").strip() or CURATED_DOC_UNNAMED
     base_tags = ["source-kind:curated_doc"] + list(input.extra_tags)
 
     for heading, body in sections:
@@ -1144,6 +1146,19 @@ async def handle_memory_import_curated(
                     bytes_written=0,
                     verdict="rejected_checks_required",
                     rejection_reason=e.message,
+                )
+            )
+            rejected += 1
+            continue
+        except QuotaExceededError as e:
+            # Each later new key is refused the same way; revisions of live keys go on.
+            rows.append(
+                MemoryImportCuratedRow(
+                    memory_key=memory_key,
+                    section_heading=heading,
+                    bytes_written=0,
+                    verdict="rejected_quota",
+                    rejection_reason=caller_text(e),
                 )
             )
             rejected += 1

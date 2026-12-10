@@ -216,6 +216,7 @@ class ContextClient:
         block_order: list[str] | None = None,
         only_sections: list[str] | None = None,
         include_decisions: bool = True,
+        namespace_scope: str | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
@@ -249,6 +250,11 @@ class ContextClient:
           include_decisions: decision-typed hits render as their own
             <decisions> block with scenario / outcome / realized outcome
             instead of riding the memories block (default True).
+          namespace_scope: "taken_up" adds a taken_up_memories section after
+            memories: the accepted memories that match `query` in the first
+            three namespaces the caller took up, each line naming its namespace
+            and writer, at most 300 tokens on top of token_budget. Sent only
+            when set; unset, the pack reads the deployment's default scope.
 
         Sections are assembled best-effort server-side — a failing section
         degrades to empty rather than failing the pack.
@@ -275,6 +281,8 @@ class ContextClient:
             payload["section_token_budgets"] = dict(section_token_budgets)
         if block_order:
             payload["block_order"] = list(block_order)
+        if namespace_scope:
+            payload["namespace_scope"] = namespace_scope
         result = await self._agent.transport.post("/v1/context.pack", payload)
         return ContextPack(
             rendered=str(result.get("rendered") or ""),

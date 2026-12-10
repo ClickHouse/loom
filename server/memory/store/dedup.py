@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.domain.search_types import RowKey
@@ -119,6 +120,7 @@ class CanonicalRow:
     valid_at: str
     agent: str = ""
     sensitivity: str = ""
+    content_sha256: str = ""
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRow:
@@ -137,6 +139,7 @@ class CanonicalRow:
             valid_at=_s(r, "valid_at"),
             agent=_s(r, "agent"),
             sensitivity=_s(r, "sensitivity"),
+            content_sha256=hash_text(r.get("content_sha256")),
         )
 
 
@@ -353,9 +356,9 @@ async def status_by_rows(
     from its own row. The pooled rows only, a slice of them per statement.
 
     Never with sequential consistency, even inside a read-your-writes scope
-    (one opens for a namespace this process wrote moments ago): under it the
-    statement fetches fresh parts from object storage on every call (p50 72 /
-    p90 429 ms against 13 ms without). A row whose duplicate verdict landed a
+    (one opens for a namespace written moments ago): under it the statement
+    fetches fresh parts from object storage on every call (p50 72 / p90 429 ms
+    against 13 ms without). A row whose duplicate verdict landed a
     moment ago is served once more at worst; its own mirror row already
     carries the status.
 
@@ -413,7 +416,7 @@ async def canonical_rows_by_ids(
         f"""
         SELECT namespace, toString(memory_id) AS canonical_id, memory_key, memory_type,
                value, tags, version, agent, session_id, user_id, source_class, sensitivity,
-               toString(created_at) AS created_at,
+               content_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}

@@ -30,6 +30,7 @@ from server.cli.instance_bundle import (
 from server.cli.instance_export import export, select_namespaces
 from server.cli.instance_import import merge_patterns
 from server.cli.instance_plan import NsDecision, TargetOrg, plan
+from server.core import org_quota
 from server.core.naming import new_mirror_name
 from server.identity.domain.instance_map import MapError, parse_map, quoted
 from server.memory.app.blacklist_guard import match_value
@@ -143,6 +144,10 @@ def _in_use(monkeypatch: pytest.MonkeyPatch, *taken: tuple[str, str]) -> None:
         return (org, namespace) in taken
 
     monkeypatch.setattr(directory, "directory", lambda: SimpleNamespace(in_use=in_use))
+
+
+async def _no_org_limits() -> None:
+    pass
 
 
 async def _aiter(rows: list[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
@@ -2299,6 +2304,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     opened = SimpleNamespace(manifest=manifest, arecords=lambda _: _aiter([]))
     monkeypatch.setattr(Bundle, "open", lambda _: opened)
     monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
+    monkeypatch.setattr(org_quota, "load_once", _no_org_limits)  # no limit to read
     monkeypatch.setattr(_ch, "check_acceptance", accept)
     for name, fake in (("load_target", load), ("check", nothing), ("apply", changed)):
         monkeypatch.setattr(imp, name, fake)
@@ -2330,6 +2336,7 @@ def test_the_import_command_names_the_bundle_whose_record_it_refuses(
 
     monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest={}))
     monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
+    monkeypatch.setattr(org_quota, "load_once", _no_org_limits)  # no limit to read
     monkeypatch.setattr(imp, "plan_import", refused)
     args = argparse.Namespace(bundle="b", map=None, dry_run=True, expect_plan="")
     said = "^b: section 'memories' holds a record that is not a JSON object$"

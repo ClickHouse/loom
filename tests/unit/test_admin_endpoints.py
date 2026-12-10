@@ -56,8 +56,17 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         persisted.append((kind, key, None))
         write_tags.append(current_query_tag())
 
+    async def load() -> dict[str, dict[tuple, object]]:
+        stored: dict[str, dict[tuple, object]] = {}
+        for kind, key, value in persisted:
+            stored.setdefault(kind, {})[key] = value
+        return {
+            kind: {k: v for k, v in rows.items() if v is not None} for kind, rows in stored.items()
+        }
+
     monkeypatch.setattr("server.core.runtime_overrides.put", put)
     monkeypatch.setattr("server.core.runtime_overrides.clear", clear)
+    monkeypatch.setattr("server.core.runtime_overrides.load", load)
     app = FastAPI()
     app.include_router(admin_router)
     app.include_router(org_admin_router)
@@ -215,6 +224,41 @@ def test_events_tail_filters_thread_through(
     assert captured["limit"] == 5
     assert captured["orgs"] == ["clickhouse"]
     assert captured["filters"] == {"agent": "bot", "success": False}
+
+
+def test_the_tail_types_the_pack_size_and_nulls_the_rest(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pack row's size is not answered as an integer and a map of integers,
+    or a row that recorded no size answers anything but null for both."""
+    from datetime import UTC, datetime
+
+    row = {
+        "ts": datetime(2026, 1, 1, tzinfo=UTC),
+        "org": "clickhouse",
+        "namespace": "home",
+        "agent": "bot",
+        "latency_ms": 12,
+        "success": True,
+        "error_code": "",
+        "request_id": "r",
+        "trace_id": "",
+    }
+    sections = {"other_namespaces": 400, "memories": 310}
+
+    async def fake(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [
+            {**row, "operation": "context.pack", "pack_tokens": 910, "pack_sections": sections},
+            {**row, "operation": "memory.set", "pack_tokens": None, "pack_sections": {}},
+        ]
+
+    monkeypatch.setattr(admin_repo, "events_tail", fake)
+    r = client.post("/v1/admin/events.tail", json={"org": "clickhouse"})
+    assert r.status_code == 200, r.text
+    pack, other = r.json()["rows"]
+    assert pack["pack_tokens"] == 910 and pack["pack_sections"] == sections
+    assert other["pack_tokens"] is None and other["pack_sections"] is None
 
 
 def test_budget_set_install(
@@ -620,6 +664,95 @@ def test_ratelimit_set_writes_the_override_through_and_applies_it_here(
     assert ("ns-x", "memory") not in get_limiter()._ns_overrides
 
 
+def test_tenant_quota_set_writes_the_override_through_and_applies_it_here(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org's own limit reaches every process through loom.runtime_overrides; this
+    process holds the org to it at once, and a clear restores the default."""
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    body = {"org": "acme", "unit": "memories", "limit": 50}
+    r = client.post("/v1/admin/tenant_quota.set", json=body)
+    assert r.status_code == 200 and r.json()["previous"] is None
+    assert persisted == [("tenant.quota", ("acme", "memories"), {"limit": 50})]
+    assert write_tags == ["admin.tenant_quota_set"]
+    assert org_quota.limit("acme", "memories") == 50
+    clear = {"org": "acme", "unit": "memories", "clear": True}
+    r = client.post("/v1/admin/tenant_quota.set", json=clear)
+    assert r.status_code == 200 and r.json()["previous"] == 50
+    assert persisted[-1] == ("tenant.quota", ("acme", "memories"), None)
+    # Another process set it: its own view never saw the limit, the stored row did.
+    client.post("/v1/admin/tenant_quota.set", json=body)
+    org_quota.reset()
+    r = client.post("/v1/admin/tenant_quota.set", json=clear)
+    assert r.status_code == 200 and r.json()["previous"] == 50
+    assert org_quota.own_limit("acme", "memories") is None
+    for bad in (
+        {"org": "acme", "unit": "memories", "limit": 0},
+        {"org": "acme", "unit": "bytes", "limit": 5},
+        {"org": "acme", "unit": "memories"},
+        {"org": "acme", "unit": "memories", "limit": 5, "clear": True},
+    ):
+        assert client.post("/v1/admin/tenant_quota.set", json=bad).status_code == 422
+    assert len(persisted) == 4
+    org_quota.reset()
+
+
+def test_tenant_quota_set_stores_every_unit_under_the_postgres_authority(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Postgres commits check the memories and documents limits, so a Postgres
+    deployment stores and applies them as it does code_repos."""
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    for unit in ("memories", "documents", "code_repos"):
+        body = {"org": "a", "unit": unit, "limit": 5}
+        assert client.post("/v1/admin/tenant_quota.set", json=body).status_code == 200
+        assert org_quota.limit("a", unit) == 5
+    assert [p[1] for p in persisted] == [("a", "memories"), ("a", "documents"), ("a", "code_repos")]
+    org_quota.reset()
+
+
+def test_tenant_inflight_set_writes_the_override_through_and_applies_it_here(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org's own request cap reaches every process through loom.runtime_overrides;
+    this process applies it at once, and a clear restores the formula."""
+    from server.core import tenant_slots
+
+    monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
+    formula = tenant_slots.inflight_cap("acme")
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 4})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "org": "acme", "per_process": 4, "previous": None}
+    assert persisted == [("tenant.inflight", ("acme",), {"per_process": 4})]
+    assert write_tags == ["admin.tenant_inflight_set"]
+    assert tenant_slots.inflight_cap("acme") == 4
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "clear": True})
+    assert r.status_code == 200 and r.json()["previous"] == 4
+    assert persisted[-1] == ("tenant.inflight", ("acme",), None)
+    assert tenant_slots.inflight_cap("acme") == formula
+    # Another process set it: its own view never saw the cap, the stored row did.
+    client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 4})
+    tenant_slots._inflight_overrides.clear()
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 8})
+    assert r.status_code == 200 and r.json()["previous"] == 4
+    for bad in (
+        {"org": "acme", "per_process": 0},
+        {"org": "acme", "per_process": 100_001},
+        {"org": "acme", "per_process": 2.5},
+        {"org": "acme"},
+        {"org": "acme", "per_process": 5, "clear": True},
+        {"org": "", "per_process": 5},
+    ):
+        assert client.post("/v1/admin/tenant_inflight.set", json=bad).status_code == 422
+    assert len(persisted) == 4
+
+
 def test_an_invalid_value_is_refused_before_it_is_stored(client: TestClient) -> None:
     """A stored override binds every process and outlives restarts."""
     r = client.post("/v1/admin/budget.set", json={"op": "memory.set", "budget_ms": -5})
@@ -637,6 +770,7 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     and this process applies nothing."""
     from server import settings as settings_mod
     from server.core import runtime_overrides as ro
+    from server.core import tenant_slots
     from server.core.errors import register_exception_handler
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
@@ -644,6 +778,9 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     class _ReadOnly:
         async def query_one(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
             return {"v": 1}
+
+        async def query_all(self, *_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+            return []
 
         async def insert(self, *_a: Any, **_kw: Any) -> None:
             raise RuntimeError("Code: 164. DB::Exception: readonly mode")
@@ -660,6 +797,10 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     assert ("ns-ro", "memory") not in get_limiter()._ns_overrides
     r = client.post("/v1/admin/budget.set", json={"op": "memory.ro", "budget_ms": 5})
     assert r.status_code == 409 and get_overrides().get("memory.ro") is None
+    formula = tenant_slots.inflight_cap("acme-ro")
+    r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme-ro", "per_process": 2})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "OVERRIDE_NOT_STORED"
+    assert tenant_slots.inflight_cap("acme-ro") == formula
 
 
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:

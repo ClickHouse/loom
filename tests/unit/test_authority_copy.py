@@ -6,6 +6,8 @@ Postgres fails the step, and a census residue in the copy reopens the step."""
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -123,6 +125,29 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
         for t in authority_copy.FORGOTTEN_TABLES
     )
     assert statements[-1][1] == ("o", ["n1", "n2"], authority_copy.FORGOTTEN)
+
+
+@pytest.mark.asyncio
+async def test_a_removal_in_a_request_waits_for_a_long_place_as_background_work_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its caller's writes have committed, so the request wait would fail them late."""
+    opened: list[tuple[str, float]] = []
+
+    @asynccontextmanager
+    async def dedicated(*, session_class: str = "short") -> Any:
+        opened.append((session_class, pg.acquire_wait_s()))
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(settings, "pg_dsn", "postgres://copy")
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 30_000)
+    ctx = contextvars.copy_context()
+    ctx.run(pg.answer_request)
+    await asyncio.create_task(authority_copy.forget(COPY, "o", ["a"]), context=ctx)
+    assert opened == [("long", 30.0)]
+    assert ctx.run(pg.acquire_wait_s) == 0.25  # the request's own wait again after it
 
 
 def test_refusals_stay_in_the_copy_as_under_the_postgres_authority() -> None:

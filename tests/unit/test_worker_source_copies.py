@@ -26,7 +26,12 @@ from server.knowledge.app import (
     source_sync,
     source_sync_worker,
 )
-from server.knowledge.app.mcp_worker_authority import CurrentConnection
+from server.knowledge.app.mcp_worker_authority import (
+    CurrentConnection,
+    CurrentRead,
+    ReaderStanding,
+    RequestedResource,
+)
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory
 from server.knowledge.app.mcp_worker_read import (
     WorkerAccess,
@@ -191,6 +196,7 @@ class _World:
         self.role: Role | None = Role.WRITER
         self.approval: int | None = 7
         self.account_active = True
+        self.account_generation = 9
         self.permitted = True
         self.ended: list[Any] = []
         self.source_reads = 0
@@ -242,7 +248,7 @@ class _World:
         return self.approval
 
     async def _connection(self, org, namespace, owner, worker, connection) -> Any:
-        binding = ReaderConnection(owner, worker, connection, 9, _DIGEST)
+        binding = ReaderConnection(owner, worker, connection, self.account_generation, _DIGEST)
         return CurrentConnection(binding, self.account_active)
 
     async def _write(self, src, item, uri, text, **kw: Any) -> bool:
@@ -261,12 +267,14 @@ class _World:
         self.listings.append(started)
 
     async def turn(
-        self, detail: dict[str, Any] | None = None, *, left: int = 40
+        self, detail: dict[str, Any] | None = None, *, left: int = 40, requested: str = ""
     ) -> tuple[source_sync.TurnResult, source_sync.Pass]:
         started = time.monotonic()
         run = source_sync.Pass(PassBudget(started, started + 60), left)
         result = source_sync.TurnResult(mirror=_MIRROR)
-        await source_sync_worker._sync_copies(self.src, detail or {}, run, result)
+        await source_sync_worker._sync_copies(
+            self.src, detail or {}, run, result, requested=requested
+        )
         return result, run
 
 
@@ -734,7 +742,7 @@ async def test_without_the_owners_authority_nothing_is_read_or_retired(world, lo
     result, _ = await world.turn(_detail(old))
     # A missing directory or an unprovisioned profile is the operator's; a lost grant the owner's.
     expected = "owner_unavailable" if lost == "writer" else "unavailable"
-    assert result.status == expected and not result.complete
+    assert result.status == expected and not result.complete and not result.owner_revoked
     assert not world.worker.calls and not world.retired and not world.listings
 
 
@@ -792,7 +800,7 @@ async def test_a_gone_approval_or_account_ends_the_registration(world, ending, l
     if lost == "approval":
         world.approval = 8
     elif lost == "account":
-        world.account_active = False
+        world.account_generation = 10  # enrolled again: nothing restores the registered one
     else:
         world.approval = None
     with pytest.raises(source_sync.SourceGone):
@@ -805,6 +813,25 @@ async def test_a_gone_approval_or_account_ends_the_registration(world, ending, l
         ("state", "handbook", {"status": "owner_inactive"}),
     ]
     assert not world.worker.calls and not world.retired
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_owner_account_keeps_the_registration_and_every_copy(world, ending) -> None:
+    # A disconnect asks for the token's deletion, not the copies': the turn reads and
+    # confirms nothing, and writes nothing.
+    world.stored = {_uri(i) for i in _IDS}
+    world.account_active = False
+    result, _ = await world.turn(_detail(datetime.now(UTC) - timedelta(seconds=2000)))
+    assert result.status == "owner_unavailable" and not result.complete
+    assert result.owner_revoked  # the pass leaves the turn out of its tally
+    assert ending == [] and not world.retired
+    assert not world.worker.calls and not world.listings
+    assert await source_sync_worker.authority(world.src, world.directory) == "revoked"
+    # A revoked account at another generation, or under another approval, is gone.
+    world.account_generation = 10
+    assert await source_sync_worker.authority(world.src, world.directory) == "gone"
+    world.account_generation, world.approval = 9, 8
+    assert await source_sync_worker.authority(world.src, world.directory) == "gone"
 
 
 @pytest.mark.asyncio
@@ -981,6 +1008,98 @@ async def test_a_frozen_plan_refuses_a_registration_changed_since_it_was_pinned(
     )
 
 
+# A pause and a resume, as the read paths see them.
+
+
+async def _serves(gate: Any, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """Whether a read plan made now serves the owner the registration's copies: the
+    plan's own rule over the namespace's one mirror and the listing the last turn
+    recorded there."""
+    world = gate.world
+
+    async def mirrors_of(org: str, names: list[str], *, live_only: bool) -> dict[str, str]:
+        return {_MIRROR: "team"}
+
+    async def listings(org: str, pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        return [
+            {"namespace": _MIRROR, "source_id": str(_SOURCE), "started_at": at}
+            for at in world.listings[-1:]
+            if (_MIRROR, str(_SOURCE)) in pairs
+        ]
+
+    monkeypatch.setattr(source_access.mirrors_repo, "mirrors_of", mirrors_of)
+    monkeypatch.setattr(source_access.store, "listings", listings)
+    monkeypatch.setattr(source_access, "resolve_reader", AsyncMock(return_value=None))
+    plan = _plan(gate)
+    await source_access._prepare(plan, [dict(_ROW, credential_mode="worker")], "alice")
+    return plan.serves("team", str(_SOURCE))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", ["inside", "outside"])
+async def test_a_paused_source_serves_no_copy_and_serves_them_again_after_resume(
+    gate, monkeypatch, confirmed
+) -> None:
+    """Fails when a paused registration's copies are served or it takes a turn, when a
+    resume whose last confirmation is inside `knowledge_source_acl_stale_seconds` does
+    not serve them at once, or when one outside it serves them before a turn confirmed
+    access again."""
+    world = gate.world
+    stale = settings.knowledge_source_acl_stale_seconds
+    age = stale // 4 if confirmed == "inside" else stale + 60
+    at = datetime.now(UTC) - timedelta(seconds=age)
+    world.stored = {_uri(i) for i in _IDS}
+    world.listings.append(at)
+    assert await _serves(gate, monkeypatch) is (confirmed == "inside")
+
+    running = world.src
+    gate.latest = world.src = _source(paused=True)
+    assert not await _serves(gate, monkeypatch)
+    assert not source_sync._mirrored(world.src)  # the pass gives it no turn
+    assert world.worker.calls == [] and world.stored == {_uri(i) for i in _IDS}
+
+    gate.latest = world.src = running
+    if confirmed == "inside":
+        assert await _serves(gate, monkeypatch)
+        return
+    assert not await _serves(gate, monkeypatch)
+    result, _ = await world.turn(_detail(at, listed=at.isoformat()))
+    # The turn confirmed access to each copy and recorded the listing at that time.
+    assert result.status == "ok" and sorted(world.worker.calls) == [("check", i) for i in _IDS]
+    assert world.listings[-1] > at
+    assert await _serves(gate, monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_a_live_read_of_a_paused_source_is_denied(world) -> None:
+    """Fails when a paused registration's live read resolves to a worker request; the
+    same read of the registration resumed does."""
+
+    async def standing(_request: RequestedResource) -> ReaderStanding:
+        return ReaderStanding("alice")
+
+    def read() -> CurrentRead:
+        directory = world.directory
+        assert directory is not None
+        return CurrentRead(
+            RequestedResource("org", "team", "handbook", "doc:one"),
+            standing,
+            directory.source,
+            directory.connection,
+            directory.enrollment,
+            directory.worker_approval,
+            directory.owner_standing,
+        )
+
+    world.src = _source(mode="live", paused=True)
+    with pytest.raises(WorkerReadRefused) as refused:
+        await read().resolve()
+    assert refused.value.reason == "denied"
+    world.src = _source(mode="live")
+    scope = await read().resolve()
+    assert (scope.requester, scope.resource_id, scope.source_id) == ("alice", "doc:one", _SOURCE)
+
+
 # Owner erasure.
 
 
@@ -1127,7 +1246,7 @@ async def test_every_selected_copy_counts_past_a_page_of_documents(world) -> Non
     assert listed == recent
 
 
-def test_the_sync_command_opens_the_source_worker_directory(monkeypatch) -> None:
+def test_the_sync_command_opens_the_source_worker_directory(monkeypatch, capsys) -> None:
     import argparse
     from contextlib import asynccontextmanager
 
@@ -1135,6 +1254,7 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch) -> None
     from server.knowledge.app import mcp_worker_runtime
 
     seen: list[Any] = []
+    result = source_sync.PassResult()
 
     @asynccontextmanager
     async def runtime(path: str):
@@ -1144,7 +1264,7 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch) -> None
 
     async def run_sync(**_kw: Any) -> Any:
         seen.append("sync")
-        return source_sync.PassResult()
+        return result
 
     monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "/routes.json")
     monkeypatch.setattr(mcp_worker_runtime, "source_worker_runtime", runtime)
@@ -1154,6 +1274,23 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch) -> None
     args = argparse.Namespace(org="org", namespace="team", source="", full=False)
     assert cli._cmd_sync(args) == 0
     assert seen == [("open", "/routes.json"), "sync", "closed"]
+    assert "stopped at" not in capsys.readouterr().out
+    # A pass its bound stopped names the bound: the document limit, else the time limit.
+    result.cut_on("documents")
+    assert cli._cmd_sync(args) == 0
+    assert (
+        capsys.readouterr()
+        .out.rstrip()
+        .endswith("; stopped at the per-pass document limit, run again to go on")
+    )
+    result = source_sync.PassResult()
+    result.cut_on("time")
+    assert cli._cmd_sync(args) == 0
+    assert (
+        capsys.readouterr()
+        .out.rstrip()
+        .endswith("; stopped at the per-pass time limit, run again to go on")
+    )
 
 
 @pytest.mark.asyncio
@@ -1788,3 +1925,236 @@ async def test_a_cancelled_turn_cancels_its_requests_in_flight(world, monkeypatc
     with pytest.raises(asyncio.CancelledError):
         await turn
     assert worker.cancelled == 2 and worker.inflight == 0 and not world.written
+
+
+# A refresh on request.
+
+_ASKED = "2000-01-02T03:04:05.000006+00:00"
+
+
+def _next(result: source_sync.TurnResult) -> dict[str, Any]:
+    """The mirror state the next turn reads: what `result` recorded."""
+    return dict(result.kind_state)
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_request_makes_every_selected_resource_due_once(world) -> None:
+    """Fails when a request leaves a snapshot copy unread (no interval refreshes one),
+    when a later turn of the same request reads a resource again, or when another
+    request does not read it once more."""
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in _IDS}
+    listed = now.isoformat()
+    result, _ = await world.turn(_detail(now, listed=listed))
+    assert world.worker.calls == []  # a snapshot's copies, confirmed lately: nothing is due
+    result, _ = await world.turn(_detail(now, listed=listed), requested=_ASKED)
+    assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
+    assert result.complete and result.status == "ok"
+    copies = result.kind_state[WORKER_COPIES]
+    assert {entry["refreshed_for"] for entry in copies.values()} == {_ASKED}
+    world.worker.calls.clear()
+    again, _ = await world.turn(_next(result), requested=_ASKED)
+    assert world.worker.calls == [] and again.complete
+    await world.turn(_next(again), requested="2000-01-02T03:04:06.000000+00:00")
+    assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_refresh_goes_on_with_the_resources_it_did_not_reach(world) -> None:
+    """Fails when a turn the document bound cuts reads as complete (its end would clear
+    the request), or when the next turn reads the resource the first one already read."""
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in _IDS}
+    first, _ = await world.turn(_detail(now, listed=now.isoformat()), left=1, requested=_ASKED)
+    assert world.worker.calls == [("copy", "doc:one")]
+    assert not first.complete and first.cut
+    world.worker.calls.clear()
+    second, _ = await world.turn(_next(first), left=1, requested=_ASKED)
+    assert world.worker.calls == [("copy", "doc:two")]
+    assert second.complete
+    stamps = {entry["refreshed_for"] for entry in second.kind_state[WORKER_COPIES].values()}
+    assert stamps == {_ASKED}
+
+
+@pytest.mark.asyncio
+async def test_a_resource_without_a_copy_keeps_the_request_it_was_read_for(world) -> None:
+    """Fails when a resource that waits to be tried again is held back from the
+    request's one read, or when the stamp of a resource left without a copy is dropped
+    from the state, so the next turn of the same request reads it again."""
+    now = datetime.now(UTC)
+    world.worker.refusals = {"doc:one": "unsupported"}
+    world.stored = {_uri("doc:two")}
+    waiting = {
+        resource_digest("doc:one"): {"retry_at": (now + timedelta(hours=1)).isoformat()},
+        resource_digest("doc:two"): _detail(now)[WORKER_COPIES][resource_digest("doc:two")],
+    }
+    detail = {WORKER_COPIES: waiting, source_sync_worker._LISTED: now.isoformat()}
+    result, _ = await world.turn(detail, requested=_ASKED)
+    assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
+    entry = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    assert set(entry) == {"retry_at", "refreshed_for"} and entry["refreshed_for"] == _ASKED
+    world.worker.calls.clear()
+    await world.turn(_next(result), requested=_ASKED)
+    assert world.worker.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_resource_denied_during_a_refresh_is_not_read_again_for_it(world) -> None:
+    """Fails when the denial that retires a copy also drops the request's stamp: the
+    next turn of the same request would ask the upstream for the resource again."""
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals = {"doc:one": "denied"}
+    result, _ = await world.turn(_detail(now, listed=now.isoformat()), requested=_ASKED)
+    assert world.retired == [_uri("doc:one")]
+    entry = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    assert entry["refreshed_for"] == _ASKED and "sha" not in entry
+    world.worker.calls.clear()
+    await world.turn(_next(result), requested=_ASKED)
+    assert world.worker.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_that_ends_the_turn_leaves_the_request_owing_the_resource(world) -> None:
+    """Fails when a refusal that ends the turn (no worker answered for the resource)
+    stamps it as read for the request: the next turn would skip it, and the first
+    complete turn would clear the request with a snapshot copy never read."""
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in _IDS}
+    world.worker.refusals = {"doc:one": "unavailable"}
+    result, _ = await world.turn(_detail(now, listed=now.isoformat()), requested=_ASKED)
+    assert result.status == "unavailable"
+    assert "refreshed_for" not in result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    world.worker.refusals.clear()
+    world.worker.calls.clear()
+    again, _ = await world.turn(_next(result), requested=_ASKED)
+    assert ("copy", "doc:one") in world.worker.calls
+    assert again.complete and again.status == "ok"
+    stamps = {entry["refreshed_for"] for entry in again.kind_state[WORKER_COPIES].values()}
+    assert stamps == {_ASKED}
+
+
+# The sweep after a replaced selection.
+
+
+def _swept(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The mirror lists the stored copies under the source's tag; each listing is counted."""
+    listings: list[str] = []
+
+    async def revisions(org, namespace, tag, *, searchable_only=True) -> list[dict[str, str]]:
+        assert (org, namespace, tag) == ("org", _MIRROR, f"source-id:{_SOURCE}")
+        assert searchable_only is False
+        listings.append(tag)
+        return [{"source_uri": uri} for uri in sorted(world.stored)]
+
+    monkeypatch.setattr(source_sync_worker.source_store, "source_revisions", revisions)
+    return listings
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_retires_only_copies_outside_the_selection(world, monkeypatch) -> None:
+    """Fails when the turn after a replacement leaves the copy of a resource the selection
+    dropped, retires or reads again the copy of one it kept, leaves an added resource
+    unread, keeps the dropped resource's entry, or lists the copies again once the
+    generation is recorded."""
+    listings = _swept(world, monkeypatch)
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in _IDS}
+    world.src = _source(ids=("doc:two", "doc:three"), selection_generation=2)
+    world.worker.texts["doc:three"] = "text of doc:three"
+    result, _ = await world.turn(_detail(now, listed=now.isoformat()))
+    assert world.retired == [_uri("doc:one")] and result.removed == 1
+    assert world.worker.calls == [("copy", "doc:three")]
+    assert result.kind_state[source_sync_worker._SWEPT] == 2
+    kept = result.kind_state[WORKER_COPIES]
+    assert set(kept) == {resource_digest("doc:two"), resource_digest("doc:three")}
+    assert kept[resource_digest("doc:two")]["copied_at"] == now.isoformat()
+    # Recorded, the generation is swept once: the next turn lists nothing.
+    await world.turn(_next(result))
+    assert len(listings) == 1 and world.retired == [_uri("doc:one")]
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_needs_neither_the_worker_nor_the_directory(world, monkeypatch) -> None:
+    """Fails when the sweep waits for a process that serves the worker: the copies of
+    removed resources would stay stored while the worker is away."""
+    _swept(world, monkeypatch)
+    world.stored = {_uri(i) for i in _IDS}
+    world.src = _source(ids=("doc:two",), selection_generation=2)
+    world.directory = None
+    result, _ = await world.turn(_detail(datetime.now(UTC) - timedelta(seconds=2000)))
+    assert world.retired == [_uri("doc:one")] and not world.worker.calls
+    assert result.status == "unavailable"
+    assert result.kind_state[source_sync_worker._SWEPT] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_cut_sweep_records_nothing_and_goes_on(world, monkeypatch) -> None:
+    """Fails when a sweep the pass bound cuts records its generation, so the copies it did
+    not reach stay stored for good, or when it spends the document bound."""
+    listings = _swept(world, monkeypatch)
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in ("doc:one", "doc:two", "doc:four", "doc:five")}
+    world.src = _source(ids=("doc:two",), selection_generation=3)
+    # Out of time once the first copy is retired.
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: bool(world.retired))
+    detail = _detail(now, listed=now.isoformat()) | {source_sync_worker._SWEPT: 2}
+    result, run = await world.turn(detail)
+    assert len(world.retired) == 1 and result.removed == 1
+    assert source_sync.TurnMark.PASS_BOUND in result.marks and not result.complete
+    assert source_sync_worker._SWEPT not in result.kind_state
+    assert run.left == 40
+    # The state keeps the generation swept before; the next turn lists again and ends it.
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: False)
+    again, _ = await world.turn(detail | _next(result))
+    assert sorted(world.retired) == sorted(_uri(i) for i in ("doc:one", "doc:four", "doc:five"))
+    assert again.kind_state[source_sync_worker._SWEPT] == 3 and len(listings) == 2
+    assert world.stored == {_uri("doc:two")}
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_stops_when_the_registration_changed(world, monkeypatch) -> None:
+    """Fails when a turn that read a selection another replacement has since replaced
+    retires a copy: the newer selection may hold that resource."""
+    _swept(world, monkeypatch)
+    world.stored = {_uri(i) for i in _IDS}
+    read = _source(ids=("doc:two",), selection_generation=2)
+    world.src = _source(ids=_IDS, selection_generation=3)
+    started = time.monotonic()
+    run = source_sync.Pass(PassBudget(started, started + 60), 40)
+    result = source_sync.TurnResult(mirror=_MIRROR)
+    with pytest.raises(source_sync.SourceGone):
+        await source_sync_worker._sync_copies(read, {}, run, result)
+    assert not world.retired and source_sync_worker._SWEPT not in result.kind_state
+
+
+@pytest.mark.asyncio
+async def test_a_first_generation_is_never_swept(world, monkeypatch) -> None:
+    """Fails when a registration whose selection was never replaced lists its copies: every
+    turn of every source would pay a read it has no use for."""
+    listings = _swept(world, monkeypatch)
+    world.stored = {_uri(i) for i in _IDS}
+    result, _ = await world.turn()
+    assert not listings and not world.retired
+    assert source_sync_worker._SWEPT not in result.kind_state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["snapshot", "selected_refresh"])
+async def test_a_quiet_turn_sends_the_stated_number_of_requests(world, mode) -> None:
+    """Fails when the turn at which every stored copy of a registered worker source (two
+    resources) is due and unchanged sends more or fewer requests than
+    tests/unit/source_quiet_turns.py and the page state: an access check a copy for
+    `snapshot`, a refresh a copy for `selected_refresh`."""
+    from tests.unit.source_quiet_turns import by_name
+
+    if mode == "selected_refresh":
+        world.src = _source(mode=mode, interval_seconds=600)
+    world.stored = {_uri(i) for i in _IDS}
+    due = datetime.now(UTC) - timedelta(seconds=2000)
+    result, run = await world.turn(_detail(due))
+    asked = "check" if mode == "snapshot" else "copy"
+    assert [op for op, _ in world.worker.calls] == [asked, asked]
+    assert (result.status, result.changed, result.removed) == ("ok", 0, 0)
+    assert not world.written and not world.retired
+    assert len(world.worker.calls) == by_name(mode).requests

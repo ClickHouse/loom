@@ -82,6 +82,9 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/memory/store/redaction.py", "memory_code_links", "UPDATE"): 1,
         # a shared copy promoted from the key that holds the redacted text
         ("server/memory/store/redaction.py", "shared", "UPDATE"): 1,
+        # ... and the same version in the history of shared copies, which the view
+        # fills from inserts alone
+        ("server/memory/store/redaction.py", "shared_versions", "UPDATE"): 1,
         # Historical definition redaction scrubs every private candidate version,
         # including status copies; a replacement row leaves the copied text in history.
         ("server/memory/store/learnings.py", "learnings_queue", "UPDATE"): 1,
@@ -99,7 +102,9 @@ _EXPECTED_MUTATIONS = Counter(
         # Not a mutation: an erasure drops whole partitions of the index table, because
         # ClickHouse stops searching the graph of a part that holds a deleted row. The
         # drop is done when the statement returns; nothing waits on system.mutations.
-        ("server/erasure/store/steps_chunk_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
+        ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
+        # The same for the memory index table.
+        ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
     }
 )
 

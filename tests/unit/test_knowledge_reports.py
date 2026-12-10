@@ -714,6 +714,92 @@ def test_a_document_s_address_is_served_only_to_whoever_may_know_it(
     assert _get(rid).report.target_key == uri
 
 
+def test_get_and_the_evidence_entry_share_one_found_and_known_rule(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`run.revision_runs` entered by a report reads it under the rule of
+    `knowledge.reports.get`. Fails when the two disagree, for any caller, on whether the
+    report is found or on the address of what it is about: the entry opens a report
+    exactly when the get serves its address, and answers as for a missing id otherwise."""
+    from server.tasks.api.models_revision import RunRevisionRunsInput
+    from server.tasks.app import revision_runs
+
+    async def namespaces(org: str, namespace: str, named: list[str]) -> list[str]:
+        return [namespace]
+
+    async def never_served(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(revision_runs, "readable_namespaces", namespaces)
+    monkeypatch.setattr(revision_runs, "get_client", lambda: None)
+    monkeypatch.setattr(revision_runs, "_now", lambda: datetime(2026, 6, 1, 9, 30, 15))
+    monkeypatch.setattr(revision_runs.receipt_reads, "revision_pairs", never_served)
+    monkeypatch.setattr(reports_store, "item_report_refs", AsyncMock(return_value=[]))
+
+    def entry(report_id: str) -> Any:
+        asked = RunRevisionRunsInput(org=ORG, namespace=NS, report_id=report_id)
+        return asyncio.run(revision_runs.handle_run_revision_runs(asked))
+
+    def both(report_id: str) -> tuple[bool, str, str]:
+        """Whether the get finds the report, the address it serves, and the entry's
+        reason, once the two agree."""
+        got, opened = _get(report_id), entry(report_id)
+        address = got.report.target_key if got.found else ""
+        assert (opened.report is None) == (not address)
+        assert (opened.reason == "report_not_found") == (not address)
+        assert opened.key == (address if not opened.reason else "")
+        return got.found, address, opened.reason
+
+    uri = "drive://plans/q3.md"
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (7, "a" * 64))
+    rid = _submit(
+        target_kind="document", target_key=uri, target_version=7, target_doc_id=DOC_ID
+    ).report_id
+    # The reporter, whose document is gone: they wrote its address.
+    _target(monkeypatch, None)
+    _known(monkeypatch, set())
+    assert both(rid) == (True, uri, "")
+    # An administrator who reads the target.
+    _as(monkeypatch, "maria", Role.ADMIN)
+    _target(monkeypatch, (7, "a" * 64))
+    assert both(rid) == (True, uri, "")
+    # An administrator who cannot read the document and may know of it.
+    _target(monkeypatch, None)
+    _known(monkeypatch, {uri})
+    assert both(rid) == (True, uri, "")
+    # An administrator who may not know of a mirrored copy: the get serves the report
+    # with no address, and the entry answers as for an id that does not exist.
+    store.rows[rid]["target_copy"] = MIRROR
+    _known(monkeypatch, set())
+    assert both(rid) == (True, "", "report_not_found")
+    assert entry(rid) == entry("missing")
+    # One who may know of the copy is told that the report is about one.
+    _known(monkeypatch, {uri})
+    assert both(rid) == (True, uri, "report_names_a_mirrored_copy")
+    store.rows[rid]["target_copy"] = ""
+    # Another member, and an id that does not exist.
+    _as(monkeypatch, "carol")
+    assert both(rid) == (False, "", "report_not_found")
+    assert both("missing") == (False, "", "report_not_found")
+
+    async def unfolded(org: str, subject: str) -> str:
+        raise PersonUnresolved("the directory could not be read")
+
+    # A person the directory cannot resolve: an administrator still reads the report,
+    # and anyone else is refused before it is read.
+    monkeypatch.setattr(record_writes, "folded_person", unfolded)
+    _as(monkeypatch, "maria", Role.ADMIN)
+    assert both(rid) == (True, uri, "")
+    _as(monkeypatch, "alice")
+    reads = store.latest
+    monkeypatch.setattr(reports_store, "latest", AsyncMock(side_effect=AssertionError("read")))
+    for read in (_get, entry):
+        with pytest.raises(BackendUnavailableError):
+            read(rid)
+    monkeypatch.setattr(reports_store, "latest", reads)
+
+
 MIRROR = "acl-" + "1" * 24
 SID_A, SID_B = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 
@@ -2070,7 +2156,7 @@ def test_a_service_account_registry_that_cannot_be_read_files_nothing(
 
     monkeypatch.setattr(record_writes, "folded_person", people.folded_person)
     monkeypatch.setattr("server.auth.aliases.login_handle", same)
-    monkeypatch.setattr(service_accounts, "_creators", {})
+    service_accounts._creators.clear()
     owners = {"sa:bot": ("alice", "service_account"), "sa:agent-x": ("agent-x", "agent")}
     down = [True]
 

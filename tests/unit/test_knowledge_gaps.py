@@ -733,6 +733,8 @@ def test_memory_search_records_a_miss_only_of_a_namespace_wide_read(
     output._record_gap_miss(q(tags=["billing"]), out(True, "abstain"))
     output._record_gap_miss(q(agent="planner"), out(True, "abstain"))
     output._record_gap_miss(q(legs=["memory"]), out(True, "abstain"))  # the Memories page
+    # Rows nobody reviewed may answer the query: the namespace has no gap.
+    output._record_gap_miss(q(reviewed_only=True), out(True, "abstain"))
     output._record_gap_miss(q(), out(True, "abstain", pending_extraction=2))
     output._record_gap_miss(q(), out(True, "abstain", namespaces_skipped=["x"]))
     output._record_gap_miss(q(), out(True, "abstain", stale_dropped=1))
@@ -891,7 +893,7 @@ async def test_a_pass_reads_its_window_bounds_and_cadence_from_settings(
 ) -> None:
     seen: dict[str, Any] = {}
 
-    async def namespaces_to_build(days: int, limit: int) -> list[tuple[str, str]]:
+    async def namespaces_to_build(days: int, limit: int, **_: Any) -> list[tuple[str, str]]:
         seen.update(days=days, limit=limit)
         return [("o", "ns")]
 
@@ -1110,7 +1112,7 @@ async def test_an_org_with_model_calls_off_keeps_its_last_build(
     async def held(org: str, namespace: str) -> int:
         raise customer.ModelCallsDisabled("model calls are off")
 
-    async def namespaces_to_build(days: int, limit: int) -> list[tuple[str, str]]:
+    async def namespaces_to_build(days: int, limit: int, **_: Any) -> list[tuple[str, str]]:
         return [("o", "ns")]
 
     monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
@@ -1121,7 +1123,7 @@ async def test_an_org_with_model_calls_off_keeps_its_last_build(
 
 
 async def test_a_restart_runs_no_pass_right_after_a_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def namespaces_to_build(days: int, limit: int) -> list[tuple[str, str]]:
+    async def namespaces_to_build(days: int, limit: int, **_: Any) -> list[tuple[str, str]]:
         return [("o", "ns")]
 
     ages: list[int | None] = [60, None, settings.knowledge_gaps_interval_seconds]

@@ -9,14 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import bm25
+from server.core import bm25, org_registry
 from server.core.ch import caller_shaped, own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
@@ -1337,6 +1337,31 @@ async def thread_titles(
     return {str(t["thread_id"]): str(t.get("title") or "") for t in rows}
 
 
+async def live_threads(
+    org: str,
+    namespace: str,
+    thread_ids: list[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Those of `thread_ids` that hold a live message in the namespace. A deleted or
+    erased thread's tombstoned messages count for nothing. The caller binds a list that
+    fits one parameter."""
+    if not thread_ids:
+        return set()
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT DISTINCT thread_id FROM loom.conversations
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)},
+    )
+    return {str(r["thread_id"]) for r in rows}
+
+
 async def live_messages(
     org: str,
     namespace: str,
@@ -1622,15 +1647,23 @@ async def titler_candidates(
     window_hours: int,
     min_turns: int,
     limit: int,
-    exclude_orgs: frozenset[str] = frozenset(),
+    exclude_orgs: Collection[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Recent threads with at least `min_turns` live messages in namespaces that record
     conversations, untitled, not deleted and not marked `title_refused`, most recent first;
-    none of `exclude_orgs` (orgs whose model calls are switched off)."""
+    none of `exclude_orgs` (orgs whose model calls are switched off, and those
+    `org_registry.work_refused` lists)."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "wh": window_hours,
+        "mt": min_turns,
+        "lim": limit,
+        "refused": TITLE_REFUSED,
+    }
+    waiting = org_registry.ch_refused_sql("c.org", sorted(exclude_orgs), params, "off")
     return await ch.query_all(
-        """
+        f"""
         SELECT c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
                argMax(c.agent, c.ts) AS agent, count() AS n, min(c.ts) AS created_at
         FROM loom.conversations AS c
@@ -1638,8 +1671,7 @@ async def titler_candidates(
                 ON c.org = n.org AND c.namespace = n.namespace
         WHERE n.active = true AND n.conversation_logging_enabled = true
           AND c.tombstoned_at IS NULL
-          AND c.ts > now() - toIntervalHour({wh:UInt32})
-          AND NOT has({off:Array(String)}, c.org)
+          AND c.ts > now() - toIntervalHour({{wh:UInt32}}){waiting}
           -- Titled and deleted threads are not candidates: skipped after
           -- the LIMIT, they filled it every pass and older untitled
           -- threads were never reached. Nor is a thread marked
@@ -1647,20 +1679,14 @@ async def titler_candidates(
           AND (c.org, c.namespace, c.thread_id) NOT IN (
               SELECT org, namespace, thread_id FROM loom.conversation_threads FINAL
               WHERE tombstoned_at IS NOT NULL OR title != ''
-                 OR JSONExtractBool(metadata, {refused:String})
+                 OR JSONExtractBool(metadata, {{refused:String}})
           )
         GROUP BY c.org, c.namespace, c.thread_id
-        HAVING n >= {mt:UInt32}
+        HAVING n >= {{mt:UInt32}}
         ORDER BY max(c.ts) DESC
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
-        params={
-            "wh": window_hours,
-            "mt": min_turns,
-            "lim": limit,
-            "off": sorted(exclude_orgs),
-            "refused": TITLE_REFUSED,
-        },
+        params=params,
     )
 
 

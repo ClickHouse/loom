@@ -503,7 +503,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `state` | `str` | pending, processing, ready, partial, failed or cancelled. |
 | `stage` | `str` | Where a processing job is, or where it last ran: parse, embed or publish; empty once it published. |
 | `attempts` | `int` | Runs of the job so far, a retry after a transient failure included. |
-| `error_code` | `str` | Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`, `revision_conflict`, `too_large`, `no_text`, `retries_exhausted`, ...), or `retrying` while it waits for its next attempt; empty otherwise. |
+| `error_code` | `str` | Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`, `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`, ...), or `retrying` while it waits for its next attempt; empty otherwise. |
 | `error_message` | `str` | The failure in words, for a person; empty when it did not fail. |
 | `format` | `str` | The format the file was extracted as, empty before extraction. |
 | `coverage` | `dict[str, Any] \| None` | What the extraction covered (unit, total, extracted, failed, lost). |
@@ -1079,7 +1079,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `name` | `str` | The source's name. |
 | `kind` | `str` | The source's kind. |
 | `credential_mode` | `str` | The registration's credential class; never the credential or account identity. |
-| `owned_by_caller` | `bool` | Whether the caller is this connected source's canonical owner; false when that cannot be verified or for a worker source. |
+| `owned_by_caller` | `bool` | Whether the caller is this source's canonical owner: a connected source's, or a source worker's registration's in a declared session (the caller the answer shows `worker.connection_id`). |
+| `paused` | `bool` | Whether a worker source is paused: a registration takes no turn and serves no copy, an assigned source is not claimed by its worker subject. |
 | `access` | `str` | Namespace-wide or checked mirrored document access. |
 | `crawl_options` | `dict[str, Any]` | Crawl selectors, only for a current org and namespace administrator. |
 | `owner_subject` | `str` | Who connected a connected source: answered to its owner whose standing holds and to an administrator of the namespace; '' to anyone else, with sign-in off, and for every other source. |
@@ -1099,6 +1100,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
 | `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
+| `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
 
 ## `knowledge.source.list`
 
@@ -1257,6 +1259,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
 | `documents_pending` | `int` | Live documents still to be retired: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies the call did not retire itself; always zero for a mirrored source because its counts are withheld. |
+| `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 
 ## `knowledge.source.rotate`
 
@@ -1296,6 +1299,7 @@ Record a request to sync one document source in its sync state.
 | `name` | `str` | The source the request was recorded for. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker; false: the request waits until it does. |
 | `starts_after` | `str` | The earliest time the request worker starts this source's turn, ISO UTC; empty when the request waits for the sync worker's next pass (a source that is not shared with the whole namespace, or one whose last turn did not end ok). |
+| `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 
 ## `knowledge.source.update`
 
@@ -1315,6 +1319,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: replace the explicit delegation selectors; default unchanged. |
 | `include` | `list[str] \| None` | `None` | gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; default unchanged. |
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
+| `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1326,6 +1331,9 @@ Add items to a registered document source or remove them, change a gdrive source
 | `added` | `list[dict[str, Any]]` | The items this call added. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
+| `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
+| `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |
+| `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
 
 ## `knowledge.source.worker.claim`
 
@@ -1493,6 +1501,26 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
 
+## `knowledge.source.worker_disconnect`
+
+Disconnect the caller's own worker accounts on one profile of a collection.
+
+`POST /v1/knowledge.source.worker_disconnect` · MCP `loom_knowledge_source_worker_disconnect` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the accounts are linked in. |
+| `worker_id` | `UUID` | required | Worker of the profile, as the accounts list names it. |
+| `profile_digest` | `str` | required | Digest of the profile. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: Loom reads through none of the caller's accounts on the profile; `denied`: the caller cannot disconnect here; `overloaded`: a writer holds an account row, so retry; `unavailable`: no source workers are provisioned. |
+| `accounts` | `int` | The caller's accounts found on the profile here, active or not. |
+| `credential` | `Literal['deleted', 'kept', 'pending', 'none']` | `deleted`: the worker deleted the stored token; `kept`: the credential is one an operator wrote, which stays with them; `pending`: the worker has not confirmed every account, so call again; `none`: no account was found. |
+| `copies` | `Literal['kept', 'none']` | `kept`: an active source reads through one of the accounts, and its stored copies are kept until the source is retired; `none` otherwise. |
+
 ## `knowledge.source.worker_enroll`
 
 Link the caller's own operator-provisioned worker account to an approved profile.
@@ -1550,10 +1578,11 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
 | `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
+| `replaces` | `UUID \| None` | `None` | The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry); every other field must be the source's own, and the source keeps its ID and the copies of the resources that stay. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overloaded` (another selection check on the worker runs in this process, or the… |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here, the account cannot read every resource, or `replaces` names no source of the caller's with these fields; `name_taken`: a source holds the name; `overloaded` (another… |
 | `reader_policy` | `ReaderPolicy \| None` | Who reads through the source: `owner_only`, the caller alone; `current_team_access`, also each member who links their own account. |
 | `stores_copy` | `bool \| None` | Whether Loom stores a copy. |
 | `disclosure` | `str \| None` | What the mode reads and keeps. |
@@ -1561,6 +1590,11 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `fingerprint` | `str \| None` | What the registration will be; send it to register. |
 | `evidence` | `str \| None` | Opaque proof of the selection check; send it to register. |
 | `expires_at` | `int \| None` | Unix seconds when the evidence expires; register before. |
+| `adds` | `int \| None` | With `replaces`: resources the new selection adds. |
+| `removes` | `int \| None` | With `replaces`: resources the new selection drops. |
+| `keeps` | `int \| None` | With `replaces`: resources both selections hold. |
+| `team_links_end` | `bool \| None` | With `replaces`: whether each member who linked the source must link it again, which a team source's replacement asks. |
+| `retiring` | `int \| None` | With `replaces`: stored copies the new selection does not hold, which the source's next turn removes. |
 
 ## `knowledge.source.worker_profiles`
 
@@ -1599,14 +1633,17 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
 | `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
+| `replaces` | `UUID \| None` | `None` | The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry); every other field must be the source's own, and the source keeps its ID and the copies of the resources that stay. |
 | `fingerprint` | `str` | required | The preview's `fingerprint`. |
 | `evidence` | `str` | required | The preview's `evidence`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running, or a writer holds the… |
-| `source_id` | `UUID \| None` | The new source's ID on `ok`. |
-| `name` | `str \| None` | The new source's name on `ok`. |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the source; `stale`: the preview no longer holds, its evidence expired or the source changed since, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running… |
+| `source_id` | `UUID \| None` | The source's ID on `ok`: the held one for a replacement. |
+| `name` | `str \| None` | The source's name on `ok`. |
+| `copies` | `str \| None` | With `replaces`, what the change does to the stored copies: `retiring` (the next turn removes `retiring` of them), `kept` or `none` (nothing is stored). |
+| `retiring` | `int \| None` | With `replaces`: stored copies the new selection does not hold. |
 
 ## `knowledge.source.worker_unlink`
 

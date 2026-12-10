@@ -84,7 +84,7 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `grants.revoke`                                                      | admin              | Remove a grant.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `grants.approve`                                                     | admin              | Approve or reject a pending request, optionally with a different role.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `grants.pending_for_me`                                              | viewer             | The newest pending requests in the namespaces the caller administers, org-wide, and, for an org admin, those on a namespace with no admin that the gate admits them to as its admin (`has_admin: false`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller holds a grant or request, or to a flat admin).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin). Each row carries the caller's standing; a delegated token's is its own grant or request, with the role its gate admits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. When the server sends mail, a new request that lands pending emails the namespace's admins. On a namespace with no admin, a request waits on the org's admins; on a restricted one with no admin, it is refused (409, `reason: "no_admin"`). |
 | `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark and takes the namespace up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -252,21 +252,38 @@ console.log(saved.rule.revision, saved.rule.enabled); // 1 false
 #### What a condition selects
 
 A memory is selected when it meets every condition the rule states. Any writer of the
-source namespace can make a memory meet a condition, except `verified`:
+source namespace can make a memory meet a condition, except `verified` and `served_to`:
 
-| Condition             | A memory meets it when                                                           | Who can make it so                                                 |
-| --------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `memory_type`         | Its type equals the value.                                                       | The writer who saves it.                                           |
-| `key_prefix`          | Its key starts with the value.                                                   | The writer who saves it.                                           |
-| `tags_all`            | It carries every tag listed.                                                     | Any writer of the source.                                          |
-| `tags_any`            | It carries at least one tag listed.                                              | Any writer of the source.                                          |
-| `pinned`              | It is pinned.                                                                    | Any writer of the source.                                          |
-| `verified`            | A person verified its current text, and that person is not the one who wrote it. | A person who writes to the source, other than the memory's writer. |
-| `updated_within_days` | It was last updated at most that many days ago.                                  | Any writer of the source, by saving it again.                      |
-| `agent`               | It is filed under that agent label.                                              | The writer who saves it, who chooses the label.                    |
+| Condition             | A memory meets it when                                                                             | Who can make it so                                                 |
+| --------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `memory_type`         | Its type equals the value.                                                                         | The writer who saves it.                                           |
+| `key_prefix`          | Its key starts with the value.                                                                     | The writer who saves it.                                           |
+| `tags_all`            | It carries every tag listed.                                                                       | Any writer of the source.                                          |
+| `tags_any`            | It carries at least one tag listed.                                                                | Any writer of the source.                                          |
+| `pinned`              | It is pinned.                                                                                      | Any writer of the source.                                          |
+| `verified`            | A person verified its current text, and that person is not the one who wrote it.                   | A person who writes to the source, other than the memory's writer. |
+| `updated_within_days` | It was last updated at most that many days ago.                                                    | Any writer of the source, by saving it again.                      |
+| `agent`               | It is filed under that agent label.                                                                | The writer who saves it, who chooses the label.                    |
+| `served_to`           | Its current text was served to at least that many readers other than its writer in that many days. | The source's readers, by reading it.                               |
 
 An edit ends a verification, since the verification names the text that was verified. A
 match selects a memory for a proposal: it approves nothing in the destination.
+
+`served_to` selects by use: only memories that other people's reads were served. It takes
+two numbers, `readers` (1 to 20) and `within_days` (1 to 90), and narrows a rule that
+states another condition:
+
+```json
+{ "tags_all": ["runbook"], "served_to": { "readers": 3, "within_days": 30 } }
+```
+
+A reader is the user a read ran as, else the token's subject, counted once however often
+they read. The memory's writer does not count, and neither does a read of an earlier text
+of the memory, so an edit starts the count again. The condition reads the source's
+[read receipts](../architecture/read-receipts.md), so it needs them on
+(`read_receipts_enabled`, the default): while they are off, a save that stores the
+condition and a preview and a run of such a rule are refused with `usage_unavailable`. A
+rule stored before they were turned off can still be paused.
 
 #### Preview a rule
 
@@ -404,20 +421,19 @@ Every copy a rule proposed carries the origin `copy_rule:<rule_id>@<revision>` i
 `memory.set` stores its caller's trace in its place, and `memory.update` drops it when it
 stores other text. Such a copy, and a row restored from a snapshot, are the destination's
 own and carry no origin. To remove the copies one revision made, an administrator previews
-a delete by that origin and then applies the previewed rows. The command previews by
-default; with `--apply` it sends the preview and then deletes the rows the preview listed,
-each at the version it showed:
+a delete by that origin and then applies the previewed rows. The first command is a dry
+run that saves the rows it lists as a plan file; the second deletes the rows of that file,
+each at the version the preview showed
+([the plan file](../guides/without-the-dashboard.md#preview-to-a-plan-file-and-apply-it)):
 
 ```console
 $ loom memory apply --namespace team-support --agent - --action delete \
     --reason "remove what revision 1 of the runbooks rule copied" \
-    --source-trace copy_rule:runbooks@1
-$ loom memory apply --namespace team-support --agent - --action delete \
-    --reason "remove what revision 1 of the runbooks rule copied" \
-    --source-trace copy_rule:runbooks@1 --apply
+    --source-trace copy_rule:runbooks@1 --out copies.jsonl
+$ loom memory apply --namespace team-support --from copies.jsonl --apply
 ```
 
-A copy a member changed between the two calls is refused, not deleted.
+A copy a member changed between the two commands is refused, not deleted.
 
 Removing a copy does not undo what an agent read while it was served. An erasure of the
 source namespace deletes the rule and leaves the copies: a copy is the destination's
@@ -440,6 +456,33 @@ queue, not on this page.
 
 [Copy rules](../architecture/copy-rules.md) describes the checks, the evaluation, the table
 and erasure.
+
+#### Every action on every surface
+
+One row an action, one column a surface. A cell that names no way to take the action says why.
+
+| Action                                                                            | Op and fields                                                                   | MCP                                                                                             | Python SDK                               | TypeScript SDK                   | CLI                                                                                    | Dashboard (Copy rules tab)                                                            |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Save a rule (add or revise)                                                       | `memory.copy_rule.set`                                                          | None: answers `OP_NOT_ON_MCP`. A person saves a rule.                                           | `agent.client.memory.copy_rule_set(...)` | `client.memory.copyRuleSet(...)` | `loom call memory.copy_rule.set`                                                       | **Add copy rule**, **Revise**                                                         |
+| List rules, with schedule, last run and next due time                             | `memory.copy_rule.list`                                                         | `loom_op` with `op="memory.copy_rule.list"`                                                     | `.copy_rule_list(...)`                   | `.copyRuleList(...)`             | `loom copy-rule list --namespace <ns> [--json]`                                        | The list, and the state lines of each rule                                            |
+| Preview                                                                           | `memory.copy_rule.run` (`dry_run` true, the default)                            | `loom_op` with `op="memory.copy_rule.run"`                                                      | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns>`                                        | **Preview**                                                                           |
+| Run the previewed revision (the owner)                                            | `memory.copy_rule.run` with `dry_run: false` and `revision`                     | `loom_op`, on the owner's own connection                                                        | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns> --apply --revision <n>`                 | The **Propose** button of the preview                                                 |
+| Schedule                                                                          | `memory.copy_rule.set` with `schedule_hours` (1 to 720) and `schedule_revision` | None: a consent is a save.                                                                      | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --every <n>h\|<n>d --revision <n>` | **Run daily** (24 hours; the API and the CLI set another interval)                    |
+| Turn a schedule off                                                               | `memory.copy_rule.set` with `schedule_hours: 0`                                 | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --off`                             | **Run daily**, off                                                                    |
+| Request a run of a scheduled rule (a service account that writes the destination) | `memory.copy_rule.run` with `dry_run: false`; `revision` optional               | `loom_op` with `op="memory.copy_rule.run"`                                                      | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns> --apply`                                | None: a service account does not sign in. **Past runs** lists the run as "Requested". |
+| Pause, resume                                                                     | `memory.copy_rule.set` with `enabled`                                           | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom call memory.copy_rule.set` with the stored rule and `enabled`                    | The **Enabled** switch                                                                |
+| Delete                                                                            | `memory.copy_rule.delete`                                                       | None: answers `OP_NOT_ON_MCP`. A person deletes a rule.                                         | `.copy_rule_delete(...)`                 | `.copyRuleDelete(...)`           | `loom call memory.copy_rule.delete`                                                    | **Delete**                                                                            |
+| Decide a proposal a run wrote                                                     | `memory.proposal_decide`                                                        | `loom_op` with `op="memory.proposal_decide"`; only a person who did not propose the row accepts | `.proposal_decide(...)`                  | `.proposalDecide(...)`           | `loom proposals accept\|reject <key> --namespace <ns> --sha256 <hash> --apply`         | The Review queue's proposals                                                          |
+
+The scheduled run itself has no caller: a worker makes it when the rule is due, and the
+list shows it as the rule's last run. The Go, Ruby and Rust clients carry the same four
+`memory.copy_rule.*` methods under their own naming (`Memory.CopyRuleRun`,
+`copy_rule_run`, `memory_copy_rule_run`); the Java and .NET clients carry no copy-rule
+operation. The `served_to` condition is a key of `conditions` on a save, on every surface
+that saves.
+
+[Copy rules from a terminal](../guides/without-the-dashboard.md#copy-rules-from-a-terminal)
+shows the JSON a preview and a run print, and a typed TypeScript example.
 
 ## A namespace a team shares
 
@@ -605,6 +648,30 @@ member's own namespace starts with the team's standing rules without asking for 
   guide, or the reader takes up another namespace, so it sits in the pack's stable prefix.
 - **A served row is recorded under its own namespace** in the served counters and the
   read receipts. A guide is no memory row and has neither.
+- **What a search adds when asked.** A `memory.search` with `namespace_scope: "taken_up"`
+  also answers up to three accepted rows of the taken-up namespaces that match its
+  query, pinned or not, in `taken_up_results`, apart from the addressed namespace's own
+  results, which stay as they are
+  ([filters and scope](memory/search-and-ask.md#filters-and-scope)). A proposal nobody
+  accepted is never answered there, whatever the request's `include_proposed`.
+- **What a pack adds when asked.** A `context.pack` with a `query` and
+  `namespace_scope: "taken_up"` prints those hits in a `taken_up_memories` section after
+  `memories`, one line each: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
+  The namespaces are the first three the caller took up, in the search's order, whether
+  or not they have a guide or a pinned row, so they can differ from the three
+  `other_namespaces` serves; the ones after the third, and for a pack that names no
+  `user_id` those of the first three past the scope ceiling
+  (`LOOM_SEARCH_SCOPE_CEILING_ROWS`), are named in
+  `section_meta.taken_up_memories.namespaces_skipped`. Never printed: a proposal nobody
+  accepted, a duplicate or superseded row, a high-sensitivity row, a transcript row, a
+  row whose current revision is not the one the search read, a copy of a row the pack's
+  own namespace already answered, and a row of a namespace whose own search would
+  abstain. A token narrowed to one user or session gets no section. The section is at
+  most 300 tokens on top of `token_budget` and is never in the stable prefix
+  ([`context.pack`](unified-search.md#contextpack)). A printed row is recorded under its
+  own namespace in the served counters and the read receipts. When the read of what the
+  caller took up fails, the pack's own memories are served and `degraded` names
+  `taken_up_memories_dropped`.
 
 ## Reading a namespace's health
 
@@ -613,7 +680,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
 | [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, open reports, stale verifications, reviews, proposals, then skill drafts), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                            |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
-| `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                                                                       |
 | `namespace.audit`                                                                              | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn, more vector rows than the scan ceiling. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
 | `memory.inspect`                                                                               | One user, agent or session: its own rows apart from the rest of the namespace, its calls in a window, and the guide, categories and extraction policy that create its memories ([below](#inspecting-one-user-agent-or-session)).                                                                                                                                                                                                                                                                                   |
@@ -639,6 +706,20 @@ user) the memory and run counts and the observed agents, authors and subjects ar
 user's, documents and members are counted namespace-wide as `knowledge.*` and
 `grants.list` read them, and records (one per key, whoever wrote it last) and integrations
 are not counted.
+
+### Memories served to agents
+
+`namespace.summary`'s `recent_recalls` counts the `memory.search` calls addressed to the
+namespace. A namespace that reaches sessions through context packs is never searched: its
+guide and pinned memories are printed in the pack of each member's own namespace, so it
+shows served memories and no recall. `served_7d` is that figure: one for each memory an
+agent's read returned from the namespace on today and the six days before it (UTC),
+context packs included. A read by the dashboard or the assistant, a lookup by key and an
+evaluation read are not counted, and the figure does not follow `activity_seconds`. It
+names no reader and no memory. A namespace that served nothing answers 0; `null` means
+the read failed or passed its two-second limit, which the answer's `degraded` list names
+as `served_7d: unread`, and the other figures still answer. Each namespace row of the
+dashboard's Flow page shows the same number.
 
 Every `namespace.audit` and `namespace.validate` finding carries the same evidence fields,
 so the CLI, the dashboard and an MCP client read one shape:
@@ -712,6 +793,43 @@ holds writes nothing and embeds nothing.
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in
 [history and provenance](memory/history-and-provenance.md).
+
+### Labelled cases
+
+A labelled case is a namespace built through the API and labelled with the findings its
+reports must raise; every other rule must stay quiet on it. The two cases about the
+deployment's own state also write to the store directly, since no caller can cause them.
+The table names the report that computes each finding:
+
+| Case                          | The namespace holds                                                                        | `namespace.audit`             | `namespace.validate`                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------- | -------------------------------------- |
+| `clean`                       | Four plain claims, searched twice.                                                         | none                          | none                                   |
+| `double_encoded`              | The claims and six JSON objects stored as strings: six of ten rows.                        | `double_encoded_values`       | none                                   |
+| `oversized_claim_blob`        | The claims and one long document stored as a single value.                                 | `oversized_values`            | none                                   |
+| `hash_keys`                   | Four short values under hash-shaped keys.                                                  | `hash_keys`                   | none                                   |
+| `valid_typed_records`         | The claims, four JSON objects stored as objects and one procedure.                         | none                          | none                                   |
+| `intentional_exact_key_reads` | The claims and one procedure read by its key 220 times.                                    | `intentional_exact_key_reads` | none                                   |
+| `stale_records`               | The claims, a verified fact revised after its verification and a fact past its `valid_to`. | none                          | `stale_verification`, `stale_valid_to` |
+| `conflicting_records`         | The claims and two facts that disagree, which the second write flags as a conflict.        | none                          | `conflicted_aging`                     |
+| `delayed_indexing`            | The claims and one row whose embedding call the deployment held.                           | `index_backlog`               | none                                   |
+| `unavailable_telemetry`       | The claims, with none of their writes in the call ledger.                                  | `telemetry_unavailable`       | none                                   |
+
+A `namespace.validate` check is raised when its `count` is above zero. A `namespace.audit`
+finding is raised when its `count` is above zero and its severity is `warning` or worse;
+`telemetry_unavailable`, `index_backlog` and `intentional_exact_key_reads` count at any
+severity. Every case calls `namespace.validate` with `conflict_age_seconds: 0`, so a
+conflict of any age would be reported on any case that held one.
+
+Precision and recall are 1.0 over every rule that ran.
+`tests/integration/test_findings_labeled_cases.py` builds the cases against a running
+server, prints the per-rule table and fails below 1.0:
+
+```bash
+LOOM_BASE_URL=... LOOM_CH_HOST=... pytest -s tests/integration/test_findings_labeled_cases.py
+```
+
+The figures are measured on the stock test providers. They say that each rule fires on
+its case and on no other, not how often a finding on a production namespace is right.
 
 ### The worklist
 
@@ -1092,6 +1210,54 @@ target or an argument; neither is a `<prefix>:` tag (`source:`, `speaker:`, `age
 which says where a row came from, not what it is about. A check the audit could not run is
 listed in `skipped` as `audit.<check>`. A token narrowed below the namespace
 (`read_scope`) cannot call it.
+
+A guide draft's text lists at most 12 key prefixes, the most used of those it adds, and
+for a namespace with no guide at most 12 tags picked the same way, each by name and with
+no row count; the counts are the last clause of its `rationale`. The draft's `id` therefore stays the same while the namespace
+is written to, and changes when a prefix or tag enters or leaves the listed set or the
+guide changes. A namespace with no guide whose tags could not be read drafts no guide,
+and `skipped` names the read.
+
+### Applying the drafts a person selected
+
+`namespace.tune_apply` (writer) applies guide and category drafts by id. A call names 1
+to 20 `proposals`, each the `target`, `id` and `current_revision` of a draft as
+`namespace.tune` answered it, and the `min_rows` and `max_category_proposals` the drafts
+were read with. A proposal has no field for a value or an argument: the server computes
+the drafts again, once per call and before the first write, and writes only a draft it
+still proposes, through the draft's own op (`namespace.guide_set`,
+`namespace.register_category`) with the arguments and the guard it computed. `results`
+holds one entry per proposal, in the order sent:
+
+| `status`         | Meaning                                                                                                                                                                                                           |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`.                                                                                                                                   |
+| `noop`           | The namespace already holds what the draft sets.                                                                                                                                                                  |
+| `refused`        | `code` is `PRECONDITION_FAILED`: the guide is at another revision than the draft was read at, or a category of that name was registered after the drafts were read. Read the drafts again.                        |
+| `not_proposed`   | No draft of this target has this id now: the guide, the tags or the key layout changed, or the draft is applied already.                                                                                          |
+| `not_applicable` | The target is not applied here, and no read is made for it: extraction instructions go with each writer's own requests, and the two deployment settings keep their own route. `detail` says where it is applied.  |
+| `failed`         | A read the target's drafts depend on failed (`detail` names it as `skipped` does), or the write raised (`code` and `detail` carry its error code and message, or the error's kind and the request id to look up). |
+
+One proposal's status never stops the next, nothing is rolled back, and the answer counts
+each status. `revision` is the guide's revision after the proposal whenever the guide's
+write ran, so a refused caller knows what to read. Under the Postgres memory authority a
+call made while the namespace's projection is behind, or Postgres is down, fails with
+that 503 before any write. The answer and the audit row hold ids, statuses and revisions,
+never the guide's text, a category's description or a drafted value. A token narrowed
+below the namespace (`read_scope`) cannot call it, and no MCP toolset lists it: an agent
+reaches it by name, after a person approved the drafts.
+
+An applied guide draft answers `undo`: the `op` (`namespace.guide_set`),
+`restore_revision` (the revision the guide was at) and `expected_revision` (the revision
+the draft wrote). To undo, read the earlier text with `namespace.guide_get` and that
+`revision`, and send it to `namespace.guide_set` with that `expected_revision`; a
+`restore_revision` of 0 means there was no guide, and the undo sends an empty `content`.
+A category has no undo: registering it again corrects its description, and it is not
+removed.
+
+A repeat under the same `Idempotency-Key` answers the stored answer and writes nothing. A
+repeat without one finds each applied draft no longer proposed, or refused by its guard,
+and writes nothing either.
 
 ### Document drafts
 

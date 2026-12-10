@@ -37,7 +37,7 @@ from server.erasure.api.erasure import (
     ErasureStatusOutput,
     SourceWithoutReader,
 )
-from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga
+from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga, saga_session
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.receipts import codes_only
 from server.erasure.domain.scopes import applied_purge, names_reserved, only_reserved, shown_scope
@@ -87,7 +87,9 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
     # Only a platform admin's token names a mirror or a code store; with auth off nobody does.
     if names_reserved(input.scope_type, input.scope_value) and not _is_platform_admin(auth):
         refused = f"{RESERVED_REFUSED}: only a platform admin erases one"
-        raise AuthInsufficientError(authz.unwielded_note(refused, authz.wielding_admits(auth)))
+        raise AuthInsufficientError(
+            authz.unwielded_note(refused, authz.wielding_admits(auth), auth)
+        )
     if auth is not None:
         allowed = _org_wide_admin(auth, input.org) or (
             input.scope_type == "namespace"
@@ -100,17 +102,19 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                     f"erasure on scope_type={input.scope_type!r} requires admin on the target "
                     f"{input.scope_value!r}; principal {auth.subject!r} doesn't have it",
                     authz.wielding_admits(auth),
+                    auth,
                 )
             )
 
-    input, row, erasure_id, now = await begin_erasure(input)
-    out = await run_saga(
-        input=input,
-        row=row,
-        erasure_id=erasure_id,
-        requested_at=now,
-        previously_completed=set(),
-    )
+    async with saga_session():
+        input, row, erasure_id, now = await begin_erasure(input)
+        out = await run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+        )
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
@@ -130,10 +134,15 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
         requester=requester,
         purge=True,
     )
-    input, row, erasure_id, now = await begin_erasure(input)
-    out = await run_saga(
-        input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
-    )
+    async with saga_session():
+        input, row, erasure_id, now = await begin_erasure(input)
+        out = await run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+        )
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
@@ -290,6 +299,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                     authz.unwielded_note(
                         f"erasure.export scope_type={input.scope_type!r} requires org admin",
                         authz.wielding_admits(auth),
+                        auth,
                     )
                 )
             hidden = set(await auth_context.restricted_namespaces_hidden_from(input.org))

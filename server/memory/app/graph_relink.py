@@ -34,6 +34,7 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.memory.app import (
     graph_holders,
@@ -109,6 +110,9 @@ async def relink(
     if not cursor.began:
         began = naive_utc_now().replace(microsecond=0).isoformat()
         progress.cursor = replace(cursor, began=began)
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return progress
     while True:
         at = progress.cursor
         names = await store.namespaces_from(
@@ -117,6 +121,8 @@ async def relink(
         for org, namespace in names[:_NAMESPACES]:
             if (org, namespace) != (progress.cursor.org, progress.cursor.namespace):
                 progress.cursor = _at_namespace(at, org, namespace)
+            if not org_registry.takes_work(org, refused):
+                continue  # its org is not active on this cell: the sweep passes it
             pass_context.set_namespace(namespace)
             if not await _relink_namespace(ch, progress, budget, page):
                 return progress

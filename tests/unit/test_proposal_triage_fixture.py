@@ -54,6 +54,28 @@ _BACKED: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         {"created_at": str(_NOW - timedelta(days=STALE_AFTER_DAYS)), "used_count": 0},
         {"used_count": 1},
     ),
+    "source_unavailable": (
+        {
+            "source": {
+                "source_class": "extracted",
+                "kind": "run",
+                "refs": [],
+                "state": "unavailable",
+            }
+        },
+        {
+            "source": {
+                "source_class": "extracted",
+                "kind": "run",
+                "refs": ["r-1"],
+                "state": "readable",
+            }
+        },
+    ),
+    "same_text_pending": (
+        {"same_text_keys": ["refund_window_copy"], "same_text_total": 1},
+        {"same_text_keys": [], "same_text_total": 0},
+    ),
 }
 # Four cases whose table is worked out by hand below: two keys one reviewer accepts, one
 # decided and one answering `changed`; one key a second person rejects; one key whose
@@ -170,6 +192,9 @@ def _listed(**served: Any) -> dict[str, Any]:
         "used_count": 1,
         "sensitivity": "",
         "checks": None,
+        "source": None,
+        "same_text_keys": [],
+        "same_text_total": 0,
         "created_at": str(_NOW - timedelta(days=1)),
         **served,
     }
@@ -177,7 +202,7 @@ def _listed(**served: Any) -> dict[str, Any]:
 
 def _advised(proposal: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
     """`proposal` with the reasons the server's `advise` gives for its fields."""
-    checks = proposal["checks"]
+    checks, source = proposal["checks"], proposal["source"]
     _, reasons = advise(
         ready=proposal["ready"],
         graded_passes=proposal["graded_passes"],
@@ -190,6 +215,8 @@ def _advised(proposal: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]
         created_at=datetime.fromisoformat(proposal["created_at"]),
         now=_NOW,
         checks_held=bool(checks) and checks["required"] and checks["state"] != "satisfied",
+        source_unavailable=bool(source) and source["state"] == "unavailable",
+        same_text=proposal["same_text_total"] > 0,
     )
     return {**proposal, "advice_reasons": [reason._asdict() for reason in reasons]}
 

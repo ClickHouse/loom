@@ -7,7 +7,7 @@ import json
 import re
 import time
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
@@ -209,6 +209,8 @@ async def _post(url: str, payload: dict[str, Any], timeout_s: float) -> dict[str
 
 
 class VertexLLMClient:
+    # The module that reports this client's usage (usage meter).
+    usage_reporter: ClassVar[str] = "server.llm.vertex"
     provider = "vertex"
 
     def __init__(self, model: str) -> None:

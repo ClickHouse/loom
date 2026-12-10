@@ -6,7 +6,7 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncGenerator, Iterator
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
@@ -60,6 +60,10 @@ def anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 class HTTPAgentModel:
+    # The module that reports this client's usage (usage meter): this one fills
+    # `Turn.usage`, and the answer's loop reports it.
+    usage_reporter: ClassVar[str] = "server.assistant.app.agent"
+
     def __init__(self, provider: str, model: str) -> None:
         self.provider, self.model = provider, model
 

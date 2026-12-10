@@ -13,6 +13,7 @@ from fastapi import Request, Response
 
 from server.auth import authz
 from server.auth.authz import ActedForRefused, may_act_in_org
+from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
@@ -24,7 +25,6 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
-from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.transport.mcp_config import (
@@ -169,7 +169,7 @@ def _refusal_body(
     itself when the token holds a `platform_admin` it does not wield
     (`authz.wielding_admits`): from the token and the name alone, so the answer is the same
     whether or not the namespace exists, and never above a read."""
-    msg = authz.unwielded_note(msg, authz.wielding_admits(auth, role, org, ns))
+    msg = authz.unwielded_note(msg, authz.wielding_admits(auth, role, org, ns), auth)
     body = {"error": msg, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": ns, **extra}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
@@ -346,11 +346,12 @@ def _requires_auth(method: str, mode: str) -> bool:
 def _oauth_challenge_header(request: Request) -> str:
     """`WWW-Authenticate` value pointing a native MCP connector at the
     protected-resource metadata, so it can discover the authorization server and
-    start the browser OAuth sign-in. Same issuer logic as the discovery routes
-    (`server.auth.oauth.issuer`) so the advertised URL can't drift."""
-    from server.auth.oauth import issuer
+    start the browser OAuth sign-in. Same base as the discovery route
+    (`server.auth.oauth.resource_base`) so the advertised URL can't drift: on an org
+    host its own metadata, whichever host signs in for it."""
+    from server.auth.oauth import resource_base
 
-    prm = f"{issuer(request)}/.well-known/oauth-protected-resource"
+    prm = f"{resource_base(request)}/.well-known/oauth-protected-resource"
     return f'Bearer resource_metadata="{prm}"'
 
 
@@ -426,9 +427,7 @@ def _reject_unauthenticated(
     on whether this deployment runs an authorization server.
     """
     if invalid_token_reason is None:  # a refused token was counted by _token_refused
-        from server.observability.metrics import record_auth_refusal
-
-        record_auth_refusal(None, transport="mcp")
+        _record_refusal(None, payload)
     response.status_code = 401
     response.headers["WWW-Authenticate"] = _bearer_challenge(
         request, invalid_token_reason=invalid_token_reason
@@ -436,11 +435,23 @@ def _reject_unauthenticated(
     return _err(_echo_request_id(payload), INVALID_REQUEST, message)
 
 
-def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dict[str, Any]:
-    """The 403 for a valid token MCP does not serve (an end-user token)."""
+def _record_refusal(error: BaseException | None, payload: Any) -> None:
+    """One `loom.auth.refusals` tick per tools/call the refused POST carried (`op`: each
+    would have written a counted ledger row), or one `other` tick for a POST with none
+    (initialize, tools/list, ping, a notification, a session's DELETE)."""
     from server.observability.metrics import record_auth_refusal
 
-    record_auth_refusal(error, transport="mcp")
+    messages = payload if isinstance(payload, list) else [payload]
+    calls = sum(1 for m in messages if isinstance(m, dict) and m.get("method") == "tools/call")
+    if calls:
+        record_auth_refusal(error, transport="mcp", surface="op", n=calls)
+    else:
+        record_auth_refusal(error, transport="mcp")
+
+
+def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dict[str, Any]:
+    """The 403 for a valid token MCP does not serve (an end-user token)."""
+    _record_refusal(error, payload)
     response.status_code = 403
     return _err(
         _echo_request_id(payload),
@@ -475,9 +486,8 @@ def _token_refused(
     not loaded yet is a 503 + Retry-After: the token may be good, and a 401 would
     make the client discard it and re-authenticate."""
     from server.auth.jwt import AuthUnavailable
-    from server.observability.metrics import record_auth_refusal
 
-    record_auth_refusal(error, transport="mcp")
+    _record_refusal(error, payload)
     if isinstance(error, AuthUnavailable):
         response.status_code = 503
         response.headers["Retry-After"] = "5"
@@ -531,7 +541,7 @@ async def _screen_tool_call(
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
         msg = authz.unwielded_note(
-            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth)
+            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth), auth
         )
         return _ok(
             req.get("id"),

@@ -27,6 +27,15 @@ _PATHS: dict[WorkerOperation, str] = {"live": "/v1/live", "check_access": "/v1/c
 _ENROLLMENT_PATH = "/v1/enroll"
 # not a setting: bounds the signed enrollment response and its JSON envelope
 _MAX_ENROLLMENT_BODY = 8192 + 64
+# A person's authorization, in the enrollment share. A start answers an address of at most
+# 8,192 characters and a key id; a finish answers a status and a generation; a revocation
+# answers a status and what became of the credential.
+AuthorizationOperation = Literal["authorize_start", "authorize_finish", "authorize_revoke"]
+_AUTHORIZATION: dict[AuthorizationOperation, tuple[str, int]] = {
+    "authorize_start": ("/v1/authorize/start", 8192 + 256),
+    "authorize_finish": ("/v1/authorize/finish", 256),
+    "authorize_revoke": ("/v1/authorize/revoke", 256),
+}
 # not a setting: enrollment is a rare setup step; two in flight per worker bound its pool share
 _ENROLLMENT_CAPACITY = 2
 # Access checks have slots apart from live reads, so neither refuses the other here: one
@@ -323,20 +332,35 @@ class WorkerReadChannel:
                 data.extend(chunk)
         return data
 
-    async def request_enrollment(self, worker_id: UUID, token: str) -> bytearray:
-        """Send an enrollment grant; its own small pool share keeps live reads unblocked."""
+    async def _setup_post(
+        self, worker_id: UUID, token: str, path: str, *, maximum: int, json_object: bool = False
+    ) -> bytearray:
+        """Send a setup grant in the enrollment share, under the channel's time bound."""
         if worker_id != self._worker_id or not token.isascii() or not 1 <= len(token) <= 8192:
             raise WorkerReadRefused("denied")
         try:
             with self._slot("enroll"), private_work():
                 async with asyncio.timeout(self._seconds):
-                    return await self._post(
-                        _ENROLLMENT_PATH, token, maximum=_MAX_ENROLLMENT_BODY, json_object=True
-                    )
+                    return await self._post(path, token, maximum=maximum, json_object=json_object)
         except (TimeoutError, httpx.TimeoutException):
             raise WorkerReadRefused("timeout") from None
         except httpx.HTTPError:
             raise WorkerReadRefused("unavailable") from None
+
+    async def request_enrollment(self, worker_id: UUID, token: str) -> bytearray:
+        """Send an enrollment grant; its own small pool share keeps live reads unblocked."""
+        return await self._setup_post(
+            worker_id, token, _ENROLLMENT_PATH, maximum=_MAX_ENROLLMENT_BODY, json_object=True
+        )
+
+    async def request_authorization(
+        self, worker_id: UUID, operation: AuthorizationOperation, token: str
+    ) -> bytearray:
+        """Send a grant that starts, finishes or revokes a person's authorization. The
+        grant holds everything the worker needs, so the request has no body; it takes an
+        enrollment slot, the same rare setup step."""
+        path, maximum = _AUTHORIZATION[operation]
+        return await self._setup_post(worker_id, token, path, maximum=maximum)
 
     @contextmanager
     def _slot(self, share: _Share) -> Iterator[None]:

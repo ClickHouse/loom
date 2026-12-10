@@ -3,8 +3,8 @@
 A schema check records which databases, tables, columns and types of a registered
 ClickHouse source a shared memory or a document depends on. A namespace admin writes the
 list; no model reads or extends it. A run compares the list with the source and stores
-what it saw. The group has four experimental operations; the dashboard calls `get` and
-`run` ([in the dashboard](#in-the-dashboard)):
+what it saw. The group has four experimental operations, and the dashboard calls each
+([in the dashboard](#in-the-dashboard)):
 
 | Operation                      | Role   | What it does                                                    |
 | ------------------------------ | ------ | --------------------------------------------------------------- |
@@ -16,7 +16,9 @@ what it saw. The group has four experimental operations; the dashboard calls `ge
 The run and the two reads are on every SDK and print whole through `loom call`, as in
 `loom call knowledge.schema_checks.run target_kind=document target_key=<source_uri>`,
 `loom call knowledge.schema_checks.get target_kind=document target_key=<source_uri>`
-and `loom call knowledge.schema_checks.list`.
+and `loom call knowledge.schema_checks.list`. `loom knowledge schema-checks list` prints
+the list one line a check, and `loom knowledge schema-checks run` runs one check or
+every check of a namespace ([scheduling](#scheduling)).
 
 A check is evidence about a source, kept beside the content it was written for. It
 changes no content and no review: no read, rank, expiry, pin, stewardship or
@@ -75,7 +77,9 @@ A writer of the namespace runs an attached check with `knowledge.schema_checks.r
 addressed as `get` addresses the target. The run reads the source once, judges each
 declared object and appends one result row. The answer carries the check (`item`) and
 the result, and is given only after the row is stored. A run that answers `drift` is a
-successful call: the outcome is in `result.outcome`, not in the status.
+successful call: the outcome is in `result.outcome`, not in the status. On the command
+line, `loom knowledge schema-checks run <target_key> --kind <kind> --namespace <namespace>`
+runs one target and exits with the code of its outcome ([scheduling](#scheduling)).
 
 A run refuses, in this order, and a refusal writes nothing and contacts no source:
 
@@ -180,10 +184,65 @@ same id used the same registration, and it is empty when none was live.
 
 ## Scheduling
 
-Loom runs no schedule. A scheduler calls `knowledge.schema_checks.list`, runs each
-target with `knowledge.schema_checks.run` and reads `result.outcome`. A 503 names the
-seconds to wait in `retry_after_s`. A 409 means the item changed or is gone: a
-namespace admin attaches the check again or detaches it.
+Loom runs no schedule. A scheduler runs one command, with a writer token of the
+namespace in `LOOM_API_KEY` and the server's URL in `LOOM_BASE_URL`:
+
+```bash
+loom knowledge schema-checks run --all --namespace <namespace>
+```
+
+The command is in the server package's `loom`, as `loom knowledge source` is. It reads
+`knowledge.schema_checks.list` once and calls `knowledge.schema_checks.run` for each
+listed target, one call at a time in the list's order. It sends every listed target, a
+`missing` or `out_of_date` one included: the server decides what can run. It exits with
+the highest code any target gave:
+
+| Code | Meaning                                                                                                                            |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Every check answered `passed`, or the namespace has none attached.                                                                 |
+| 1    | The command stopped before the end, or the list could not be read.                                                                 |
+| 2    | The command line is wrong, the token names no org and `--org` is not given, or an agent identity has no token. No request is sent. |
+| 3    | A check answered `unable`.                                                                                                         |
+| 4    | A check was not run, or its answer carried no outcome the command knows.                                                           |
+| 5    | A check answered `drift`.                                                                                                          |
+
+What the loop does with the answer of a run:
+
+| Answer                                | The loop                                                                                                                                                                                                                                                                         |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 200                                   | Prints the outcome and goes on.                                                                                                                                                                                                                                                  |
+| 409                                   | Reports the target as not run and goes on. A namespace admin attaches the check again or detaches it.                                                                                                                                                                            |
+| 422                                   | Reports the target as not run and goes on: the check was detached after the list was read, or an erasure reached the namespace.                                                                                                                                                  |
+| 503 or 429 that names `retry_after_s` | Waits the seconds named, at least one, and sends the call once more. The second answer stands: a second refusal is reported as not run, and the loop goes on.                                                                                                                    |
+| Any other answer                      | Stops. No Loom answer, 401, 403, 404 from a build without the operation and a 503 or 429 that names no wait are about the caller or the deployment, not about one target. The target the loop stopped at and every target after it are not called and are counted as unanswered. |
+
+One command sleeps at most 120 seconds in total. A wait that does not fit in what is
+left is not taken and the refusal stands, so a fleet that refuses every run with a
+30-second retry costs four waits, not one for each target.
+
+`run` is not idempotent, and its 503 carries `retryable: false`. The command sends the
+call again after the wait all the same: a run appends one result row and changes nothing
+else, and a target stores at most one result in 10 seconds.
+
+The loop runs one check at a time, so a source receives one check at a time from one
+command. A check lasts as long as its source read: at 2 seconds a check, 500 checks
+take about 17 minutes. While a source accepts connections and does not answer, each
+check ends at `knowledge_query_history_read_timeout_s`, 30 seconds by default, which is
+about 4 hours for 500 checks. Two commands running at once are safe: the claim on a
+target and the 10-second interval refuse the second caller with a 503, which it waits
+out once and then reports as not run.
+
+The command prints one tab-separated line for each target as its answer arrives: the
+word `passed`, `unable`, `drift` or `not_run`, the target's kind, key and agent, and a
+detail, which is the count of objects as declared, the reason, the number of findings or
+the refusal. Under a `drift` or an `unable` line it prints one line for each finding:
+the finding, the column as `database.table.column`, the declared type and the live
+type. The last line counts the targets listed, passed, unable, not run, drifted and
+unanswered. An answer that stops the loop is printed on the error stream with the
+target it stopped at and the number of targets never called. A character that is not
+printable is shown escaped, so a key stays on one line. The output holds what a viewer
+of the namespace reads through the operations, and no token. The command writes no
+file and keeps nothing between two runs.
 
 ## Limits
 
@@ -292,7 +351,72 @@ caller below writer sees it unavailable with the role it needs, and a check in s
 `out_of_date` offers no run, because the server refuses one until a namespace admin
 attaches the check to the current content. After a 503 the section shows the server's
 words and counts down the seconds the answer names before the button is available
-again. The section offers no write to the content and attaches no check.
+again. The section offers no write to the content.
+
+A namespace admin attaches, changes, keeps and detaches the check from the same section,
+through `knowledge.schema_checks.set`. Each control stays in view for every role: a
+caller below admin sees it unavailable with the role it needs.
+
+- **Attach check**, on a target with no check, and **Change check**, on one with a check,
+  open a dialog. It reads the namespace's registrations once
+  (`knowledge.query_history.list`) and offers them by name, with one that serves checks
+  only marked as such. Each row declares one column: a database picked from the chosen
+  registration's allowlist, a table, a column and an optional type. A namespace with no
+  registration gets a line that points to the Library's Query history panel and no form,
+  and a stored source that is no longer registered is said, with none selected. The
+  dialog checks only that a source is chosen and that every row names its database, table
+  and column: the name pattern, the limits and the allowlist are the server's.
+- The save carries the hash of the content on screen as `if_match_sha256`, never one read
+  for the purpose, so a check binds only content its admin looked at. A 409 says that the
+  content changed and to reload the item; a 422 that names a row (`objects[<n>]`) is
+  shown beside that row and any other over the rows; a 404 says that the item takes no
+  check. Every refusal keeps the rows as typed, and closing the dialog drops them.
+  Content served without a hash takes no check, so the three controls that bind content
+  are unavailable for it.
+- **Keep these objects for the current content** is offered in state `out_of_date`. One
+  click sends the stored source and the stored objects with the hash on screen, which
+  attaches the same declaration to the content as it is now; the state is then
+  `never_run`.
+- **Detach** asks first, then sends an empty `objects` with no hash and no source. Results
+  already recorded are kept. A check in state `missing` offers Detach alone.
+
+The source's name is shown to every reader of the item, which the dialog says above its
+buttons. The dialog shows a registration's name and databases and sends its name: the
+host, the account and the password stay on the server.
+
+### The Schema checks tab
+
+The Review queue's **Schema checks** tab, at `/admin/review_queue?tab=schema_checks`,
+lists every check attached in the namespace, so a check that drifted, could not run or
+was left on earlier content is seen without opening its item. Every role that reads the
+namespace sees the tab. Nothing is read until it opens; it then calls
+`knowledge.schema_checks.list` for the page's namespace with the caller's role, and
+again when the filter changes and after a detach.
+
+- Above the list, the number of attached checks (`counts.total`) and one chip for each
+  state with its number from `counts.by_state`, in the order `drift`, `unable`,
+  `out_of_date`, `missing`, `never_run`, `passed`. The numbers cover the whole
+  namespace whatever the filter, as the operation answers them.
+- A chip filters the list to its state, and several may be chosen. The choice is sent as
+  the operation's `state` list and kept in the address as `check_state`, the states
+  joined by commas (`?tab=schema_checks&check_state=drift,unable`); a value that is no
+  state is dropped. Opening another tab or switching namespace removes it.
+- A row shows the target's key (a **Document** badge for a document, the agent for a
+  memory that has one), the registration's name, the state in the section's words with
+  the reason for `unable`, and when the newest result was checked, marked when it is of
+  earlier content or of an earlier definition.
+- A row opens its document's preview or its memory's drawer with the Schema check
+  section open, where the check is run, changed or detached.
+- A check in state `missing` has nothing to open, so its row offers **Detach**. It stays
+  in view for every role, unavailable below admin with the role it needs. It asks first,
+  sends an empty `objects` through `knowledge.schema_checks.set` and reads the list
+  again; a refusal is said and the row stays. Results already recorded are kept.
+
+The list is whole, at most 500 rows, and the tab draws 50 at a time. A namespace with no
+check says where one is attached, a filter that matches none offers to clear it, a failed
+read shows the failure with **Retry**, and a server that does not serve the operation
+gets its own line. The tab counts and derives nothing, and it adds nothing to the Review
+queue's count in the rail.
 
 ## From a failed check to a report
 
@@ -335,6 +459,10 @@ that moment, and it costs the list's one statement on the table and its head rea
 for each namespace the pass derives. The task holds the number alone. The key is left
 out while a live replica is older than the table, and a count that cannot be read ends
 the namespace's turn in that pass with nothing posted.
+
+Without opening its item, a failing check is seen in two places: this count in the week's
+task, and [the Schema checks tab](#the-schema-checks-tab) of the Review queue, which names
+each check and its state.
 
 ## Bounds
 
@@ -626,6 +754,8 @@ report; nothing is gated (rule 145).
   models.
 - `server/knowledge/app/report_refs.py` — the read of a `schema_check:` reference a
   report cites.
+- `server/cli/knowledge_schema_checks.py` — `loom knowledge schema-checks`: the list,
+  the loop over its targets, the waits and the exit code.
 - `server/knowledge/app/query_history_sources.py` — the registration and its two forms.
 - `server/memory/app/stewardship.py`, `server/knowledge/app/document_reads.py` — the
   head readers.

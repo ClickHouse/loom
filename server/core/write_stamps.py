@@ -1,0 +1,126 @@
+"""loom.namespace_write_stamps — when a namespace last received ClickHouse rows, on the
+Postgres clock every replica shares.
+
+Under the Postgres authority each namespace has one stamp row, only ever raised. The
+transaction that clears a searched delivery raises it before its commit, as does a
+transaction that holds a direct write (a ClickHouse insert no delivery publishes); a
+direct write outside any transaction raises it in a transaction of its own before the
+write returns. A raise is skipped while the stamp is within `SLACK_S` of the statement's
+time, so a stamp may trail the namespace's last write by that much: a reader must widen
+its window by it. It is kept for a search to tell whether its legs must read sequentially.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
+
+TABLE = "loom.namespace_write_stamps"
+
+# Every row of these is a direct write. A loom.memory row is a delivery's publication,
+# and a loom.memory_embeddings row is one too, but for the shared mirror (`direct_pairs`).
+DIRECT_TABLES = frozenset(
+    {
+        "loom.shared",
+        "loom.memory_chunks",
+        "loom.memory_evidence",
+        "loom.memory_records",
+        "loom.session_summaries",
+    }
+)
+EMBEDDINGS = "loom.memory_embeddings"
+
+# A stamp this close to the statement's time is left as it is. The row lock of a raise
+# is held through the commit and its standby wait, so raising on every write would
+# commit a namespace's writers one at a time.
+SLACK_S = 1  # not a setting: a reader on any replica widens its window by every writer's slack
+
+# One statement, its rows locked in byte order, so two writers cannot deadlock over
+# stamps. The freshness check reads without a lock. statement_timestamp(), not now():
+# the transaction's start may come before ClickHouse acknowledged the rows.
+RAISE_SQL = (
+    f"INSERT INTO {TABLE} AS s (org, namespace, stamp) "
+    "SELECT k.org, k.namespace, statement_timestamp() "
+    "FROM unnest($1::text[], $2::text[]) AS k(org, namespace) "
+    f"WHERE NOT EXISTS (SELECT 1 FROM {TABLE} f "
+    "WHERE f.org = k.org AND f.namespace = k.namespace "
+    f"AND f.stamp >= statement_timestamp() - make_interval(secs => {SLACK_S})) "
+    'ORDER BY k.org COLLATE "C", k.namespace COLLATE "C" '
+    "ON CONFLICT (org, namespace) DO UPDATE SET stamp = GREATEST(s.stamp, EXCLUDED.stamp)"
+)
+
+Pair = tuple[str, str]
+
+
+class Noted:
+    """The stamps of one open `pg.transaction()` block, raised once before its commit."""
+
+    def __init__(self) -> None:
+        self.pairs: set[Pair] = set()
+        self.open = True
+
+
+_noted: ContextVar[Noted | None] = ContextVar("write_stamps_noted", default=None)
+
+
+async def raise_stamps(conn: Any, pairs: Iterable[Pair]) -> None:
+    """Raise the stamp of each (org, namespace) to the statement's time, on `conn`, unless
+    it is within `SLACK_S` of it."""
+    keys = list(set(pairs))
+    if keys:
+        await conn.execute(RAISE_SQL, [k[0] for k in keys], [k[1] for k in keys])
+
+
+def direct_pairs(table: str, rows: Sequence[Mapping[str, Any]]) -> set[Pair]:
+    """The (org, namespace) pairs a direct write into `table` stamps. A row without both
+    has no namespace to stamp."""
+    if table == EMBEDDINGS:
+        rows = [r for r in rows if r.get("scope") == "shared"]
+    elif table not in DIRECT_TABLES:
+        return set()
+    pairs = {(str(r.get("org") or ""), str(r.get("namespace") or "")) for r in rows}
+    return {(org, ns) for org, ns in pairs if org and ns}
+
+
+@contextmanager
+def collecting() -> Iterator[Noted]:
+    """Open the stamp set of a `pg.transaction()` block for its body."""
+    noted = Noted()
+    token = _noted.set(noted)
+    try:
+        yield noted
+    finally:
+        noted.open = False
+        _noted.reset(token)
+
+
+def note(pairs: Iterable[Pair]) -> bool:
+    """Add pairs to the innermost open block's set. False when there is none, or its set
+    was already raised (a task that outlived its block)."""
+    noted = _noted.get()
+    if noted is None or not noted.open:
+        return False
+    noted.pairs.update(pairs)
+    return True
+
+
+async def raise_noted(conn: Any, noted: Noted) -> None:
+    """Close the block's set and raise it on the block's connection."""
+    noted.open = False
+    await raise_stamps(conn, noted.pairs)
+
+
+async def stamp_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    """After a direct write returned: note its stamps into the open block, which raises
+    them before its commit, else raise them now in a transaction of their own."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return
+    pairs = direct_pairs(table, rows)
+    if not pairs or note(pairs):
+        return
+    async with pg.transaction() as conn:
+        await raise_stamps(conn, pairs)

@@ -15,31 +15,48 @@ namespace's daily cost cap are read again, and one that cannot be read sends not
 A stored opinion holds the proposal's id, a keyed hash of its content hash, the two
 codes and the guide's revision: no value and no word the model wrote. A proposal the
 step took up and has no opinion on is stored by the same id, hash and revision, and
-the next pass takes it up after the others (docs/architecture/curator.md).
+the next pass takes it up after the others.
+
+A stored request for opinions runs the same step for the proposals its row names, and
+its row holds the answers as a pass's row does. A named proposal is asked about while
+it holds the content the request was filed on and no row stores an opinion on it at
+this revision of the guide. The step and `curator.status` read a namespace's newest
+pass rows and its newest request rows, each range under its own bound
+(docs/architecture/curator.md).
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import heapq
 import hmac
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core.ch import own_write_reads
 from server.core.naming import is_reserved_name
 from server.llm import client as llm_client
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
-from server.memory.api.models_curator import CuratorCode, CuratorOpinion, CuratorOpinions
+from server.memory.api.models_curator import (
+    CuratorCode,
+    CuratorOpinion,
+    CuratorOpinions,
+    CuratorWithheldOpinion,
+)
 from server.memory.app import curator_gates as gates
 from server.memory.domain import curator as codes
 from server.memory.domain.curator_prompts import (
+    EVIDENCE_CHANGED,
     OPINION_SYSTEM,
     PROMPT_VERSION,
+    PROPOSAL_CHANGED,
     REASON_TITLES,
     VERDICT_TITLES,
+    WITHHELD_TITLES,
     opinion_user,
     parse_opinion,
 )
@@ -51,7 +68,12 @@ from server.observability.events import get_emitter
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 from server.tasks.app import run
-from server.tasks.domain.session_runs import PASS_AGENT
+from server.tasks.domain.session_runs import (
+    PASS_AGENT,
+    is_request_run_id,
+    pass_started_s,
+    request_filed_s,
+)
 from server.workers import pass_context
 from server.workers.cost_event import emit_worker_cost_event_for
 
@@ -75,6 +97,8 @@ class ModelWork:
     unanswered: list[dict[str, Any]] = field(default_factory=list)
     # The namespace's mode was no longer `assist` before a call.
     mode_changed: bool = False
+    # A call's model has no price, so `spend_usd` is not what the calls cost.
+    unpriced: bool = False
 
     def metadata(self) -> dict[str, Any]:
         """The keys the step adds to its pass row's metadata."""
@@ -151,17 +175,62 @@ def _unanswered_of(metadata: Mapping[str, Any]) -> list[tuple[str, str, int]]:
     return out
 
 
+def answered(metadata: Mapping[str, Any]) -> int:
+    """The opinions a pass row's or a request row's metadata stores."""
+    return len(_opinions_of(metadata))
+
+
+def _written_s(row: Mapping[str, Any]) -> tuple[int, bool]:
+    """Where a row of the lookback sorts: the second its id names, and whether it is a
+    request's, which goes before a pass of the same second."""
+    run_id = str(row["run_id"])
+    if is_request_run_id(run_id):
+        return request_filed_s(run_id), True
+    return pass_started_s(run_id), False
+
+
 async def _lookback(org: str, namespace: str) -> list[dict[str, Any]]:
-    """The metadata of the namespace's last `OPINION_LOOKBACK_ROWS` passes, the newest
-    pass first. The rows are read through the statement every read of a pass uses, so
-    an opinion planted under a pass-shaped id is never read."""
-    rows = await run.pass_rows(org, [namespace], 0, codes.OPINION_LOOKBACK_ROWS)
+    """The metadata of the namespace's last `OPINION_LOOKBACK_ROWS` passes and of its
+    last `REQUEST_LOOKBACK_ROWS` requests for opinions, the newest row first. Each
+    range has its own bound, so requests push no pass out of the read. The rows are
+    read through the statement every read of a pass uses and the one every read of a
+    request uses, so an opinion planted under an id of either shape is never read."""
+    passes, requests = await asyncio.gather(
+        run.pass_rows(org, [namespace], 0, codes.OPINION_LOOKBACK_ROWS),
+        run.request_rows(org, [namespace], 0, codes.REQUEST_LOOKBACK_ROWS),
+    )
+    # Each statement answers newest first: one merge of the two, no sort.
+    rows = heapq.merge(requests, passes, key=_written_s, reverse=True)
     return [run.pass_metadata(row) for row in rows]
 
 
 async def _stored(org: str, namespace: str) -> list[_Stored]:
-    """The opinions of the namespace's last passes, the newest pass first."""
+    """The opinions of the namespace's last passes and requests, the newest row first."""
     return [o for metadata in await _lookback(org, namespace) for o in _opinions_of(metadata)]
+
+
+async def _landed_lookback(org: str, namespace: str) -> list[dict[str, Any]]:
+    """`_lookback` as of every write that landed, for the worker's step. A tick closes
+    a request a moment before the namespace's pass reads what was asked: read from a
+    replica that has not caught up, the pass would ask about each proposal again."""
+    with own_write_reads():
+        return await _lookback(org, namespace)
+
+
+def _opinion_keys(lookback: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, int]]:
+    """What the rows of `lookback` hold an opinion on: each as the proposal's id, the
+    hash prefix of its content and the guide's revision."""
+    return {
+        (o.memory_id, o.hash_prefix, o.guide_revision) for m in lookback for o in _opinions_of(m)
+    }
+
+
+async def opinion_keys(org: str, namespace: str) -> set[tuple[str, str, int]]:
+    """What the namespace's lookback holds an opinion on, as of every write that
+    landed: a proposal whose id, hash prefix and guide revision are in it is not asked
+    about again. The step's selection and the plan of `curator.opinions_request` both
+    read it here, so a request names no proposal the worker would pass over."""
+    return _opinion_keys(await _landed_lookback(org, namespace))
 
 
 async def _under_cap(org: str, namespace: str) -> bool:
@@ -180,10 +249,8 @@ async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[
     rows = await store.opinion_rows(org, namespace, limit=int(settings.memory_proposals_scan_cap))
     if not rows:
         return []
-    passes = await _lookback(org, namespace)
-    asked = {
-        (o.memory_id, o.hash_prefix, o.guide_revision) for m in passes for o in _opinions_of(m)
-    }
+    passes = await _landed_lookback(org, namespace)
+    asked = _opinion_keys(passes)
     unanswered = {key for m in passes for key in _unanswered_of(m)}
     todo = [
         {**r, "hash_prefix": hash_prefix(r["content_sha256"])} for r in rows if r["content_sha256"]
@@ -192,6 +259,39 @@ async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[
     # A stable sort: each of the two groups stays newest first.
     todo.sort(key=lambda r: (r["id"], r["hash_prefix"], guide_revision) in unanswered)
     return todo[: codes.OPINIONS_A_PASS]
+
+
+async def _chosen(
+    org: str, namespace: str, guide_revision: int, chosen: Sequence[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The proposals a request names that are still to ask about, in the request's
+    order: each `(id, hash prefix)` of `chosen` whose row is a pending proposal a model
+    may be sent, holds the content the prefix was taken of, and has no stored opinion
+    on it at this revision of the guide. The rows are read by id in the namespace, so
+    an id of another namespace or of a row no model may be sent names nothing. The
+    bound is the step's own, whatever the row names: the first `OPINIONS_A_PASS`
+    distinct ids, as many as a pass takes up, each with the prefix it is first named
+    with."""
+    first: dict[str, str] = {}
+    for memory_id, prefix in chosen:
+        first.setdefault(memory_id, prefix)
+    chosen = list(first.items())[: codes.OPINIONS_A_PASS]
+    ids = [memory_id for memory_id, _ in chosen]
+    if not ids:
+        return []
+    rows = {
+        r["id"]: {**r, "hash_prefix": hash_prefix(r["content_sha256"])}
+        for r in await store.opinion_rows(org, namespace, limit=len(ids), ids=ids)
+        if r["content_sha256"]
+    }
+    asked = await opinion_keys(org, namespace)
+    return [
+        rows[memory_id]
+        for memory_id, prefix in chosen
+        if memory_id in rows
+        and rows[memory_id]["hash_prefix"] == prefix
+        and (memory_id, prefix, guide_revision) not in asked
+    ]
 
 
 async def _ask(
@@ -226,6 +326,7 @@ async def _ask(
             )
     finally:
         work.spend_usd += spend.cost_usd
+        work.unpriced |= not all(cost_accumulator.is_priced(model) for model in spend.by_model)
         emit_worker_cost_event_for(
             org=org, namespace=namespace, operation=OPERATION, started=started, agent=PASS_AGENT
         )
@@ -256,12 +357,18 @@ async def gate(org: str, namespace: str, work: ModelWork) -> bool:
     return False
 
 
-async def run_step(org: str, namespace: str, began: float) -> ModelWork:
+async def run_step(
+    org: str, namespace: str, began: float, *, chosen: Sequence[tuple[str, str]] | None = None
+) -> ModelWork:
     """The model step of the pass that began at `began` (monotonic): ask about the
     eligible proposals one at a time, and answer what the pass row stores of it. A gate
     that stops the step, a failed call and an answer outside the closed sets leave the
     pass as it is: the proposals not reached wait for the next pass. A proposal whose
-    text reads as `high` is passed over, so nothing of it is sent."""
+    text reads as `high` is passed over, so nothing of it is sent.
+
+    With `chosen`, the step of a request for opinions taken at `began`: it asks about
+    the proposals the request names, each by its id and the hash prefix of the content
+    the request was filed on, and about no other. Every gate and bound is the pass's."""
     work = ModelWork()
     if not await gates.provider():
         work.code = codes.MODEL_NO_PROVIDER
@@ -274,7 +381,11 @@ async def run_step(org: str, namespace: str, began: float) -> ModelWork:
     # model.
     if guide is None or is_reserved_name(namespace):
         return work
-    todo = await _eligible(org, namespace, guide.revision)
+    todo = await (
+        _eligible(org, namespace, guide.revision)
+        if chosen is None
+        else _chosen(org, namespace, guide.revision, chosen)
+    )
     texts = await store.opinion_texts(org, namespace, todo, chars=codes.OPINION_TEXT_MAX)
     capture = await capture_consent.resolve_or_off(org, namespace) if texts else "off"
     # Calls in a row that raised or ran out of time.
@@ -282,7 +393,7 @@ async def run_step(org: str, namespace: str, began: float) -> ModelWork:
     for row in todo:
         text = texts.get(row["id"])
         if not text:
-            continue  # rewritten, decided or marked high since it was listed
+            continue  # empty, or rewritten, decided or marked high since it was listed
         taken = {"memory_id": row["id"], "hash_prefix": row["hash_prefix"]}
         # The mark is its writer's word, and a deployment can leave every row unmarked:
         # the text is read here, whatever the row says.
@@ -326,11 +437,17 @@ async def run_step(org: str, namespace: str, began: float) -> ModelWork:
 
 
 async def current_opinions(org: str, namespace: str) -> CuratorOpinions:
-    """The stored opinions that still answer their proposal, the newest proposal first:
-    of each pending proposal a model may be sent, the newest opinion whose hash prefix
-    matches the proposal's content now. None outside `assist` mode, without a guide or
+    """The stored opinions of the pending proposals a model may be sent, the newest
+    proposal first. A verdict is served only for a proposal's content now at the
+    guide's revision now: the newest opinion whose hash prefix and guide revision are
+    both the current ones. A proposal with stored opinions and none of that kind is
+    listed as withheld, with `evidence_changed` when one of them is on its content now
+    and `proposal_changed` otherwise. Nothing outside `assist` mode, without a guide or
     with no such proposal. With more such proposals than one listing reads the section
-    answers `too_large`: a cut list would read as complete."""
+    answers `too_large`: a cut list would read as complete.
+
+    The guide is read last and sequentially: a revision saved while the opinions were
+    read, or a moment ago on another replica, is the one the comparison uses."""
     if await store.pass_mode(org, namespace) != codes.MODE_ASSIST:
         return CuratorOpinions()
     cap = int(settings.memory_proposals_scan_cap)
@@ -339,26 +456,49 @@ async def current_opinions(org: str, namespace: str) -> CuratorOpinions:
         return CuratorOpinions(unavailable=codes.TOO_LARGE)
     if not rows:
         return CuratorOpinions()
-    guide = await gates.guide(org, namespace)
+    stored = await _stored(org, namespace)
+    with own_write_reads():
+        guide = await gates.guide(org, namespace)
     if guide is None:
         return CuratorOpinions()
-    newest: dict[tuple[str, str], _Stored] = {}
-    for stored in await _stored(org, namespace):
-        newest.setdefault((stored.memory_id, stored.hash_prefix), stored)
-    items = []
-    for r in rows:
-        o = newest.get((r["id"], hash_prefix(r["content_sha256"])))
-        if o is None:
+    # The keyed prefix cannot be computed in a statement: the key never leaves the
+    # process.
+    current = {r["id"]: hash_prefix(r["content_sha256"]) for r in rows}
+    served: dict[str, _Stored] = {}
+    # Proposals with a stored opinion on other text or another revision, each with
+    # whether one of those opinions is on its content now.
+    unserved: dict[str, bool] = {}
+    for o in stored:
+        prefix = current.get(o.memory_id)
+        if prefix is None:
             continue
-        items.append(
-            CuratorOpinion(
-                memory_id=o.memory_id,
-                memory_key=r["memory_key"],
-                verdict=CuratorCode(code=o.verdict, title=VERDICT_TITLES[o.verdict]),
-                reason=CuratorCode(code=o.reason, title=REASON_TITLES[o.reason]),
-                guide_revision=o.guide_revision,
-                prompt_version=o.prompt_version,
-                earlier_guide=o.guide_revision != guide.revision,
+        same_text = o.hash_prefix == prefix
+        if same_text and o.guide_revision == guide.revision:
+            served.setdefault(o.memory_id, o)
+        else:
+            unserved[o.memory_id] = unserved.get(o.memory_id, False) or same_text
+    out = CuratorOpinions()
+    for r in rows:
+        said = served.get(r["id"])
+        if said is not None:
+            out.items.append(
+                CuratorOpinion(
+                    memory_id=said.memory_id,
+                    memory_key=r["memory_key"],
+                    verdict=CuratorCode(code=said.verdict, title=VERDICT_TITLES[said.verdict]),
+                    reason=CuratorCode(code=said.reason, title=REASON_TITLES[said.reason]),
+                    guide_revision=said.guide_revision,
+                    prompt_version=said.prompt_version,
+                )
             )
-        )
-    return CuratorOpinions(items=items)
+        elif r["id"] in unserved:
+            reason = EVIDENCE_CHANGED if unserved[r["id"]] else PROPOSAL_CHANGED
+            out.withheld.append(
+                CuratorWithheldOpinion(
+                    memory_id=r["id"],
+                    memory_key=r["memory_key"],
+                    reason=reason,
+                    title=WITHHELD_TITLES[reason],
+                )
+            )
+    return out

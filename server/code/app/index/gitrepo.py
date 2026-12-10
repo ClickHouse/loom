@@ -33,11 +33,13 @@ _SHA40 = re.compile(r"[0-9a-f]{40}")
 
 
 class GitError(RuntimeError):
-    """A git call that failed; `returncode` is git's exit status when git exited."""
+    """A git call that failed; `returncode` is git's exit status when git exited, and
+    `stderr` what it printed there."""
 
-    def __init__(self, message: str, returncode: int | None = None) -> None:
+    def __init__(self, message: str, returncode: int | None = None, stderr: str = "") -> None:
         super().__init__(message)
         self.returncode = returncode
+        self.stderr = stderr
 
 
 class ArgumentsTooLong(GitError):
@@ -48,7 +50,12 @@ class PathsTooLong(ArgumentsTooLong):
     """One whose paths alone are past it, whatever else it is given."""
 
 
-class GrepTimedOut(GitError):
+class GitTimedOut(GitError):
+    """A git call that ran past its time limit; whether that is a limit or a failed read
+    is the caller's to say."""
+
+
+class GrepTimedOut(GitTimedOut):
     """A `git grep` that ran past its time."""
 
 
@@ -106,13 +113,23 @@ def is_local_remote(remote: str) -> bool:
     return bool(remote) and "://" not in remote and ":" not in remote.split("/", 1)[0]
 
 
+def job_remote(remote: str) -> str:
+    """`remote` as a repository job names it and `remote_access` mounts it: a local
+    path made absolute, since a macOS job runs in its scratch directory. A `file://`
+    URL already names an absolute path, as git reads it."""
+    if is_local_remote(remote) and not remote.startswith("file://"):
+        return os.path.abspath(remote)
+    return remote
+
+
 def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, str]:
     """The environment every repository-job git runs with. It inherits nothing
-    from the server but PATH, HOME, LANG and TMPDIR; no system or global git
-    config is read; only the https and ssh transports are allowed (plus local
-    paths when `remote` itself is one), so `ext::`, `file://` and the rest are
-    refused for submodules and redirects too. GIT_TERMINAL_PROMPT=0 makes a
-    missing credential a failure, not a hang.
+    from the server but PATH, HOME, LANG and TMPDIR; git's messages are English
+    (LC_MESSAGES=C), since callers match their text; no system or global git config
+    is read; only the https and ssh transports are allowed (plus local paths when
+    `remote` itself is one), so `ext::`, `file://` and the rest are refused for
+    submodules and redirects too. GIT_TERMINAL_PROMPT=0 makes a missing credential a
+    failure, not a hang.
 
     `token` rides an `http.<url>.extraheader` keyed to the remote's owner
     (`https://host/owner/`; the whole host for a remote with no owner path), so
@@ -122,6 +139,7 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     Git matches the prefix byte for byte, so an owner spelled in another case
     gets none either."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TMPDIR") if k in os.environ}
+    env["LC_MESSAGES"] = "C"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
@@ -174,7 +192,7 @@ def remote_access(remote: str, proxy_identity: str = "") -> RemoteAccess:
     LOOM_CODE_GIT_PROXY_URL, through that proxy as `proxy_identity` (the entry's
     `git_proxy_identity`; '' is the deployment's default)."""
     if is_local_remote(remote):
-        return {"readonly": [Path(remote.removeprefix("file://")).absolute()]}
+        return {"readonly": [Path(job_remote(remote).removeprefix("file://"))]}
     return {
         "network": True,
         "allow_remote_port": remote_port(remote),
@@ -269,6 +287,13 @@ async def _git(
     defaults to `code_git_timeout_s`."""
     if timeout_s is None:
         timeout_s = settings.code_git_timeout_s
+    if remote:
+        # A repository job runs in its scratch directory on macOS: a relative path
+        # would name a directory there.
+        git_dir = await asyncio.to_thread(os.path.abspath, git_dir)
+        named = job_remote(remote)
+        args = tuple(named if a == remote else a for a in args)
+        remote = named
     extra = upload_pack_args(remote)
     argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, args[0], *extra, *args[1:]]
     label = " ".join(args[:2])
@@ -291,14 +316,11 @@ async def _git(
         try:
             out, err = await communicate_or_kill(proc, stdin, timeout_s=timeout_s)
         except TimeoutError:
-            raise GitError(f"git {label} timed out after {timeout_s}s") from None
+            raise GitTimedOut(f"git {label} timed out after {timeout_s}s") from None
         returncode = proc.returncode
     if returncode != 0:
-        raise GitError(
-            f"git {' '.join(args[:3])} rc={returncode}: "
-            f"{_redact(err.decode('utf-8', 'replace'), token)[:500]}",
-            returncode,
-        )
+        stderr = _redact(err.decode("utf-8", "replace"), token)[:500]
+        raise GitError(f"git {' '.join(args[:3])} rc={returncode}: {stderr}", returncode, stderr)
     return out.decode("utf-8", "replace")
 
 
@@ -329,7 +351,7 @@ async def _network_git(
             **remote_access(remote, proxy_identity),
         )
     except TimeoutError:
-        raise GitError(f"git {label} timed out after {timeout_s}s") from None
+        raise GitTimedOut(f"git {label} timed out after {timeout_s}s") from None
     except GitProxyRefused as e:
         # The fixed reason, as any failed fetch: the tier's health records it.
         raise GitError(e.reason) from None
@@ -352,7 +374,7 @@ async def _read_until(
 ) -> tuple[bool, int | None, bytes]:
     """Run a read-only git command and hand each piece of its stdout to `take`, which
     says whether to stop: (stopped, the exit code, stderr). A stopped command is killed;
-    either way it is reaped. A timeout is a GitError."""
+    either way it is reaped. A timeout is a GitTimedOut."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,
@@ -371,7 +393,7 @@ async def _read_until(
                 stopped = take(piece)
     except TimeoutError:
         await _kill(proc)
-        raise GitError(f"git {args[0] if args else ''} timed out") from None
+        raise GitTimedOut(f"git {args[0] if args else ''} timed out") from None
     except BaseException:
         await _kill(proc)
         raise
@@ -387,7 +409,7 @@ async def _read_until(
 
 def _git_error(returncode: int | None, err: bytes) -> GitError:
     msg = err.decode("utf-8", "replace").strip()[:500]
-    return GitError(msg or f"git exited {returncode}")
+    return GitError(msg or f"git exited {returncode}", returncode, msg)
 
 
 async def run_bounded(
@@ -503,7 +525,7 @@ async def is_ancestor(
     try:
         await communicate_or_kill(proc, timeout_s=timeout_s)
     except TimeoutError:
-        raise GitError("git merge-base --is-ancestor timed out") from None
+        raise GitTimedOut("git merge-base --is-ancestor timed out") from None
     if proc.returncode == 0:
         return True
     if proc.returncode == 1:
@@ -832,21 +854,25 @@ async def fetch_pull_heads(
 
 async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     """Full ref name -> tip sha of the clone's `refs` (`refs/heads/<branch>`,
-    `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent."""
-    try:
-        out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
-    except GitError:
-        return {}
+    `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent. A
+    failed read raises GitError: for-each-ref exits 0 for a missing ref."""
+    out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
     tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
     return {ref: tips[ref] for ref in refs if ref in tips}
 
 
 async def merge_base(git_dir: str, a: str, b: str) -> str:
-    """`git merge-base a b`, '' when unrelated or unknown."""
-    try:
-        return (await _git(git_dir, "merge-base", _rev(a), _rev(b))).strip()
-    except GitError:
+    """`git merge-base a b`; '' when the histories are unrelated (a quiet exit 1) or a value
+    is no revision. A failed read raises GitError, an exit that names a commit git could
+    not read included (exit 1 with stderr on older git)."""
+    if not (_is_rev(a) and _is_rev(b)):
         return ""
+    try:
+        return (await _git(git_dir, "merge-base", a, b)).strip()
+    except GitError as e:
+        if e.returncode == 1 and not e.stderr.strip():
+            return ""
+        raise
 
 
 async def diff_name_only(
@@ -878,7 +904,16 @@ async def missing_commits(git_dir: str, shas: list[str]) -> list[str]:
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
 
 
+async def branch_tip(git_dir: str, branch: str) -> str:
+    """The tip of `refs/heads/<branch>`; '' when the mirror lacks the branch. A failed read
+    raises GitError."""
+    ref = f"refs/heads/{branch}"
+    return (await ref_tips(git_dir, ref)).get(ref, "")
+
+
 async def head_sha(git_dir: str, branch: str) -> str:
+    """The tip of `refs/heads/<branch>`; a missing branch raises GitError (`branch_tip`
+    answers '' for it)."""
     return (await _git(git_dir, "rev-parse", f"refs/heads/{branch}")).strip()
 
 
@@ -939,9 +974,9 @@ async def commit_count_between(git_dir: str, since_sha: str, until_sha: str) -> 
 
 
 async def holds_commit(git_dir: str, sha: str, *, timeout_s: float | None = None) -> bool:
-    """Whether the mirror holds commit `sha`. False when git read the mirror and found no
-    such commit (exit 1), a miss; GitError when git cannot read the mirror (exit 128) or
-    `sha` is no object id."""
+    """Whether the mirror holds commit `sha`. False on exit 1, where git found no commit
+    by that id: none at all, another kind of object, or one it could not read; GitError
+    when git cannot read the mirror (exit 128) or `sha` is no object id."""
     try:
         await _git(
             git_dir,
@@ -1276,7 +1311,7 @@ async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> by
     try:
         out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
     except TimeoutError:
-        raise GitError(f"git cat-file {path} timed out") from None
+        raise GitTimedOut(f"git cat-file {path} timed out") from None
     if proc.returncode != 0:
         return None
     return out
@@ -1299,7 +1334,7 @@ async def _rev_parse(git_dir: str, spec: str, env: dict[str, str]) -> str | None
     try:
         out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
     except TimeoutError:
-        raise GitError("git rev-parse timed out") from None
+        raise GitTimedOut("git rev-parse timed out") from None
     return out.decode("utf-8", "replace").strip() if proc.returncode == 0 else None
 
 
@@ -1308,6 +1343,8 @@ async def _capped_blob(
 ) -> bytes | None:
     """`show_file` under a cap: one `git cat-file --batch` names the object's type and
     size before its bytes, and the read stops at the cap's verdict."""
+    if path.startswith(("./", "../")):  # git's relative syntax, refused in a bare mirror
+        return None
     env = auth_env() if env is None else env
     spec = f"{sha}:{path}"
     if "\n" in spec or spec.endswith("\r"):  # --batch reads lines, a CR before LF dropped
@@ -1338,6 +1375,8 @@ async def _capped_blob(
                 parts = (await proc.stdout.readline()).split()
             except ValueError:  # a line past the stream limit echoes a long missing spec
                 return None
+            if not parts:  # git died before it answered: no answer of absence
+                raise GitError(f"git cat-file {path}: no reply")
             if len(parts) != 3 or parts[1] != b"blob" or not parts[2].isdigit():
                 # a missing reply is the whole output; a directory's tree, however
                 # large, is left unread with the process killed
@@ -1351,7 +1390,7 @@ async def _capped_blob(
             whole = True
             return data
     except TimeoutError:
-        raise GitError(f"git cat-file {path} timed out") from None
+        raise GitTimedOut(f"git cat-file {path} timed out") from None
     except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError) as e:
         raise GitError(f"git cat-file {path} failed: {type(e).__name__}") from None
     finally:

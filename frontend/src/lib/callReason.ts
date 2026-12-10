@@ -60,6 +60,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.inspect": "viewer",
   "namespace.tune": "viewer",
   "namespace.worklist": "viewer",
+  // The tune card's tick boxes and "Apply selected".
+  "namespace.tune_apply": "writer",
   // The Assistant page's chat: its route admits whom `assistant.ask` admits.
   "assistant.ask": "viewer",
   // The inspector's Rename and Pin; its and the Memories list's Restore, and the Review
@@ -137,6 +139,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
   "curator.status": "admin",
+  // The Proposals tab's "Get opinions…".
+  "curator.opinions_request": "admin",
   // The settings dialog's Document vector search block reads on open; an admin builds and
   // removes the index from it.
   "knowledge.vector_search_status": "viewer",
@@ -146,9 +150,8 @@ export const PAGE_OP_MIN_ROLE = {
   // The memory drawer's History: Correct a past period.
   "memory.amend": "writer",
   "memory.delete": "writer",
-  // The Memories list's Delete tombstones the listed revision of the row's own writer.
-  "memory.delete_version": "writer",
-  // The Memories page's Expire by filter.
+  // The Memories page's Expire by filter, and its review of a delete or an expiry of the
+  // rows ticked on it.
   "memory.apply": "writer",
   "memory.verify": "writer",
   "memory.import_curated": "writer",
@@ -173,9 +176,13 @@ export const PAGE_OP_MIN_ROLE = {
   "stewardship.review": "writer",
   "knowledge.reports.submit": "writer",
   // The Schema check section of a document's preview and of the memory drawer reads when it
-  // is opened; a writer runs the check from it.
+  // is opened; a writer runs the check from it, and an admin attaches, changes and detaches it.
+  // The Review queue's Schema checks tab reads the list on open, and an admin detaches a
+  // check whose target is gone from it.
   "knowledge.schema_checks.get": "viewer",
+  "knowledge.schema_checks.list": "viewer",
   "knowledge.schema_checks.run": "writer",
+  "knowledge.schema_checks.set": "admin",
   // The Review queue's Reports tab reads the list on open and one report when it is opened.
   // An administrator acts on the opened report, which also tells the tab which caller reads
   // only the reports they filed; its reporter adds evidence to it.

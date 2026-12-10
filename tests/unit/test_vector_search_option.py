@@ -23,6 +23,9 @@ import pytest
 from server.core import naming
 from server.core.errors import PreconditionFailedError
 from server.core.schema import preflight
+from server.core.vectors.index import build as index_build
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_vector_search import (
     VectorSearchSetInput,
@@ -34,12 +37,11 @@ from server.knowledge.app import (
     search,
     search_legs,
     vector_index_read,
-    vector_index_state,
 )
 from server.knowledge.app import vector_search_option as option
-from server.knowledge.domain import vector_index as vi
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
 
@@ -82,12 +84,14 @@ class _World:
         )
         state = vi.index_state(self.row)
         now = vector_index_read.time.monotonic()
-        vector_index_state._cache[ORG] = (
+        index_state._cache[(DOCUMENT_INDEX, ORG)] = (
             math.inf,
-            vector_index_state._State([], frozenset({NS}), WIDTH),
+            index_state._State([], frozenset({NS}), WIDTH),
         )
-        vector_index_state._fleet = (now, 10**12)
-        vector_index_state._verified[ORG] = vector_index_state.Verified({NS: state}, 10**12, now)
+        index_state._fleet[DOCUMENT_INDEX] = (now, 10**12)
+        index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
+            {NS: state}, 10**12, now
+        )
         return state
 
     def slots(self, namespace: str = NS) -> list[tuple[str, str]]:
@@ -98,15 +102,19 @@ class _World:
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     w = _World()
 
-    async def build_state(org: str, namespace: str) -> vi.IndexState:
+    async def build_state(spec: vi.IndexSpec, org: str, namespace: str) -> vi.IndexState:
         return vi.index_state(w.row if namespace == NS else {"org": org, "namespace": namespace})
 
-    async def write_method(org: str, namespace: str, value: str, *, actor: str) -> None:
+    async def write_method(
+        spec: vi.IndexSpec, org: str, namespace: str, value: str, *, actor: str
+    ) -> None:
         w.written.append((namespace, vi.METHOD, value, actor))
         if namespace == NS:
             w.row["method"] = value
 
-    async def write_reset(org: str, namespaces: Any, *, detail: str, actor: str, ch: Any) -> None:
+    async def write_reset(
+        spec: vi.IndexSpec, org: str, namespaces: Any, *, detail: str, actor: str, ch: Any
+    ) -> None:
         for namespace in namespaces:
             w.written.append((namespace, vi.RESET, detail, actor))
             if namespace == NS:
@@ -117,30 +125,32 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise of
         return of
 
-    async def state_rows(org: str, *, fresh: bool = False) -> list[dict[str, Any]] | None:
+    async def state_rows(
+        spec: vi.IndexSpec, org: str, *, fresh: bool = False
+    ) -> list[dict[str, Any]] | None:
         assert fresh, "the cap is checked against the rows as they are now"
         return w.org_rows
 
     async def fleet_at(ch: Any, migration: int) -> bool:
-        assert migration == vi.VECTOR_INDEX_MIGRATION
+        assert migration == DOCUMENT_INDEX.migration
         return w.fleet
 
     async def retention_days(org: str, namespace: str) -> int:
         return w.namespace_retention_days
 
-    async def declared_width() -> int:
+    async def declared_width(spec: vi.IndexSpec) -> int:
         return WIDTH
 
-    monkeypatch.setattr(repo, "build_state", build_state)
-    monkeypatch.setattr(repo, "write_method", write_method)
-    monkeypatch.setattr(repo, "write_reset", write_reset)
-    monkeypatch.setattr(repo, "declared_width", declared_width)
+    monkeypatch.setattr(index_state, "build_state", build_state)
+    monkeypatch.setattr(index_state, "write_method", write_method)
+    monkeypatch.setattr(index_state, "write_reset", write_reset)
+    monkeypatch.setattr(index_state, "declared_width", declared_width)
     monkeypatch.setattr(repo, "live_chunks", lambda *a, **k: value(w.chunks))
     monkeypatch.setattr(repo, "parts", lambda *a, **k: value(w.parts))
     monkeypatch.setattr(repo, "oldest_clickhouse_version", lambda: value(w.version))
-    monkeypatch.setattr(repo, "other_graph_bytes", lambda *a: value(w.other_graphs))
-    monkeypatch.setattr(repo, "index_cache_bytes", lambda: value(w.cache))
-    monkeypatch.setattr(vector_index_state, "state_rows", state_rows)
+    monkeypatch.setattr(index_state, "other_graph_bytes", lambda *a: value(w.other_graphs))
+    monkeypatch.setattr(index_build, "index_cache_bytes", lambda: value(w.cache))
+    monkeypatch.setattr(index_state, "state_rows", state_rows)
     monkeypatch.setattr(option, "fleet_at", fleet_at)
     monkeypatch.setattr(option, "namespace_retention_days", retention_days)
     monkeypatch.setattr(option, "get_embedder", lambda: _Embedder())
@@ -167,7 +177,7 @@ async def _refused(world: _World, sentence: str, **asked: Any) -> None:
     assert refused.value.message == sentence
     assert refused.value.extra["reason"] == "not_eligible"
     assert world.written == []
-    await repo.write_method(ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
+    await index_state.write_method(DOCUMENT_INDEX, ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
     assert world.written == [("sentinel", vi.METHOD, vi.BRUTE_FORCE, "test")]
 
 
@@ -190,20 +200,23 @@ async def test_a_set_drops_what_the_process_held_of_the_orgs_state(world: _World
     its copy of that org's state is gone, another org's stays, and a call that writes
     nothing drops nothing."""
     world.indexed()
-    other = vector_index_state._State([], frozenset(), 0)
-    vector_index_state._cache["other"] = (math.inf, other)
+    other = index_state._State([], frozenset(), 0)
+    index_state._cache[(DOCUMENT_INDEX, "other")] = (math.inf, other)
     try:
         await _set(dry_run=True)
         await _set()  # the method the namespace holds
-        assert ORG in vector_index_state._cache and ORG in vector_index_state._verified
+        assert (DOCUMENT_INDEX, ORG) in index_state._cache and (
+            DOCUMENT_INDEX,
+            ORG,
+        ) in index_state._verified
 
         await _set(vi.BRUTE_FORCE)
 
-        assert ORG not in vector_index_state._cache
-        assert ORG not in vector_index_state._verified
-        assert vector_index_state._cache["other"] == (math.inf, other)
+        assert (DOCUMENT_INDEX, ORG) not in index_state._cache
+        assert (DOCUMENT_INDEX, ORG) not in index_state._verified
+        assert index_state._cache[(DOCUMENT_INDEX, "other")] == (math.inf, other)
     finally:
-        vector_index_state.reset_cache()
+        index_state.reset_cache()
 
 
 async def test_a_live_process_below_the_migration_refuses_hnsw(world: _World) -> None:
@@ -233,7 +246,7 @@ async def test_an_access_mirror_refuses_hnsw(world: _World) -> None:
         await _set(namespace=mirror)
     assert refused.value.message == rules.RESERVED
     assert "an access mirror or a code store" in rules.RESERVED and world.written == []
-    await repo.write_method(ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
+    await index_state.write_method(DOCUMENT_INDEX, ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
     assert world.slots(mirror) == [] and world.slots("sentinel") == [(vi.METHOD, vi.BRUTE_FORCE)]
 
 
@@ -321,7 +334,7 @@ async def test_a_dry_run_writes_nothing_and_returns_the_estimate_and_the_refusal
     world.chunks = 300_000
     assert (await _set(dry_run=True)).eligible is True
     assert world.written == []
-    await repo.write_method(ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
+    await index_state.write_method(DOCUMENT_INDEX, ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
     assert len(world.written) == 1
 
 
@@ -334,7 +347,7 @@ async def test_setting_the_held_method_writes_nothing(world: _World) -> None:
     world.indexed(vi.BUILDING, phase=vi.PHASE_FILL)
     assert (await _set(vi.HNSW)).changed is False
     assert world.written == []
-    await repo.write_method(ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
+    await index_state.write_method(DOCUMENT_INDEX, ORG, "sentinel", vi.BRUTE_FORCE, actor="test")
     assert len(world.written) == 1
 
 
@@ -630,15 +643,15 @@ async def test_the_cap_at_zero_refuses_and_reports_disabled(
     assert (answer.method, answer.state, answer.serving) == ("hnsw", "off", False)
     assert (answer.reason, answer.detail) == ("disabled", rules.DISABLED)
     assert (answer.eligible, answer.refusal) == (False, rules.DISABLED)
-    assert await vector_index_state.indexed_namespaces(ORG) == frozenset()
-    assert await vector_index_state.index_width(ORG) == 0
+    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, ORG) == frozenset()
+    assert await index_state.index_width(DOCUMENT_INDEX, ORG) == 0
     assert await vector_index_read.plan(_default_search(), object()) == vector_index_read.Plan(
         (), {}
     )
     # At any other cap the same state is served.
     monkeypatch.setattr(settings, "knowledge_vector_index_max_namespaces_per_org", 1)
     assert (await _status()).serving is True
-    assert await vector_index_state.indexed_namespaces(ORG) == frozenset({NS})
+    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, ORG) == frozenset({NS})
 
 
 async def test_a_namespace_that_never_set_the_method_reads_as_brute_force(world: _World) -> None:

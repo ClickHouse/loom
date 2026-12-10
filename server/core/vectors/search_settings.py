@@ -25,8 +25,9 @@ def vector_search_settings(
     `quantized`: None = the deployment default (the setting and the replica
     probe); False keeps the codes flag out of this statement whatever the
     deployment says (the main fact leg while its table carries patch parts);
-    True still needs the probe — an unknown setting name
-    fails the whole query, so a caller cannot force it onto a 26.6 replica.
+    True still needs the deployment switch and the probe: a cell that holds
+    codes-first off reads full precision, and an unknown setting name fails the
+    whole query, so a caller cannot force it onto a 26.6 replica.
 
     `table` / `column`: the vector the statement ranks on.
     With them, the deployment default also requires that column to carry a
@@ -48,7 +49,7 @@ def vector_search_settings(
 
             quantized = codes_apply(table, column)
     elif quantized:
-        quantized = quantized_codes_supported()
+        quantized = deployment
     if not quantized:
         return ""
     if fetch_multiplier is None:

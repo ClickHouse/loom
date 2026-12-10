@@ -20,6 +20,7 @@ from fastapi import HTTPException
 
 from server.core import lease_writes
 from server.knowledge.app.gap_drafts import BuiltGap
+from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.gaps import gap_id
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import (
@@ -170,7 +171,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         verdict = "found" if w.found else "not_in_cited_revision"
         return SimpleNamespace(
             citations=[
-                SimpleNamespace(verdict=verdict, recheck=f"{n}:20:{'a' * 64}", text_sha256="b" * 64)
+                SimpleNamespace(
+                    verdict=verdict,
+                    recheck=f"{n}:20:{'a' * 64}",
+                    text_sha256="b" * 64,
+                    _doc_sha256="c" * 64,
+                )
                 for n, _ in enumerate(citations)
             ]
         )
@@ -251,10 +257,13 @@ async def test_a_draft_is_one_pending_candidate_with_a_pointer_and_no_quote(worl
     assert row["rationale"] == "Drafted from a shared document; requires admin review."
     assert json.loads(row["evidence"]) == {
         "kind": "document",
+        "namespace": NS,
         "key": DOC,
         "version": 3,
         "sha256": "b" * 64,
+        "doc_sha256": "c" * 64,
         "recheck": [f"0:20:{'a' * 64}"],
+        "missed": 0,
         "run_id": pass_run_id(STARTED),
     }
     assert QUOTE not in json.dumps(row, default=str).replace(json.dumps(VALUE), "")
@@ -273,6 +282,29 @@ async def test_a_draft_is_one_pending_candidate_with_a_pointer_and_no_quote(worl
     assert stored["counts"] == {"draftable": 0, "drafted": 1}
     assert list(stored["shown"]) == [question] and len(stored["shown"][question]) == 12
     assert DOC not in json.dumps(stored) and "Returns" not in json.dumps(stored)
+
+
+async def test_a_new_drafts_pointer_carries_the_document_hash(world: _World) -> None:
+    """Fails when the pointer lacks `namespace`, `missed` or `doc_sha256`, loses
+    `run_id`, or is not what the accepted fact keeps as its reference: the document
+    row's hash is what a later read compares the document with."""
+    second = "The prepaid label is valid for fourteen days after it is printed."
+    quotes = [{"passage": 1, "text": QUOTE}, {"passage": 2, "text": second}]
+    world.answers = [_answer(quotes=quotes)]
+    walked = world.walk((_gap(), [_hit(), _hit(second, idx=1)]))
+    await world.step(walked)
+
+    assert _codes(walked) == ["drafted"]
+    (row,) = world.queue.values()
+    pointer = json.loads(row["evidence"])
+    assert (pointer["namespace"], pointer["missed"], pointer["doc_sha256"]) == (NS, 0, "c" * 64)
+    assert pointer["run_id"] == pass_run_id(STARTED)
+    # Two quotes of one revision are one reference with a token each.
+    assert pointer["recheck"] == [f"0:20:{'a' * 64}", f"1:20:{'a' * 64}"]
+    # The accepted fact is graded `cited` and keeps the pointer less the pass.
+    fact = curator_draft_review.fact(ORG, NS, row)
+    (reference,) = citation_pointer.parse(fact._grounding, fact._evidence, NS)
+    assert reference == {k: v for k, v in pointer.items() if k != "run_id"}
 
 
 BAD_OUTPUTS = {

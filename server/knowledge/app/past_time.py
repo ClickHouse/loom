@@ -61,7 +61,7 @@ from server.knowledge.store import past_time as store
 from server.knowledge.store.documents import DocumentRow, RevisionHead
 from server.memory.app.read_receipts import note_document
 from server.memory.app.search import pg_validation
-from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.domain.use_guidance import document_guidance
 from server.settings import settings
 
 # Why the block of a document read names every other kind at `none`.
@@ -403,6 +403,69 @@ async def _identified(
     )
 
 
+# ------------------------------------------------------------------ passages as served
+
+
+@dataclass(frozen=True)
+class ServedPassages:
+    """The stored text of passages a run was served, and what the documents are now."""
+
+    # By (source_uri, doc_version, chunk_idx).
+    text: dict[tuple[str, int, int], str]
+    # The (source_uri, doc_version) of each ingestion that is still stored.
+    stored: frozenset[tuple[str, int]]
+    # Each document's live revision number and ingestion stamp; a document with no
+    # live ingestion is absent.
+    live: dict[str, tuple[int, int]]
+    # When each ingestion was retired, by (source_uri, doc_version).
+    retired: dict[tuple[str, int], datetime]
+
+
+async def passages_as_served(
+    org: str, namespace: str, named: dict[str, list[tuple[int, int]]]
+) -> ServedPassages:
+    """The passages `named` lists for each document of the namespace, each an
+    (ingestion stamp, chunk) with chunk -1 for the whole document, as they are stored
+    now, by the rules of a document read at a past time: a chunk an erasure stamped,
+    a document an unfinished erasure may cover, and a copy of an assigned source nobody
+    verified within the bound are not returned, and answer as passages never stored.
+    A retired ingestion is read: its text is what the run was served. The whole
+    document's text is not read: `knowledge.get(revision=...)` returns it.
+
+    Under the Postgres authority the read starts once ClickHouse holds what the
+    namespace committed, or answers 503 PROJECTION_BEHIND."""
+    uris = await copy_freshness.served(org, namespace, list(named))
+    passages = [(uri, v, idx) for uri in uris for v, idx in named[uri] if idx >= 0]
+    wholes = [(uri, v) for uri in uris for v, idx in named[uri] if idx < 0]
+    async with pg_validation.published_reads(org, [namespace]):
+        with sequential_reads(), query_tag("knowledge.past_time.as_served"):
+            rows = await store.passages_named(org, namespace, passages, wholes)
+            retired = await store.retirements(
+                org, namespace, uris, sorted({v for _, v, _ in passages} | {v for _, v in wholes})
+            )
+            heads = await documents_repo.revision_heads(org, namespace, uris)
+    oldest: dict[str, datetime] = {}
+    for r in rows:
+        user = str(r["user_id"])
+        oldest[user] = min(oldest.get(user, r["ingested_at"]), r["ingested_at"])
+    # After the rows were read: an erasure registered meanwhile is seen.
+    fenced = {user for user, first in oldest.items() if await _fenced(org, namespace, user, first)}
+    kept = [r for r in rows if str(r["user_id"]) not in fenced]
+    hidden = {str(r["source_uri"]) for r in rows if str(r["user_id"]) in fenced}
+    return ServedPassages(
+        text={
+            (str(r["source_uri"]), int(r["doc_version"]), int(r["chunk_idx"])): str(r["content"])
+            for r in kept
+            if int(r["named"])
+        },
+        stored=frozenset((str(r["source_uri"]), int(r["doc_version"])) for r in kept),
+        live={
+            uri: (head.revision, head.version) for uri, head in heads.items() if uri not in hidden
+        },
+        retired={key: at for key, at in retired.items() if key[0] not in hidden},
+    )
+
+
 # ------------------------------------------------------------------- knowledge.search
 
 
@@ -624,9 +687,7 @@ async def _mark(
     uris = list(dict.fromkeys(h.source_uri for h in top))
     retired = await store.retirements(org, namespace, uris, sorted({h._doc_version for h in top}))
     for hit in top:
-        hit.use_guidance = guidance_for_row(
-            {"source_class": hit.source_class}, code_state="not_applicable"
-        )
+        hit.use_guidance = document_guidance(hit.source_class, hit._source_state)
         at = retired.get((hit.source_uri, hit._doc_version))
         head = heads.get(hit.source_uri)
         hit.doc_version = hit._doc_version

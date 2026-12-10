@@ -35,6 +35,8 @@ _ORDER = [
     "policy_unmet",
     "untested",
     "stale",
+    "source_unavailable",
+    "same_text_pending",
 ]
 # A row at the pass threshold that nothing blocks.
 _READY: dict[str, Any] = {
@@ -170,6 +172,16 @@ def test_stale_is_fourteen_unused_days_and_moves_no_advice() -> None:
         assert _codes(**over, **unused, created_at=_OLD)[0] == _codes(**over)[0]
 
 
+def test_source_unavailable_blocks_no_advice() -> None:
+    """Fails when a source that cannot be read empties `accept`, moves any other advice,
+    drops a reason, or is listed anywhere but last."""
+    for row in _every_row():
+        advice, codes = _codes(**row)
+        assert _codes(**row, source_unavailable=True) == (advice, [*codes, "source_unavailable"])
+    assert _codes(source_unavailable=True) == ("accept", ["policy_ready", "source_unavailable"])
+    assert "source_unavailable" not in proposal_advice._BLOCKERS
+
+
 def test_every_code_has_a_title_that_fits() -> None:
     """Fails when a code has no title or a title exceeds 30 characters."""
     assert list(REASON_TITLES) == _ORDER
@@ -240,6 +252,8 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
 
         ch = (
             RecordingCH()
+            # No two keys hold one text.
+            .on("groupArraySorted", [])
             .on("count()", [{"n": len(rows)}])
             .on("FROM loom.memory_usage_totals", _usage)
             # Every located pair is read, with no text: a pair the fetch does not

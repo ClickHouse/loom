@@ -910,3 +910,57 @@ def test_a_refusal_reads_the_status_and_the_retry_of_any_answer(
     assert sent["url"] == "http://n/v1/knowledge.schema_checks.set"
     assert sent["json"] == {"objects": []}
     assert sent["headers"] == {"Authorization": "Bearer token"}
+
+
+def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:
+    """A promote refuses a text that the builds' conflict threshold judges close to a
+    shared copy under another key, as it judges the two facts of `memories_read_across`:
+    fails when a build promotes a fact close to the copy the other build promoted."""
+    import json
+
+    from server.embedding.fake import FakeNGramEmbedder
+    from server.memory.domain.excerpt import build_excerpt
+
+    env = mixed_version.Server("base", tmp_path, 0, tmp_path).env()
+    embedder = FakeNGramEmbedder(dim=int(env["LOOM_EMBEDDING_MODEL"].rpartition("-")[2]))
+    assert embedder.model_name == env["LOOM_EMBEDDING_MODEL"]
+    reach = 1.0 - float(env["LOOM_CONFLICT_THRESHOLD"])
+    stored = {"facts/N-1": "by N-1", "facts/N": "by N"}
+    shared: dict[str, list[float]] = {}
+    writes: list[tuple[str, str]] = []
+
+    def call(build: str, op: str, body: dict[str, str]) -> dict[str, object]:
+        key = body.get("memory_key", "")
+        if op == "memory.set":
+            stored[key] = body["value"]
+        elif op == "memory.promote":
+            vector = embedder._embed_raw(build_excerpt(json.dumps(stored[key]), memory_key=key))
+            close = [
+                peer
+                for peer, held in shared.items()
+                if peer != key
+                and 1.0 - sum(a * b for a, b in zip(held, vector, strict=True)) <= reach
+            ]
+            assert not close, f"{build} memory.promote: 409 SHARED_CONFLICT {close}"
+            shared[key] = vector
+            writes.append((build, op))
+        elif op == "memory.demote":
+            writes.append((build, op))
+            return {"demoted": shared.pop(key, None) is not None}
+        return {"coverage": {"kinds": [{"kind": "shared", "retained_from": "2024-03-10"}]}}
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.builds = {"N-1": None, "N": None}  # type: ignore[dict-item]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.shared_history_across()
+    assert scenario.failures == []
+    assert writes == [
+        ("N-1", "memory.promote"),
+        ("N", "memory.promote"),
+        ("N-1", "memory.demote"),
+    ]
+    call("N-1", "memory.promote", {"memory_key": "facts/N-1"})
+    with pytest.raises(AssertionError, match="SHARED_CONFLICT"):
+        call("N", "memory.promote", {"memory_key": "facts/N"})

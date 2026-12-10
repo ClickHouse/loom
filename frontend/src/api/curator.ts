@@ -33,8 +33,13 @@ export interface CuratorFinding {
   memory_key: string;
   code: string;
   title: string;
-  /** What the code counts for the fact; 0 for a code that counts nothing. */
+  /** What the code counts for the fact; 0 for a code that counts nothing. For a pin
+   *  candidate, the days of the last 7 it was served on. */
   count: number;
+  /** A pin candidate's distinct readers in those days and their sessions; null when they
+   *  were not counted, and absent from a server one release behind. */
+  readers?: number | null;
+  sessions?: number | null;
   /** What the finding points at: a stale link's file and definition, or "". */
   ref?: string;
 }
@@ -43,6 +48,12 @@ export interface CuratorFindings {
   items: CuratorFinding[];
   /** Why the section lists nothing, or "". */
   unavailable?: string;
+  /** What a listed section leaves out, with the server's words for it; null or absent when
+   *  it leaves nothing out. */
+  partial?: CuratorCode | null;
+  /** On the stale section, why no fact is listed for its cited document: `too_large`,
+   *  `unavailable`, or "" when those facts were judged. */
+  citing_unavailable?: string;
 }
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */
@@ -97,8 +108,34 @@ export interface CuratorOpinion {
   memory_id: string;
   verdict: CuratorCode;
   reason: CuratorCode;
-  /** The guide has a later revision than the one the model read. */
+  /** Sent only by a server one release behind, for an opinion given under an earlier
+   *  revision of the guide: `opinionsByProposal` reads such an item as withheld. */
   earlier_guide?: boolean;
+}
+
+/** A pending proposal whose stored opinion is not served. `title` is the server's words
+ *  for `reason`: `proposal_changed` or `evidence_changed`. */
+export interface CuratorWithheldOpinion {
+  memory_id: string;
+  reason: string;
+  title: string;
+}
+
+/** What the report says about one proposal's opinion: the verdict served, or why none is. */
+export type OpinionOnProposal = { served: CuratorOpinion } | { withheld: CuratorWithheldOpinion };
+
+/** The `opinions` section by proposal id: the served verdict or the withheld entry. A
+ *  proposal with neither has no key. An item marked `earlier_guide` reads as withheld for
+ *  `evidence_changed`, and an answer with no `withheld` list as one that withholds nothing
+ *  else. */
+export function opinionsByProposal(answer: CuratorStatus): Map<string, OpinionOnProposal> {
+  const out = new Map<string, OpinionOnProposal>();
+  for (const withheld of answer.opinions?.withheld ?? []) out.set(withheld.memory_id, { withheld });
+  for (const o of answer.opinions?.items ?? []) {
+    const withheld = { memory_id: o.memory_id, reason: "evidence_changed", title: "Guide changed since opinion" };
+    out.set(o.memory_id, o.earlier_guide ? { withheld } : { served: o });
+  }
+  return out;
 }
 
 /** The newest weekly reminder posted to the namespace's reminder inbox. */
@@ -188,7 +225,7 @@ export interface CuratorStatus {
   primer?: CuratorPrimer | null;
   pin?: CuratorFindings | null;
   unpin?: CuratorFindings | null;
-  opinions?: { items: CuratorOpinion[]; unavailable?: string } | null;
+  opinions?: { items: CuratorOpinion[]; withheld?: CuratorWithheldOpinion[]; unavailable?: string } | null;
   budget?: CuratorBudget | null;
   stewardship?: CuratorStewardship | null;
   drafts?: CuratorDrafts | null;
@@ -211,4 +248,45 @@ export async function curatorStatus(
     ...(opts.candidateIds ? { candidate_ids: opts.candidateIds } : {}),
   };
   return post<CuratorStatus>("/v1/curator.status", body, opts.signal);
+}
+
+/** A proposal a request for opinions asks about. */
+export interface CuratorAsked {
+  memory_id: string;
+  memory_key: string;
+}
+
+/** An id a request does not ask about. `title` is the server's words for `code`. */
+export interface CuratorPassedOver {
+  memory_id: string;
+  /** The proposal's key; "" for an id that names no pending proposal of the namespace. */
+  memory_key: string;
+  code: string;
+  title: string;
+}
+
+/** The plan of a request for opinions, and for a sent one the request that was filed. */
+export interface CuratorOpinionsRequest {
+  dry_run: boolean;
+  asked: CuratorAsked[];
+  passed_over: CuratorPassedOver[];
+  /** `usd` is null when the deployment's model has no listed price. */
+  estimate: { calls: number; usd: number | null; priced: boolean };
+  /** The longest the request waits before the curator's worker reads it, in seconds. */
+  starts_within_s: number;
+  /** The request filed; "" for a plan and when nothing was asked. */
+  request_id: string;
+  /** `queued` once filed, `nothing_to_ask` when every id was passed over, "" for a plan. */
+  state: string;
+}
+
+/** POST /v1/curator.opinions_request (admin): the plan of a request for the model's
+ *  opinion on the proposals `memoryIds`, at most 20; with `dryRun` false the request is
+ *  filed and cannot be withdrawn. */
+export async function curatorOpinionsRequest(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: { memoryIds: string[]; dryRun: boolean } & RequestOpts,
+): Promise<CuratorOpinionsRequest> {
+  const body = { org: id.org, namespace: id.namespace, memory_ids: opts.memoryIds, dry_run: opts.dryRun };
+  return post<CuratorOpinionsRequest>("/v1/curator.opinions_request", body, opts.signal);
 }

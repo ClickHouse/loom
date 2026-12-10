@@ -22,6 +22,7 @@ from typing import Any
 from server.auth.fail_closed import note_unreadable
 from server.core.datetimes import as_aware_utc
 from server.core.logging_config import log_value
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -38,12 +39,12 @@ class SACreator:
     kind: str = ""
 
 
-# (org, sa_subject) -> (time.monotonic() of the read, its creator). Kept for
-# the revocation refresh interval, as `delegation._creator_account` keeps the
-# creator's account; a revoke also revokes the token by subject at once. The
-# cap bounds it.
-_creators: dict[tuple[str, str], tuple[float, SACreator]] = {}
-_CREATOR_CACHE_MAX = 4096
+# (org, sa_subject) -> its creator. Kept for the revocation refresh interval, as
+# `delegation._creator_account` keeps the creator's account; a revoke also revokes the
+# token by subject at once.
+_creators: TtlCache[tuple[str, str], SACreator] = TtlCache(
+    lambda: settings.jwt_revocation_cache_ttl_seconds, name="auth.sa_creators", maxsize=10_000
+)
 
 
 async def agent_signup_tokens(org: str, namespace: str, *, ch: Any | None = None) -> set[str]:
@@ -80,8 +81,8 @@ async def read_sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -
         return None
     key = (org, sa_subject)
     hit = _creators.get(key)
-    if hit is not None and time.monotonic() - hit[0] < settings.jwt_revocation_cache_ttl_seconds:
-        return hit[1]
+    if hit is not None:
+        return hit
     try:
         row = await _creator_row(org, sa_subject, ch=ch)
     except Exception as e:  # every read failure reaches the caller as RegistryUnreadable
@@ -103,9 +104,7 @@ async def read_sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -
         inherits=bool((row or {}).get("inherit_creator_grants")),
         kind=str((row or {}).get("kind") or ""),
     )
-    if len(_creators) >= _CREATOR_CACHE_MAX:
-        _creators.clear()
-    _creators[key] = (time.monotonic(), found)
+    _creators.put(key, found)
     return found
 
 
@@ -265,7 +264,7 @@ async def _add_lineage(
         lineage = sorted({*row["lineage"], *above})
         # Every column carried, past the version read, as `revoked_row` does.
         version = max(time.time_ns(), int(row["version"]) + 1)
-        with identity_write():
+        with identity_write(org):
             await ch.insert(
                 "loom.service_accounts", [{**row, "lineage": lineage, "version": version}]
             )
@@ -396,7 +395,7 @@ async def _revoke_all(
             revoked_copy = revoked_row(
                 row, revoked_at=naive_utc_now_seconds(), revoked_by=revoked_by
             )
-            with identity_write():
+            with identity_write(org):
                 await ch.insert("loom.service_accounts", [revoked_copy])
             return str(row["sa_subject"])
 

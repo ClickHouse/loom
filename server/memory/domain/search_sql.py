@@ -13,6 +13,13 @@ from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_status_sql
 
 
+def attested_copy_sql(alias: str = "e") -> str:
+    """A leg's narrowing under `reviewed_only`: the search copy's flag, which any live
+    attestation sets, a process's included. The review check decides; this only keeps
+    rows it would drop out of the scan. `alias=""` renders the bare column."""
+    return f"{alias}.verified = 1" if alias else "verified = 1"
+
+
 def _plane_enabled(q: SearchQuery, plane: str) -> bool:
     """Whether an execution plane is enabled. An empty mask = all enabled."""
     return not q.execution_planes or plane in set(q.execution_planes)
@@ -45,6 +52,17 @@ def agent_or_shared_predicate(alias: str = "e") -> str:
     agent_col = f"{alias}.agent" if alias else "agent"
     scope_col = f"{alias}.scope" if alias else "scope"
     return f"({agent_col} = {{agent:String}} OR {scope_col} = 'shared')"
+
+
+def reads_whole_namespace(q: Any) -> bool:
+    """Whether a search reads every row of its namespace's scope: none of `_build_where`'s
+    sort-key predicates (agent, user_id, session_id, session_ids) applies. `q` is a
+    memory.search or memory.search_trace input after `pin_read_filters`, which drops a `-`
+    or empty user or session. A blank agent counts as whole, as memory.search reads every
+    agent for it. A new sort-key predicate in `_build_where` is added here too."""
+    if q.scope != "private" or agent_filter(q.agent):
+        return False
+    return q.user_id is None and q.session_id is None and not q.session_ids
 
 
 def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dict[str, Any]]:
@@ -86,6 +104,8 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
             include_proposed=bool(getattr(q, "include_proposed", False)),
         ),
     ]
+    if q.reviewed_only:
+        where.append(attested_copy_sql("e"))
     # Private is per-agent; shared rows carry sentinel agent='_shared', so the
     # scope filter alone is right for shared reads. Wildcard `*` AND the `-`
     # identity sentinel (the default when no agent is set) both drop the

@@ -11,6 +11,7 @@ import {
   getMySharingSummary,
   isAuthDisabled,
   markNamespaceSeen,
+  type SharingAgentNamespaceRow,
   type SharingSummary,
   type CodeRepoSummary,
 } from "../api";
@@ -224,8 +225,10 @@ export function Sharing() {
         <p className="mt-2 text-xs text-text-muted leading-relaxed">
           {spanned && `Totals span the ${spanned} you hold a grant on. `}A write is any operation that puts knowledge
           into a namespace — a memory, a captured observation, a seeded conversation, a typed record. A recall is a
-          memory search or a code read. A cross-namespace recall is a search that fanned out across all your own
-          namespaces, not only the one it was addressed to.
+          memory search or a code read. A cross-namespace recall is a search that read more than the namespace it was
+          addressed to: all your own namespaces, or the ones you took up. Served counts each memory an agent's read
+          returned from a namespace, context packs included, so a namespace that reaches sessions through packs shows
+          served memories with no recall.
         </p>
       </section>
 
@@ -270,6 +273,9 @@ export function Sharing() {
                       </span>
                       <span>
                         {n.recalls_7d.toLocaleString()} recall{n.recalls_7d === 1 ? "" : "s"}
+                      </span>
+                      <span title="Memories this namespace served to agents in the last 7 days, context packs included">
+                        {n.served_7d == null ? "served: not recorded" : `${n.served_7d.toLocaleString()} served`}
                       </span>
                     </div>
                     {/* Stated only from the stored list_mine rows: no line while they are absent. */}
@@ -449,11 +455,21 @@ export function Sharing() {
                   label: "Fan-out",
                   title: "Searches that fanned out across all your own namespaces",
                 },
+                {
+                  label: "Pack size",
+                  title:
+                    "Median size, in tokens, of the context packs this agent received in this namespace in the last 7 days",
+                },
+                {
+                  label: "Taken up",
+                  title:
+                    "Largest size, in tokens, of the two pack sections served from namespaces taken up into a session",
+                },
                 { label: "Pattern" },
               ]}
               rows={rows.map((a) => {
                 const isSentinel = SENTINEL_AGENTS.has(a.agent);
-                const ns = "namespace" in a ? a.namespace : "";
+                const ns = a.namespace;
                 return {
                   id: `${a.agent}::${ns}`,
                   items: [
@@ -478,6 +494,8 @@ export function Sharing() {
                     { label: <span className="tabular">{a.writes.toLocaleString()}</span> },
                     { label: <span className="tabular">{a.recalls.toLocaleString()}</span> },
                     { label: <span className="tabular">{a.cross_namespace_recalls.toLocaleString()}</span> },
+                    { label: <span className="tabular">{packSize(a)}</span> },
+                    { label: <span className="tabular">{takenUpSizes(a)}</span> },
                     { label: <span className="text-xs text-text-muted">{isSentinel ? "—" : agentPattern(a)}</span> },
                   ],
                 };
@@ -488,6 +506,21 @@ export function Sharing() {
       })()}
     </PageContainer>
   );
+}
+
+const NOT_RECORDED = "not recorded";
+
+/** The median pack size with thousands separators; "not recorded" when no pack of the
+ *  agent and namespace recorded a size, or the server answers no such figure. */
+function packSize(a: SharingAgentNamespaceRow): string {
+  return a.pack_tokens_p50 == null ? NOT_RECORDED : a.pack_tokens_p50.toLocaleString();
+}
+
+/** Both sections served from taken-up namespaces, by name, each with its largest size. */
+function takenUpSizes(a: SharingAgentNamespaceRow): string {
+  const { other_namespaces_tokens_max: others, taken_up_memories_tokens_max: memories } = a;
+  if (others == null || memories == null) return NOT_RECORDED;
+  return `other_namespaces ${others.toLocaleString()} · taken_up_memories ${memories.toLocaleString()}`;
 }
 
 /**

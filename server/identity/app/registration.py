@@ -34,10 +34,15 @@ async def classifications(
 
 
 async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The namespace's own `retention_days`, which sets its ledger's TTL over the table's
-    global one (0 when it sets none or is not registered)."""
+    """The retention the namespace's rows follow over the table's global one: its own
+    `retention_days`, else its org's default; 0 when neither is set."""
+    from server.identity.store import retention as retention_repo
+
     row = await namespace_row(org, namespace, ch=ch)
-    return int(row.get("retention_days") or 0) if row else 0
+    own = int(row.get("retention_days") or 0) if row else 0
+    if own:
+        return own
+    return (await retention_repo.org_days([org], ch=ch)).get(org, 0)
 
 
 async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
@@ -72,12 +77,15 @@ async def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsuffic
 async def namespace_claimable(org: str, namespace: str) -> bool:
     """Whether a domain may register (org, namespace) as new for the caller: no
     directory row and not refused as in use (`refused_as_in_use`), or a soft-deleted
-    row the caller administers. A soft-deleted namespace keeps its data and grant rows,
-    so registering it again would make anyone else, a subject whose grant there was
-    revoked included, its admin."""
-    from server.auth.authz import Role, grant_role_for
-    from server.auth.context import current_caller
+    row the gate admits the caller to at ADMIN (`row_reach`), as `namespace.register`
+    does. With auth off the caller's own grant decides. A soft-deleted namespace keeps
+    its data and grant rows, so registering it again would make anyone else, a subject
+    whose grant there was revoked included, its admin."""
+    from server.auth.authz import Role, grant_role_for, row_reach
+    from server.auth.context import current_auth, current_caller
     from server.auth.default_namespace import auth_off_subject
+    from server.auth.fail_closed import note_answered_unverified
+    from server.identity.app.namespace_classification import note_restricted
 
     row = await namespace_row(org, namespace)
     if row is None:
@@ -85,25 +93,49 @@ async def namespace_claimable(org: str, namespace: str) -> bool:
     subject = current_caller()[0] or auth_off_subject()
     if row.get("active") is not False or not subject:
         return False
-    role = await grant_role_for(org, namespace, subject)
-    return role is not None and role.value >= Role.ADMIN.value
+    if current_auth() is None:
+        role = await grant_role_for(org, namespace, subject)
+        return role is not None and role.value >= Role.ADMIN.value
+    if row.get("classification") == "restricted":
+        note_restricted(org, namespace)  # the row may be newer than the gate's snapshot
+    verdict = await row_reach(org, namespace, Role.ADMIN)
+    if verdict is None:
+        note_answered_unverified()
+    return bool(verdict)
+
+
+def admin_grantee(namespace: str, subject: str) -> str:
+    """Who the admin grant of a namespace the caller `subject` creates goes to: `subject`,
+    or for a delegated token the account that created it, whose grant is the one that
+    token's gate reads everywhere but a restricted namespace (`authz._check_delegated`). A
+    collection's check (`sharing.check`) reads the token's own grants within its creator's
+    role, so a collection's stays the token's."""
+    from server.auth.context import current_auth
+    from server.auth.sharing import is_collection
+
+    auth = current_auth()
+    if auth is None or not auth.creator or auth.subject != subject:
+        return subject
+    return subject if is_collection(namespace) else auth.creator
 
 
 async def grant_self_admin(org: str, namespace: str, subject: str) -> None:
-    """An active admin grant for `subject` on (org, namespace), granted by the subject:
-    the creator of a namespace administers it."""
+    """An active admin grant on (org, namespace) for its creator (`admin_grantee`), granted
+    by that creator: the creator of a namespace administers it, and a grant of its own is
+    no share someone else made (`namespace_membership`'s `is_new`)."""
     now = datetime.now(UTC).replace(tzinfo=None)
+    grantee = admin_grantee(namespace, subject)
     await grants_repo.insert_row(
         {
             "org": org,
             "namespace": namespace,
-            "subject": subject,
+            "subject": grantee,
             "role": "admin",
             "status": "active",
             "pending_role": None,
             "pending_since": None,
             "granted_at": now,
-            "granted_by": subject,
+            "granted_by": grantee,
             "revoked_at": None,
             "version": time.time_ns(),
         }
@@ -111,6 +143,7 @@ async def grant_self_admin(org: str, namespace: str, subject: str) -> None:
 
 
 __all__ = [
+    "admin_grantee",
     "classifications",
     "grant_self_admin",
     "namespace_claimable",

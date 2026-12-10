@@ -3,9 +3,10 @@ caller's namespaces, mark them seen, and say which of them the caller took up.""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -906,27 +907,43 @@ async def _acknowledged(ch: Any, org: str, subject: str) -> set[str]:
     return {r["namespace"] for r in _one_per_namespace(rows) if not r.get("is_new")} & live
 
 
-async def taken_up(org: str, namespaces: Sequence[str], *, ch: Any | None = None) -> list[str]:
+def _taker() -> str:
+    """The subject whose acts take a namespace up: the token's, and with sign-in off the
+    single user."""
+    from server.auth.context import current_auth
+    from server.auth.default_namespace import auth_off_subject
+
+    auth = current_auth()
+    return auth.subject if auth is not None else auth_off_subject()
+
+
+async def taken_up(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    ch: Any | None = None,
+    own: Awaitable[set[str]] | None = None,
+) -> list[str]:
     """The namespaces of `namespaces`, in order, that the caller took up. A grant is its
     sender's act, so a namespace counts only after an act of the caller: the token names
     it (a `*` does not), a live grant of the caller is not flagged new, or a client token
     inherits one its creator took up that is not restricted. With sign-in off the caller
     is the single user. A failed grant or classification read raises; a failed alias or
-    creator lookup takes up less, never more."""
+    creator lookup takes up less, never more. `own` is the read of the caller's
+    acknowledged grants (`_acknowledged`) when the caller of this function sent it."""
     from server.auth.authz import names_namespace
     from server.auth.context import current_auth
-    from server.auth.default_namespace import auth_off_subject
     from server.auth.service_accounts import inheriting_creator
     from server.identity.app.namespace_classification import restricted_set
 
     auth = current_auth()
     taken = {ns for ns in namespaces if auth is not None and names_namespace(auth, org, ns)}
-    subject = auth.subject if auth is not None else auth_off_subject()
+    subject = _taker()
     unnamed = set(namespaces) - taken
     if not unnamed or not subject:
         return [ns for ns in namespaces if ns in taken]
     ch = ch or get_client()
-    taken |= await _acknowledged(ch, org, subject)
+    taken |= await (own if own is not None else _acknowledged(ch, org, subject))
     creator = await inheriting_creator(org, subject, ch=ch)
     if creator is not None:
         inherited = (unnamed - taken) & await _acknowledged(ch, org, creator)
@@ -938,6 +955,26 @@ async def taken_up(org: str, namespaces: Sequence[str], *, ch: Any | None = None
             if ns not in restricted and config_classification(org, ns) != RESTRICTED
         }
     return [ns for ns in namespaces if ns in taken]
+
+
+async def taken_up_memory_namespaces(org: str, home: str) -> list[str]:
+    """The memory namespaces besides `home` that the caller took up, in fan-out order:
+    the fan-out's own gates decide what is readable, and `taken_up` only narrows it. The
+    caller's grants are read beside the fan-out, as neither read needs the other's
+    answer: the list answers after the slower of the two, not after both in turn."""
+    from server.auth.fanout import namespaces_to_search
+
+    subject = _taker()
+    own = asyncio.ensure_future(_acknowledged(get_client(), org, subject)) if subject else None
+    try:
+        split = await namespaces_to_search(org, home, "all_mine", kinds="memory")
+        others = [ns for ns in split.read if ns != home]
+        return await taken_up(org, others, own=own) if others else []
+    finally:
+        # A fan-out that failed or named no other namespace leaves the read unused.
+        if own is not None:
+            own.cancel()
+            await asyncio.gather(own, return_exceptions=True)
 
 
 async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str, dict[str, str]]:

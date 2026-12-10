@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
+from server.core.past_time import Coverage
 from server.memory.api.models_common import _Identity
 from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.use_guidance import UseGuidance
@@ -90,6 +91,9 @@ class MemoryDefinitionsListInput(BaseModel):
 
     org: str
     namespace: str
+    # A record time: the definitions the namespace shared then, each graded against its
+    # source as it stood then. None = what is held now.
+    known_as_of: datetime | None = None
 
 
 class LostName(BaseModel):
@@ -120,6 +124,8 @@ class MemoryDefinitionsListOutput(BaseModel):
     ceiling: int
     # At most twice the ceiling, the most recently promoted first.
     definitions: list[DefinitionEntry]
+    # Set when `known_as_of` was sent: what the answer covers.
+    coverage: Coverage | None = None
 
 
 # ============================================================
@@ -454,8 +460,9 @@ class MemoryProvenanceOutput(BaseModel):
     found: bool
     # The row's raw `source_trace` as written; empty for a memory added manually.
     source_trace: str = ""
-    # conversation | extracted | observed | consolidated | app | manual | other
-    # (derived at read time from the source_trace convention)
+    # conversation | learning | run | contrast | document | extracted | observed |
+    # consolidated | app | manual | other (derived at read time from the source_trace
+    # convention, as the `source.kind` of `memory.proposals`)
     source_kind: str = ""
     # Stored at write time: who wrote the live version and
     # asserted | extracted | observed | derived | imported | external.
@@ -466,7 +473,8 @@ class MemoryProvenanceOutput(BaseModel):
     # The conversation thread id, set only when `source_trace` is `conversation:<id>`.
     thread_id: str = ""
     # Whether the source conversation transcript is still retained (recording
-    # may be off per-namespace, or the 180-day conversation TTL may have lapsed).
+    # may be off per-namespace, or the 180-day conversation TTL may have lapsed) where
+    # the caller's read scope reads it.
     thread_exists: bool = False
     # The retained thread's title; empty when the thread is gone or untitled.
     thread_title: str = ""
@@ -515,6 +523,10 @@ class MemoryStackInput(_Identity):
 
 
 class _StackEntry(BaseModel):
+    # Not on the wire: the document passage a knowledge entry is, for its read receipt
+    # (the entry names the document's address, not its revision or the passage).
+    _document: Any = PrivateAttr(default=None)
+
     use_guidance: UseGuidance | None = None
     section: Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]
     memory_key: str = ""

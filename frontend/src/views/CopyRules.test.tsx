@@ -406,6 +406,36 @@ describe("CopyRules", () => {
     expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
   });
 
+  // Fails if the page does not know the served-to condition: the rule would read as one
+  // this server cannot read, and its owner would lose its switch and Revise.
+  it("a rule with served_to reads in words and keeps its switch", async () => {
+    const served: CopyRule = {
+      ...RUNBOOKS,
+      rule_id: "used",
+      conditions: { pinned: true, served_to: { readers: 3, within_days: 30 } },
+    };
+    const once: CopyRule = {
+      ...served,
+      rule_id: "once",
+      conditions: { pinned: true, served_to: { readers: 1, within_days: 1 } },
+    };
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [served, once] });
+    const user = userEvent.setup();
+    page();
+    const row = await rowOf("used");
+    expect(within(row).getByText("pinned; served to at least 3 readers in 30 days")).toBeInTheDocument();
+    expect(within(row).queryByText(UNREADABLE)).toBeNull();
+    expect(within(row).getByRole("switch", { name: "used enabled" })).toBeChecked();
+    expect(within(await rowOf("once")).getByText("pinned; served to at least 1 reader in 1 day")).toBeInTheDocument();
+    // Revise opens with the two numbers the rule holds.
+    const { revise } = await menuOf(user, "used");
+    expect(revise).not.toHaveAttribute("aria-disabled");
+    await user.click(revise);
+    const dialog = await screen.findByRole("dialog", { name: "Revise copy rule" });
+    expect(within(dialog).getByLabelText("Served to at least (readers)")).toHaveValue(3);
+    expect(within(dialog).getByLabelText("in the last (days)")).toHaveValue(30);
+  });
+
   // Fails if a writer who does not own a rule cannot preview it, if the preview opens for
   // another rule, or if a viewer is offered a preview the server refuses.
   it("a writer previews any rule and a viewer sees why not", async () => {

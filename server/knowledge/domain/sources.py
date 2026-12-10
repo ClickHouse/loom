@@ -677,11 +677,15 @@ def mirror_synced(src: KnowledgeSource) -> bool:
 POLICY_COLLECTION_WIDE = "collection_wide"  # every reader of the namespace or collection
 POLICY_SOURCE_PERMISSION_CHECKED = "source_permission_checked"  # a reader the provider admits
 POLICY_OWNER_ONLY = "owner_only"  # the source's owner
+# The owner, and each member who links their own account, through that account.
+POLICY_CURRENT_TEAM_ACCESS = "current_team_access"
 POLICY_UNAVAILABLE = "unavailable"  # nobody, for `reason`
 POLICY_NOT_STATED = "not_stated"  # the answer does not say; never "nobody"
 # `AccessRule.reason`: the switch that stops every read of an `unavailable` source.
 REASON_AUTH_OFF = "auth_off"
 REASON_MIRRORED_SOURCES_OFF = "mirrored_sources_off"
+REASON_WORKER_COPIES_OFF = "worker_copies_off"  # a copied worker source, copies off
+REASON_WORKER_PAUSED = "worker_paused"  # a paused worker registration
 # `AccessRule.limits`: the provider's shares the permission check does not follow.
 LIMIT_GROUPS_NOT_EXPANDED = "groups_not_expanded"
 LIMIT_SELECTED_GROUPS_ONLY = "selected_groups_only"
@@ -694,7 +698,8 @@ class AccessRule:
 
     reader_policy: str
     reason: str = ""
-    # Whether the source's mode stores copies; None when the rule is not stated.
+    # Whether the source's mode stores copies; None when the rule is not stated, or
+    # does not claim the copy state (`worker_access_rule`).
     stores_copy: bool | None = None
     limits: tuple[str, ...] = ()
 
@@ -712,16 +717,38 @@ def takes_later_matches(kind: str, items: list[dict[str, Any]]) -> bool:
     return not (kind == "gdrive" and items and all(i.get("type") == "file" for i in items))
 
 
-def access_rule(src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool) -> AccessRule:
+def access_rule(
+    src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool, team_reads_on: bool, copies_on: bool
+) -> AccessRule:
     """The rule of `src`, the first that matches. `auth_on`: the deployment requires
-    sign-in; `mirrors_on`: it serves connected and crawl sources. An assigned source has
-    one policy: the namespace reads the copy it always keeps. Any other worker row, and
-    an `access` or mode this build does not write, state no rule, never
-    `collection_wide`; a switch that stops every read answers `unavailable`."""
+    sign-in; `mirrors_on`: it serves connected and crawl sources and a worker source's
+    live reads; `team_reads_on` and `copies_on`: it serves a worker source's team reads
+    and keeps its copies. An assigned source has one policy: the namespace reads the
+    copy it always keeps. A source worker's registration states `worker_access_rule`. A
+    worker row this build cannot read as one, and an `access` or mode this build does
+    not write, state no rule, never `collection_wide`; a switch that stops every read
+    answers `unavailable`."""
     if is_assigned(src):
         return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
     if is_worker_source(src):
-        return AccessRule(POLICY_NOT_STATED)
+        # That module imports this one.
+        from server.knowledge.domain.mcp_worker_source import (
+            WorkerSourceRefused,
+            decode_worker_source,
+            worker_access_rule,
+        )
+
+        try:
+            config, _ = decode_worker_source(src)
+        except WorkerSourceRefused:
+            return AccessRule(POLICY_NOT_STATED)
+        return worker_access_rule(
+            config,
+            auth_on=auth_on,
+            mirrors_on=mirrors_on,
+            team_reads_on=team_reads_on,
+            copies_on=copies_on,
+        )
     if served(src):
         return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
     if not mirror_synced(src):
@@ -774,10 +801,20 @@ def json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
+# set: nothing else is written or answered.
+CUT_DOCUMENTS = "documents"  # the pass's document bound was spent
+CUT_TIME = "time"  # the pass's time budget was spent
+CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
+# The source's own reader stopped before the end of its listing: a listing the store
+# could not search whole, an item that listed nothing, a result the store cut.
+CUT_READER_BOUND = "reader_bound"
+CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND)
+
 # The parts of a stored sync state a reader sees, with their types. The rest
 # (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
-# `request_idle_at`, `push_delivered_at`, and a page store's `child_pages`) is the
-# worker's own bookkeeping.
+# `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
+# the worker's own bookkeeping.
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -789,6 +826,7 @@ SYNC_FIELDS: dict[str, type] = {
     "unconverted_reasons": dict,
     "skipped": int,
     "error": str,
+    "cut_reason": str,
     "pending_extract": int,
     "last_extracted_at": str,
     "extracted": int,
@@ -800,9 +838,16 @@ SYNC_FIELDS: dict[str, type] = {
 
 def sync_of(detail: str) -> dict[str, Any]:
     """The parts of a stored sync state a reader sees, each of its type; {} before
-    any request or pass."""
+    any request or pass. The cut reason is the last turn's alone: a turn that stamps
+    `last_synced_at` and leaves `cut_at` (a build without the field wrote it) shows none,
+    and neither does a stored word outside `CUT_REASONS`."""
     state = json_object(detail)
-    return {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
+    shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
+    cut_at = state.get("cut_at")
+    of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
+    if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
+        shown.pop("cut_reason", None)
+    return shown
 
 
 def prompt_not_before(detail: dict[str, Any], *, gap_s: float, hold_s: float) -> datetime | None:
@@ -850,6 +895,11 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
+    "CUT_DOCUMENTS",
+    "CUT_RATE_LIMITED",
+    "CUT_READER_BOUND",
+    "CUT_REASONS",
+    "CUT_TIME",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
@@ -867,12 +917,15 @@ __all__ = [
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
     "POLICY_COLLECTION_WIDE",
+    "POLICY_CURRENT_TEAM_ACCESS",
     "POLICY_NOT_STATED",
     "POLICY_OWNER_ONLY",
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "REASON_AUTH_OFF",
     "REASON_MIRRORED_SOURCES_OFF",
+    "REASON_WORKER_COPIES_OFF",
+    "REASON_WORKER_PAUSED",
     "RECORDING_ID_RE",
     "SAMPLE_ITEMS",
     "STATE_KEY_PREFIX",

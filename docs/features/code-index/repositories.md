@@ -42,8 +42,10 @@ A repository added here gets none of the worker variables
 `LOOM_CODE_TIER_ENV_PASSTHROUGH` names: only the operator's `LOOM_CODE_REPOS_JSON`
 entries do, so a private registry token is never read by a repository an org member chose.
 
-Any signed-in member of an org can add a repository and becomes its first maintainer:
-a sign-in carries the `writer` role, which `code.repo.add` asks of the token itself.
+Any signed-in member of an org can add a repository and becomes its first maintainer
+(through a [delegated token](../../guides/tokens-and-grants.md#delegated-tokens), the
+account that created it does): a sign-in carries the `writer` role, which
+`code.repo.add` asks of the token itself.
 With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can (see
 the rules below).
 The remote can be `owner/name` (GitHub shorthand), an HTTPS URL, or an SSH/scp-style
@@ -98,7 +100,9 @@ admins on every transport.
 Rules:
 
 - An org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) active self-service
-  entries, branches included (`REPO_QUOTA`). A branch already indexed, under any
+  entries, branches included, or the limit a platform admin set for it with
+  `/v1/admin/tenant_quota.set` (unit `code_repos`; [org quotas](../../architecture/org-quotas.md)).
+  An add past it answers 409 `REPO_QUOTA`. A branch already indexed, under any
   namespace, or whose namespace holds data or grants you do not administer, is refused
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`

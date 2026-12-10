@@ -32,6 +32,9 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, convert
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.sources import (
+    CUT_DOCUMENTS,
+    CUT_REASONS,
+    CUT_TIME,
     MIRRORED_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -3358,10 +3361,18 @@ def test_a_cut_walk_still_retires_a_kind_the_source_dropped(
 
 
 def test_every_stop_short_mark_reads_as_incomplete_on_the_dashboard() -> None:
+    """Fails when a mark leaves a turn without a cut reason, or the dashboard has no
+    sentence for one of the reasons: the badge reads the reason, never the error text."""
     root = Path(__file__).resolve().parents[2]
     badge = (root / "frontend/src/lib/knowledgeSources.ts").read_text()
-    prefixes = re.findall(r'"([^"]+)"', re.search(r"CUT_SHORT = \[([^\]]*)\]", badge).group(1))
-    assert all(any(m.startswith(p) for p in prefixes) for m in source_sync.TurnMark)
+    lines = re.search(r"const CUT_LINE: Record<string, string> = \{(.*?)\n\};", badge, re.S)
+    assert lines is not None and "sync.error.startsWith" not in badge
+    worded = set(re.findall(r"^\s+(\w+): \"", lines.group(1), re.M))
+    assert worded == set(CUT_REASONS)
+    for mark in source_sync.TurnMark:
+        turn = source_sync.TurnResult()
+        turn.mark(mark, bound=CUT_TIME)
+        assert turn.cut_reason in worded
 
 
 # Out of time before the walk, or after the listing during the item check.
@@ -3393,7 +3404,7 @@ def test_a_turn_out_of_pass_time_reads_no_stored_copies(
 def test_the_pass_bound_mark_leads_an_earlier_mark() -> None:
     turn = source_sync.TurnResult()
     turn.mark(source_sync.TurnMark.INCOMPLETE_SEARCH)
-    turn.mark(source_sync.TurnMark.PASS_BOUND)
+    turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
     assert turn.cut
     assert turn.state_error == "pass bound reached; listing: incomplete search"
 
@@ -3412,7 +3423,7 @@ def test_a_source_out_of_time_before_any_file_starts_the_next_pass(
     async def _turn(src: KnowledgeSource, state: Any, run: Any) -> Any:
         turn = source_sync.TurnResult()
         if src.name == starved:
-            turn.mark(source_sync.TurnMark.PASS_BOUND)
+            turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
             run.left = 0
         return turn
 
@@ -3442,7 +3453,7 @@ def test_a_requested_source_out_of_time_leaves_the_rest_their_place(
     async def _turn(src: KnowledgeSource, state: Any, run: Any) -> Any:
         turn = source_sync.TurnResult()
         if src.name == "bbb":
-            turn.mark(source_sync.TurnMark.PASS_BOUND)
+            turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
             run.left = 0
         return turn
 
@@ -3472,7 +3483,7 @@ def test_a_slow_first_of_the_rest_does_not_hold_back_the_others_behind_a_request
         if src.name == "aaa":
             turn.mark(source_sync.TurnMark.INCOMPLETE_SEARCH)
         elif src.name == "bbb":
-            turn.mark(source_sync.TurnMark.PASS_BOUND)
+            turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
             run.left = 0
         return turn
 
@@ -3671,3 +3682,20 @@ def test_a_document_written_by_a_prompt_turn_is_mined_by_the_next_poll_pass(
     result = asyncio.run(source_sync.run_sync())
     assert (result.changed, result.extracted) == (0, 1)
     assert [uri for uri, _, _ in world.mined] == ["https://docs.example.com/document/d/doc1/edit"]
+
+
+def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _World) -> None:
+    """Fails when a quiet turn of a shared folder source (one folder holding one
+    document) sends more or fewer requests than tests/unit/source_quiet_turns.py and
+    the page state."""
+    from tests.unit.source_quiet_turns import by_name
+
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world)["status"] == "ok" and len(world.upserts) == 1
+    world.requests.clear()
+    world.upserts.clear()
+    result = asyncio.run(source_sync.run_sync())
+    assert (result.changed, result.removed, world.upserts) == (0, 0, [])
+    assert "modifiedTime >" in _listings(world)[-1]  # no full listing was due
+    assert len(world.requests) == by_name("gdrive").requests

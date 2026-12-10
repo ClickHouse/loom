@@ -70,6 +70,9 @@ ATTACH_LOCK_KEY = 0x6C6F6F6D_61746368  # "loomatch"
 # Orgs that name no tenant: deployment-wide rows and the token defaults.
 ORG_FREE = frozenset({"", "-", "*"})
 
+# Holds an org on this cell: a placement's, and the org directory's sync worker's.
+TENANCY_ADD = "INSERT INTO loom.tenancy (org) VALUES ($1) ON CONFLICT (org) DO NOTHING"
+
 
 def named_org(value: Any) -> str | None:
     """`value` as an org a request can name, or None: the router's rule, by which the first
@@ -108,6 +111,7 @@ DEFAULTS: dict[str, Any] = {
     "deployment_id": "",
     "bucket": "",
     "bucket_prefix": "",
+    "org_host_suffix": "",
 }
 
 MODES = ("recording", "enforced")
@@ -182,12 +186,10 @@ def fingerprint(deployment_id: str) -> dict[str, Any]:
     return fingerprint_for(settings, deployment_id, _code_repo_orgs())
 
 
-def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -> dict[str, Any]:
-    """The same fingerprint for an explicit, validated configuration."""
-    public = config.public_base_url
-    end_users = config.end_user_issuers()
-    bucket = config.document_s3_bucket
-    configured = {
+def configured_orgs(config: Settings, code_orgs: set[str]) -> set[str]:
+    """The orgs a configuration names: where sign-ins and sign-ups land, and the code and
+    tracker orgs."""
+    return {
         o
         for o in (
             config.oidc_jit_org,
@@ -198,6 +200,19 @@ def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -
         )
         if o
     }
+
+
+def configured_orgs_here() -> set[str]:
+    """`configured_orgs` of this process."""
+    return configured_orgs(settings, _code_repo_orgs())
+
+
+def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -> dict[str, Any]:
+    """The same fingerprint for an explicit, validated configuration."""
+    public = config.public_base_url
+    end_users = config.end_user_issuers()
+    bucket = config.document_s3_bucket
+    configured = configured_orgs(config, code_orgs)
     return {
         "public_host": normalise_host(public),
         "oauth_issuer_host": normalise_host(config.oauth_issuer or public),
@@ -211,6 +226,8 @@ def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -
         "bucket": bucket,
         # Without a bucket the prefix stores nothing and takes part in no check.
         "bucket_prefix": config.document_s3_prefix if bucket else "",
+        # The router sends this cell its orgs' hosts once it carries the router's suffix.
+        "org_host_suffix": normalise_host(config.org_host_suffix) if config.org_host_suffix else "",
     }
 
 
@@ -608,14 +625,21 @@ async def _read_state() -> tuple[Any, org_registry.RegistryRead | None]:
 async def read_again() -> bool:
     """Wait for a cell-state read that starts after this call, shared by every caller
     waiting for it and at most one per `EARLY_READ_EVERY_S`, and return whether it landed
-    (`refresh`): an org created a moment ago is read before a call naming it is refused."""
+    (`refresh`): an org created a moment ago is read before a call naming it is refused.
+    The read waits for connections as background work does, so a caller stops waiting
+    after the window and three connection waits of its own (enrolment, read,
+    acknowledgement) and reads False; the read goes on for the others."""
     global _early
     if _early is None:
         from server.core.background import create_deferred_task
 
         _early = create_deferred_task(_read_early(), name="cell-early-read")
         _early.add_done_callback(_early_done)
-    return await asyncio.shield(_early)
+    try:
+        async with asyncio.timeout(EARLY_READ_EVERY_S + 3 * pg.acquire_wait_s()):
+            return await asyncio.shield(_early)
+    except TimeoutError:
+        return False
 
 
 async def _read_early() -> bool:
@@ -686,6 +710,16 @@ def settings_problem() -> str:
         # probe route would not answer attach's host check; a cell needs auth anyway.
         return "LOOM_CELL_PROBE_PORT needs authentication on (a cell needs it)"
     name = settings.cell
+    if settings.org_registry_required and not name:
+        return (
+            "LOOM_ORG_REGISTRY_REQUIRED needs the router's org directory: LOOM_CELL set, "
+            "with LOOM_STORAGE_AUTHORITY=postgres (a single-cell router is enough)"
+        )
+    if settings.self_signup_new_org and not name and settings.storage_authority == "postgres":
+        return (
+            "LOOM_SELF_SIGNUP_NEW_ORG under LOOM_STORAGE_AUTHORITY=postgres needs the router's "
+            "org directory: LOOM_CELL set (a single-cell router is enough)"
+        )
     if not name:
         return ""
     if not NAME.fullmatch(name):
@@ -708,6 +742,15 @@ def settings_problem() -> str:
             "LOOM_CELL_ROUTER_URL is not an http(s) URL with a host, a port at most 65535 "
             "and no '?' or '#'"
         )
+    if settings.org_registry_required:
+        from server.core import org_names
+
+        # A required registry admits only orgs with a row, and only names the rule accepts
+        # get one: a pattern no such name can match would admit nobody.
+        for spec in settings.end_user_issuers().values():
+            for pattern in spec.orgs:
+                if pattern.endswith("*") and (reason := org_names.pattern_refusal(pattern)):
+                    return f"LOOM_ORG_REGISTRY_REQUIRED: {reason}"
     return ""
 
 

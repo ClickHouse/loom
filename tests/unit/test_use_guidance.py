@@ -90,3 +90,14 @@ def test_procedure_and_allegation_do_not_change_publication() -> None:
     result = guidance_for_row(ROW | {"status": "conflicted"}, **opts)
     assert result.next_step == "clarify_dispute"
     assert result.lifecycle.status == "conflicted"
+
+
+@pytest.mark.parametrize("source", ["changed", "missing", "not_syncing"])
+def test_a_source_to_recheck_decides_before_review(source: str) -> None:
+    """Fails when a source that changed, is missing or is not syncing leaves the step a
+    current human review decides, or `not_syncing` is read as a value this build does
+    not know."""
+    result = guidance_for_row(ROW | REVIEW, source_state=source, code_state="fresh", dispute="none")
+    assert result.freshness.source == source
+    assert (result.next_step, result.reasons[0]) == ("recheck_source", "source_recheck_needed")
+    assert "source_unchanged" not in result.reasons and "freshness_unknown" not in result.reasons

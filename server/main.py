@@ -21,16 +21,18 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from server import __version__, boot
+from server.auth import org_host
 from server.auth.public_url import (
     cors_origin_list,
     host_header_allowed,
     origin_matches_host,
+    own_origin,
     same_origin,
 )
 from server.auth.single_user import bind_http_socket
 from server.code.app.index.repo_modes import repo_umask
+from server.core import org_quota, retirement
 from server.core import readiness as _readiness
-from server.core import retirement
 from server.core.ch import get_client, probe_reader_user
 from server.core.errors import classified
 from server.core.logging_config import configure_logging
@@ -76,7 +78,7 @@ async def _shut_down(ch: Any, lease: Any, supervisor: Any, emitter: Any) -> None
 
     started = time.monotonic()
     await _instances.stop(ch)
-    left = max(0.0, boot.SHUTDOWN_DRAIN_BUDGET_S - (time.monotonic() - started))
+    left = max(0.0, _instances.SHUTDOWN_DRAIN_BUDGET_S - (time.monotonic() - started))
     from server.core.background import create_deferred_task
 
     drains = create_deferred_task(
@@ -88,11 +90,11 @@ async def _shut_down(ch: Any, lease: Any, supervisor: Any, emitter: Any) -> None
 
         logging.getLogger(__name__).warning(
             "shutdown drains exceeded %.0f s; permanent retirement remains unproved",
-            boot.SHUTDOWN_DRAIN_BUDGET_S,
+            _instances.SHUTDOWN_DRAIN_BUDGET_S,
         )
     else:
         await drains
-    unused = max(0.0, boot.SHUTDOWN_DRAIN_BUDGET_S - (time.monotonic() - started))
+    unused = max(0.0, _instances.SHUTDOWN_DRAIN_BUDGET_S - (time.monotonic() - started))
     await boot.leave_deployment(ch, budget_s=SHUTDOWN_RETIRE_S + unused)
 
 
@@ -136,6 +138,10 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
     producers = tuple(retirement.get_gate().producers)
     if producers:
         await asyncio.gather(*producers, return_exceptions=True)
+    # After the last request and producer, before the exporter's final export.
+    from server.observability import usage_meter
+
+    await usage_meter.drain()
     _otel.shutdown()
     from server.clients import _http as _http_clients
 
@@ -181,6 +187,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.auth.keyring import weak_keys
 
     boot.require_identity_settings()
+    from server.core import ttl_cache
+
+    ttl_cache.warn_unknown_names()
+    boot.warn_body_pools()
     boot.require_safe_bind(
         bind_host=settings.bind_host,
         public_base_url=settings.public_base_url,
@@ -300,6 +310,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(task)
     probe_listener = boot.start_probe_listener()
     track(boot.start_runtime_overrides())
+    track(org_quota.start_refresh_loop())
     track(boot.start_transfer_scratch_sweep())
     await probe_reader_user(ch)
     from server.insights.app import analysis as _analysis
@@ -325,6 +336,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.boot_warmup_timeout_s,
         ("tracker_registry", "runtime_overrides", "frontend_assets"),
     )
+    # Each process evaluates its own ClickHouse and migrations gates before its first probe.
+    await _readiness.run_startup_gates()
     if lease.held:
         supervisor.start_all()
     else:
@@ -425,7 +438,7 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 def _own_origin(origin: str, request: Request) -> bool:
     if settings.public_base_url.strip():
-        return same_origin(origin, settings.public_base_url.strip().rstrip("/"))
+        return same_origin(origin, own_origin(request))
     return origin_matches_host(origin, request.headers.get("host", ""))
 
 
@@ -472,14 +485,25 @@ def web_refusal(request: Request) -> Response | None:
 
 async def _web_gate(request: Request, call_next: Any) -> Response:
     """Runs before any route handler; the auth mode is read per request. It binds the
-    local address the request arrived on, which decides whether a call without a token
-    can act as the single user (`server.auth.single_user.bind_http_socket`)."""
+    request's host org (`server.auth.org_host`; 421 for a host under the suffix it does
+    not serve) and the local address the request arrived on, which decides whether a
+    call without a token can act as the single user
+    (`server.auth.single_user.bind_http_socket`)."""
     bind_http_socket(request.scope.get("server"))
-    refusal = web_refusal(request)
-    if refusal is not None:
-        return refusal
-    response: Response = await call_next(request)
-    return response
+    org = org_host.org_of(request.headers.get("host", ""))
+    if org is None:
+        return _refused(
+            421, code="MISDIRECTED_REQUEST", message="this server serves no org at this host"
+        )
+    bound = org_host.bind(org)
+    try:
+        refusal = web_refusal(request)
+        if refusal is not None:
+            return refusal
+        response: Response = await call_next(request)
+        return response
+    finally:
+        org_host.unbind(bound)
 
 
 async def _response_headers(request: Request, call_next: Any) -> Response:
@@ -559,10 +583,12 @@ app.add_middleware(RetirementMiddleware)
 
 from server.auth import login as _login  # noqa: E402
 from server.auth import oauth as _oauth  # noqa: E402
+from server.auth import org_claims as _org_claims  # noqa: E402
 from server.auth import scim_routes as _scim_routes  # noqa: E402
 from server.auth import self_signup as _self_signup  # noqa: E402
 from server.identity.app import agent_claim as _agent_claim  # noqa: E402
 from server.identity.app import claim_release as _claim_release  # noqa: E402
+from server.identity.app import org_signup as _org_signup  # noqa: E402
 from server.identity.app import password_link as _password_link  # noqa: E402
 from server.identity.app import scim_groups as _scim_groups  # noqa: E402
 from server.knowledge.app import connection_routes as _connected_accounts  # noqa: E402
@@ -575,6 +601,8 @@ _claim_release.attach(app)
 _oauth.attach(app)
 _password_link.attach(app)
 _agent_claim.attach(app)
+_org_claims.attach(app)
+_org_signup.attach(app)
 # SCIM Groups, pushed per org with an org admin's token; ahead of the Users
 # routes, whose catch-all would answer its paths.
 _scim_groups.attach(app)

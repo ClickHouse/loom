@@ -16,7 +16,6 @@ import { Select } from "@clickhouse/click-ui/Select";
 import {
   getMemory,
   pinMemory,
-  deleteMemoryVersion,
   restoreMemory,
   conflictKeys as fetchConflictKeys,
   isAuthDisabled,
@@ -37,9 +36,10 @@ import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowSkeleton } from "../components/Skeleton";
 import { toast, toastErrorLine } from "../components/Toast";
 import { toastCommitted } from "../lib/errorWords";
-import { confirmAction } from "../components/ConfirmDialog";
 import { dayLabel, restoreText, displayAgent, DASHBOARD_AGENT, SENTINEL_AGENTS } from "../lib/format";
 import { AddMemoryDialog } from "../flows/AddMemoryDialog";
+import type { ReviewRow } from "../flows/ApplyReview";
+import type { ApplyAction } from "../flows/ApplyRowsTable";
 import { GettingStarted, useOnboarding } from "../components/GettingStarted";
 import { shouldShowGettingStarted } from "../lib/onboarding";
 import { PageContainer } from "../layout/PageContainer";
@@ -68,10 +68,13 @@ const NO_TIME: PastTime = { knownAsOf: null, asOf: null };
 
 const NARROWED_DELETE =
   "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.";
+const NARROWED_EXPIRE =
+  "This token is narrowed to one user or session, and Expire here needs one that reads the whole namespace. Open the memory to change its expiry.";
 
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
 // Its chunk loads on the first open, so the page's first load does not carry it.
 const BulkExpireDialog = lazy(() => import("../flows/BulkExpireDialog").then((m) => ({ default: m.BulkExpireDialog })));
+const ApplyReview = lazy(() => import("../flows/ApplyReview").then((m) => ({ default: m.ApplyReview })));
 
 // The cards the first screen shows. A page of a hundred mounts them all in one task
 // (395–681 ms of long tasks at 4x CPU, LCP 0.9–1.4 s); the first screen is about two
@@ -151,14 +154,14 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // A repository's member may add there whatever its role (`codeMember`): the server decides.
   const addReason = codeMember(roleRead, identity.namespace) ? null : why("memory.set");
   const readOnly = addReason !== null && needsLine("memory.set", roleRead, whoami, identity.namespace) !== null;
-  // Restore stays in view for a role that cannot call it, unavailable with why; Pin and Delete
-  // live in the selection, which waits for a role that can.
+  // Restore stays in view for a role that cannot call it, unavailable with why; Pin, Expire
+  // and Delete live in the selection, which waits for a role that can.
   const pinReason = why("memory.pin");
-  // Delete tombstones the listed revision (`memory.delete_version`), which the server refuses
-  // to a token narrowed to one user or session: it stays in the selection, unavailable with
-  // why. The drawer's Delete (`memory.delete`) is open to such a token.
-  const deleteRoleReason = why("memory.delete_version");
-  const deleteReason = deleteRoleReason ?? (narrowedToken(storedToken()) ? NARROWED_DELETE : null);
+  // The review of the ticked rows previews and writes with `memory.apply`, which the server
+  // refuses to a token narrowed to one user or session: Expire and Delete stay in the
+  // selection, unavailable with why. The drawer's Delete and its expiry are open to such a
+  // token.
+  const narrowedCaller = narrowedToken(storedToken());
   const restoreReason = why("memory.restore");
   // Expire by filter stays in view for a role that cannot call it, unavailable with why.
   const expireReason = why("memory.apply");
@@ -167,7 +170,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   useEffect(() => {
     if (expireReason) setExpireOpen(false);
   }, [expireReason]);
-  const selectable = !pinReason && !deleteRoleReason;
+  // The review of a delete or an expiry of the ticked rows, as they were when it opened.
+  const [review, setReview] = useState<{ action: ApplyAction; rows: ReviewRow[] } | null>(null);
+  const selectable = !pinReason && !expireReason;
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
   const inspect = useStore((s) => s.inspect);
   const inspectedAgent = useStore((s) => s.inspectedAgent);
@@ -221,6 +226,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     setAgentFilter(null);
     setSeenAgents([]);
     setExpireOpen(false);
+    setReview(null);
   }
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -390,6 +396,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     searchWhy,
     searchExtra,
     searchAbstain,
+    rankedError,
     keywordTotal,
     keywordKeys,
     keywordFor,
@@ -573,45 +580,34 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     bumpMemoriesVersion();
   };
 
-  const bulkDelete = async () => {
-    if (selected.size === 0 || busy || deleteReason) return;
-    if (
-      !(await confirmAction({
-        title: `Delete ${selected.size} ${selected.size === 1 ? "memory" : "memories"}?`,
-        message: "Tombstoned rows are restorable for 14 days from Recently deleted.",
-        confirmLabel: "Delete",
-        danger: true,
-      }))
-    )
-      return;
-    setBusy(true);
-    const keys = Array.from(selected);
-    let ok = 0,
-      fail = 0;
-    for (const k of keys) {
-      const entry = rowById(k);
-      const rowId = entry && actionIdentity(entry);
-      if (!entry?.version_text || !rowId || rowReason("memory.delete_version", entry)) {
-        fail++;
-        continue;
-      }
-      try {
-        const r = await deleteMemoryVersion(rowId, entry.memory_key, entry.version_text);
-        if (r.tombstoned) ok++;
-        else fail++;
-      } catch {
-        fail++;
-      }
+  // Opens the review on the ticked rows, each under its own writer in the namespace it was
+  // read in. A row that names no writer to act as, or sits in another namespace where the
+  // role is known to fall short of writing, is listed there and sent in no call. Where the
+  // role there is not known, or the server decides, the row is sent and the server answers.
+  const openReview = (action: ApplyAction) => {
+    const rows: ReviewRow[] = [];
+    for (const id of selected) {
+      const entry = rowById(id);
+      if (!entry) continue;
+      const away = entry.namespace && entry.namespace !== identity.namespace ? entry.namespace : null;
+      const refused =
+        away &&
+        needsLine("memory.apply", { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, away) }, whoami, away);
+      const writer = refused ? null : actionIdentity(entry);
+      rows.push({
+        id,
+        memory_key: entry.memory_key,
+        listed: entry.version_text,
+        writer: writer && {
+          namespace: writer.namespace,
+          agent: writer.agent,
+          user_id: writer.user_id,
+          session_id: writer.session_id,
+        },
+        ...(refused ? { refused } : {}),
+      });
     }
-    setBusy(false);
-    selection.clear();
-    toast(
-      ok === 0 && fail > 0
-        ? `Nothing deleted — ${fail} could not be matched`
-        : `Deleted ${ok}${fail ? ` · ${fail} failed` : ""}`,
-      fail ? "error" : "ok",
-    );
-    bumpMemoriesVersion();
+    if (rows.length > 0) setReview({ action, rows });
   };
 
   // A filtered list is one read of its newest 1,000 matches, paged here.
@@ -854,6 +850,23 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           />
         </Suspense>
       )}
+      {review && (
+        <Suspense fallback={null}>
+          <ApplyReview
+            identity={identity}
+            action={review.action}
+            rows={review.rows}
+            // A role that fell below writer while it is open: nothing more is sent.
+            unavailable={expireReason}
+            onClose={(wrote) => {
+              setReview(null);
+              if (!wrote) return;
+              selection.clear();
+              bumpMemoriesVersion();
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* The search, the filters and where the list stands, in the one bar that stays at
           the top as the list scrolls, in every state: nothing moves when the rows land. A
@@ -871,12 +884,19 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                 actions: [
                   { label: "Pin", icon: "pin", disabled: busy, onClick: bulkPin },
                   {
-                    label: "Delete",
+                    label: "Expire…",
+                    icon: "clock",
+                    disabled: busy,
+                    reason: narrowedCaller ? NARROWED_EXPIRE : null,
+                    onClick: () => openReview("expire"),
+                  },
+                  {
+                    label: "Delete…",
                     icon: "trash",
                     danger: true,
                     disabled: busy,
-                    reason: deleteReason,
-                    onClick: bulkDelete,
+                    reason: narrowedCaller ? NARROWED_DELETE : null,
+                    onClick: () => openReview("delete"),
                   },
                 ],
               }
@@ -934,6 +954,13 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         <div className="mb-3">
           <PastTimeControl time={NO_TIME} onChange={onTime} />
         </div>
+      )}
+      {!searching && !ranking && rankedError && (
+        <p role="status" className="mb-3 text-xs text-text-muted">
+          {flatList.length > 0
+            ? `Ranked search failed (${rankedError}); showing the keyword matches only.`
+            : `Search failed (${rankedError}).`}
+        </p>
       )}
       {!searching && !ranking && searchAbstain && (
         <Alert
@@ -1032,6 +1059,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         flatList.length === 0 &&
         !searching &&
         !ranking &&
+        !rankedError &&
         filterRead &&
         !filterPending &&
         (showDeleted && !narrowed ? null : (

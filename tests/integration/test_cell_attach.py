@@ -865,6 +865,31 @@ async def test_doctor_names_the_same_holders_settings_and_subscriptions(cell_sto
 
 
 @pytest.mark.asyncio
+async def test_doctor_grades_the_postgres_payload_clearing_runs_on(
+    cell_stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import doctor_cell
+    from server.core import settings_overrides
+
+    # The cell tests call doctor_cell in-process on the loaded settings.
+    monkeypatch.setattr(settings, "pg_payload_clear_enabled", True)
+    try:
+        grade, detail = await doctor_cell._clearing_reads(cell_stores["ch"])
+    finally:
+        settings_overrides.adopt({})  # restores what the refresh applied
+    version = int(await pg.fetchval("SHOW server_version_num"))
+    vacuum = await pg.fetchval(
+        "SELECT setting::bigint FROM pg_settings WHERE name = 'autovacuum_work_mem'"
+    )
+    ready = version >= 170000 and vacuum >= 1024 * 1024
+    assert grade == ("PASS" if ready else "WARN"), detail
+    if version < 170000:
+        assert detail.startswith(f"Postgres {version // 10000}: below 17"), detail
+    if vacuum < 1024 * 1024:
+        assert "autovacuum_work_mem is " in detail, detail
+
+
+@pytest.mark.asyncio
 async def test_doctor_names_stray_orgs_smallest_tables_first(cell_stores) -> None:
     from server.cli import doctor_cell
 
@@ -881,6 +906,40 @@ async def test_doctor_names_stray_orgs_smallest_tables_first(cell_stores) -> Non
     lines = {n: (g, d) for n, g, d in await doctor_cell._stray_reads(stores["ch"], 300)}
     grade, detail = lines["cell_stray_orgs"]
     assert grade == "WARN" and tag + "stray" in detail and tag + "held" not in detail
+
+
+@pytest.mark.asyncio
+async def test_a_mistyped_orgs_meter_rows_place_nothing_and_doctor_names_them(
+    cell_stores, capsys
+) -> None:
+    from server.cli import dispatch, doctor_cell
+    from server.observability import cost_accumulator, usage_meter
+
+    stores, network = cell_stores, _Network()
+    tag = stores["tag"]
+    await _prepare(stores, network)
+    await pg.execute("INSERT INTO loom.tenancy (org) VALUES ($1)", tag + "held")
+
+    def command(args: argparse.Namespace) -> int:
+        cost_accumulator.report_charge("fake-echo-1", 0.01)
+        return 0
+
+    # `loom ... --org <typo>` that makes a model call: dispatch's final flush lands its
+    # spend in the cell's meter, on a client of its own outside this test's loop.
+    args = argparse.Namespace(cmd="demo-cmd", org=tag + "typo", func=command)
+    assert await asyncio.to_thread(dispatch._dispatch, args) == 0
+    metered = await stores["ch"].query_all(
+        "SELECT meter FROM loom.usage_meter WHERE org = {org:String}", {"org": tag + "typo"}
+    )
+    assert [r["meter"] for r in metered] == [usage_meter.COST]
+    capsys.readouterr()
+    assert await _attach(stores, network) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "serving"
+    assert tag + "typo" not in await _placed()
+    lines = {n: (g, d) for n, g, d in await doctor_cell._stray_reads(stores["ch"], 300)}
+    grade, detail = lines["cell_stray_orgs"]
+    assert grade == "WARN" and tag + "typo" in detail, detail
+    assert "loom.usage_meter (a log table: never placed)" in detail
 
 
 @pytest.mark.asyncio

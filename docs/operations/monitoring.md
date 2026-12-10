@@ -146,12 +146,12 @@ is degraded now, for a client that polls it rather than reading one answer's
 lists an incident. Each incident is `{kind, subject, severity, detail, age_s}`, errors
 first, at most 20:
 
-| `kind`      | Listed when                                                                                                                                                                                                                                                        | Severity                       |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
-| `readiness` | a readiness check of this process fails, except `draining`: a process shutting down still answers what it started, and every deploy drains one                                                                                                                     | error when required, else warn |
-| `provider`  | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                                                                                           | warn                           |
-| `worker`    | an enabled worker's last 3 or more passes failed in a row, the last within 6 hours, in this deployment's processes (`loom.worker_status` rows unlabelled or whose label's first `:` segment is `deploy`; an isolated or a bench server reads only its own label's) | warn                           |
-| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of one SLO class's calls, other than `ops.incidents`' own, in the org the call acts in failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20)                     | error                          |
+| `kind`      | Listed when                                                                                                                                                                                                                                                         | Severity                       |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `readiness` | a readiness check of this process fails, except `draining`: a process shutting down still answers what it started, and every deploy drains one; `clickhouse` also when this server's own `SELECT 1` failed within the last 5 s, since that check only gates startup | error when required, else warn |
+| `provider`  | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                                                                                            | warn                           |
+| `worker`    | an enabled worker's last 3 or more passes failed in a row, the last within 6 hours, in this deployment's processes (`loom.worker_status` rows unlabelled or whose label's first `:` segment is `deploy`; an isolated or a bench server reads only its own label's)  | warn                           |
+| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of one SLO class's calls, other than `ops.incidents`' own, in the org the call acts in failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20)                      | error                          |
 
 Request counts come from `loom_telemetry.sli_minute`, which trails the calls by about two
 minutes and keeps no namespace or user. They leave out `ops.incidents`' own calls, so a
@@ -166,9 +166,9 @@ are deployment state, the same for every org: a readiness or provider incident n
 check or provider and an error's kind, as `/v1/health` does, and a worker incident names
 a worker of any of the deployment's processes with its streak and error kind, where
 `/v1/health?include=workers` shows only the answering process's workers. In each
-process, each of its ClickHouse reads runs at most once every 5 seconds (the worker
-streaks, and the request counts per org), and the failing sources once a minute per org
-and collection reach, since a source's sync state changes once a pass and each read
+process, each of its ClickHouse reads runs at most once every 5 seconds (the ping, the
+worker streaks, and the request counts per org), and the failing sources once a minute per
+org and collection reach, since a source's sync state changes once a pass and each read
 parses every one of the org's. A person's own collection holds no source and is left out
 of the reach, so org admins with the same grants share a read. That holds however many
 clients poll during an outage, and each read is cut at `LOOM_READINESS_CHECK_TIMEOUT_S`.
@@ -217,7 +217,11 @@ curl -s -XPOST http://localhost:7777/v1/memory.search -H "Authorization: Bearer 
 ```
 
 If the search abstains, check `loom.embed.pending` and the `providers` block of
-`/v1/health`: a row waiting for its vector is stored but not yet searchable.
+`/v1/health`: a row waiting for its vector is stored but not yet searchable. The gauge
+counts each org from the last census pass that read it, up to one
+[rotation](#integrity-invariants) ago, so it may not show the smoke test's row yet; the
+last `embedding_worker` pass in `/v1/admin/workers.status` shows what the embedder did
+just now.
 
 ## Worker status
 
@@ -257,32 +261,178 @@ extracting a deferred batch, indexing a commit.
 Thresholds below are starting points; set the similarity baseline from your own
 deployment, since it depends on the embedder.
 
-| Signal                                                        | Alert when                                                        | Means                                                                                                     | First step                                                                                                                                                                                                                                                                        |
-| ------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/v1/health` HTTP status                                      | 503                                                               | ClickHouse unreachable from this process                                                                  | [troubleshooting](./troubleshooting.md#every-operation-fails-and-v1health-returns-503)                                                                                                                                                                                            |
-| `/v1/health` `status`                                         | `degraded` for 5 minutes                                          | an `error` problem other than `code_tier_failing`                                                         | read `problems[].fix`                                                                                                                                                                                                                                                             |
-| `loom.search.top_similarity` mean                             | below your baseline for 30 minutes                                | retrieval got worse without failing (embedder change, fake fallback)                                      | [troubleshooting](./troubleshooting.md#search-returns-arbitrary-results-or-extraction-writes-nothing)                                                                                                                                                                             |
-| `loom.embed.pending`                                          | above 100 for 15 minutes                                          | memories not yet searchable; embedder throughput or quota                                                 | provider state in `/v1/health` → `providers`                                                                                                                                                                                                                                      |
-| any `loom.integrity.*` but `graph_facts_unlinked`             | above 0                                                           | a defect that already happened and will not drain ([below](#integrity-invariants))                        | the repair column                                                                                                                                                                                                                                                                 |
-| `loom.worker.consecutive_failures`                            | ≥ 3                                                               | a worker failing in a loop                                                                                | [troubleshooting](./troubleshooting.md#a-worker-fails-every-pass)                                                                                                                                                                                                                 |
-| `loom.process.open_fds / loom.process.fd_limit`               | above 0.5                                                         | a descriptor leak or too many connections                                                                 | per-process series (`loom.pid`)                                                                                                                                                                                                                                                   |
-| `loom.host.disk.free_bytes / loom.host.disk.total_bytes`      | below 0.10                                                        | the disk under `var/` filling (repository repacks, logs, blobs); at zero every write on the host fails    | one series per process (`loom.disk.path`)                                                                                                                                                                                                                                         |
-| `loom.langfuse.breaker`                                       | = 2                                                               | score posts to Langfuse fail; scores are dropped                                                          | Langfuse reachability for `POST /api/public/scores`                                                                                                                                                                                                                               |
-| `loom.code.index_lag_commits`                                 | above the per-pass commit budget for 15 minutes                   | the code index is falling behind the branch                                                               | [code index operations](./code-index-operations.md#failure-model)                                                                                                                                                                                                                 |
-| `loom.code.tier_lag_seconds`                                  | above 1800 for 10 minutes                                         | a compiler tier has not reached recent merges                                                             | the "code tier lag" alert in `deploy/dashboards/code_plane.json`; set it above the slowest tier's normal cycle                                                                                                                                                                    |
-| `loom.code.tier_failing`                                      | any point for 15 minutes (`severity="error"` for a page)          | a code-index tier the `code_tier_failing` problem reports, past its `LOOM_CODE_TIER_FAILING_*` thresholds | the `fix` of `code_tier_failing` in `/v1/health` ([when a tier fails](./code-index-operations.md#when-a-tier-fails))                                                                                                                                                              |
-| `loom.memory.code_link_lag_seconds`                           | above 900 for 10 minutes                                          | a repository's memory links are not following its index: reads serve an older commit's link states        | `loom.worker.partial_failures{worker="memory_code_links"}` and the worker's last passes: a failed leg names the repository, `skipped` one whose mirror the worker's host lacks, and a pass cut at its deadline needs a longer `LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS`           |
-| `clickhouse_parts` in `ops.health`, or error 252              | `fail`                                                            | merges failing                                                                                            | [troubleshooting](./troubleshooting.md#writes-fail-with-too_many_parts-or-merges-are-failing)                                                                                                                                                                                     |
-| `loom.audit.checkpoint_lag_windows`                           | growing                                                           | the audit checkpoint chain is behind                                                                      | the `audit_verifier` worker's passes                                                                                                                                                                                                                                              |
-| `loom.auth.agents_provisioned{outcome=made}` per `loom.trust` | above the control plane's normal rate (start at 50 in 10 minutes) | a trust names new agents faster than its fleet grows: a leaked issuer key or a runaway control plane      | compare the trust's `auth.agent_provisioned` audit rows (`audit.list`) with the agents its control plane started; if they differ, `loom bot disable --name <trust>` and rotate the issuer's key                                                                                   |
-| `loom.auth.trust_agents_used_ratio`                           | above 0.8                                                         | the trust nears `--max-agents`, counted over its live agents (a released one gives its place back)        | if `outcome=made` also rose faster than the fleet grows, follow the `outcome=made` row (disable the trust, rotate the key); otherwise raise it: `loom bot create --replace` with the trust's flags and a larger `--max-agents` (it ends the agents' tokens; each exchanges again) |
-| `loom.auth.agents_provisioned{outcome=at_cap}`                | increase above 0 over 10 minutes                                  | new agents of the trust are refused                                                                       | if `outcome=made` also rose faster than the fleet grows, follow the `outcome=made` row (disable the trust, rotate the key); otherwise raise it: `loom bot create --replace` with the trust's flags and a larger `--max-agents` (it ends the agents' tokens; each exchanges again) |
+| Signal                                                            | Alert when                                                        | Means                                                                                                                   | First step                                                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/v1/health` HTTP status                                          | 503                                                               | ClickHouse unreachable from this process                                                                                | [troubleshooting](./troubleshooting.md#every-operation-fails-and-v1health-returns-503)                                                                                                                                                                                            |
+| `/v1/health` `status`                                             | `degraded` for 5 minutes                                          | an `error` problem other than `code_tier_failing`                                                                       | read `problems[].fix`                                                                                                                                                                                                                                                             |
+| `loom.search.top_similarity` mean                                 | below your baseline for 30 minutes                                | retrieval got worse without failing (embedder change, fake fallback)                                                    | [troubleshooting](./troubleshooting.md#search-returns-arbitrary-results-or-extraction-writes-nothing)                                                                                                                                                                             |
+| `loom.embed.pending`                                              | above 100 for 15 minutes                                          | memories not yet searchable; embedder throughput or quota                                                               | provider state in `/v1/health` → `providers`; each org's count is from the last census pass that read it, up to one [rotation](#integrity-invariants) old                                                                                                                         |
+| any `loom.integrity.*` but `graph_facts_unlinked`                 | above 0                                                           | a defect that already happened and will not drain ([below](#integrity-invariants))                                      | the repair column                                                                                                                                                                                                                                                                 |
+| `loom.worker.consecutive_failures`                                | ≥ 3                                                               | a worker failing in a loop                                                                                              | [troubleshooting](./troubleshooting.md#a-worker-fails-every-pass)                                                                                                                                                                                                                 |
+| `loom.process.open_fds / loom.process.fd_limit`                   | above 0.5                                                         | a descriptor leak or too many connections                                                                               | per-process series (`loom.pid`)                                                                                                                                                                                                                                                   |
+| `loom.host.disk.free_bytes / loom.host.disk.total_bytes`          | below 0.10                                                        | the disk under `var/` filling (repository repacks, logs, blobs); at zero every write on the host fails                  | one series per process (`loom.disk.path`)                                                                                                                                                                                                                                         |
+| `loom.pg.overloaded_total` rate, `kind` other than `proof`        | above 0 for 5 minutes                                             | a request (503 `OVERLOADED`) or a task waited out its bound for a Postgres connection or session                        | `loom.pg.pool.waiters` and `loom.pg.dedicated.in_use` by `class`; the [connection budget](postgres.md#connection-budget)                                                                                                                                                          |
+| `loom.langfuse.breaker`                                           | = 2                                                               | score posts to Langfuse fail; scores are dropped                                                                        | Langfuse reachability for `POST /api/public/scores`                                                                                                                                                                                                                               |
+| `loom.code.index_lag_commits`                                     | above the per-pass commit budget for 15 minutes                   | the code index is falling behind the branch                                                                             | [code index operations](./code-index-operations.md#failure-model)                                                                                                                                                                                                                 |
+| `loom.code.tier_lag_seconds`                                      | above 1800 for 10 minutes                                         | a compiler tier has not reached recent merges                                                                           | the "code tier lag" alert in `deploy/dashboards/code_plane.json`; set it above the slowest tier's normal cycle                                                                                                                                                                    |
+| `loom.code.tier_failing`                                          | any point for 15 minutes (`severity="error"` for a page)          | a code-index tier the `code_tier_failing` problem reports, past its `LOOM_CODE_TIER_FAILING_*` thresholds               | the `fix` of `code_tier_failing` in `/v1/health` ([when a tier fails](./code-index-operations.md#when-a-tier-fails))                                                                                                                                                              |
+| `loom.memory.code_link_lag_seconds`                               | above 900 for 10 minutes                                          | a repository's memory links are not following its index: reads serve an older commit's link states                      | `loom.worker.partial_failures{worker="memory_code_links"}` and the worker's last passes: a failed leg names the repository, `skipped` one whose mirror the worker's host lacks, and a pass cut at its deadline needs a longer `LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS`           |
+| `clickhouse_parts` in `ops.health`, or error 252                  | `fail`                                                            | merges failing                                                                                                          | [troubleshooting](./troubleshooting.md#writes-fail-with-too_many_parts-or-merges-are-failing)                                                                                                                                                                                     |
+| `loom.audit.checkpoint_lag_windows`                               | growing                                                           | the audit checkpoint chain is behind                                                                                    | the `audit_verifier` worker's passes                                                                                                                                                                                                                                              |
+| `loom.audit.verify_lag_seconds`                                   | above 14400 for 30 minutes (`LoomAuditVerifyBehind`)              | closed audit windows wait to be verified                                                                                | [below](#audit-verifier-behind)                                                                                                                                                                                                                                                   |
+| `time() - loom.retention.restamp_oldest_change_time_seconds`      | above 172800 for 30 minutes (`LoomRetentionRestampBehind`)        | a retention change is not on the rows written before it                                                                 | [below](#retention-restamp-behind)                                                                                                                                                                                                                                                |
+| `loom.retention.hold_unapplied_namespaces`                        | above 0 for 10 minutes (`LoomRetentionHoldUnapplied`)             | a lengthened retention is missing from a table's TTL                                                                    | [below](#retention-restamp-behind)                                                                                                                                                                                                                                                |
+| `loom.retention.ttl_unapplied`                                    | above 0 for 30 minutes (`LoomRetentionTtlUnapplied`)              | a table's planned retention TTL cannot be installed                                                                     | [below](#retention-restamp-behind)                                                                                                                                                                                                                                                |
+| `loom.org_usage.measure_age_s`                                    | above 1800 for 15 minutes (`LoomOrgUsageStale`)                   | the org limits count from an old measure, so usage may pass them by more                                                | [below](#org-usage-measure-behind)                                                                                                                                                                                                                                                |
+| `loom.org_usage.recount_drift`, `loom.org_usage.recount_timeouts` | any increase                                                      | an org's usage counters were off (a commit skipped its count), or an org is too large to recount in time                | [below](#org-usage-recount-drift-or-timeouts)                                                                                                                                                                                                                                     |
+| `loom.auth.agents_provisioned{outcome=made}` per `loom.trust`     | above the control plane's normal rate (start at 50 in 10 minutes) | a trust names new agents faster than its fleet grows: a leaked issuer key or a runaway control plane                    | compare the trust's `auth.agent_provisioned` audit rows (`audit.list`) with the agents its control plane started; if they differ, `loom bot disable --name <trust>` and rotate the issuer's key                                                                                   |
+| `loom.auth.trust_agents_used_ratio`                               | above 0.8                                                         | the trust nears `--max-agents`, counted over its live agents (a released one gives its place back)                      | if `outcome=made` also rose faster than the fleet grows, follow the `outcome=made` row (disable the trust, rotate the key); otherwise raise it: `loom bot create --replace` with the trust's flags and a larger `--max-agents` (it ends the agents' tokens; each exchanges again) |
+| `loom.auth.agents_provisioned{outcome=at_cap}`                    | increase above 0 over 10 minutes                                  | new agents of the trust are refused                                                                                     | if `outcome=made` also rose faster than the fleet grows, follow the `outcome=made` row (disable the trust, rotate the key); otherwise raise it: `loom bot create --replace` with the trust's flags and a larger `--max-agents` (it ends the agents' tokens; each exchanges again) |
+| `loom.signup.orgs_created`                                        | an hourly increase above 500                                      | self-service sign-ups create orgs faster than any real onboarding: a scripted sign-up across many mailboxes and domains | set `LOOM_SELF_SIGNUP_NEW_ORG=false` (a runtime override), which stops new sign-ups at once and leaves every existing org serving; list the new orgs with `org.list(origin="self_service")`                                                                                       |
 
 With HyperDX, an empty result is read as 0, so a minimum-sample guard must return a
 value inside the healthy range rather than no rows.
 
 Signals that say what to scale (web replicas, provider quota, workers container, or
 ClickHouse) are in [failure and recovery](../architecture/failure-and-recovery.md).
+
+### Audit verifier behind
+
+`loom.audit.verify_lag_seconds` counts from the start of the oldest audit window the
+verifier has yet to verify, read from its progress row, so every process reports it. A
+healthy deployment stays below the window, its grace and an interval (2 hours 10 minutes
+by default). Above four hours:
+
+1. In `/v1/admin/workers.status`, `audit_verifier`'s last pass. No recent pass: the
+   worker is off, failing or not holding the lease
+   ([troubleshooting](./troubleshooting.md#a-worker-fails-every-pass)). A partial pass
+   names its failed step: `audit hold read` (Postgres); `audit progress read`,
+   `audit progress write` or `audit tamper write` (ClickHouse); `audit progress decode`
+   (the progress row does not decode, and the walk started again at the last closed
+   window); `checkpoints` (the checkpoint leg, which never stops the walk).
+2. `pending_windows` and `lag_seconds` on the pass, which only a pass that wrote its
+   progress reports: a pass that verifies
+   `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` rows and reports `behind` is catching up, a
+   pass a minute; raise the setting if it never closes the gap.
+3. Under the Postgres authority, a lag that stays at one row's age is a delivery or an
+   outbox row Postgres still owes: `loom.pg.*` backlog gauges and `parked_deliveries` in
+   `/v1/health?include=postgres` name it. The verifier waits for that row; once it is
+   published or parked, the lag falls.
+
+### Retention restamp behind
+
+Under the Postgres memory authority the lease holder's `retention_restamp` worker reports,
+per table, `loom.retention.restamp_oldest_change_time_seconds`, when the oldest retention
+change the table has not restamped was made (0 with none), and the
+`retention_reconcile` pass reports `loom.retention.hold_unapplied_namespaces`, the
+lengthened namespaces and org defaults the table's installed TTL lacks. A ClickHouse-only
+deployment reports neither. In both modes the pass reports `loom.retention.ttl_unapplied`,
+1 for a table whose planned TTL it could not install. `LoomRetentionRestampBehind` fires
+when a change is two days old, `LoomRetentionHoldUnapplied` when an entry stays out of
+the TTL for two passes, `LoomRetentionTtlUnapplied` when a table's TTL stays out for 30
+minutes:
+
+1. In `/v1/admin/workers.status`, the last passes of `retention_restamp`,
+   `retention_backfill` and `retention_reconcile`. `waiting` means a live process runs an
+   older build; a failing pass names the table and the ClickHouse error.
+2. `loom.retention.backfill_pending_tables` above 0: a table still has the clause that
+   names each namespace, and nothing is restamped there yet.
+3. `restamp_running` or `folding` on the pass outcome for days: a restamp mutation or a
+   recalculation does not finish; `system.mutations` for the table names it and its
+   `latest_fail_reason`.
+4. A hold or a TTL that is not applied: the reconcile pass logs the ALTER ClickHouse
+   refused. On a ClickHouse-only deployment a clause past `max_query_size` means too
+   many namespaces set their own `retention_days` or `warm_days`: clear the ones that
+   no longer need it, or raise `max_query_size` on the server.
+   `loom.retention.hold_entries` past 2,000 of a kind keeps that table on the clause
+   that names each namespace until its restamps empty the list.
+
+### Org usage measure behind
+
+`loom.org_usage.measure_age_s` is the age of the last count of the orgs' live memories and
+sources a process read (before it read any, the time since it found a limit set), reported by
+every process while a memories or documents limit is set under the ClickHouse authority. It
+stays below `LOOM_ORG_USAGE_MEASURE_INTERVAL_S` plus `LOOM_ORG_USAGE_REFRESH_S`; while it grows,
+an org can pass its limit by the writes of that whole age
+([org quotas](../architecture/org-quotas.md#how-far-usage-can-pass-a-limit)).
+
+1. In `/v1/admin/workers.status`, `org_usage_measure`'s last pass. No recent pass: the
+   worker is off, failing or not holding the lease
+   ([troubleshooting](./troubleshooting.md#a-worker-fails-every-pass)).
+2. Passes that succeed while the age still grows: the processes cannot read
+   `loom.org_usage`; their log names the failed read (`org usage not read`).
+
+### Org usage recount drift or timeouts
+
+Under the Postgres authority each commit keeps its org's usage counters, and the
+`org_usage_recount` worker counts every org's live heads once a week to check them
+([org quotas](../architecture/org-quotas.md#usage-under-the-postgres-authority)).
+
+1. `loom.org_usage.recount_drift` rose: a commit changed heads without its count, the
+   worker's log names the org. The recount has corrected it. After a rollback every org
+   counted before the older build last ran is counted afresh, which reports no drift, so
+   a rise is a defect to report.
+2. `loom.org_usage.recount_timeouts` rose: the org's count did not finish within
+   `LOOM_ORG_USAGE_RECOUNT_TIMEOUT_S`. Its counters stand, and an org never counted is not
+   checked against its limit until it is. Run `loom org-usage recount --org <org>`
+   off-peak; while it runs its snapshot shows as a `backend` holder of the Postgres vacuum
+   horizon.
+
+### Server-fault SLO
+
+`loom.requests` counts the ledger rows `loom_telemetry.sli_minute` counts, by
+`loom.operation`, `loom.transport`, `loom.slo_class` and `loom.status_class` (`ok`,
+`client`, `server`); a failure's code is on `loom.request.errors`. Two kinds of refusal
+write no ledger row and are added from their own counters: a bearer refused because the
+revocation list is not loaded (`loom.auth.refusals{reason="unavailable"}`) and a 503 a
+process answers before any route runs (`loom.process.refusals`). The share of requests
+that failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export
+gives:
+
+```promql
+(
+  (sum(rate(loom_requests_total{loom_status_class="server"}[10m])) or vector(0))
+  + (sum(rate(loom_auth_refusals_total{
+        reason="unavailable", loom_surface="op", loom_transport=~"http|mcp"}[10m])) or vector(0))
+  + (sum(rate(loom_process_refusals_total{
+        loom_surface="op", loom_error_code!="PROCESS_STOPPING"}[10m])) or vector(0))
+)
+/
+(
+  (sum(rate(loom_requests_total{loom_status_class=~".+"}[10m])) or vector(0))
+  + (sum(rate(loom_auth_refusals_total{
+        reason="unavailable", loom_surface="op", loom_transport=~"http|mcp"}[10m])) or vector(0))
+  + (sum(rate(loom_process_refusals_total{
+        loom_surface="op", loom_error_code!="PROCESS_STOPPING"}[10m])) or vector(0))
+)
+```
+
+- Each term carries `or vector(0)`: a counter exports only the attribute sets it has
+  ticked, so with every request refused for its token there is no
+  `loom_status_class="server"` series, and without the fallback the ratio would be empty
+  exactly while every request fails. With no traffic at all the ratio is NaN, which no
+  `>` comparison fires on.
+- The refusal terms count only `loom.surface="op"`: a request whose verified twin writes
+  a counted row. A refused MCP POST counts once per `tools/call` it carries. A refused
+  `tools/call` naming no registered tool, or one that would have run in a mirror
+  namespace, counts though a verified one writes no counted row; and a process refusal
+  counts every MCP POST, initialize and `tools/list` included, since the body is not read.
+  Both biases read toward a fault, and only while the revocation list is unloaded or the
+  process refuses everything. The other refusal reasons (`missing`, `malformed`,
+  `expired`, `revoked`, `invalid`) are the caller's and stay out of both terms.
+- Process refusals: `AUTH_UNAVAILABLE` (a cell whose rows do not let it serve, or a
+  process its cell state gates), `CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS` and
+  `GATEWAY_REQUIRED` are server faults; silence the alert for a planned model change.
+  `PROCESS_STOPPING` is the drain of every rolling restart and is left out by name, so a
+  code added later counts as a fault until this page says otherwise.
+- Refusals without a ledger row have no SLO class, so per-class panels leave them out.
+- Latency panels read `loom_request_duration_milliseconds` at `loom_status_class="ok"`:
+  every refusal made before dispatch is recorded too, at 0 ms.
+- During a rolling upgrade, the build before this one exports `loom.requests` with
+  `success` and no `loom.status_class`, refusals without `loom.surface`, and no
+  `loom.process.refusals`. The selectors above match none of its series, so the ratio
+  reads the upgraded replicas alone; total-traffic panels that sum without a status class
+  add both builds.
 
 ### Pipeline SLOs
 
@@ -292,13 +442,13 @@ memory row and search document are in ClickHouse
 finds earlier writes not yet there waits for them, up to `LOOM_PG_PROJECTION_WAIT_MS`
 (default 2000 ms), and answers 503 `PROJECTION_BEHIND` past it.
 
-| Objective                                   | Target                                                                                                            | Signal                                                                        |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| A read waits for earlier writes             | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, and none ending in `deadline` outside an outage (the op answers 503) | `loom.pg.search_wait_ms` by `outcome`                                         |
-| A write is in ClickHouse                    | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, so a read's wait has the other half                                  | `loom.pg.projection_lag_ms{path="flush"}`                                     |
-| Nothing waits past a stopped writer's lease | oldest pending below twice `LOOM_PG_REQUEST_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`          | `loom.pg.oldest_pending_age_s{source="memory"}`                               |
-| No lag errors outside an outage             | 0                                                                                                                 | `loom.requests{loom.error_code="PROJECTION_BEHIND" or "PUBLICATION_PENDING"}` |
-| Nothing ClickHouse keeps refusing           | 0 outside a restore reconcile's hold                                                                              | `loom.pg.backlog{state="parked"}`                                             |
+| Objective                                   | Target                                                                                                            | Signal                                                                              |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| A read waits for earlier writes             | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, and none ending in `deadline` outside an outage (the op answers 503) | `loom.pg.search_wait_ms` by `outcome`                                               |
+| A write is in ClickHouse                    | p99 below half `LOOM_PG_PROJECTION_WAIT_MS`, so a read's wait has the other half                                  | `loom.pg.projection_lag_ms{path="flush"}`                                           |
+| Nothing waits past a stopped writer's lease | oldest pending below twice `LOOM_PG_REQUEST_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`          | `loom.pg.oldest_pending_age_s{source="memory"}`                                     |
+| No lag errors outside an outage             | 0                                                                                                                 | `loom.request.errors{loom.error_code="PROJECTION_BEHIND" or "PUBLICATION_PENDING"}` |
+| Nothing ClickHouse keeps refusing           | 0 outside a restore reconcile's hold                                                                              | `loom.pg.backlog{state="parked"}`                                                   |
 
 A search's worst wait under a writer that stopped before publishing is its lease
 (`LOOM_PG_REQUEST_LEASE_SECONDS`): a waiting search publishes an expired delivery itself.
@@ -318,11 +468,76 @@ Alerts:
 | `loom.pg.backlog{state="parked"}`                 | above 0                         | a delivery ClickHouse kept refusing, or one a restore reconcile holds (its `last_error` says which)                                                                       | the delivery's `last_error` ([storage authority](../architecture/storage-authority.md#delivery)) |
 | no `loom.pg.backlog` point from any process       | for 3 export periods            | the reading stopped: the backlog read fails, no delivery pass starts, or the time between two passes' starts (a pass and the interval after it) passes two export periods | the `backlog not read` warning in the `pg_delivery` and `knowledge_pg_delivery` workers' logs    |
 
+### Retention sweeps
+
+Under the Postgres authority the `pg_retention_sweep` and `knowledge_pg_retention_sweep`
+workers delete expired idempotency keys, deletion evidence, settled deliveries and
+ingestion jobs ([storage authority](../architecture/storage-authority.md#retention-sweeps)),
+and read the swept tables' vacuum statistics first in each pass. A pass's row in
+`loom.worker_status` carries the rows each sweep deleted (`expired_keys`,
+`expired_evidence`, `swept_settled`, `expired_jobs`), `rescans_failed` and
+`sweep_seconds`, the time its batches ran.
+
+| Gauge                                      | Reads                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.pg.sweep_backlog_age_s{table}`       | seconds since the first row the sweep would delete from its cursor became deletable; 0 for none. Rows below the cursor show once a rescan reaches them                                                                                                                                                                                                                          |
+| `loom.pg.sweep_rescan_age_s{table}`        | seconds since the sweep last completed a walk from the head of its index, read from its stored cursor, so a restart keeps it; no point before the first                                                                                                                                                                                                                         |
+| `loom.pg.table.dead_tuples{table}`         | `n_dead_tup` of a swept table; it restarts at 0 with the statistics (a failover, a crash restart)                                                                                                                                                                                                                                                                               |
+| `loom.pg.table.dead_tuple_ratio{table}`    | dead rows over `pg_class.reltuples`, which a failover keeps; no point before the table's first vacuum or analyse                                                                                                                                                                                                                                                                |
+| `loom.pg.table.vacuum_age_seconds{table}`  | seconds since the table's last vacuum; no point with none on record                                                                                                                                                                                                                                                                                                             |
+| `loom.pg.table.xid_age{table}`             | `age(relfrozenxid)` of a swept table                                                                                                                                                                                                                                                                                                                                            |
+| `loom.pg.database.xid_age`, `mxid_age`     | `age(datfrozenxid)` and `mxid_age(datminmxid)` of the database: its oldest table sets them, `memory_revisions` included. Postgres stops taking writes near 2^31                                                                                                                                                                                                                 |
+| `loom.pg.database.oldest_xmin_age{holder}` | transaction ids since the oldest one each holder keeps vacuum's horizon at, 0 for none: `backend` (a session's snapshot or open transaction in this database, or a physical walsender's, which carries a standby's feedback), `replication_slot` (a slot's `xmin`) and `prepared_xact`. A running lazy VACUUM and a logical walsender show a `backend_xmin` and are not counted |
+| `loom.pg.database.catalog_xmin_age`        | transaction ids since the oldest `catalog_xmin` of a replication slot: a lagging logical slot. It holds back vacuum of the system catalogs, not of Loom's tables, and so has no alert of its own; the `datfrozenxid` it holds back shows in `xid_age`                                                                                                                           |
+| `loom.pg.sweep_reading_age_s{table}`       | seconds since the table's backlog was last read                                                                                                                                                                                                                                                                                                                                 |
+| `loom.pg.stats_reading_age_s{worker}`      | seconds since the worker last read the vacuum statistics                                                                                                                                                                                                                                                                                                                        |
+
+The gauges above the last two are dropped two export periods after their reading, so a
+process that lost the workers lease stops exporting them. The two reading ages are
+exported however old: a process whose readings stopped exports a growing age. Several
+processes may export at once; read the gauges with `max` and the reading ages with `min`.
+
+Between two passes' readings are at most a pass deadline plus the idle interval (70 s at
+the defaults), so every alert on a cut gauge reads it through `max_over_time` over 5
+minutes. The window must stay longer than the pass deadline (four
+`LOOM_PG_DELIVERY_INTERVAL_SECONDS`, at least 60 s) plus
+`LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS` when those change.
+
+| Signal                                                            | Alert when                                | Means                                                                                              | First step                                                                                                                                     |
+| ----------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.pg.sweep_backlog_age_s` by `table`                          | above 900 s for 15 minutes                | the sweep is behind: caught up it reads about 0, and at most a pass and an interval                | the runbook below                                                                                                                              |
+| `loom.pg.sweep_rescan_age_s` by `table`                           | above `2 × LOOM_PG_SWEEP_RESCAN_SECONDS`  | rows below the cursor have gone uncollected that long: rescans fail, usually under a held horizon  | `rescans_failed` and the noted failures on the worker's passes, then the horizon alert                                                         |
+| `loom.pg.table.dead_tuples` and `dead_tuple_ratio` by `table`     | above 10,000 and above 0.2 for 30 minutes | vacuum is not keeping up with the table                                                            | `pg_stat_progress_vacuum`, the horizon alert, then the autovacuum cost parameters ([Postgres operations](./postgres.md#vacuum-and-wraparound)) |
+| `loom.pg.database.xid_age`, `mxid_age` or `loom.pg.table.xid_age` | above 1,000,000,000                       | freezing is falling behind toward the 2^31 limit at which Postgres stops taking writes             | [Postgres operations](./postgres.md#vacuum-and-wraparound)                                                                                     |
+| `loom.pg.database.oldest_xmin_age` by `holder`                    | above 10,000,000 for 5 minutes            | something holds the horizon: vacuum removes no dead row in any table of the database while it does | by `holder`: `pg_stat_activity` (`backend_xmin`, `xact_start`, `state`), `pg_replication_slots` (`xmin`, `active`) or `pg_prepared_xacts`      |
+| `min` by `table` of `loom.pg.sweep_reading_age_s`, or no point    | above `2 × LOOM_PG_SWEEP_RESCAN_SECONDS`  | sweep readings stopped: the longest a table goes unread on purpose is a failed rescan's interval   | the `backlog of ... not read` warning in the retention workers' logs, then their status                                                        |
+| `min` by `worker` of `loom.pg.stats_reading_age_s`, or no point   | above 5 minutes                           | statistics readings stopped: the read fails, or no retention pass starts                           | the `vacuum statistics not read` warning in the retention workers' logs, then their status                                                     |
+
+The last two read "no point" only under the Postgres authority, where the workers run.
+
+Runbook for a sweep that stays behind. Read the worker's recent passes in
+`loom.worker_status`. A pass that ends behind ran its batches for half its pass
+deadline (`sweep_seconds` about 30 at the defaults); the cell's ceiling for that table
+is its rows over `sweep_seconds` in such a pass (`expired_keys / sweep_seconds` for
+idempotency keys). Passes that do not end behind while the age grows are failing:
+the worker's failure streak and `last_error`, or the rescan alert. Passes that end behind
+while the age keeps growing over an hour mean the cell's traffic is past one sweeper,
+which the design has no setting to raise: close the cell to new orgs with
+`loom cell limit --cell <cell> --closed` so the next org is placed elsewhere, and move an
+org whose own rate is the cause to another cell.
+
 ### Integrity invariants
 
 Each of these gauges should read 0 forever, except `loom.integrity.graph_facts_unlinked`,
-which is what the last `graph_relink` pass linked and reads 0 on the pass after. They are
-computed by the process holding the workers lease every 15 minutes and cached.
+which is what the last `graph_relink` pass linked and reads 0 on the pass after. The process
+holding the workers lease computes them in a rotation: every `LOOM_OTEL_INVARIANTS_PROBE_S`
+(3600 s) one pass reads the rows of the next `LOOM_OTEL_INVARIANTS_ORGS_PER_PASS` registered
+orgs (200), so at the defaults a rotation takes five hours for 1,000 orgs. Each gauge reads
+the sum of the last rotation that read every org, so an org's count can be up to two
+rotations old. `loom.embed.pending` is a backlog that drains, and it adds up each org's
+count from the last pass that read it, up to one rotation old. A process that takes the
+lease runs its first rotation a pass every 30 seconds and exports these gauges once that
+rotation is complete, except `graph_facts_unlinked`, which every pass reads.
 
 | Metric                                                          | A non-zero value means                                                                                      | Repair                                             |
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
@@ -456,9 +671,11 @@ cold caches and inflate the after-side latency.
 
 ## Rate limits and traffic classes
 
-Every request draws from two token buckets, one per namespace and one per org (three
-times the namespace size), keyed by operation class. Over the limit, the response is 429
-`RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers.
+Every request draws from token buckets keyed by operation class: one per namespace, one
+per org (three times the namespace size) and one per credential within the org
+(`LOOM_RATELIMIT_SUBJECT_FRACTION` of the org's)
+([rate limits](../architecture/failure-and-recovery.md#rate-limits)). Over the limit, the
+response is 429 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers.
 
 | Class                       | Operations                                                                                                                                                                                                                                                                                                                                                   | Per-namespace burst / sustained |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |

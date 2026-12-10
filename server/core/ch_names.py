@@ -24,6 +24,9 @@ SCHEMA = "loom"
 TELEMETRY = "loom_telemetry"
 # The read-only reader user when LOOM_CH_READER_USER names none.
 DEFAULT_READER = "loom_reader"
+# The name prefix of a provider transition's copies, which it creates and drops while the
+# server serves (server/insights/store/provider_staging.py).
+PROVIDER_COPY_PREFIX = "_provider_rebuild_"
 
 _PLAIN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

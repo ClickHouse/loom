@@ -132,17 +132,28 @@ async def recent(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, A
 
 
 async def open_transfers(
-    limit: int, idle_before: datetime, *, ch: _CHClient | None = None
+    limit: int, idle_before: datetime, *, refused: Sequence[str], ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The ids of the transfers the worker has to settle, oldest first: queued ones, running
     ones whose run may have stopped (its lease tells), and uploads that took no part since
-    `idle_before`. The worker reads each again by id once it holds its lease."""
+    `idle_before`. The worker reads each again by id once it holds its lease. An export or
+    import the org index names a `refused` org for (`org_registry.work_refused`) waits
+    and takes no slot; an upload writes no org's rows and never waits."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"limit": limit, "idle": idle_before}
+    waiting = ""
+    for n, some in enumerate(chunks(sorted(refused))):
+        name = f"refused{n or ''}"
+        params[name] = some
+        waiting += (
+            f" AND (kind = 'upload' OR id NOT IN (SELECT transfer_id FROM {ORGS} "
+            f"WHERE org IN {{{name}:Array(String)}}))"
+        )
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT id FROM {LEDGER} FINAL WHERE status IN ('queued', 'running') "
-        "OR (status = 'receiving' AND updated_at < {idle:DateTime64(3)}) "
-        "ORDER BY created_at LIMIT {limit:UInt32}",
-        params={"limit": limit, "idle": idle_before},
+        f"SELECT id FROM {LEDGER} FINAL WHERE (status IN ('queued', 'running') "
+        "OR (status = 'receiving' AND updated_at < {idle:DateTime64(3)})) "
+        f"{waiting} ORDER BY created_at LIMIT {{limit:UInt32}}",
+        params=params,
     )
     return rows
 

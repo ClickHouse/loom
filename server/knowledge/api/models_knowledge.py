@@ -274,6 +274,9 @@ class _SearchHit(BaseModel):
     # The document version of the chunk the hit serves: with the date and the address,
     # the hit's row in a search ordered by date; not served.
     _doc_version: int = PrivateAttr(default=0)
+    # Whether the source of a worker's copy is syncing (`source_freshness`); '' for a
+    # hit that is no such copy. Not served: the hit's `use_guidance` carries it.
+    _source_state: str = PrivateAttr(default="")
 
 
 class KnowledgeSearchInput(BaseModel):
@@ -1229,8 +1232,8 @@ class KnowledgeIngestStatusOutput(BaseModel):
     # Runs of the job so far, a retry after a transient failure included.
     attempts: int = 0
     # Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`,
-    # `revision_conflict`, `too_large`, `no_text`, `retries_exhausted`, ...), or
-    # `retrying` while it waits for its next attempt; empty otherwise.
+    # `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`,
+    # ...), or `retrying` while it waits for its next attempt; empty otherwise.
     error_code: str = ""
     # The failure in words, for a person; empty when it did not fail.
     error_message: str = ""

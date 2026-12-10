@@ -121,7 +121,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
     namespace's `conflict_threshold`, else the embedder calibration, else
     `LOOM_CONFLICT_THRESHOLD`. An `append_only` policy and allowlisted pairs skip the
-    check. In order:
+    check. Each fact of a bulk write takes this check and its peer read on its own,
+    `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` facts at a time. In order:
     - canonical-form match: `merge`, no insert (`_set_merge`);
     - pinned peer: `rejected` (409);
     - under `newest_wins`, a templated substitution of a peer (same subject and
@@ -186,41 +187,74 @@ helper checks batch cardinality, width and finite values before a write consumes
 An embedding provider implements both methods in the `Embedder` protocol; writes never
 substitute a query vector when a document batch is malformed or unavailable.
 
-**Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails
-the call and writes nothing. Writers that store a memory without its vector
-(`memory.promote` on an embed failure, `namespace.rollback`, `memory.copy_to`,
-`memory.cross_promote`, a copy rule's run, `namespace.restore`) write a stub in the same
-call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore
-batch its request did not publish is queued by the delivery worker when it publishes the
-batch. The orphan scan of `embedding_worker`
-queues a memory whose key holds no live embedding row, such as a write that stopped
-before its stub, once the memory is older than `orphan_vector_reconcile_grace_seconds`:
-a younger one may be a write between its memory insert and its embedding insert, and a
-stub over that writer's vector would be filled without the write's conflict mark.
-Among the memories created in the last `embedding_worker_orphan_recent_seconds` the scan
-also queues one whose key holds live embedding rows, none of them the memory's text
-under the served model (a copy over a key that held a vector, whose stub write failed):
-the statement compares the head's content hash with the hash on the served row. The scan
-queues a stub and retires nothing, and a `high` row, a type that is never embedded and
-an empty value get none. Its slower pass over every memory joins on the key alone, so a
-vector of other text under a memory created before that window stays until the key is
-written again or `memory.reindex` runs with `force`. So does every such vector when no
-pass reads the window (`embedding_worker_orphan_full_scan_seconds` or
-`embedding_worker_orphan_recent_seconds` at 0) or the window is at or below the grace.
-Observation rows are `episodic` and
-are never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
-later real write still wins. The fill stores and embeds the texts `memory.set` builds
-from the type, value and key of the stub's head, which the pass reads in one keyed
-statement for its batch: the clipped excerpt, its vector (a procedure's situation, not
-its JSON) and the key-axis vector, embedded in the provider call of the excerpts. A
-shared stub and a profile section's stub are embedded by their own text, and so is a
-stub whose head a lagging read misses or returns at other content; the insert admits
-such a fill only while the head holds the stub's content. A filled row that holds other
-text keeps it until its key is written again or `memory.reindex` runs with `force`; one
-with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
-failing accrues `embed_attempts` and is
-marked `embed_failed_at` so it cannot stall the batch. Every vector leg filters
-`embedding_dim > 0`.
+**Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails the
+call and writes nothing. Writers that store a memory without its vector (`memory.promote` on
+an embed failure, `namespace.rollback`, `memory.copy_to`, `memory.cross_promote`, a copy
+rule's run, `namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a
+zero vector. Under the Postgres authority a restore batch its request did not publish is
+queued by the delivery worker when it publishes the batch. The orphan scan of
+`embedding_worker` queues a memory whose key holds no live embedding row, such as a write
+that stopped before its stub, once the memory is older than
+`orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
+insert and its embedding insert, and a stub over that writer's vector would be filled
+without the write's conflict mark. Among the memories created in the last
+`embedding_worker_orphan_recent_seconds` the scan also queues one whose key holds live
+embedding rows, none of them the memory's text under the served model (a copy over a key
+that held a vector, whose stub write failed): the statement compares the head's content hash
+with the hash on the served row. The scan queues a stub and retires nothing, and a `high`
+row, a type that is never embedded and an empty value get none. Its walk over every memory
+([repair walks](#repair-walks)) joins on the key alone, so a vector of other text under a
+memory created before that window stays until the key is written again or `memory.reindex`
+runs with `force`. So does every such vector when no pass reads the window
+(`embedding_worker_orphan_recent_seconds` at 0) or the window is at or below the grace.
+Observation rows are `episodic` and are never embedded. `embedding_worker` fills a stub at
+the stub's version plus one, so a later real write still wins. The fill stores and embeds
+the texts `memory.set` builds from the type, value and key of the stub's head, which the
+pass reads in one keyed statement for its batch: the clipped excerpt, its vector (a
+procedure's situation, not its JSON) and the key-axis vector, embedded in the provider call
+of the excerpts. A shared stub and a profile section's stub are embedded by their own text,
+and so is a stub whose head a lagging read misses or returns at other content; the insert
+admits such a fill only while the head holds the stub's content. A filled row that holds
+other text keeps it until its key is written again or `memory.reindex` runs with `force`;
+one with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
+failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
+batch. Every vector leg filters `embedding_dim > 0`.
+
+### Repair walks
+
+The orphan scan of `embedding_worker` and the backlog read of `entity_extractor` find the
+older memories by walking `loom.memory` one org at a time, in slices of `repair_slice_rows`
+rows (50,000) of its sort key, one slice a pass (`server/memory/workers/repair_walk.py`).
+The next org is the first above the last one in the table's order, taken only when the org
+registry admits it: on a cell an org whose row is active, off a cell every org that holds
+rows. An org it does not admit is passed, and so is an org whose model calls are switched
+off for the entity walk; each org passed costs one read of the next org. A slice's end is
+the key `repair_slice_rows` rows on, read without `FINAL`, and the repair statements name
+the slice's org and key range written out column by column, which the primary index prunes
+(a tuple comparison is not pruned). `loom.memory_embeddings` sorts scope and model before
+the memory key, so there the index prunes to the slice's keys under each scope and model.
+The embedding worker reads the slice's orphans every pass. The entity extractor queues the
+slice's unentitied keys when its backlog queue is empty and moves past the slice once the
+queue drains; when a key was left for another attempt (an LLM error, an unparseable reply, a
+failed read), it reads the slice again instead, up to `memory_entity_extract_parse_fail_max`
+reads, so one failing key cannot hold the walk. A key held by its org or namespace (over its
+cost cap, switched off, not active) waits for the next walk. A read that returns a full
+batch stops at its last key, and the next step starts after it.
+
+Each worker keeps its own cursor in `loom.worker_status`: the walk's start, its org, and its
+namespace and agent with the count of the agent's distinct keys it has passed, never a user
+or a memory key, so the cursor holds nothing an erasure of a user would have to remove. The
+process keeps the exact key it reached and goes on from it while the stored cursor is the
+one it left. A process that resumes from the stored cursor (a restart, a lease move) finds
+its key again as the agent's key at that count, reading the agent's keys up to it once, so
+an agent larger than a few slices is not walked from its start on every restart. Keys
+written into the agent before the position since then make it read some keys twice; keys
+removed before it (an erasure) move it past as many keys, which the next walk reads. A
+cursor it cannot read starts a new walk with a warning. When no org follows, the walk ends,
+and the next starts once `repair_walk_interval_seconds` (1800) have passed since it began: a
+small table is read once an interval, and a walk longer than that starts the next at once.
+The gauge `loom.repair.walk_age_seconds{worker}` reports the age of the current walk, or of
+the last one while the next waits.
 
 ## The conflict resolver
 
@@ -1216,7 +1250,9 @@ and shared duplicate selection by phrase completion.
    cannot hide a passage. Anonymous user and session spellings compare as the same
    sentinel. Blank-session ingests retain independent generated session ids. A chunk
    with no matching canonical parent, including such a generated session, stays
-   eligible. Hard tags also require a matching searchable parent.
+   eligible. Hard tags also require a matching searchable parent. Stage 2 and the
+   window reads name their chunks, so they read only those chunks' parents from `memory`,
+   by key; the candidate read names none and reads the namespace's rows.
 
    A pooled chunk of a long `memory.set` value folds onto the row whose current value cuts
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with
@@ -1231,7 +1267,10 @@ and shared duplicate selection by phrase completion.
    the chunks past the new cap unmatched.
 
    Additive pools follow: sub-queries, set expansion, the entity and date anchor pool
-   (`anchor_pool.py`) and the key-match arm (`key_match.py`). The assembler folds in the
+   (`anchor_pool.py`) and the key-match arm (`key_match.py`). The key-match arm's read starts
+   beside the vector legs when its gate does not need the pool (an RRF pool, a reranker,
+   or the arm switched on outright) and is joined at its stage; otherwise it reads after
+   the legs. The assembler folds in the
    side legs and digest descent (`digest_descent.py`), which adds the best facts of the
    top digests' sessions.
 
@@ -1357,6 +1396,30 @@ tags are the union of its sources'. A summary its writer tags `consolidated` and
 `src:<key>` for each source is downgraded or retired as its sources are deleted: a `src:`
 tag names a key of the row's own namespace, and a user erasure retires the row only
 through a key the user wrote there. A `definition` never joins a cluster.
+
+A `dry_run` answers each cluster with its members and a `cluster_hash`: an HMAC-SHA256,
+under a key derived from the deployment's root secret, over the organization, namespace,
+agent and user the cluster was read under, each member's id, key and content hash, and the
+summary's key and text (`server/memory/domain/consolidate_hash.py`).
+`memory.consolidate_apply` (`server/memory/app/consolidate_apply.py`) writes the clusters a
+request names and asks no model. It holds one claim for the namespace, agent and user,
+takes the clusters in the order sent and starts none after 30 seconds. For each it
+recomputes the hash from the request, reads the members again through the candidate
+statement narrowed to their ids and keys, and writes only while the hash verifies and
+every member is still a candidate with the key and content hash that were previewed. The
+merge guard runs again on the texts as read. The summary, its lineage, its vector, the members'
+tombstones and the run row are the ones a merging call writes, and the run names no model.
+Nothing is stored between the preview and the apply: the request carries the cluster and
+the hash binds it, so a rotated secret makes every earlier preview read as `changed`. A
+cluster whose summary is stored, at the previewed key or the cluster's own, with the
+previewed text and `source_trace` `memory.consolidate`, is `already_applied` once its
+other members are gone; members still as previewed are retired and no second summary is
+written. The members that are gone are read in one read (`memory_repo.heads_by_ids`), and
+one that is live and not as previewed makes the cluster `changed`. A member that is itself
+such a summary and is still as previewed, beside every other member as previewed, is taken
+as a first apply: the cluster is written, as a new version of that row. A call cut off
+before its tombstones leaves the same state, and its resend writes one more version of
+that row.
 
 A run that wrote a summary records, in its `loom.consolidation_runs` row, the ids of the
 rows it tombstoned (`source_memory_ids`), the id of the summary (`output_memory_id`) and,
@@ -1643,7 +1706,7 @@ to memory, so the history gets no TTL there.
 | `memory.history`       | `memory_versions` for one key                                                                                                                                                         | Nothing.                                                                                                                                                                                                                                                                                                                                    |
 | `memory.redact`        | The row of org-wide `(memory_id, version)` (`loom.memory_revisions` under the Postgres authority), then the later versions of its key and the `loom.shared` versions promoted from it | Scrubs one historical version in place, the later versions of its key that copy its text (the live head left alone), every profile version whose trace names the memory, live heads included, and the shared copies promoted from the key that hold the text, with their search rows. Refuses the memory's own live head (delete it first). |
 | `namespace.snapshot`   | Live `memory` rows, type configs, curated rows                                                                                                                                        | A portable payload with `version`, `content_sha256` and the attestation columns, plus a `loom.namespace_snapshots` audit row.                                                                                                                                                                                                               |
-| `namespace.restore`    | A snapshot payload                                                                                                                                                                    | Rows into a target namespace (created if missing; the caller becomes admin). Idempotent per `snapshot_id`. Never strips `verified_by`.                                                                                                                                                                                                      |
+| `namespace.restore`    | A snapshot payload                                                                                                                                                                    | Rows into a target namespace (created if missing; the caller, or a delegated token's creator, becomes admin). Idempotent per `snapshot_id`. Never strips `verified_by`.                                                                                                                                                                     |
 | `namespace.rollback`   | `memory` heads and `memory_versions` at `as_of`                                                                                                                                       | Each changed key's older version as a new head; keys absent at `as_of` tombstoned; embedding stubs for the worker. Dry run by default.                                                                                                                                                                                                      |
 | `loom instance import` | A consolidation bundle ([consolidation](../operations/consolidation.md))                                                                                                              | A created namespace's rows as a restore writes them, its verifier and locker under the subject the import's plan maps, cleared where the map drops it; a merged namespace's through `memory.bulk_set` with `memory.import`'s settings.                                                                                                      |
 
@@ -1795,14 +1858,21 @@ held (`run_feedback.ClaimBusyError`) judges it by the holder its last take attem
 another erasure's step holds it, the attempt is not counted (`saga._gives_back_attempt`):
 that step keeps it for at most one mutation wait, and claims are taken in namespace order,
 so none waits on another in a cycle. When a credit retraction holds it, the attempt
-counts, so steady retraction traffic still ends the saga abandoned. A run that finds the
+counts, so steady retraction traffic still ends the saga abandoned. A
+`worker_credentials.revoke` pass that deleted account rows and left more is not counted
+either: each such pass leaves fewer accounts, so the passes end. A run that finds the
 claim held by another run of the same saga writes nothing and answers `in_progress`, and
 `_recover_one` does not abandon it. The exhausted sweep (`list_unabandoned_exhausted`)
 still can, when that run checkpointed an earlier step at the attempts budget before it
 stepped aside. Configured external backends (Langfuse traces and ClickStack rows)
 are steps too and fail the saga closed. A namespace erasure tombstones the namespace's
-promoted rows in `loom.shared` (`shared.tombstone`); a user erasure matches them by
-provenance. A namespace scope that holds a document mirror is erased as a purge, in one
+promoted rows in `loom.shared` (`shared.tombstone`) and deletes their history in
+`loom.shared_versions` (`shared_versions.delete`); a user erasure matches both by
+provenance, and its census counts the history rows of the copies promoted from the
+user's memories, and of those promoted from a summary of them that `loom.memory` still
+names when the census runs. Under a purge it names none, and a summary rebuilt without
+the user, which only the deleted history named, is not counted. A namespace scope that
+holds a document mirror is erased as a purge, in one
 pass over the named namespaces and their mirrors, whatever the request asked. After the
 Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget` writes the mirrors
 `deleted` ([document sources](document-sources.md#the-mirror)).

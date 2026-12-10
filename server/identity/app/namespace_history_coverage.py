@@ -11,17 +11,27 @@ The op writes nothing: no receipt, no exposure-ledger row (it names no key) and 
 usage event. A kind that becomes reconstructible changes its `KIND_LEVELS` entry, and
 where its history starts is read here: a skill's and a guide's, from the namespace's
 oldest stored act and oldest stored revision, and a document's, from the namespace's
-oldest stored ingestion (`_history_starts`).
+oldest stored ingestion (`_history_starts`); the shared copies', with their gaps at the
+instant asked, from the history of shared copies (`_shared`).
 """
 
 from __future__ import annotations
 
+import asyncio
+import time
 from datetime import datetime
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import ValidationError
-from server.core.past_time import Coverage, Instants, Kind, record_bound_ns, resolve_instants
+from server.core.past_time import (
+    Coverage,
+    Instants,
+    Kind,
+    record_bound_ns,
+    resolve_instants,
+    summary_sentence,
+)
 from server.identity.api.models import (
     NamespaceHistoryCoverageInput,
     NamespaceHistoryCoverageOutput,
@@ -69,11 +79,63 @@ async def handle_namespace_history_coverage(
     if since is not None:
         note_budget_shape("period")
     read = await past_time.scope_coverage(input.org, input.namespace, instants, since=since)
-    starts = await _history_starts(input.org, input.namespace)
+    # Neither read uses what the other finds, so the op waits for the slower one.
+    starts, shared = await asyncio.gather(
+        _history_starts(input.org, input.namespace),
+        _shared(input.org, input.namespace, [instants, since]),
+    )
     return NamespaceHistoryCoverageOutput(
-        coverage=_with_starts(read.at, starts),
-        coverage_start=None if read.start is None else _with_starts(read.start, starts),
+        coverage=_with_shared(_with_starts(read.at, starts), shared[0]),
+        coverage_start=(
+            None
+            if read.start is None
+            else _with_shared(_with_starts(read.start, starts), shared[1])
+        ),
         changes=read.changes,
+    )
+
+
+async def _shared(
+    org: str, namespace: str, asked: list[Instants | None]
+) -> list[past_time.SharedSet]:
+    """What the namespace's shared copies can answer for at each instant of `asked`
+    (an instant that is None answers as a namespace that shares nothing): where their
+    history starts and the gaps of the kind, read with no text and with one read of the
+    current rows for every instant (`server.memory.app.past_time.shared_at_each`). The
+    erasure ledger is read after them: while an erasure may reach the namespace, every
+    instant answers as a namespace that shares nothing, and nothing in the answer says
+    so. A store or a ledger that fails fails the request."""
+    started_s = int(time.time())
+    bounds = [instants.record_ns for instants in asked if instants is not None]
+    judged = iter(await past_time.shared_at_each(org, namespace, bounds))
+    sets = [past_time.SharedSet() if instants is None else next(judged) for instants in asked]
+    if any(found != past_time.SharedSet() for found in sets) and await past_time.shared_fenced(
+        org, namespace, started_s
+    ):
+        return [past_time.SharedSet() for _ in sets]
+    return sets
+
+
+def _with_shared(block: Coverage, shared: past_time.SharedSet) -> Coverage:
+    """`block` with shared copies dated from where their history starts, their gaps
+    listed, and the summary saying so."""
+    kinds = [shared.kind() if k.kind == "shared" else k for k in block.kinds]
+    gaps = [*block.gaps, *shared.gaps()]
+    return block.model_copy(
+        update={
+            "kinds": kinds,
+            "gaps": gaps,
+            "complete": not gaps,
+            "summary": summary_sentence(
+                clock=block.clock,
+                known_as_of=block.known_as_of,
+                as_of=block.as_of,
+                namespace=block.namespace,
+                kinds=kinds,
+                gaps=gaps,
+                todays=block.todays,
+            ),
+        }
     )
 
 

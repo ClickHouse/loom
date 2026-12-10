@@ -7,7 +7,7 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 
 from server.core import request_tail, shielded
 from server.core.errors import AssistantUpstreamError
@@ -135,6 +135,10 @@ async def sse(response: Any) -> AsyncGenerator[dict[str, Any] | None]:
 
 class FakeAgentModel:
     """An explicit, deterministic offline route; never a missing-key fallback."""
+
+    # The module that reports this client's usage (usage meter); "": it sends no provider
+    # request.
+    usage_reporter: ClassVar[str] = ""
 
     async def stream(
         self,

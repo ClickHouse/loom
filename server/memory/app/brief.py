@@ -68,4 +68,5 @@ async def handle_memory_brief(input: MemoryBriefInput) -> MemoryBriefOutput:
         next_reads=next_reads,
     )
     brief._evidence_hits = hits
+    brief._knowledge_passages = list(out._knowledge_passages)
     return brief

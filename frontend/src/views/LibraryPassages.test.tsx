@@ -13,10 +13,22 @@ vi.mock("../api", async (importOriginal) => ({
   searchKnowledge: vi.fn(),
 }));
 import { type KnowledgeHit, searchKnowledge } from "../api";
+import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
+import { must } from "../test/must";
 import { LibraryPassages } from "./LibraryPassages";
+// Loaded with the file: the control imports the dialog on its first press, and a test's
+// time bound is not for that first load.
+import "../flows/ReportProblemDialog";
 
 const identity = { org: "o", namespace: "docs" };
+/** A hit's open button, by its name: the row holds "Report a problem…" beside it. */
+const OPENS = /^Open /;
+/** Every hit's open button, in order, by the mark the row keys find it by: naming a
+ *  hundred buttons costs seconds. */
+const openButtons = () => [
+  ...screen.getByRole("list", { name: "Passages found" }).querySelectorAll<HTMLElement>("[data-row-open]"),
+];
 
 const HIT: KnowledgeHit = {
   source_uri: "repo://handbook/retention.pdf",
@@ -50,11 +62,16 @@ const IMPORTED: KnowledgeHit = {
   title: "Tide tables",
 };
 
-async function openAndFind(query: string, onOpen = vi.fn(), onHitsShown = vi.fn()) {
+async function openAndFind(
+  query: string,
+  onOpen = vi.fn(),
+  onHitsShown = vi.fn(),
+  more: Partial<Parameters<typeof LibraryPassages>[0]> = {},
+) {
   // Inside the page's main landmark, as the Library renders it.
   render(
     <main>
-      <LibraryPassages identity={identity} navEnabled onHitsShown={onHitsShown} onOpen={onOpen} />
+      <LibraryPassages identity={identity} navEnabled onHitsShown={onHitsShown} onOpen={onOpen} {...more} />
     </main>,
   );
   const user = userEvent.setup();
@@ -67,6 +84,8 @@ describe("LibraryPassages", () => {
   afterEach(() => {
     cleanup();
     vi.resetAllMocks();
+    vi.unstubAllGlobals();
+    useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
   it("drops the hits of other places as soon as it searches new places, and keeps none on a failure", async () => {
@@ -157,15 +176,17 @@ describe("LibraryPassages", () => {
     expect(first).toHaveTextContent("Raw events are kept for 30 days");
     expect(second).toHaveTextContent("revision 1, key retention.days");
     expect(await axeViolations(document.body)).toEqual([]);
-    expect(within(second).getByRole("button")).toHaveAccessibleName(
+    expect(within(second).getByRole("button", { name: OPENS })).toHaveAccessibleName(
       // The matched key is the one the citation names: said once.
       "Open repo://conf/limits.toml, revision 1, key retention.days",
     );
-    expect(within(first).getByRole("button")).toHaveAccessibleName(
+    expect(within(first).getByRole("button", { name: OPENS })).toHaveAccessibleName(
       "Open repo://handbook/retention.pdf, Retention > Events, revision 3, page 7",
     );
-    expect(within(first).getByRole("button")).toHaveAccessibleDescription(/Raw events are kept for 30 days/);
-    await user.click(within(first).getByRole("button"));
+    expect(within(first).getByRole("button", { name: OPENS })).toHaveAccessibleDescription(
+      /Raw events are kept for 30 days/,
+    );
+    await user.click(within(first).getByRole("button", { name: OPENS }));
     expect(onOpen).toHaveBeenCalledWith("repo://handbook/retention.pdf", undefined);
     // Gone (folded, or another place), the hits no longer show and the list below takes its
     // keys back.
@@ -207,7 +228,7 @@ describe("LibraryPassages", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^14 passages$/));
     expect(vi.mocked(searchKnowledge).mock.calls[2].slice(1, 3)).toEqual(["events", 30]);
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
-    const rows = within(screen.getByRole("list", { name: "Passages found" })).getAllByRole("button");
+    const rows = openButtons();
     await waitFor(() => expect(document.activeElement).toBe(rows[13]));
   });
 
@@ -217,13 +238,18 @@ describe("LibraryPassages", () => {
     for (let k = 20; k <= 100; k += 10) vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: page(k) });
     const { user } = await openAndFind("events");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 10 passages"));
+    // The panel's own button and status line, found without naming every button of every hit.
+    const panel = must(document.getElementById("library-passages"), "the passages panel");
+    const showMore = () => must(panel.querySelector<HTMLElement>(":scope > div > button"), "Show more");
+    const status = must(panel.querySelector('[role="status"]'), "the status line");
     for (let k = 20; k <= 100; k += 10) {
-      await user.click(screen.getByRole("button", { name: "Show more" }));
-      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(`The best ${k} passages`));
+      expect(showMore()).toHaveAccessibleName("Show more");
+      await user.click(showMore());
+      await waitFor(() => expect(status).toHaveTextContent(`The best ${k} passages`));
     }
     expect(vi.mocked(searchKnowledge).mock.calls.at(-1)?.[2]).toBe(100);
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
-    const rows = within(screen.getByRole("list", { name: "Passages found" })).getAllByRole("button");
+    const rows = openButtons();
     await waitFor(() => expect(document.activeElement).toBe(rows[90]));
   });
 
@@ -313,7 +339,7 @@ describe("LibraryPassages", () => {
     expect(row).toHaveTextContent("from notes, checked 3h ago");
     // The address of a copy is a hash: the title stands for it.
     expect(row).not.toHaveTextContent("source-doc:");
-    const open = within(row).getByRole("button");
+    const open = within(row).getByRole("button", { name: OPENS });
     expect(open).toHaveAccessibleName("Open Tide tables, from notes, checked 3h ago, revision 2");
     const current = within(row).getByRole("link", { name: "Source link: Tide tables (opens in a new tab)" });
     expect(current).toHaveAttribute("href", link);
@@ -327,6 +353,52 @@ describe("LibraryPassages", () => {
     expect(await axeViolations(document.body)).toEqual([]);
     await user.click(open);
     expect(onOpen).toHaveBeenCalledWith(IMPORTED.source_uri, undefined);
+  });
+
+  const guided = (source: string) => ({
+    next_step: source === "not_syncing" ? "recheck_source" : "validate_lead",
+    reasons: [],
+    freshness: { source },
+  });
+  const checked3h = { ...SYNCED, synced_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString() };
+
+  // Fails when a copy whose source stopped syncing reads like one that syncs, in the
+  // visible line or in the name a screen reader announces.
+  it("says a copy's source is not syncing", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [{ ...IMPORTED, synced_from: checked3h, use_guidance: guided("not_syncing") }],
+    });
+    await openAndFind("sluice");
+    const [row] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(row).toHaveTextContent("from notes, checked 3h ago, source not syncing");
+    expect(within(row).getByRole("button", { name: OPENS })).toHaveAccessibleName(
+      "Open Tide tables, from notes, checked 3h ago, source not syncing, revision 2",
+    );
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when any other value adds words to the copy line, or a passage that is no copy
+  // gets them from its guidance.
+  it("adds nothing for a copy whose source is syncing or unknown", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [
+        { ...IMPORTED, chunk_idx: 0, synced_from: checked3h, use_guidance: guided("unchanged") },
+        { ...IMPORTED, chunk_idx: 1, synced_from: checked3h, use_guidance: guided("unknown") },
+        { ...IMPORTED, chunk_idx: 2, synced_from: checked3h, use_guidance: null },
+        { ...IMPORTED, chunk_idx: 3, synced_from: checked3h },
+        { ...HIT, use_guidance: guided("not_syncing") },
+      ],
+    });
+    await openAndFind("sluice");
+    const rows = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(5);
+    for (const row of rows.slice(0, 4)) {
+      expect(row).toHaveTextContent("from notes, checked 3h ago");
+      expect(within(row).getByRole("button", { name: OPENS })).toHaveAccessibleName(
+        "Open Tide tables, from notes, checked 3h ago, revision 2",
+      );
+    }
+    for (const row of rows) expect(row).not.toHaveTextContent("not syncing");
   });
 
   // Fails when a title or a source name reaches the page as markup, or a stored link the
@@ -373,7 +445,7 @@ describe("LibraryPassages", () => {
     // The title heads the row, and the address still tells two documents of one title apart.
     expect(row).toHaveTextContent("Retention policy");
     expect(row).toHaveTextContent("repo://handbook/retention.pdf");
-    const open = within(row).getByRole("button");
+    const open = within(row).getByRole("button", { name: OPENS });
     expect(open).toHaveAccessibleName(
       "Open Retention policy, repo://handbook/retention.pdf, Retention > Events, revision 3, page 7",
     );
@@ -421,7 +493,7 @@ describe("LibraryPassages", () => {
     expect(list.innerHTML).not.toMatch(/javascript:|data:text/i);
     expect(list).not.toHaveTextContent("Source date");
     // The row still opens the document in Loom.
-    await user.click(within(rows[0]).getByRole("button"));
+    await user.click(within(rows[0]).getByRole("button", { name: OPENS }));
     expect(onOpen).toHaveBeenCalledWith(HIT.source_uri, undefined);
   });
 
@@ -509,5 +581,67 @@ describe("LibraryPassages", () => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: [], vector_methods: ["hnsw"] });
     await openAndFind("events");
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("No passage answers that."));
+  });
+
+  // Fails when a hit offers no report, or reports the document in the page's namespace, at
+  // another revision than the one cited, or under a copy's hashed address.
+  it("offers Report a problem on a passage", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [HIT, { ...IMPORTED, namespace: "handbook" }] });
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada@example.com", org: "o", roles: ["WRITER"], namespaces: ["*"] },
+      identity: { ...identity, agent: "loom-ui" },
+      myNamespaces: ["docs", "handbook"].map((namespace) => ({
+        namespace,
+        role: "writer" as const,
+        status: "active" as const,
+        visibility: "private" as const,
+        description: "",
+        joined_at: null,
+        is_new: false,
+      })),
+    });
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+        sent.push([String(url).split("/v1/")[1], body]);
+        if (String(url).endsWith("knowledge.reports.submit"))
+          return Response.json({ report_id: "rep-1", state: "open", version: 1 });
+        return Response.json({ found: true, source_uri: IMPORTED.source_uri, doc_id: "doc-2", revision: 2 });
+      }),
+    );
+    const { user, onOpen } = await openAndFind("retention", vi.fn(), vi.fn(), {
+      everywhere: true,
+      placeLabel: (n) => n,
+    });
+    const [own, copy] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(within(own).getByRole("button", { name: "Report a problem…: retention.pdf" })).toBeInTheDocument();
+    await user.click(within(copy).getByRole("button", { name: "Report a problem…: Tide tables" }));
+    // The report opens no document, and the dialog is named by the title, not the hash.
+    const dialog = await screen.findByRole("dialog", { name: "Report a problem · Tide tables" });
+    await user.click(await within(dialog).findByRole("radio", { name: "Incorrect" }));
+    await user.click(within(dialog).getByLabelText("What is wrong (required)"));
+    await user.paste("The sluice opens later.");
+    await user.click(within(dialog).getByRole("button", { name: "File report" }));
+    await within(dialog).findByText("Problem report filed");
+    // Read and filed where the hit is, at the revision the hit cites.
+    expect(sent).toEqual([
+      ["knowledge.get", { org: "o", namespace: "handbook", source_uri: IMPORTED.source_uri }],
+      [
+        "knowledge.reports.submit",
+        {
+          org: "o",
+          namespace: "handbook",
+          kind: "incorrect",
+          target_kind: "document",
+          target_key: IMPORTED.source_uri,
+          target_doc_id: "doc-2",
+          target_version: 2,
+          problem: "The sluice opens later.",
+        },
+      ],
+    ]);
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });
