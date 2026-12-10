@@ -1468,6 +1468,10 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("instance.transfer.delete", true, false, &[], &[]),
     ("instance.bundle.put_part", true, false, &[], &[]),
     ("instance.bundle.get_part", true, false, &[], &[]),
+    ("org.create", true, false, &[], &[]),
+    ("org.get", true, false, &[], &[]),
+    ("org.list", true, false, &[], &[]),
+    ("org.update", true, false, &[], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
@@ -62531,6 +62535,191 @@ impl ProjectionFailureRetryInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct Org {
+    pub name: String,
+    pub state: String,
+    pub display_name: String,
+    pub legacy_name: bool,
+    pub origin: String,
+    pub cell: String,
+    pub version: Integer,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgCreateInput {
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub display_name: Option<String>,
+}
+impl OrgCreateInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            display_name: None,
+        }
+    }
+    pub fn display_name(mut self, display_name: impl Into<String>) -> Self {
+        self.display_name = Some(display_name.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
+        client.call("org.create", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgGetInput {
+    pub name: String,
+}
+impl OrgGetInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into() }
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
+        client.call("org.get", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgListOutputOrg {
+    pub name: String,
+    pub state: String,
+    pub display_name: String,
+    pub legacy_name: bool,
+    pub origin: String,
+    pub cell: String,
+    pub version: Integer,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgListOutput {
+    pub orgs: Vec<OrgListOutputOrg>,
+    pub next_cursor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgListInputOrigin {
+    #[serde(rename = "admin")]
+    Admin,
+    #[serde(rename = "backfill")]
+    Backfill,
+    #[serde(rename = "config")]
+    Config,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub state: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cell: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub origin: Option<Option<OrgListInputOrigin>>,
+}
+impl Default for OrgListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgListInput {
+    pub fn new() -> Self {
+        Self {
+            cursor: None,
+            limit: None,
+            state: None,
+            cell: None,
+            origin: None,
+        }
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn state(mut self, state: impl Into<String>) -> Self {
+        self.state = Some(Some(state.into()));
+        self
+    }
+    pub fn state_null(mut self) -> Self {
+        self.state = Some(None);
+        self
+    }
+    pub fn cell(mut self, cell: impl Into<String>) -> Self {
+        self.cell = Some(Some(cell.into()));
+        self
+    }
+    pub fn cell_null(mut self) -> Self {
+        self.cell = Some(None);
+        self
+    }
+    pub fn origin(mut self, origin: OrgListInputOrigin) -> Self {
+        self.origin = Some(Some(origin));
+        self
+    }
+    pub fn origin_null(mut self) -> Self {
+        self.origin = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgListOutput>, crate::CallFailure> {
+        client.call("org.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OrgModelCallsOutput {
     pub org: String,
     pub enabled: bool,
@@ -62632,6 +62821,34 @@ impl OrgSetModelCallsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgModelCallsOutput>, crate::CallFailure> {
         client.call("org.set_model_calls", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgUpdateInput {
+    pub name: String,
+    pub version: Integer,
+    pub display_name: String,
+}
+impl OrgUpdateInput {
+    pub fn new(
+        name: impl Into<String>,
+        version: impl Into<Integer>,
+        display_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+            display_name: display_name.into(),
+        }
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
+        client.call("org.update", &self, options).await
     }
 }
 

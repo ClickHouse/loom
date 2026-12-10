@@ -12583,6 +12583,72 @@ type OpsProjectionFailuresRetryInput = ProjectionFailureRetryInput
 // OpsProjectionFailuresRetryOutput is the response from ops.projection_failures.retry.
 type OpsProjectionFailuresRetryOutput = ProjectionFailureRetryOutput
 
+// Org is a model used by Loom operations.
+type Org struct {
+	Name        string `json:"name"`
+	State       string `json:"state"`
+	DisplayName string `json:"display_name"`
+	LegacyName  bool   `json:"legacy_name"`
+	Origin      string `json:"origin"`
+	Cell        string `json:"cell"`
+	Version     int64  `json:"version"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+// OrgCreateInput is the request to org.create.
+type OrgCreateInput struct {
+	Name        string  `json:"name"`
+	DisplayName *string `json:"display_name,omitempty"`
+}
+
+// OrgCreateOutput is the response from org.create.
+type OrgCreateOutput = OrgHTTPResponse
+
+// OrgGetInput is the request to org.get.
+type OrgGetInput struct {
+	Name string `json:"name"`
+}
+
+// OrgGetOutput is the response from org.get.
+type OrgGetOutput = OrgHTTPResponse
+
+// OrgHTTPResponse is a model used by Loom operations.
+type OrgHTTPResponse struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Name        string             `json:"name"`
+	State       string             `json:"state"`
+	DisplayName string             `json:"display_name"`
+	LegacyName  bool               `json:"legacy_name"`
+	Origin      string             `json:"origin"`
+	Cell        string             `json:"cell"`
+	Version     int64              `json:"version"`
+	CreatedAt   string             `json:"created_at"`
+	UpdatedAt   string             `json:"updated_at"`
+}
+
+// OrgListInput is the request to org.list.
+type OrgListInput struct {
+	Cursor *string          `json:"cursor,omitempty"`
+	Limit  *int64           `json:"limit,omitempty"`
+	State  Optional[string] `json:"state,omitempty"`
+	Cell   Optional[string] `json:"cell,omitempty"`
+	Origin Optional[string] `json:"origin,omitempty"`
+}
+
+// OrgListOutput is the response from org.list.
+type OrgListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Orgs        []Org              `json:"orgs"`
+	NextCursor  string             `json:"next_cursor"`
+}
+
 // OrgModelCallsInput is the request to org.model_calls.
 type OrgModelCallsInput struct {
 	Org string `json:"org"`
@@ -12613,6 +12679,16 @@ type OrgSetModelCallsInput struct {
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = OrgModelCallsOutput
+
+// OrgUpdateInput is the request to org.update.
+type OrgUpdateInput struct {
+	Name        string `json:"name"`
+	Version     int64  `json:"version"`
+	DisplayName string `json:"display_name"`
+}
+
+// OrgUpdateOutput is the response from org.update.
+type OrgUpdateOutput = OrgHTTPResponse
 
 // OtherClaim is a model used by Loom operations.
 type OtherClaim struct {
