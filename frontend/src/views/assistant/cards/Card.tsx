@@ -170,7 +170,7 @@ function Body({
   turn: Turn;
   card: TurnCard;
   gate: (op: CardOp) => string | null;
-  /** The card's own "Read again", which the tune card's "Refresh drafts" runs. */
+  /** The card's own "Read again" after the heading takes the focus; the tune card's "Refresh drafts" runs it. */
   onReadAgain: () => void;
   /** The card heading's id, which its sections' ids start with. */
   head: string;
@@ -258,7 +258,8 @@ function Body({
  * says what it is ("Loom's own read · <time>", or "Read <time>" once restored from History),
  * reads again on request, and links to the page that owns it. Its heading (level 3) sits one
  * level under the panel's title. Landing, it never moves the focus; its heading takes the
- * focus only from a "Read again" that leaves while focused.
+ * focus from a "Read again" that leaves while focused and from the tune card's "Refresh
+ * drafts".
  */
 export function Card({ turn }: { turn: Turn }) {
   const card = turn.card as TurnCard;

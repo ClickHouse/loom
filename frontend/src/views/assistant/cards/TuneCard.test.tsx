@@ -214,7 +214,7 @@ describe("the tune card's apply", () => {
     // With nothing ticked the button stays focusable and says why it does nothing.
     const apply = within(card).getByRole("button", { name: "Apply selected (0)" });
     expect(apply).toHaveAttribute("aria-disabled", "true");
-    expect(apply).toHaveAccessibleDescription("Tick a draft to apply.");
+    expect(apply).toHaveAccessibleDescription("No draft is ticked.");
     await userEvent.click(apply);
     expect(screen.queryByRole("dialog")).toBeNull();
     const dialog = await review(card, BILLING, GUIDE);
@@ -318,6 +318,18 @@ describe("the tune card's apply", () => {
     expect(apply).toHaveAttribute("aria-disabled", "true");
     await waitFor(() => expect(apply).toHaveFocus());
     expect(await axeViolations(card)).toEqual([]);
+  });
+
+  it("says no draft is ticked once every draft has its outcome", async () => {
+    serve[APPLY] = () => ({ results: [result(BILLING, {}), result(ALERTS, { status: "noop" }), GUIDE_APPLIED] });
+    const card = await openTune();
+    await confirm(await review(card, BILLING, ALERTS, GUIDE));
+    expect(await within(draftOf(card, ALERTS)).findByText("Already in place")).toBeInTheDocument();
+    // No tick box is left, so the button's reason names no tick to make.
+    expect(within(card).queryByRole("checkbox")).toBeNull();
+    const apply = within(card).getByRole("button", { name: "Apply selected (0)" });
+    await waitFor(() => expect(apply).toHaveFocus());
+    expect(apply).toHaveAccessibleDescription("No draft is ticked.");
   });
 
   it("offers refresh for a refused or no longer proposed draft", async () => {

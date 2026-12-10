@@ -979,8 +979,8 @@ outcome in place of its tick box, with the answer's detail: **Applied**, **Alrea
 place**, **Refused: it changed since the drafts were read**, **No longer proposed**, or
 **Failed**, which keeps its tick box so it can be sent again. A refused or no longer
 proposed draft offers **Refresh drafts**, which reads the card again and moves the focus to
-the card's heading. With nothing ticked, **Apply selected** says to tick a draft, and it
-takes the focus back when the dialog closes. An applied guide draft
+the card's heading. With nothing ticked, **Apply selected** says that no draft is ticked,
+and it takes the focus back when the dialog closes. An applied guide draft
 offers **Undo**: after a confirmation it saves the guide's previous text on top of the
 revision the draft wrote and keeps the guide's summary; when the guide changed since, it
 restores nothing and says to open the guide to merge. A guide draft also opens in the guide

@@ -195,7 +195,7 @@ export function TuneBody({
           )}
           {/* Never disabled: with nothing ticked it keeps the focus the dialog hands back
               after an apply. Secondary: the panel's one primary is the composer's Ask. */}
-          <Unavailable reason={applyReason ?? (selected.length === 0 ? "Tick a draft to apply." : null)}>
+          <Unavailable reason={applyReason ?? (selected.length === 0 ? "No draft is ticked." : null)}>
             <Button type="secondary" htmlType="button" onClick={() => setReviewing(true)}>
               {`Apply selected (${selected.length})`}
             </Button>
