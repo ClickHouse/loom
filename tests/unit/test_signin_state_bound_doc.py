@@ -1,5 +1,5 @@
 """The sign-in state section of docs/operations/sso.md states the key limit the
-migration sets, its half, the count to read and the 30 days a session's key
+newest migration sets, its half, the count to read and the 30 days a session's key
 lasts, refreshed or ended, and the ClickHouse-only known limit states the same
 bound, so a change to any of them fails here until the others follow."""
 
@@ -10,9 +10,10 @@ import time
 from pathlib import Path
 
 from server.auth import oauth
+from server.core.schema.journal import migration_number
 
 ROOT = Path(__file__).resolve().parents[2]
-MIGRATION = ROOT / "schemas" / "migrations" / "040_oauth_signin_state.sql"
+MIGRATIONS = ROOT / "schemas" / "migrations"
 SSO = ROOT / "docs" / "operations" / "sso.md"
 LIMITS = ROOT / "docs" / "architecture" / "failure-and-recovery.md"
 HEADING = "## Sign-in state in ClickHouse Keeper"
@@ -26,9 +27,12 @@ def _section() -> str:
 
 
 def _key_limit() -> int:
-    found = re.search(r"KeeperMap\('/loom/oauth_signin_state', (\d+)\)", MIGRATION.read_text())
-    assert found, "the migration no longer sets the KeeperMap key limit"
-    return int(found.group(1))
+    """The key limit of the newest migration that creates the table."""
+    pattern = r"KeeperMap\('/loom/oauth_signin_state', (\d+)\)"
+    files = sorted(MIGRATIONS.glob("*.sql"), key=lambda f: migration_number(f.name) or 0)
+    found = [m for f in files for m in re.findall(pattern, f.read_text())]
+    assert found, "no migration sets the KeeperMap key limit"
+    return int(found[-1])
 
 
 def test_the_section_states_the_limit_and_when_to_act() -> None:

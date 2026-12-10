@@ -227,6 +227,7 @@ def test_the_journal_files() -> None:
         "178_ttl_merge_interval.sql",
         "179_read_receipts_as_of.sql",
         "180_memory_versions_by_key.sql",
+        "179_oauth_signin_state_key_limit.sql",
     ]
 
 
