@@ -2587,15 +2587,16 @@ async def duplicate_status(
 
 async def fold_usage(
     targets: Sequence[tuple[str, str, str, int, int, datetime | None]],
-) -> None:
+) -> int:
     """The usage fold's counters in loom.memory_usage_counters, each only raised:
     (org, namespace, memory_id, evidence_count, recall_count, last_recalled_at), one entry
     per memory, since a duplicate fails the ON CONFLICT statement
-    (docs/architecture/storage-authority.md#usage-counters)."""
+    (docs/architecture/storage-authority.md#usage-counters). Returns the number of
+    counter rows written."""
     targets = [t for t in targets if not pg.unstorable(t[:2])]
     if not targets:
-        return
-    await pg.execute(
+        return 0
+    done = await pg.execute(
         """
         INSERT INTO loom.memory_usage_counters AS u
             (org, namespace, memory_id, evidence_count, recall_count, last_recalled_at)
@@ -2629,6 +2630,39 @@ async def fold_usage(
         [int(t[4]) for t in targets],
         [to_naive_utc_second(t[5]) if t[5] is not None else None for t in targets],
     )
+    return int(done.split()[-1])
+
+
+async def usage_counters_of(
+    keys: Sequence[tuple[str, str, str]],
+) -> dict[tuple[str, str, str], tuple[int, int, datetime | None]]:
+    """The counter rows of (org, namespace, memory_id) keys, as (evidence_count,
+    recall_count, last_recalled_at) by key; a key with no row is left out. One primary-key
+    probe a key, and no head row read: the usage reconcile walk compares them with the
+    totals before it sends `fold_usage` only the short ones."""
+    keys = [k for k in keys if not pg.unstorable(k[:2])]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        """
+        SELECT u.org, u.namespace, u.memory_id, u.evidence_count, u.recall_count,
+               u.last_recalled_at
+        FROM loom.memory_usage_counters u
+        JOIN unnest($1::text[], $2::text[], $3::uuid[]) AS k(org, namespace, memory_id)
+          ON u.org = k.org AND u.namespace = k.namespace AND u.memory_id = k.memory_id
+        """,
+        [k[0] for k in keys],
+        [k[1] for k in keys],
+        [UUID(str(k[2])) for k in keys],
+    )
+    return {
+        (str(r["org"]), str(r["namespace"]), str(r["memory_id"])): (
+            int(r["evidence_count"]),
+            int(r["recall_count"]),
+            r["last_recalled_at"].replace(tzinfo=UTC) if r["last_recalled_at"] else None,
+        )
+        for r in rows
+    }
 
 
 async def live_heads_in(

@@ -256,6 +256,25 @@ small table is read once an interval, and a walk longer than that starts the nex
 The gauge `loom.repair.walk_age_seconds{worker}` reports the age of the current walk, or of
 the last one while the next waits.
 
+The usage reconcile walk (`server/memory/workers/usage_reconcile.py`, under the Postgres
+authority only) walks `loom.memory_usage_totals` in the same order, one org and one slice
+of `usage_reconcile_slice_rows` rows (100,000) of its key `(namespace, memory_id)` a step,
+as many steps a tick as the usage fold's pass budget allows, with the bounds written out
+column by column. `memory_id` bounds compare as UUIDs, in the key's order, which is not
+the ids' text order. Its cursor carries the walk's start and its window with the position:
+`[started, since, upto, org, namespace, mid]` inside an org, `[started, since, upto, org]`
+once the org is finished or passed over, and `[started, since, upto]` once the walk ended.
+Nothing is stored before a new walk's first step lands, so a walk interrupted before it
+starts again from the same ended walk. A text longer than the status row allows stays in
+the process, as for the other walks. A new walk starts once
+`usage_reconcile_interval_seconds` (a day) have passed since the last one began; what it
+repairs is in [usage counters](storage-authority.md#usage-counters). A step reads about
+three slices of narrow rows, so a walk reads each org's totals about three times. A tick
+runs at most `memory_usage_fold_pass_time_budget_s` (120 s) and the next starts 300 s
+after it ends, so a walk that does not fit in one tick is active about 120 s of every
+420, about 205 ticks and 6.8 hours a day, one statement at a time on one Postgres
+connection. A failed step ends the tick with the cursor where the last step left it.
+
 ## The conflict resolver
 
 A cosine hit says two rows are about the same thing, not whether one replaces the other.

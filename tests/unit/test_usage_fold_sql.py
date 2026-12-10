@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core.datetimes import UNIX_EPOCH
 from server.memory.workers import usage_fold
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration
 
@@ -309,3 +310,98 @@ async def test_a_full_retraction_still_folds_after_the_totals_merge(fold_db: Kep
     await usage_fold.run_pass(ch=kept)
     rows = await kept.query_all("SELECT reinforcement_count FROM loom.memory_reinforcement FINAL")
     assert [int(r["reinforcement_count"]) for r in rows] == [1]
+
+
+async def _walk(kept: KeptCH, lim: int) -> list[dict[str, Any]]:
+    """Every row the cut and totals statements return from the start of the totals, the
+    next batch going on from the cursor each batch leaves, as `_fold_batch` does."""
+    from datetime import timedelta
+
+    after: tuple[datetime, str, str, str] = (UNIX_EPOCH, "", "", "")
+    pick_from = UNIX_EPOCH + timedelta(seconds=1)
+    seen: list[dict[str, Any]] = []
+    while True:
+        cut, read_at = await usage_fold._batch_cut(kept, pick_from, lim)
+        assert read_at > SEEN
+        rows = await kept.query_all(
+            usage_fold.TOTALS_STATEMENT,
+            params={"pick_from": pick_from, "cut": cut, "after": after, "lim": lim},
+        )
+        seen += rows
+        if len(rows) >= lim:
+            last = rows[-1]
+            identity = usage_fold._cursor_identity(last["org"], last["namespace"], last["mid"])
+            after = (last["bumped"].replace(tzinfo=UTC), *identity)
+        elif cut < usage_fold.NO_CUT:
+            after = (cut, "", "", "")
+        else:
+            return seen
+        pick_from = after[0]
+
+
+async def test_the_bounded_read_matches_the_whole_table(fold_db: KeptCH) -> None:
+    """Memories with several part rows, one bumped again past a batch's cut, and a second
+    holding more rows than a batch: walking the bounded statements returns every memory
+    once, with the absolute sums of the unbounded aggregation."""
+    from datetime import timedelta
+
+    kept = fold_db
+    mids = [f"6b47c9b7-0000-0000-0000-{i:012d}" for i in range(1, 9)]
+    at = [SEEN + timedelta(seconds=s) for s in range(10)]
+    for mid, second, recall in (
+        (mids[0], 0, 1),
+        (mids[0], 5, 2),  # a second part row, newer
+        *((mid, 1, 1) for mid in mids[1:5]),  # four rows in one second, more than lim
+        (mids[5], 2, 3),
+        (mids[5], 9, 4),  # bumped again past the cut of the batch its first row is in
+        (mids[6], 3, 1),
+        (mids[7], 4, 1),
+    ):
+        await _usage(kept, mid=mid, recall=recall, at=at[second])
+    whole = await kept.query_all(
+        "SELECT toString(memory_id) AS mid, sum(recall_count) AS recall_total, "
+        "max(bumped_at) AS bumped FROM loom.memory_usage_totals GROUP BY memory_id"
+    )
+    walked = await _walk(kept, lim=3)
+    assert sorted(r["mid"] for r in walked) == mids  # each memory once
+    assert {(r["mid"], int(r["recall_total"]), r["bumped"]) for r in walked} == {
+        (r["mid"], int(r["recall_total"]), r["bumped"]) for r in whole
+    }
+
+
+async def test_the_bounded_read_uses_the_projection_and_the_key(fold_db: KeptCH) -> None:
+    """The cut and the pick read the by_bumped projection; the outer read prunes the
+    table's key to the picked memories' granules."""
+    kept = fold_db
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_totals (org, namespace, memory_id, recall_count, "
+        "last_recalled_at, bumped_at) SELECT 'o', concat('ns', toString(number % 50)), "
+        "generateUUIDv4(), 1, toDateTime('2026-01-01 00:00:00') + number, "
+        "toDateTime('2026-01-01 00:00:00') + number FROM numbers(200000)"
+    )
+    pick_from = datetime(2026, 1, 3, tzinfo=UTC)
+    lim = 20
+    plan = await kept.query_all(
+        f"EXPLAIN indexes = 1 {usage_fold.CUT_STATEMENT}", {"pick_from": pick_from, "lim": lim}
+    )
+    assert "ReadFromMergeTree (by_bumped)" in "\n".join(r["explain"] for r in plan)
+    cut, _ = await usage_fold._batch_cut(kept, pick_from, lim)
+    params = {"pick_from": pick_from, "cut": cut, "after": (UNIX_EPOCH, "", "", ""), "lim": lim}
+    pick = (
+        "SELECT org, namespace, memory_id FROM loom.memory_usage_totals\n"
+        "    WHERE bumped_at >= {pick_from:DateTime} AND bumped_at < {cut:DateTime}"
+    )
+    assert pick in usage_fold.TOTALS_STATEMENT
+    plan = await kept.query_all(f"EXPLAIN indexes = 1 {pick}", params)
+    assert "ReadFromMergeTree (by_bumped)" in "\n".join(r["explain"] for r in plan)
+    text = "\n".join(
+        r["explain"]
+        for r in await kept.query_all(f"EXPLAIN indexes = 1 {usage_fold.TOTALS_STATEMENT}", params)
+    )
+    assert "Condition: ((org, namespace, memory_id) in" in text
+    granules = [
+        line.split("Granules:")[1].strip() for line in text.splitlines() if "Granules:" in line
+    ]
+    selected, total = (int(n) for n in granules[-1].split("/"))
+    assert selected < total
+    assert len(await kept.query_all(usage_fold.TOTALS_STATEMENT, params)) == lim

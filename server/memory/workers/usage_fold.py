@@ -53,15 +53,23 @@ one Postgres statement and one INSERT into `loom.memory_reinforcement` per
 chunk of memories.
 
 Each batch folds both stores, each whatever the other does, and the
-watermark moves past the batch only once both have it. The watermark
-retains the boundary second. A cursor on bumped_at, fixed-width identity
-digests, and memory_id pages through ties; it is set after each batch and
-saved on the pass's worker_status row, and a complete pass leaves its
-watermark there as a cursor with empty digests. A cold start resumes from
-that saved cursor, so a new leader folds what the last one had not reached,
-a retraction included (every usage event, a compensation too, bumps its
-memory's totals). Digests keep supported identity sizes within its cursor
-limit.
+watermark moves past the batch only once both have it. A batch picks its
+memories by `bumped_at` from the totals' by_bumped projection, up to a cut
+that keeps the pick under the batch size, and sums the picked memories'
+rows through the table's key, so a batch reads about its own memories, not
+the table. A cursor on bumped_at, fixed-width identity digests, and
+memory_id pages through ties; it is set after each batch and saved on the
+pass's worker_status row. A cold start resumes from that saved cursor, so a
+new leader folds what the last one had not reached, a retraction included
+(every usage event, a compensation too, bumps its memory's totals). Digests
+keep supported identity sizes within its cursor limit.
+
+A totals row reaches the fold's read some time after its `bumped_at` was
+stamped (another replica learns of a part late, and a long insert stamps
+before it commits). The watermark trails the earliest read of the pass by
+`usage_fold_visibility_lag_seconds`, and every cursor the pass saves keeps
+that window, so the next pass, or a new leader, reads a row that appeared up
+to the lag late.
 
 The totals' `bumped_at` is the time a usage event reached ClickHouse, not the
 `ts` it was recorded at, so an event that lands late (a flush requeued while
@@ -155,6 +163,9 @@ class UsageFoldResult:
     batches: int = 0
     statements: int = 0
     watermark: datetime = UNIX_EPOCH
+    # The earliest ClickHouse clock a batch of this pass read at: the watermark trails it
+    # by `usage_fold_visibility_lag_seconds`.
+    read_floor: datetime | None = None
     # The `acted` derivation of this pass — (run, key) pairs
     # the join found, events emitted, the statement's wall clock.
     acted_candidates: int = 0
@@ -299,7 +310,7 @@ def _targets(
         last_recalled = _utc(row.get("last_recalled"))
         # Every key holding the id in that namespace (one restored into itself under
         # another agent holds two): the totals cannot tell them apart.
-        for ident in by_id.get(_fold_key(row["org"], row["namespace"], row["memory_id"]), []):
+        for ident in by_id.get(_fold_key(row["org"], row["namespace"], row["mid"]), []):
             # memory.ask's cited-key credit rides the identity row
             # (the totals view maps only `used` into used_count; `used_cited` is
             # summed from the events beside the identity read, one statement).
@@ -327,7 +338,7 @@ def _targets(
             base_rc = int(ident.get("reinforcement_count") or 1)
             out.append(
                 _Target(
-                    memory_id=str(row["memory_id"]),
+                    memory_id=str(row["mid"]),
                     org=str(ident["org"]),
                     namespace=str(ident["namespace"]),
                     agent=str(ident["agent"]),
@@ -374,7 +385,7 @@ async def _fold_postgres_counters(rows: list[dict[str, Any]], chunk: int) -> Non
 
     for part in _chunks(rows, chunk):
         await pg_memory.fold_usage(
-            [(str(r["org"]), str(r["namespace"]), str(r["memory_id"]), *_counters(r)) for r in part]
+            [(str(r["org"]), str(r["namespace"]), str(r["mid"]), *_counters(r)) for r in part]
         )
 
 
@@ -472,52 +483,91 @@ IDENTITY_STATEMENT = f"""
 """
 
 
+# Past every `bumped_at` a DateTime holds: the cut of a batch that reaches the newest row.
+NO_CUT = datetime(2106, 1, 1, tzinfo=UTC)
+
+# Where a batch's pick ends: the stamp of the `lim`-th totals row from `pick_from` in the
+# by_bumped projection's order, and the ClickHouse clock the batch reads at. An
+# aggregate with no GROUP BY, so it always returns one row, even for no totals.
+CUT_STATEMENT = """
+SELECT count() AS n, max(b) AS last, now() AS read_at
+FROM (SELECT bumped_at AS b FROM loom.memory_usage_totals
+      WHERE bumped_at >= {pick_from:DateTime}
+      ORDER BY bumped_at LIMIT {lim:UInt32})
+"""
+
+# The absolute totals of the memories a batch picks. The pick, a row-level `bumped_at`
+# range read from the by_bumped projection, only chooses ids: the outer read sums every
+# part row of a chosen memory through the table's key, since a row-level predicate on
+# the sums would drop the older unmerged SummingMergeTree part rows of a freshly bumped
+# memory and undercount its total. The HAVING runs on the absolute max, so a memory
+# bumped again at or past the cut waits for the batch its newest row picks it in. A
+# memory a retraction netted to zero still has its row after the merge, which drops a
+# row whose summed columns are all zero only when it has no aggregate column:
+# `bumped_at` and `last_recalled_at` are SimpleAggregateFunction(max), so the row stays.
+TOTALS_STATEMENT = """
+SELECT org, namespace, toString(memory_id) AS mid,
+       sum(recall_count)     AS recall_total,
+       sum(evidence_count)   AS evidence_total,
+       sum(used_count)       AS used_total,
+       sum(harm_count)       AS harm_total,
+       max(last_recalled_at) AS last_recalled,
+       max(bumped_at)        AS bumped
+FROM loom.memory_usage_totals
+WHERE (org, namespace, memory_id) IN (
+    SELECT org, namespace, memory_id FROM loom.memory_usage_totals
+    WHERE bumped_at >= {pick_from:DateTime} AND bumped_at < {cut:DateTime})
+GROUP BY org, namespace, memory_id
+HAVING bumped < {cut:DateTime}
+   AND (bumped, hex(SHA256(org)), hex(SHA256(namespace)), mid)
+       > {after:Tuple(DateTime, String, String, String)}
+ORDER BY bumped ASC, hex(SHA256(org)) ASC, hex(SHA256(namespace)) ASC, mid ASC
+LIMIT {lim:UInt32}
+"""
+
+
+async def _batch_cut(ch: _CHClient, pick_from: datetime, lim: int) -> tuple[datetime, datetime]:
+    """The batch's cut and its read time. The cut is the second after the `lim`-th totals
+    row from `pick_from`, so the pick holds fewer than `lim` rows stamped before that row's
+    second and the rows of the second itself; when those hold `lim` memories or more, the
+    batch is full and the tie cursor goes on through them. With fewer than `lim` rows left
+    there is no cut."""
+    row = await ch.query_one(CUT_STATEMENT, params={"pick_from": pick_from, "lim": lim})
+    if row is None:
+        raise RuntimeError("usage fold: the cut statement returned no row")
+    cut = NO_CUT
+    if int(row["n"]) >= lim:
+        cut = _utc(row["last"]) + timedelta(seconds=1)
+    return cut, _utc(row["read_at"])
+
+
 async def _fold_batch(
     ch: _CHClient,
     cfg: UsageFoldConfig,
     result: UsageFoldResult,
     after: _Cursor,
 ) -> _Cursor | None:
-    """Fold one batch; return its tie-break cursor if more rows may remain."""
+    """Fold one batch; return the cursor the next batch reads from, None when the pass
+    has read every row past the watermark."""
     global _watermark
     # An org that is not active on this cell is not folded: the cursor passes its rows,
     # and a later bump folds their absolute totals. A shut gate folds nothing.
     refused = await org_registry.work_refused()
     if refused is None:
         return None
-    # Absolute totals per memory. The HAVING filter must come AFTER
-    # the GROUP BY (a row-level bumped_at predicate would drop the
-    # older unmerged SummingMergeTree part-rows of a freshly-bumped
-    # memory and undercount its total). A memory a retraction netted to
-    # zero still has its row after the merge, which drops a row whose
-    # summed columns are all zero only when it has no aggregate column:
-    # `bumped_at` and `last_recalled_at` are SimpleAggregateFunction(max),
-    # so the row stays (as plain DateTime columns they would not keep it).
-    rows = await ch.query_all(
-        """
-        SELECT org, namespace, toString(memory_id) AS memory_id,
-               sum(recall_count)     AS recall_total,
-               sum(evidence_count)   AS evidence_total,
-               sum(used_count)       AS used_total,
-               sum(harm_count)       AS harm_total,
-               max(last_recalled_at) AS last_recalled,
-               max(bumped_at)        AS bumped
-        FROM loom.memory_usage_totals
-        GROUP BY org, namespace, memory_id
-        HAVING bumped > {wm:DateTime}
-           AND (bumped, hex(SHA256(org)), hex(SHA256(namespace)), memory_id)
-               > {after:Tuple(DateTime, String, String, String)}
-        ORDER BY bumped ASC, hex(SHA256(org)) ASC, hex(SHA256(namespace)) ASC, memory_id ASC
-        LIMIT {lim:UInt32}
-        """,
-        params={"wm": _watermark, "after": after, "lim": int(cfg.max_memories_per_pass)},
+    lim = int(cfg.max_memories_per_pass)
+    pick_from = max(_watermark + timedelta(seconds=1), after[0])
+    cut, read_at = await _batch_cut(ch, pick_from, lim)
+    # Every batch's read time counts, one that returns no rows too.
+    result.read_floor = read_at if result.read_floor is None else min(result.read_floor, read_at)
+    batch = await ch.query_all(
+        TOTALS_STATEMENT,
+        params={"pick_from": pick_from, "cut": cut, "after": after, "lim": lim},
     )
-    result.candidates += len(rows)
-    if not rows:
-        return None
-    result.batches += 1
-    batch = rows
-    rows = [r for r in rows if org_registry.takes_work(str(r["org"]), refused)]
+    result.candidates += len(batch)
+    if batch:
+        result.batches += 1
+    rows = [r for r in batch if org_registry.takes_work(str(r["org"]), refused)]
     # Each store folds the batch whatever the other does: a failure of either holds the
     # watermark, and the next pass folds the batch into both again (a fixed point).
     pg_failure: Exception | None = None
@@ -531,13 +581,11 @@ async def _fold_batch(
     # write-time reinforcement base, via loom.memory FINAL (loom.memory_reinforcement is
     # keyed by the identity tuple, not memory_id).
     by_id: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    for keys in ch_params.chunks(
-        [_fold_key(r["org"], r["namespace"], r["memory_id"]) for r in rows]
-    ):
+    for keys in ch_params.chunks([_fold_key(r["org"], r["namespace"], r["mid"]) for r in rows]):
         for r in await ch.query_all(IDENTITY_STATEMENT, params=_scope_params(keys)):
             by_id.setdefault(_fold_key(r["org"], r["namespace"], r["mid"]), []).append(r)
     targets = _targets(rows, by_id)
-    skipped = sum(_fold_key(r["org"], r["namespace"], r["memory_id"]) not in by_id for r in rows)
+    skipped = sum(_fold_key(r["org"], r["namespace"], r["mid"]) not in by_id for r in rows)
     result.skipped_no_memory += skipped
 
     if targets:
@@ -546,29 +594,60 @@ async def _fold_batch(
     if pg_failure is not None:
         raise pg_failure
 
-    # Advance the watermark only after every fold in the batch landed — a
-    # partial batch re-folds from the old watermark, which is safe because
-    # targets are absolute.
-    cursor = max(
-        (_utc(r["bumped"]), *_cursor_identity(r["org"], r["namespace"], r["memory_id"]))
-        for r in batch
-    )
-    # Every batch retains the boundary second for the next pass. The cursor
-    # makes progress within this pass without dropping ties past the LIMIT.
-    _watermark = max(UNIX_EPOCH, cursor[0] - timedelta(seconds=1))
-    return cursor if len(batch) >= int(cfg.max_memories_per_pass) else None
+    # Advance the watermark only after every fold in the batch landed: a partial batch
+    # re-folds from the old watermark, which is safe because targets are absolute.
+    # `folded_to` is the watermark the batch's folds allow: rows stamped after it may be
+    # left. A full batch keeps its cursor's second (more ties may follow past the LIMIT);
+    # a short one with a cut has folded every row before the cut; the last batch of a
+    # pass keeps the second of the newest row it read, and one that read none keeps the
+    # watermark.
+    cursor: _Cursor | None = None
+    folded_to = _watermark
+    if len(batch) >= lim:
+        cursor = max(
+            (_utc(r["bumped"]), *_cursor_identity(r["org"], r["namespace"], r["mid"]))
+            for r in batch
+        )
+        folded_to = cursor[0] - timedelta(seconds=1)
+    elif cut < NO_CUT:
+        cursor = (cut, "", "", "")
+        folded_to = cut - timedelta(seconds=1)
+    elif batch:
+        folded_to = max(_utc(r["bumped"]) for r in batch) - timedelta(seconds=1)
+    # A row a batch did not see was not visible when it read, so with visibility inside
+    # the lag it was stamped after the pass's earliest read less the lag: the next pass
+    # reads from there on.
+    lag = timedelta(seconds=int(settings.usage_fold_visibility_lag_seconds))
+    _watermark = max(UNIX_EPOCH, min(folded_to, result.read_floor - lag))
+    return cursor
 
 
-def _saved_cursor() -> _Cursor:
-    """The cursor the last pass saved; the start of the totals when there is none."""
+def _resume_text(after: _Cursor | None) -> str:
+    """The cursor run_pass saves, which a new leader's cold start resumes from: `after`
+    itself while the watermark is its boundary second (a second with more ties than one
+    pass folds still moves on), else the watermark's next second, so the new leader
+    re-reads the visibility window this process would."""
+    if after is not None and _watermark == after[0] - timedelta(seconds=1):
+        return json.dumps((after[0].isoformat(), *after[1:]))
+    return json.dumps(((_watermark + timedelta(seconds=1)).isoformat(), "", "", ""))
+
+
+def parse_saved_cursor(text: str) -> _Cursor | None:
+    """The cursor a pass saved as `text`; None for none, or for a text cut short."""
     try:
-        saved = json.loads(pass_context.resume_cursor() or "[]")
+        saved = json.loads(text or "[]")
         if isinstance(saved, list) and len(saved) == 4 and all(isinstance(v, str) for v in saved):
             at, org_hash, namespace_hash, mid = saved
             return _utc(datetime.fromisoformat(at)), org_hash, namespace_hash, mid
     except ValueError:
-        pass  # A truncated cursor restarts from the start.
-    return _START
+        pass
+    return None
+
+
+def _saved_cursor() -> _Cursor:
+    """The cursor the last pass saved; the start of the totals when there is none (a
+    truncated cursor restarts from the start)."""
+    return parse_saved_cursor(pass_context.resume_cursor()) or _START
 
 
 # ---------------------------------------------------------------- acted
@@ -859,20 +938,19 @@ async def run_pass(
         else:
             after = _START
         _watermark_resumed = True
-        pass_context.set_cursor(json.dumps((after[0].isoformat(), *after[1:])))
+        # Every cursor saved keeps the window: the supervisor writes the last one when
+        # the pass ends, raises, is stopped or is cut at its deadline.
+        pass_context.set_cursor(_resume_text(after))
         while True:
             pass_context.check_stop()
             cursor = await _fold_batch(ch, cfg, result, after)
+            pass_context.set_cursor(_resume_text(cursor))
             if cursor is None:
-                # Rows from the watermark's next second on: what a new leader's cold
-                # start resumes from, the same rows this process folds next.
-                resume_at = _watermark + timedelta(seconds=1)
-                pass_context.set_cursor(json.dumps((resume_at.isoformat(), "", "", "")))
                 break
             after = cursor
-            pass_context.set_cursor(json.dumps((after[0].isoformat(), *after[1:])))
             if time.monotonic() - started >= float(cfg.pass_time_budget_seconds):
                 log.info("usage fold: time budget spent, resuming next pass")
+                pass_context.mark_behind()
                 break
 
         log.info(
@@ -899,12 +977,16 @@ async def run_pass(
 
 __all__ = [
     "ACTED_STATEMENT",
+    "CUT_STATEMENT",
     "IDENTITY_STATEMENT",
+    "NO_CUT",
+    "TOTALS_STATEMENT",
     "UsageFoldConfig",
     "UsageFoldResult",
     "acted_pass",
     "current_acted_watermark",
     "current_watermark",
+    "parse_saved_cursor",
     "reset_watermark",
     "run_pass",
 ]

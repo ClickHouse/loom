@@ -1,12 +1,14 @@
 """Usage fold-back worker — runs against a stub CH client.
 
-The stub answers queries in order, per batch: totals (query_all), then one
-identity read (query_all) per size chunk of its keys. A batch below the cap
-ends the pass; a full batch is followed by another batch.
+The stub answers queries in order, per batch: the cut (query_one, by default fewer
+rows than the cap and a read at READ_AT), the totals (query_all), then one identity
+read (query_all) per size chunk of its keys. A batch below the cap with no cut ends
+the pass; a full batch is followed by another batch.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -26,6 +28,9 @@ class StubCH:
     def __init__(self) -> None:
         self.query_one_calls: list[tuple[str, dict[str, Any]]] = []
         self.query_one_returns: list[dict[str, Any] | None] = []
+        self.cut_calls: list[dict[str, Any]] = []
+        # The cut statement's answers in order; then no cut, read at READ_AT.
+        self.cuts: list[dict[str, Any]] = []
         self.query_all_calls: list[tuple[str, dict[str, Any]]] = []
         self.query_all_returns: list[list[dict[str, Any]]] = []
         self.execute_calls: list[tuple[str, dict[str, Any]]] = []
@@ -33,6 +38,9 @@ class StubCH:
         self.fail_inserts = False
 
     async def query_one(self, sql, params=None):
+        if sql == usage_fold.CUT_STATEMENT:
+            self.cut_calls.append(params or {})
+            return self.cuts.pop(0) if self.cuts else _cut()
         self.query_one_calls.append((sql, params or {}))
         return self.query_one_returns.pop(0) if self.query_one_returns else None
 
@@ -82,6 +90,21 @@ def _fresh_worker_state(monkeypatch):
 
 
 T0 = datetime(2026, 6, 11, 12, 0, 0)  # naive, as the driver returns
+# Where the stub's ClickHouse clock reads by default: far past every stamp, so the
+# visibility lag holds no watermark back.
+READ_AT = T0 + timedelta(days=1)
+
+
+def _cut(n: int = 0, last: datetime | None = None, read_at: datetime = READ_AT) -> dict[str, Any]:
+    """The cut statement's row: how many of the cap's rows remain from `pick_from`, the
+    stamp of the last of them, and the clock it read at."""
+    return {"n": n, "last": last or UNIX_EPOCH.replace(tzinfo=None), "read_at": read_at}
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC)
+
+
 MID = "6b47c9b7-0000-0000-0000-000000000001"
 MID2 = "6b47c9b7-0000-0000-0000-000000000002"
 
@@ -100,7 +123,7 @@ def _totals_row(
     return {
         "org": "clickhouse",
         "namespace": namespace,
-        "memory_id": memory_id,
+        "mid": memory_id,
         "recall_total": recall,
         "evidence_total": evidence,
         "used_total": used,
@@ -478,10 +501,11 @@ async def test_watermark_advances_to_max_bumped_of_batch() -> None:
     result = await run_pass(ch=ch)
     assert result.folded == 2
     assert usage_fold.current_watermark() == (later - timedelta(seconds=1)).replace(tzinfo=UTC)
-    # Filter AFTER aggregation: a row-level predicate undercounts unmerged parts.
+    # A row-level stamp range only picks ids; the bound on the stamp is on the aggregate,
+    # since a row-level predicate undercounts unmerged parts.
     totals_sql = ch.query_all_calls[0][0]
-    assert "HAVING bumped > {wm:DateTime}" in totals_sql
-    assert "GROUP BY org, namespace, memory_id" in totals_sql
+    assert "WHERE bumped_at >= {pick_from:DateTime} AND bumped_at < {cut:DateTime})" in totals_sql
+    assert "GROUP BY org, namespace, memory_id\nHAVING bumped < {cut:DateTime}" in totals_sql
 
 
 async def test_full_batch_keeps_the_boundary_and_pages_after_its_last_identity() -> None:
@@ -506,7 +530,7 @@ async def test_full_batch_keeps_the_boundary_and_pages_after_its_last_identity()
         later.replace(tzinfo=UTC),
         *usage_fold._cursor_identity(*_key(MID2)),
     )
-    assert ch.query_all_calls[2][1]["wm"] == (later - timedelta(seconds=1)).replace(tzinfo=UTC)
+    assert ch.cut_calls[1]["pick_from"] == _utc(later)
     assert usage_fold.current_watermark() == (later - timedelta(seconds=1)).replace(tzinfo=UTC)
 
 
@@ -705,7 +729,7 @@ async def test_late_usage_in_the_boundary_second_is_folded(recall: int, evidence
     result = await run_pass(ch=late)
     assert result.folded == 1
     assert _rc(late) == 1 + recall + evidence
-    assert late.query_all_calls[0][1]["wm"] < T0.replace(tzinfo=UTC)
+    assert late.cut_calls[0]["pick_from"] <= _utc(T0)
     assert usage_fold.current_watermark() == (T0 - timedelta(seconds=1)).replace(tzinfo=UTC)
 
 
@@ -719,7 +743,7 @@ async def test_more_than_a_batch_of_tied_totals_all_fold() -> None:
         candidates = [
             _totals_row(memory_id=mid)
             for mid in mids
-            if T0.replace(tzinfo=UTC) > params["wm"]
+            if T0.replace(tzinfo=UTC) >= params["pick_from"]
             and (T0.replace(tzinfo=UTC), *usage_fold._cursor_identity("clickhouse", "ns", mid))
             > params.get("after", (datetime.min.replace(tzinfo=UTC), "", "", ""))
         ]
@@ -727,7 +751,8 @@ async def test_more_than_a_batch_of_tied_totals_all_fold() -> None:
 
     ch = (
         RecordingCH()
-        .on("HAVING bumped >", _page)
+        .on("count() AS n", lambda _sql, _p: [_cut()])
+        .on("HAVING bumped <", _page)
         .on(
             "toString(m.memory_id) AS mid",
             lambda _sql, p: [_ident_row(memory_id=mid, memory_key=mid) for mid in p["ids"]],
@@ -795,9 +820,8 @@ async def test_a_cold_start_resumes_at_the_saved_cursor() -> None:
         assert (await run_pass(ch=ch)).folded == 1
     finally:
         pass_context.clear()
-    params = ch.query_all_calls[0][1]
-    assert params["wm"] == (T0 - timedelta(seconds=1)).replace(tzinfo=UTC)
-    assert params["after"] == (T0.replace(tzinfo=UTC), *saved[1:])
+    assert ch.cut_calls[0]["pick_from"] == _utc(T0)
+    assert ch.query_all_calls[0][1]["after"] == (T0.replace(tzinfo=UTC), *saved[1:])
 
 
 async def test_a_saved_cursor_behind_the_watermark_takes_it_back() -> None:
@@ -833,3 +857,339 @@ async def test_a_shut_cell_gate_folds_nothing_and_keeps_the_watermark(monkeypatc
     result = await run_pass(ch=ch)
     assert result.candidates == 0 and ch.query_all_calls == [] and ch.insert_calls == []
     assert usage_fold.current_watermark() == before
+
+
+# ---- the visibility lag and the bounded read ---------------------------
+
+LAG = timedelta(seconds=120)
+SEC = timedelta(seconds=1)
+M0 = "6b47c9b7-0000-0000-0000-000000000010"
+M3 = "6b47c9b7-0000-0000-0000-000000000003"
+
+
+def _one_batch(ch: StubCH, mid: str, bumped: datetime, read_at: datetime) -> None:
+    """A batch of one memory read at `read_at`."""
+    ch.cuts.append(_cut(read_at=read_at))
+    _seed_active_pass(
+        ch,
+        totals=[_totals_row(memory_id=mid, bumped=bumped)],
+        idents=[_ident_row(memory_id=mid, memory_key=mid)],
+    )
+
+
+def _folded_keys(ch: StubCH) -> set[str]:
+    return {str(r["memory_key"]) for r in _reinf_rows(ch)}
+
+
+async def test_a_total_that_appears_late_within_the_lag_is_folded(pg_folds) -> None:
+    """M2 (stamped T0+2s) is visible at T0+3s while M1 (stamped T0) is not yet: the
+    watermark trails the read by the lag, so the next pass still reads M1."""
+    ch = StubCH()
+    _one_batch(ch, MID2, T0 + 2 * SEC, T0 + 3 * SEC)
+    await run_pass(ch=ch)
+    assert usage_fold.current_watermark() == _utc(T0 + 3 * SEC - LAG)
+
+    late = StubCH()
+    _one_batch(late, MID, T0, T0 + 10 * SEC)
+    await run_pass(ch=late)
+    assert late.cut_calls[0]["pick_from"] <= _utc(T0)
+    assert late.query_all_calls[0][1]["pick_from"] <= _utc(T0)
+    assert _folded_keys(late) == {MID}
+    assert [row[2] for rows in pg_folds for row in rows] == [MID2, MID]
+
+
+async def test_a_late_total_behind_an_earlier_batch_is_folded_next_pass() -> None:
+    """The lag is anchored to the pass's earliest read: a row behind the first batch's
+    cursor that appears while later batches read is read by the next pass."""
+    cfg = UsageFoldConfig(max_memories_per_pass=1)
+    ch = StubCH()
+    _one_batch(ch, MID, T0 + SEC, T0 + 2 * SEC)  # full: the pass goes on
+    _one_batch(ch, MID2, T0 + 100 * SEC, T0 + 200 * SEC)
+    ch.query_all_returns.append([])  # the third batch reads nothing
+    await run_pass(cfg=cfg, ch=ch)
+    assert usage_fold.current_watermark() == _utc(T0 + 2 * SEC - LAG)
+
+    late = StubCH()
+    _one_batch(late, M3, T0, T0 + 300 * SEC)
+    await run_pass(cfg=cfg, ch=late)
+    assert late.cut_calls[0]["pick_from"] <= _utc(T0)
+    assert _folded_keys(late) == {M3}
+
+
+async def _cold_start_folds_m0(cursor: str) -> None:
+    """A new leader resuming from `cursor` reads from the window's start and folds a
+    late M0 stamped T0-10s."""
+    usage_fold.reset_watermark()
+    ch = StubCH()
+    _one_batch(ch, M0, T0 - 10 * SEC, T0 + 600 * SEC)
+    pass_context.begin("usage_fold", resume_cursor=cursor)
+    try:
+        await run_pass(ch=ch)
+    finally:
+        pass_context.clear()
+    assert ch.cut_calls[0]["pick_from"] == _utc(T0 + 2 * SEC - LAG)
+    assert _folded_keys(ch) == {M0}
+
+
+def _watermark_form(at: datetime) -> str:
+    return json.dumps((_utc(at).isoformat(), "", "", ""))
+
+
+async def test_a_budget_break_inside_the_lag_saves_the_watermark() -> None:
+    cfg = UsageFoldConfig(max_memories_per_pass=1, pass_time_budget_seconds=0)
+    ch = StubCH()
+    _one_batch(ch, MID, T0, T0 + SEC)
+    ctx = pass_context.begin("usage_fold")
+    try:
+        await run_pass(cfg=cfg, ch=ch)
+        cursor = ctx.cursor
+        assert ctx.behind  # the next pass runs after the behind interval
+    finally:
+        pass_context.clear()
+    assert cursor == _watermark_form(T0 + 2 * SEC - LAG)
+    await _cold_start_folds_m0(cursor)
+
+
+async def test_a_pass_that_raises_inside_the_lag_saves_the_watermark() -> None:
+    """The supervisor writes ctx.cursor for a failed pass: it keeps the window."""
+    cfg = UsageFoldConfig(max_memories_per_pass=1)
+    ch = StubCH()
+    _one_batch(ch, MID, T0, T0 + SEC)
+    ch.cuts.append(_cut(read_at=T0 + 2 * SEC))
+    ch.query_all_returns.append(RuntimeError)  # the second totals read fails
+
+    async def _query_all(sql, params=None):
+        ch.query_all_calls.append((sql, params or {}))
+        answer = ch.query_all_returns.pop(0)
+        if answer is RuntimeError:
+            raise RuntimeError("Code: 210. Connection refused")
+        return answer
+
+    ch.query_all = _query_all
+    ctx = pass_context.begin("usage_fold")
+    try:
+        with pytest.raises(RuntimeError, match="Connection refused"):
+            await run_pass(cfg=cfg, ch=ch)
+        cursor = ctx.cursor
+    finally:
+        pass_context.clear()
+    assert cursor == _watermark_form(T0 + 2 * SEC - LAG)
+    await _cold_start_folds_m0(cursor)
+
+
+@pytest.mark.parametrize("stop", [pass_context.PassStopped, asyncio.CancelledError])
+async def test_a_stopped_pass_inside_the_lag_saves_the_watermark(monkeypatch, stop) -> None:
+    """A stale lease at a leader handover, or a stop at a rolling upgrade, between
+    batches: the cursor left keeps the window."""
+    calls = []
+
+    def _check_stop() -> None:
+        calls.append(1)
+        if len(calls) == 2:
+            raise stop
+
+    original = usage_fold.pass_context.check_stop
+    monkeypatch.setattr(usage_fold.pass_context, "check_stop", _check_stop)
+    ch = StubCH()
+    _one_batch(ch, MID, T0, T0 + SEC)
+    ctx = pass_context.begin("usage_fold")
+    try:
+        with pytest.raises(stop):
+            await run_pass(cfg=UsageFoldConfig(max_memories_per_pass=1), ch=ch)
+        cursor = ctx.cursor
+    finally:
+        pass_context.clear()
+    monkeypatch.setattr(usage_fold.pass_context, "check_stop", original)
+    assert cursor == _watermark_form(T0 + 2 * SEC - LAG)
+    await _cold_start_folds_m0(cursor)
+
+
+async def test_a_pass_from_start_saves_the_watermark_form(monkeypatch) -> None:
+    """A process whose watermark trails a newer saved cursor starts from _START: its
+    first save is the watermark's next second, not the epoch."""
+    ch = StubCH()
+    _seed_later_batch(ch)
+    await run_pass(ch=ch)
+    ctx = pass_context.begin("usage_fold", resume_cursor=_watermark_form(LATER + LAG))
+    first_saves: list[str] = []
+    original = usage_fold._fold_batch
+
+    async def _spy(*args: Any) -> Any:
+        first_saves.append(ctx.cursor)
+        return await original(*args)
+
+    monkeypatch.setattr(usage_fold, "_fold_batch", _spy)
+    try:
+        await run_pass(ch=StubCH())
+    finally:
+        pass_context.clear()
+    assert first_saves == [_watermark_form(LATER)]
+
+
+async def test_a_budget_break_behind_saves_the_tuple() -> None:
+    """A fold far behind its reads keeps its cursor's tuple, so a second with more ties
+    than one pass folds still moves on."""
+    cfg = UsageFoldConfig(max_memories_per_pass=1, pass_time_budget_seconds=0)
+    ch = StubCH()
+    _one_batch(ch, MID, T0, T0 + timedelta(hours=1))
+    ctx = pass_context.begin("usage_fold")
+    try:
+        await run_pass(cfg=cfg, ch=ch)
+        cursor = ctx.cursor
+    finally:
+        pass_context.clear()
+    assert json.loads(cursor) == [_utc(T0).isoformat(), *usage_fold._cursor_identity(*_key(MID))]
+    assert usage_fold.current_watermark() == _utc(T0 - SEC)
+
+
+async def test_the_watermark_trails_the_read_by_the_visibility_lag(monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "usage_fold_visibility_lag_seconds", 30)
+    ch = StubCH()
+    _one_batch(ch, MID, T0, T0 + 5 * SEC)
+    ctx = pass_context.begin("usage_fold")
+    try:
+        await run_pass(ch=ch)
+        cursor = ctx.cursor
+    finally:
+        pass_context.clear()
+    watermark = _utc(T0 + 5 * SEC - 30 * SEC)
+    assert usage_fold.current_watermark() == watermark
+    assert cursor == _watermark_form(watermark + SEC)
+
+
+async def test_a_fold_behind_keeps_its_cursor_watermark() -> None:
+    ch = StubCH()
+    _one_batch(ch, MID, T0, T0 + timedelta(hours=1))
+    await run_pass(ch=ch)
+    assert usage_fold.current_watermark() == _utc(T0 - SEC)
+
+
+@pytest.mark.parametrize(
+    "bumped,read_at,watermark",
+    [(T0, T0, T0 - SEC), (T0 + 3 * SEC, T0, T0 - SEC)],
+    ids=["one-clock", "insert-clock-ahead"],
+)
+async def test_a_visibility_lag_of_one_is_the_boundary_second(
+    monkeypatch, bumped: datetime, read_at: datetime, watermark: datetime
+) -> None:
+    """With a lag of 1 the watermark is min(cursor, read) - 1 s: the boundary second,
+    lower only by how far the inserting replica's clock runs ahead of the reader's."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "usage_fold_visibility_lag_seconds", 1)
+    ch = StubCH()
+    _one_batch(ch, MID, bumped, read_at)
+    await run_pass(ch=ch)
+    assert usage_fold.current_watermark() == _utc(watermark)
+
+
+async def test_a_window_inside_one_batch_adds_no_totals_statement() -> None:
+    """The window's rows ride the batch's LIMIT and cut: a pass that re-reads them with
+    new ones is still one cut statement and one totals statement."""
+    ch = StubCH()
+    _one_batch(ch, MID, T0, T0 + SEC)
+    await run_pass(ch=ch)
+    again = StubCH()
+    again.cuts.append(_cut(read_at=T0 + 10 * SEC))
+    _seed_active_pass(
+        again,
+        totals=[_totals_row(memory_id=MID, bumped=T0), _totals_row(memory_id=MID2, bumped=T0)],
+        idents=[_ident_row(memory_id=MID), _ident_row(memory_id=MID2, memory_key="k2")],
+    )
+    await run_pass(ch=again)
+    totals = [p for sql, p in again.query_all_calls if sql == usage_fold.TOTALS_STATEMENT]
+    assert len(again.cut_calls) == 1 and len(totals) == 1
+
+
+async def test_a_budget_break_behind_the_lag_runs_at_todays_speed() -> None:
+    """A fold more than the lag behind its first read: a break saves the tuple, and the
+    next pass picks from that cursor's second, so the window costs nothing."""
+    cfg = UsageFoldConfig(max_memories_per_pass=1, pass_time_budget_seconds=0)
+    ch = StubCH()
+    _one_batch(ch, MID, T0, T0 + timedelta(hours=1))
+    ctx = pass_context.begin("usage_fold")
+    try:
+        await run_pass(cfg=cfg, ch=ch)
+        cursor = ctx.cursor
+    finally:
+        pass_context.clear()
+    nxt = StubCH()
+    pass_context.begin("usage_fold", resume_cursor=cursor)
+    try:
+        await run_pass(cfg=cfg, ch=nxt)
+    finally:
+        pass_context.clear()
+    assert nxt.cut_calls[0]["pick_from"] == _utc(T0)
+    assert nxt.query_all_calls[0][1]["after"] == (
+        _utc(T0),
+        *usage_fold._cursor_identity(*_key(MID)),
+    )
+
+
+async def test_a_late_total_in_the_window_reaches_fold_usage_once_a_pass(pg_folds) -> None:
+    """A re-read of an unchanged total sends fold_usage the same target once per pass;
+    its NOT EXISTS keeps it from writing (the integration test checks the write)."""
+    for read_at in (T0 + SEC, T0 + 10 * SEC):
+        ch = StubCH()
+        _one_batch(ch, MID, T0, read_at)
+        await run_pass(ch=ch)
+    assert pg_folds == [[(*_key(MID), 1, 3, _utc(T0))]] * 2
+
+
+async def test_a_short_batch_below_a_finite_cut_goes_on() -> None:
+    """The cut statement finds the cap's rows: a short totals answer below the cut goes on
+    from the cut, an empty one too, and an answer with no cut ends the pass."""
+    cut_at = T0 + 5 * SEC
+    cfg = UsageFoldConfig(max_memories_per_pass=2)
+    ch = StubCH()
+    ch.cuts += [_cut(n=2, last=cut_at - SEC), _cut(n=2, last=cut_at + 4 * SEC), _cut()]
+    _seed_active_pass(ch, totals=[_totals_row(bumped=T0)], idents=[_ident_row()])
+    ch.query_all_returns.append([])  # every memory picked was bumped again past the cut
+    ch.query_all_returns.append([])
+    await run_pass(cfg=cfg, ch=ch)
+    totals = [p for sql, p in ch.query_all_calls if sql == usage_fold.TOTALS_STATEMENT]
+    assert [p["cut"] for p in totals] == [
+        _utc(cut_at),
+        _utc(cut_at + 5 * SEC),
+        usage_fold.NO_CUT,
+    ]
+    assert totals[1]["after"] == (_utc(cut_at), "", "", "")
+    assert [c["pick_from"] for c in ch.cut_calls] == [
+        UNIX_EPOCH + SEC,
+        _utc(cut_at),
+        _utc(cut_at + 5 * SEC),
+    ]
+    assert usage_fold.current_watermark() == _utc(cut_at + 4 * SEC)
+
+
+async def test_an_empty_batch_counts_its_read_time() -> None:
+    """A first batch that reads no rows (its pick held only memories bumped again past
+    its cut) still anchors the window: a row stamped before it that was not yet visible
+    is read by the next pass."""
+    r1 = T0 + 600 * SEC
+    ch = StubCH()
+    ch.cuts += [_cut(n=1, last=r1 - 200 * SEC, read_at=r1), _cut(read_at=r1 + 70 * SEC)]
+    ch.query_all_returns.append([])
+    _seed_active_pass(
+        ch, totals=[_totals_row(memory_id=MID2, bumped=r1)], idents=[_ident_row(memory_id=MID2)]
+    )
+    await run_pass(cfg=UsageFoldConfig(max_memories_per_pass=1), ch=ch)
+    assert usage_fold.current_watermark() == _utc(r1 - LAG)
+    assert usage_fold.current_watermark() < _utc(r1 - 60 * SEC)
+
+
+async def test_a_second_of_more_than_the_cap_stays_walkable() -> None:
+    """The cap's rows all in the pick's first second: the cut is the next second and the
+    tie cursor walks the second in full batches."""
+    cfg = UsageFoldConfig(max_memories_per_pass=1)
+    ch = StubCH()
+    ch.cuts += [_cut(n=1, last=T0), _cut(n=1, last=T0)]
+    _seed_active_pass(ch, totals=[_totals_row(bumped=T0)], idents=[_ident_row()])
+    ch.query_all_returns.append([])
+    await run_pass(cfg=cfg, ch=ch)
+    totals = [p for sql, p in ch.query_all_calls if sql == usage_fold.TOTALS_STATEMENT]
+    assert [p["cut"] for p in totals[:2]] == [_utc(T0 + SEC)] * 2
+    assert totals[1]["after"] == (_utc(T0), *usage_fold._cursor_identity(*_key(MID)))
+    assert ch.cut_calls[1]["pick_from"] == _utc(T0)

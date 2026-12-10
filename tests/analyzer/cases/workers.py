@@ -153,11 +153,31 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.observability import budget
 
     await budget.namespaces_over_cap([(ORG, NS), (ORG, "n2")], ch=ch)
-    # The usage fold's batch: the totals page, the identity read, the reinforcement rows.
+    # The usage fold's batch: the cut, the totals page, the identity read, the
+    # reinforcement rows.
     from server.memory.workers import usage_fold as uf
 
     now = datetime(2026, 1, 1, tzinfo=UTC)
     await uf._fold_batch(ch, uf.UsageFoldConfig(), uf.UsageFoldResult(), (now, ORG, NS, "m1"))
+
+
+# The usage fold's cut always answers one row.
+_FOLD_CUT_ROWS = rows_by_substring(
+    {"max(b) AS last": [{"n": 1, "last": datetime(2026, 1, 1), "read_at": datetime(2026, 1, 2)}]}
+)
+
+
+async def _usage_reconcile(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The usage reconcile walk's step: the next org, a slice end, the slice's totals,
+    from an org's first key or from a key inside it, to a key or to the org's end."""
+    from server.memory.store import usage
+
+    after = (NS, "6b47c9b7-0000-0000-0000-000000000001") if c["inside"] else None
+    upto = (NS, "6b47c9b7-0000-0000-0000-000000000009") if c["bounded"] else None
+    await usage.next_usage_org(ORG, ch=ch)
+    await usage.usage_slice_end(ORG, after, rows=100_000, ch=ch)
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    await usage.usage_slice_totals(ORG, after, upto, since=at, before=at, ch=ch)
 
 
 async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -663,6 +683,12 @@ def cases() -> list[Case]:
             {"scoped": (False, True)},
         ),
         Case(
+            "workers.usage_reconcile",
+            "server.memory.store.usage",
+            _usage_reconcile,
+            {"inside": (False, True), "bounded": (False, True)},
+        ),
+        Case(
             "memory_recall.builder",
             "server.memory.domain.recall",
             _recall,
@@ -678,6 +704,7 @@ def cases() -> list[Case]:
             "server.memory.workers.orphan_vector_reconcile",
             _worker_passes,
             {"scoped": (False, True)},
+            rows=_FOLD_CUT_ROWS,
         ),
         Case(
             "admin_repo.readers",

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from operator import itemgetter
 from typing import Any
 
@@ -28,6 +28,7 @@ class _PG:
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = rows or []
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.status = "INSERT 0 0"
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, args))
@@ -37,8 +38,9 @@ class _PG:
         self.calls.append((sql, args))
         return self.rows[0] if self.rows else None
 
-    async def execute(self, sql: str, *args: Any) -> None:
+    async def execute(self, sql: str, *args: Any) -> str:
         self.calls.append((sql, args))
+        return self.status
 
     def only(self) -> tuple[str, tuple[Any, ...]]:
         (call,) = self.calls
@@ -495,9 +497,32 @@ async def test_the_usage_fold_skips_an_org_or_namespace_postgres_cannot_store(fa
         [(NUL, "n", mid, 1, 1, None), ("o", NUL, mid, 1, 1, None), ("o", lone, mid, 1, 1, None)]
     )
     assert fake.calls == []
-    await pg_memory.fold_usage([(NUL, "n", mid, 1, 1, None), ("o", "n", mid, 2, 3, None)])
+    fake.status = "INSERT 0 1"
+    assert (
+        await pg_memory.fold_usage([(NUL, "n", mid, 1, 1, None), ("o", "n", mid, 2, 3, None)]) == 1
+    )
     _, args = fake.only()
     assert args[:3] == (["o"], ["n"], [uuid.UUID(mid)])
+
+
+@pytest.mark.asyncio
+async def test_usage_counters_are_read_by_key_without_the_head(fake: _PG) -> None:
+    """The reconcile walk's read: one probe a key of the counter rows' primary key, and
+    no head row; a key Postgres cannot store is never sent."""
+    mid = str(uuid.uuid4())
+    recalled = datetime(2026, 1, 1, 12)
+    fake.rows = [
+        {"org": "o", "namespace": "n", "memory_id": uuid.UUID(mid), "evidence_count": 2,
+         "recall_count": 5, "last_recalled_at": recalled},
+    ]  # fmt: skip
+    got = await pg_memory.usage_counters_of([("o", "n", mid), (NUL, "n", mid)])
+    assert got == {("o", "n", mid): (2, 5, recalled.replace(tzinfo=UTC))}
+    sql, args = fake.only()
+    assert args == (["o"], ["n"], [uuid.UUID(mid)])
+    assert "memory_current" not in sql and "loom.memory_usage_counters" in sql
+    fake.calls.clear()
+    assert await pg_memory.usage_counters_of([(NUL, "n", mid)]) == {}
+    assert fake.calls == []
 
 
 def test_a_head_read_takes_the_greater_of_each_counter() -> None:
