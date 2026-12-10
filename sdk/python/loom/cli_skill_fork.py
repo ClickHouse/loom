@@ -208,8 +208,8 @@ def render_fork_plan(namespace: str, plan: dict[str, Any]) -> str:
 
 
 def render_forked(answer: dict[str, Any], expected: int) -> str:
-    """The answer of `skill.fork` as text: what `loom skill save` prints of a save, the
-    original of a written fork, then every finding."""
+    """The answer of `skill.fork` as text: the lines `loom skill save` prints of a save
+    after its findings, the original of a written fork, then every finding."""
     lines = [render_saved(answer, expected, findings=False)]
     original = answer.get("forked_from") or {}
     if answer.get("written") and original:

@@ -722,7 +722,7 @@ finding    unknown_argument         SKILL.md line 12: `memory.update` takes no a
 
 A session that follows the example sends that argument, and the server does not read it. The call is served without it and the answer names it in `ignored_args`; an operation that changes state refuses the call as [`UNKNOWN_ARGUMENT`](../reference/errors.md) when the name is close to one of its fields. In both cases the step the example describes does not happen: here the memory is updated and never pinned.
 
-Correct the example. Use a field the operation takes, which the [operations reference](../reference/operations/skill.md) lists for each operation, or call the operation that has the field: [`memory.pin`](../reference/operations/memory.md#memorypin) pins a memory.
+Correct the example. Use a field the operation takes, which the [operations reference](../reference/operations.md) lists for each operation, or call the operation that has the field: [`memory.pin`](../reference/operations/memory.md#memorypin) pins a memory.
 
 The finding refuses nothing: the folder is still a package Loom accepts, and a save stores it. `loom skill check`, the plan of `loom skill save` and `loom skill save --apply` each print it, and the dashboard lists it under **Worth a look** with a link to this section. An entry with no value, such as `{…}` or `{org, namespace}`, stands for fields the example leaves out and is not checked. [Skill packages](../architecture/skills.md#arguments-of-an-example-call) says which text is read as an example call.
 
