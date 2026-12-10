@@ -12,8 +12,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
-from server.core import lease_writes, leases, rmt_carry
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
+from server.core import lease_writes, leases, pg, rmt_carry
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout, write_limit_s
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -908,6 +908,24 @@ async def delete_skills_by_namespace(
     )
 
 
+# Each ClickHouse suite table and the Postgres table that holds its rows under the
+# Postgres authority (schemas/pg_migrations/028_suites.sql).
+_SUITE_TABLES = (
+    ("loom.knowledge_suites", "loom.suite_revisions"),
+    ("loom.knowledge_suite_results", "loom.suite_result_sets"),
+    ("loom.knowledge_suite_drafts", "loom.suite_drafts"),
+)
+# Tries of the suites step that find a live send row, each waiting it out first.
+_SUITE_SEND_TRIES = 3
+
+
+class _SendsLive(Exception):
+    """A send row of the namespaces is live for `left_s` more seconds."""
+
+    def __init__(self, left_s: float) -> None:
+        self.left_s = left_s
+
+
 async def delete_knowledge_suites_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -915,15 +933,91 @@ async def delete_knowledge_suites_by_namespace(
     answers its administrators wrote, every result set recorded for them and every draft
     case filed for them, dismissed ones included. Mutations, whose rewrite costs each
     table's size: a suite is a few rows, a result set is one row a run, and a draft is
-    one row and one more when dismissed."""
+    one row and one more when dismissed. Under the Postgres authority, Postgres's rows
+    too, under the namespaces' suite locks once no write's insert can still land
+    (`_erase_suites_once`)."""
+    names = sorted({namespace} if isinstance(namespace, str) else set(namespace))
+    # A name Postgres cannot store has no Postgres row and no Postgres write to wait for.
+    held = (
+        [] if not pg.enabled() or pg.unstorable(org) else [n for n in names if not pg.unstorable(n)]
+    )
     total = 0
-    for table in (
-        "loom.knowledge_suites",
-        "loom.knowledge_suite_results",
-        "loom.knowledge_suite_drafts",
-    ):
-        total += await delete_scoped(
-            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    if rest := [n for n in names if n not in held]:
+        for table, _ in _SUITE_TABLES:
+            total += await delete_scoped(
+                table,
+                org=org,
+                scope_where=NS_EQ,
+                params={"ns": rest[0] if isinstance(namespace, str) else rest},
+                ch=ch,
+            )
+    if not held:
+        return total
+    import asyncpg
+
+    for _ in range(_SUITE_SEND_TRIES):
+        try:
+            removed, left_s = await _erase_suites_once(org, held, ch)
+        except asyncpg.exceptions.DeadlockDetectedError:
+            # Another holder of several of these locks: once more, then raised.
+            removed, left_s = await _erase_suites_once(org, held, ch)
+        if left_s is None:
+            return total + removed
+        # The session is closed while it waits; the saga's reservation keeps the place.
+        log.info("knowledge_suites.delete: waiting %.0f s for a suite write's insert", left_s)
+        await asyncio.sleep(left_s)
+    raise BackendUnavailableError(
+        "a regression suite write to the namespace may still land its insert; the step runs again",
+        operation="knowledge_suites.delete",
+    )
+
+
+async def _erase_suites_once(
+    org: str, names: list[str], ch: _CHClient | None
+) -> tuple[int, float | None]:
+    """One try: under the namespaces' suite locks, the seconds until the last live send
+    row's `until` when one is left (nothing deleted), else each table's ClickHouse rows
+    then its Postgres rows, then the send rows, committed. A write sends its insert only
+    after its send row committed and a statement of its transaction then answered under
+    the lock, so a send row is the only sign of an insert that may still land."""
+    try:
+        return await _erase_suites_locked(org, names, ch), None
+    except _SendsLive as live:
+        return 0, live.left_s
+
+
+async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None) -> int:
+    # The saga's reserved long session: no statement timeout, and idle in the
+    # transaction while each ClickHouse delete runs, each bounded by the write limit.
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await conn.execute(
+            f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_write_ms()}"
+        )
+        await pg.lock_suites(conn, org, names)
+        left_s = await conn.fetchval(
+            "SELECT extract(epoch FROM max(until) - clock_timestamp()) FROM loom.suite_sends "
+            "WHERE org = $1 AND namespace = ANY($2::text[]) AND until > clock_timestamp()",
+            org,
+            names,
+        )
+        if left_s is not None:
+            raise _SendsLive(float(left_s))  # rolled back: nothing deleted
+        total = 0
+        for ch_table, pg_table in _SUITE_TABLES:
+            with statement_timeout(write_limit_s()):
+                total += await delete_scoped(
+                    ch_table, org=org, scope_where=NS_EQ, params={"ns": names}, ch=ch
+                )
+            status = await conn.execute(
+                f"DELETE FROM {pg_table} WHERE org = $1 AND namespace = ANY($2::text[])",
+                org,
+                names,
+            )
+            total += int(status.split()[-1])
+        await conn.execute(
+            "DELETE FROM loom.suite_sends WHERE org = $1 AND namespace = ANY($2::text[])",
+            org,
+            names,
         )
     return total
 

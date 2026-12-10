@@ -318,7 +318,7 @@ has none. */}}
 {{- $pg := .Values.postgres | default dict -}}
 {{- $w := .Values.workers | default dict -}}
 poolMaxSize: {{ dig "poolMaxSize" 4 $pg }}
-dedicatedMax: {{ dig "dedicatedMax" 2 $pg }}
+dedicatedMax: {{ dig "dedicatedMax" 3 $pg }}
 dedicatedLongMax: {{ dig "dedicatedLongMax" 1 $pg }}
 operatorReserve: {{ dig "operatorReserve" 16 $pg }}
 pgPoolMaxSize: {{ dig "pgPoolMaxSize" 8 $w }}

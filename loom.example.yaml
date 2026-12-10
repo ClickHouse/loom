@@ -6041,6 +6041,11 @@ settings:
   # Seconds between payload clearing passes. [restart]
   # pg_payload_clear_interval_seconds: 60
 
+  # Seconds between passes of the suites_backfill worker, which copies the regression
+  # suite rows a ClickHouse-only build wrote into Postgres; idle under ClickHouse.
+  # [restart]
+  # suites_backfill_interval_seconds: 300
+
   # Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is
   # never under it plus 60. [live]
   # ch_backup_interval_minutes: 1440

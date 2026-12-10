@@ -68,7 +68,7 @@ class _Tables:
         rows = [r for r in self.revisions if r["suite"] == suite]
         return max(rows, key=lambda r: r["revision"]) if rows else None
 
-    async def heads(self, org: str, namespace: str) -> list[dict[str, Any]]:
+    async def heads(self, org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
         newest = [self._newest(s) for s in sorted({r["suite"] for r in self.revisions})]
         return [r for r in newest if r]
 
@@ -114,8 +114,8 @@ class _Tables:
 def tables(monkeypatch: pytest.MonkeyPatch) -> _Tables:
     held = _Tables()
     for name in ("heads", "head", "insert_row"):
-        monkeypatch.setattr(suites_app.repo, name, getattr(held, name))
-    monkeypatch.setattr(drafts_app.suites_repo, "selections", held.selections)
+        monkeypatch.setattr(suites_app.suite_stores.suites_repo, name, getattr(held, name))
+    monkeypatch.setattr(drafts_app.suite_stores.suites_repo, "selections", held.selections)
     for name in ("insert_rows", "pending", "pending_counts", "pending_ids"):
         monkeypatch.setattr(store, name, getattr(held, name))
 
@@ -288,7 +288,8 @@ def _row(
     case_id: str, at: str, *, content: str = "{}", suite: str = "billing", ns: str = "ns"
 ) -> str:
     return (
-        "INSERT INTO loom.knowledge_suite_drafts VALUES "
+        "INSERT INTO loom.knowledge_suite_drafts (org, namespace, suite, case_id, content, "
+        "drafted_by, drafted_at) VALUES "
         f"('o', '{ns}', '{suite}', '{case_id}', '{content}', 'process:sa:agent', '{at}')"
     )
 

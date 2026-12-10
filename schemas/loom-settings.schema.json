@@ -7235,6 +7235,12 @@
           "type": "integer",
           "description": "Seconds one namespace's scan for users behind their structured profile may run; past it the scan fails and the namespace backs off. Above 0."
         },
+        "suites_backfill_interval_seconds": {
+          "default": 300,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between passes of the suites_backfill worker, which copies the regression suite rows a ClickHouse-only build wrote into Postgres; idle under ClickHouse."
+        },
         "supervisor_lease_ttl_s": {
           "default": 30,
           "minimum": 24,

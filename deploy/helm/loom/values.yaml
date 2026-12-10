@@ -66,8 +66,9 @@ postgres:
   poolMaxSize: 4
   # LOOM_PG_DEDICATED_MAX_SESSIONS and LOOM_PG_DEDICATED_LONG_MAX_SESSIONS of the same
   # processes: sessions outside the pool for request-bounded work and for work with no
-  # statement timeout, an erasure or the boot migration (each at least 1).
-  dedicatedMax: 2
+  # statement timeout, an erasure or the boot migration (each at least 1). Three short
+  # sessions fit a document source write and two regression suite writes at once.
+  dedicatedMax: 3
   dedicatedLongMax: 1
   # The connections the cell's Postgres gives this release; "" = none checked. Set, every
   # render refuses values whose pods, through a rollout, could open more

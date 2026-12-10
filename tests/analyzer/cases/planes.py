@@ -1901,6 +1901,12 @@ async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suites.heads(ORG, NS, ch=ch)
     await suites.head(ORG, NS, "billing", ch=ch)
     await suites.head(ORG, NS, "billing", 2, ch=ch)
+    # The ClickHouse tail the Postgres authority reads, and the number a publish takes.
+    tail = _dt.datetime(2026, 1, 1)
+    await suites.heads(ORG, NS, tail=tail, ch=ch)
+    await suites.head(ORG, NS, "billing", tail=tail, ch=ch)
+    await suites.head(ORG, NS, "billing", 2, tail=tail, ch=ch)
+    await suites.max_revision(ORG, NS, "billing", ch=ch)
     await runs.existing_run_ids(ch, ORG, [(NS, "run-1")])
     await reports.reporters(ORG, [(NS, "a" * 32)], ch=ch)
 
@@ -1917,6 +1923,13 @@ async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suite_results.sets_for(ORG, NS, "billing/refunds", "billing", "a" * 64, 2, ch=ch)
     await suites.selections(ORG, NS, ch=ch)
     await suite_results.newest_counts(ORG, NS, ["billing/refunds", "billing/plans/pro"], ch=ch)
+    tail = _dt.datetime(2026, 1, 1)
+    await suites.heads_with_ids(ORG, NS, "billing", tail=tail, ch=ch)
+    await suites.selections(ORG, NS, tail=tail, ch=ch)
+    await suite_results.sets_for(
+        ORG, NS, "billing/refunds", "billing", "a" * 64, 2, tail=tail, ch=ch
+    )
+    await suite_results.newest_counts(ORG, NS, ["billing/refunds"], tail=tail, ch=ch)
 
 
 async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1931,6 +1944,26 @@ async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suite_drafts.pending_counts(ORG, NS, ch=ch)
     await suite_drafts.pending_counts(ORG, NS, "billing", ch=ch)
     await suite_drafts.pending_ids(ORG, NS, "billing", ids, ch=ch)
+    # The ClickHouse tail the Postgres authority reads.
+    tail = _dt.datetime(2026, 1, 1)
+    for suite in ("billing", ""):
+        await suite_drafts.tail_pending(ORG, NS, suite, tail, ch=ch)
+        await suite_drafts.tail_marks(ORG, NS, suite, tail, ch=ch)
+    await suite_drafts.tail_pending(ORG, NS, "billing", tail, ids, text=False, ch=ch)
+    await suite_drafts.tail_marks(ORG, NS, "billing", tail, ids, ch=ch)
+
+
+async def _suite_copies(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads that copy a ClickHouse-only build's suite rows into Postgres and find
+    each Postgres row's twin."""
+    from server.knowledge.store import suite_copies
+
+    await suite_copies.tail_namespaces(None, ("", ""), ch=ch)
+    await suite_copies.tail_namespaces(_dt.datetime(2026, 1, 1), (ORG, NS), ch=ch)
+    for table in suite_copies.TABLES:
+        await suite_copies.tail_rows(table, ORG, NS, None, ch=ch)
+        await suite_copies.tail_rows(table, ORG, NS, _dt.datetime(2026, 1, 1), ch=ch)
+        await suite_copies.twin_ids(table, ORG, NS, ch=ch)
 
 
 def cases() -> list[Case]:
@@ -2253,6 +2286,7 @@ def cases() -> list[Case]:
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
+        Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

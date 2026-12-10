@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any, get_args
 
 from server.auth import machines
+from server.core import pg, shielded
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -36,9 +37,8 @@ from server.knowledge.api.models_suites import (
     KnowledgeSuitesSubmitResultsOutput,
     SuiteCaseResult,
 )
+from server.knowledge.app import suite_stores
 from server.knowledge.domain import suite_state, suites
-from server.knowledge.store import suite_results as repo
-from server.knowledge.store import suites as suites_repo
 from server.memory.app.provenance import writer_actor
 
 # 133_knowledge_suite_results.sql made the table: a build below it serves neither op
@@ -60,8 +60,27 @@ async def handle_knowledge_suites_submit_results(
             "not every replica serves suite results yet; retry once the rollout is done",
             retry_after_s=30,
         )
+    submit = _submit(input, case_ids)
+    if pg.enabled():
+        # A cancelled request still runs its transaction to its commit.
+        return await shielded.to_its_end(submit, name="knowledge.suites.submit_results")
+    return await submit
+
+
+async def _submit(
+    input: KnowledgeSuitesSubmitResultsInput, case_ids: list[str]
+) -> KnowledgeSuitesSubmitResultsOutput:
+    async with suite_stores.writing(input.org, input.namespace) as write:
+        return await _submit_in(input, case_ids, write)
+
+
+async def _submit_in(
+    input: KnowledgeSuitesSubmitResultsInput, case_ids: list[str], write: suite_stores.Writing
+) -> KnowledgeSuitesSubmitResultsOutput:
     with own_write_reads():  # a runner submits right after a publish, on any replica
-        heads = await suites_repo.heads_with_ids(input.org, input.namespace, input.suite)
+        heads = await suite_stores.heads_with_ids(
+            input.org, input.namespace, input.suite, conn=write.conn
+        )
     if not heads:
         raise NotFoundError(f"suite {input.suite!r} has no revision in this namespace")
     head = heads[0]
@@ -79,21 +98,24 @@ async def handle_knowledge_suites_submit_results(
     suite_state.check_complete(current, head["case_ids"], case_ids)
     outcomes = sorted(input.outcomes, key=lambda outcome: outcome.case_id)
     candidate = [outcome.candidate for outcome in outcomes]
-    await repo.insert_set(
-        {
-            "org": input.org,
-            "namespace": input.namespace,
-            "suite": input.suite,
-            "memory_key": input.memory_key,
-            "content_sha256": input.content_sha256,
-            "suite_revision": current,
-            "case_ids": [outcome.case_id for outcome in outcomes],
-            "candidate": candidate,
-            "baseline": [outcome.baseline or "" for outcome in outcomes],
-            "config": dict(input.config),
-            "runner": writer_actor(),
-            "recorded_at": naive_utc_now(),
-        }
+    await write.insert(
+        "loom.knowledge_suite_results",
+        [
+            {
+                "org": input.org,
+                "namespace": input.namespace,
+                "suite": input.suite,
+                "memory_key": input.memory_key,
+                "content_sha256": input.content_sha256,
+                "suite_revision": current,
+                "case_ids": [outcome.case_id for outcome in outcomes],
+                "candidate": candidate,
+                "baseline": [outcome.baseline or "" for outcome in outcomes],
+                "config": dict(input.config),
+                "runner": writer_actor(),
+                "recorded_at": naive_utc_now(),
+            }
+        ],
     )
     counts = suite_state.counts(candidate)
     return KnowledgeSuitesSubmitResultsOutput(
@@ -111,7 +133,7 @@ async def handle_knowledge_suites_results(
     with the newest result set for that content at the suite's current revision. No
     case text: `knowledge.suites.get` serves it."""
     with own_write_reads():  # a reviewer reads right after a runner's submit
-        heads = await suites_repo.heads_with_ids(input.org, input.namespace)
+        heads = await suite_stores.heads_with_ids(input.org, input.namespace)
         covered = suites.coverage(
             (h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in heads
         )
@@ -120,7 +142,7 @@ async def handle_knowledge_suites_results(
             return KnowledgeSuitesResultsOutput(covered=False)
         head = next(h for h in heads if h["suite"] == suite)
         revision = int(head["revision"])
-        deciding, other_set = await repo.sets_for(
+        deciding, other_set = await suite_stores.sets_for(
             input.org, input.namespace, input.memory_key, suite, input.content_sha256, revision
         )
     return KnowledgeSuitesResultsOutput(

@@ -22,6 +22,7 @@ import uuid
 from typing import Any
 
 from server.auth import machines
+from server.core import pg, shielded
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, OverloadedError, PreconditionFailedError
@@ -32,10 +33,9 @@ from server.knowledge.api.models_suites import (
     KnowledgeSuitesDismissDraftsOutput,
     SuiteCaseDraft,
 )
+from server.knowledge.app import suite_stores
 from server.knowledge.app.suites import keyed_hash
 from server.knowledge.domain import suites
-from server.knowledge.store import suite_drafts as repo
-from server.knowledge.store import suites as suites_repo
 from server.memory.app.provenance import writer_actor
 
 # This migration made the table: a build below it has no erasure step for the rows, so
@@ -66,22 +66,45 @@ async def handle_knowledge_suites_add_draft(
     case = _as_case(case_id, input.case)
     suites.check_case(case, "`case`")
     await _wait_for_the_fleet()
+    add = _add(input, case_id, case)
+    if pg.enabled():
+        # A cancelled request still runs its transaction to its commit.
+        return await shielded.to_its_end(add, name="knowledge.suites.add_draft")
+    return await add
+
+
+async def _add(
+    input: KnowledgeSuitesAddDraftInput, case_id: str, case: suites.Case
+) -> KnowledgeSuitesAddDraftOutput:
+    async with suite_stores.writing(input.org, input.namespace) as write:
+        return await _add_in(input, case_id, case, write)
+
+
+async def _add_in(
+    input: KnowledgeSuitesAddDraftInput,
+    case_id: str,
+    case: suites.Case,
+    write: suite_stores.Writing,
+) -> KnowledgeSuitesAddDraftOutput:
+    conn = write.conn
     with own_write_reads():  # a draft follows a publish on any replica
-        heads = await suites_repo.selections(input.org, input.namespace)
+        heads = await suite_stores.selections(input.org, input.namespace, conn=conn)
         covered = suites.coverage(
             (h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in heads
         )
         suite = covered.suite_for(input.memory_key)
         if suite is None:
             raise NotFoundError("no regression suite covers this key")
-        held = (await repo.pending_counts(input.org, input.namespace, suite)).get(suite, 0)
+        counts = await suite_stores.pending_counts(input.org, input.namespace, suite, conn=conn)
+        held = counts.get(suite, 0)
     if held >= suites.MAX_PENDING_DRAFTS:
         # Neither the suite's name nor its count: the limit is a documented constant.
         raise PreconditionFailedError(
             f"the suite that covers this key holds {suites.MAX_PENDING_DRAFTS} pending "
             "drafts, which is the most it takes; a maintainer adds or dismisses them"
         )
-    await repo.insert_rows(
+    await write.insert(
+        "loom.knowledge_suite_drafts",
         [
             {
                 "org": input.org,
@@ -92,7 +115,7 @@ async def handle_knowledge_suites_add_draft(
                 "drafted_by": writer_actor(),
                 "drafted_at": naive_utc_now(),
             }
-        ]
+        ],
     )
     return KnowledgeSuitesAddDraftOutput(case_id=case_id)
 
@@ -104,13 +127,28 @@ async def handle_knowledge_suites_dismiss_drafts(
     answer how many. An id that is unknown, dismissed or in a revision is skipped, so a
     repeat of the call dismisses nothing."""
     await _wait_for_the_fleet()
-    with own_write_reads():  # a dismissal follows a draft on any replica
-        ids = await repo.pending_ids(
-            input.org, input.namespace, input.suite, sorted(set(input.case_ids))
-        )
-    if ids:
+    dismiss = _dismiss(input)
+    if pg.enabled():
+        # A cancelled request still runs its transaction to its commit.
+        return await shielded.to_its_end(dismiss, name="knowledge.suites.dismiss_drafts")
+    return await dismiss
+
+
+async def _dismiss(input: KnowledgeSuitesDismissDraftsInput) -> KnowledgeSuitesDismissDraftsOutput:
+    async with suite_stores.writing(input.org, input.namespace) as write:
+        with own_write_reads():  # a dismissal follows a draft on any replica
+            ids = await suite_stores.pending_ids(
+                input.org,
+                input.namespace,
+                input.suite,
+                sorted(set(input.case_ids)),
+                conn=write.conn,
+            )
+        if not ids:
+            return KnowledgeSuitesDismissDraftsOutput(dismissed=0)
         actor, at = writer_actor(), naive_utc_now()
-        await repo.insert_rows(
+        await write.insert(
+            "loom.knowledge_suite_drafts",
             [
                 {
                     "org": input.org,
@@ -122,7 +160,7 @@ async def handle_knowledge_suites_dismiss_drafts(
                     "drafted_at": at,
                 }
                 for case_id in ids
-            ]
+            ],
         )
     return KnowledgeSuitesDismissDraftsOutput(dismissed=len(ids))
 

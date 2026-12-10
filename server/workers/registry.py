@@ -286,6 +286,14 @@ _WORKERS: tuple[_Worker, ...] = (
         "pg_payload_clear_enabled",
         "pg_payload_clear_interval_seconds",
     ),
+    # Copies the regression suite rows a ClickHouse-only build wrote into Postgres; idle
+    # under the ClickHouse authority.
+    _Worker(
+        "suites_backfill",
+        "server.knowledge.workers.suites_backfill",
+        None,
+        "suites_backfill_interval_seconds",
+    ),
     _Worker(
         "usage_fold",
         "server.memory.workers.usage_fold",
