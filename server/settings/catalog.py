@@ -7432,7 +7432,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # claim one grouped read (a run's by the run_id index, a window's by the credited_at
     # and actor indexes) and one fenced insert.
     "run.retract_credit": 800,
-    # Two grouped reads of one item's range of the receipts, pruned by the window.
+    # Two grouped reads of one item's range of the receipts, pruned by the window, then
+    # one join of the item's run labels to the run rows of the namespaces read, and the
+    # rows of the runs listed, read by id.
     "run.revision_runs": 500,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,

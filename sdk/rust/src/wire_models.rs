@@ -67357,6 +67357,27 @@ impl RunRetractCreditInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct RunRevisionRunsFlag {
+    pub code: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunRevisionRunsListedRun {
+    pub namespace: String,
+    pub run_id: String,
+    pub status: String,
+    pub grade: String,
+    pub grade_source: String,
+    pub graded_at: String,
+    pub duration_ms: Integer,
+    #[serde(default = "default_run_revision_runs_listed_run_reported")]
+    pub reported: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RunRevisionRunsRevision {
     #[serde(default = "default_run_revision_runs_revision_versions")]
     pub versions: Vec<String>,
@@ -67369,6 +67390,24 @@ pub struct RunRevisionRunsRevision {
     pub receipts: Integer,
     pub unlabelled_receipts: Integer,
     pub runs: Integer,
+    #[serde(default = "default_run_revision_runs_revision_runs_readable")]
+    pub runs_readable: Integer,
+    #[serde(default = "default_run_revision_runs_revision_grades")]
+    pub grades: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_run_revision_runs_revision_reported")]
+    pub reported: Option<Integer>,
+    #[serde(default = "default_run_revision_runs_revision_retrieved_only")]
+    pub retrieved_only: Option<Integer>,
+    #[serde(default = "default_run_revision_runs_revision_reliance_unknown")]
+    pub reliance_unknown: Option<Integer>,
+    #[serde(default = "default_run_revision_runs_revision_runs_elsewhere")]
+    pub runs_elsewhere: Integer,
+    #[serde(default = "default_run_revision_runs_revision_runs_ambiguous")]
+    pub runs_ambiguous: Integer,
+    #[serde(default = "default_run_revision_runs_revision_flags")]
+    pub flags: Vec<RunRevisionRunsFlag>,
+    #[serde(default = "default_run_revision_runs_revision_runs_listed")]
+    pub runs_listed: Vec<RunRevisionRunsListedRun>,
     pub session_runs: Integer,
     pub readers: Integer,
     pub statement: String,
@@ -67442,6 +67481,12 @@ pub struct RunRevisionRunsInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_namespaces: Option<Vec<String>>,
 }
 impl RunRevisionRunsInput {
     pub fn new(key: impl Into<String>) -> Self {
@@ -67453,6 +67498,7 @@ impl RunRevisionRunsInput {
             since: None,
             until: None,
             limit: None,
+            run_namespaces: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -67485,6 +67531,13 @@ impl RunRevisionRunsInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn run_namespaces(
+        mut self,
+        run_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.run_namespaces = Some(run_namespaces.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -85271,6 +85324,36 @@ fn default_run_revision_runs_revision_versions() -> Vec<String> {
 }
 fn default_run_revision_runs_revision_written_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_run_revision_runs_revision_runs_readable() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_revision_runs_revision_grades() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_run_revision_runs_revision_reported() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_revision_runs_revision_retrieved_only() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_revision_runs_revision_reliance_unknown() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_revision_runs_revision_runs_elsewhere() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_revision_runs_revision_runs_ambiguous() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_revision_runs_revision_flags() -> Vec<RunRevisionRunsFlag> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_revision_runs_listed_run_reported() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_revision_runs_revision_runs_listed() -> Vec<RunRevisionRunsListedRun> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_run_revision_runs_output_revisions() -> Vec<RunRevisionRunsRevision> {
     serde_json::from_str("[]").expect("schema default")

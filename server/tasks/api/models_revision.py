@@ -7,10 +7,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.knowledge.api.models_knowledge import NamedNamespaces
+
 
 class RunRevisionRunsInput(BaseModel):
     """The revisions of one memory, document or skill that reads were served in a window,
-    with the reads, runs and readers of each.
+    with the reads and readers of each and the runs that read it: how many can be read,
+    their grades and whether they reported relying on the item.
 
     Read from the read record alone: an item that was never served and one that does
     not exist answer alike."""
@@ -29,6 +32,34 @@ class RunRevisionRunsInput(BaseModel):
     until: datetime | None = None
     # Revisions listed, the most recently served first (1–50).
     limit: int = Field(default=10, ge=1, le=50)
+    # Also read run rows in these namespaces (`@me` is the end user's personal
+    # collection). Each must be one the caller may read as a viewer, else the call is
+    # refused (403). Empty: the item's namespace alone.
+    run_namespaces: NamedNamespaces = Field(default_factory=list)
+
+
+class RunRevisionRunsFlag(BaseModel):
+    # `repeated_failures`: two or more readable runs of the revision were graded fail.
+    code: str
+    # The flag in words.
+    title: str
+
+
+class RunRevisionRunsListedRun(BaseModel):
+    # The namespace that holds the run's row.
+    namespace: str
+    run_id: str
+    status: str
+    # `pass`, `fail` or another stored grade; empty when the run is not graded.
+    grade: str
+    # Who graded the run; empty when it is not graded.
+    grade_source: str
+    # When the run was graded, ISO UTC; empty when it is not graded.
+    graded_at: str
+    duration_ms: int
+    # For a memory and a run stored in the item's namespace, whether the run's report
+    # (`memories_used`) names the key. Null otherwise.
+    reported: bool | None = None
 
 
 class RunRevisionRunsRevision(BaseModel):
@@ -53,7 +84,32 @@ class RunRevisionRunsRevision(BaseModel):
     # Those reads that named no run.
     unlabelled_receipts: int
     # Distinct run labels the reads carried, an MCP session's own run left out.
+    # `runs_readable + runs_elsewhere + runs_ambiguous` equals it.
     runs: int
+    # Runs whose row is held by exactly one of the namespaces read. Grades are read
+    # when the call is made.
+    runs_readable: int = 0
+    # The readable runs by grade, under exactly the keys `pass`, `fail` and `ungraded`
+    # (not graded, or a stored grade that is neither); they sum to `runs_readable`.
+    grades: dict[str, int] = Field(default_factory=dict)
+    # For a memory, the readable runs stored in the item's namespace whose report
+    # (`memories_used`) names the key, and those whose report does not; with
+    # `reliance_unknown` they sum to `runs_readable`. Null for a document and a skill.
+    reported: int | None = None
+    retrieved_only: int | None = None
+    # For a memory, the readable runs stored in another namespace: a report names keys
+    # of its run's own namespace, so such a run cannot report the item. Null for a
+    # document and a skill.
+    reliance_unknown: int | None = None
+    # Runs with no row in the namespaces read: stored in a namespace the call did not
+    # name, erased, or never opened. The count is all the answer holds of them.
+    runs_elsewhere: int = 0
+    # Run labels that rows of two or more of the namespaces read hold; none takes a grade.
+    runs_ambiguous: int = 0
+    # What the counts warrant a look at.
+    flags: list[RunRevisionRunsFlag] = Field(default_factory=list)
+    # The 50 readable runs served the revision most recently, newest first.
+    runs_listed: list[RunRevisionRunsListedRun] = Field(default_factory=list)
     # Distinct MCP sessions that read the revision under the session's own run, which
     # holds no grade.
     session_runs: int

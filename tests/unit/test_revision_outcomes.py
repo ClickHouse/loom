@@ -1,24 +1,29 @@
 """The revisions of one item that reads were served: which entry each pair of the read
 record belongs to, the window a read covers, and the sentences that say the counts.
 
-Every rule is a pure function of `server/tasks/domain/revision_outcomes.py`; the form
-of an MCP session's run is the one rule that also lives in SQL, so it is run there.
+The entries, the window and the sentences are pure functions of
+`server/tasks/domain/revision_outcomes.py`. Two rules live in SQL and are run there: the
+form of an MCP session's run, and the tally of an entry's runs against the run rows of
+the namespaces read (`run_tally` of `server/memory/store/receipt_reads.py`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from server.core import ch_params
-from server.memory.domain.read_receipts import DOCUMENT, MEMORY, SKILL, ServedPair
+from server.memory.domain.read_receipts import DOCUMENT, MEMORY, SKILL, RunTally, ServedPair
+from server.memory.store import receipt_reads
 from server.tasks.domain import revision_outcomes as ro
 from server.tasks.domain.reliance import Revision
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL, is_session_run_id
-from tests.unit.clickhouse_local import CLICKHOUSE, run
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 ROOT = Path(__file__).resolve().parents[2]
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -90,12 +95,14 @@ def test_a_hashless_read_joins_the_one_revision_that_lists_its_version() -> None
 
 
 def test_a_revision_held_by_hash_alone_has_no_versions_and_is_not_comparable() -> None:
+    from server.tasks.api.models_revision import RunRevisionRunsInput
     from server.tasks.app.revision_runs import _revision
 
     [entry] = ro.entries_of([_pair(0, H1, at=1)])
     assert entry.revision == Revision(H1, ())
 
-    listed = _revision(MEMORY, entry, _counts())
+    asked = RunRevisionRunsInput(org="o", namespace="n", key="metric/active-users")
+    listed = _revision(asked, entry, _counts(), None, [])
 
     assert (listed.versions, listed.comparable, listed.revision_recorded) == ([], False, True)
     assert listed.written_at is None
@@ -179,41 +186,82 @@ def _counts(**changed: int) -> object:
 def test_the_statement_says_each_count_and_each_unknown() -> None:
     first, last = "2026-03-01T12:00:00.000Z", "2026-03-01T13:00:00.000Z"
 
-    def said(name: str, **counts: int) -> str:
-        return ro.revision_statement(name, first_served_at=first, last_served_at=last, **counts)
+    def said(name: str, kind: str, tally: RunTally | None, **counts: int) -> str:
+        return ro.revision_statement(
+            name,
+            first_served_at=first,
+            last_served_at=last,
+            runs=ro.run_outcomes(kind, tally),
+            **counts,
+        )
 
+    # 12 runs: 7 readable (3 pass, 2 fail, 2 not graded; 3 reported, 2 not, 2 stored in
+    # another namespace), 3 elsewhere and 2 ambiguous.
     plural = said(
         ro.revision_name(MEMORY, Revision(H1, (V1,)), "2026-05-28T20:26:40.000Z"),
-        receipts=5,
+        MEMORY,
+        RunTally(1, 12, 7, 3, 2, 3, 2, 2, 3, 2, 2, ()),
+        receipts=15,
         readers=2,
-        runs=3,
         session_runs=2,
         unlabelled_receipts=4,
     )
     assert plural == (
-        "Written 2026-05-28T20:26:40.000Z. The record holds 5 reads of it by 2 readers, from"
-        f" {first} to {last}. 3 runs read it. 2 MCP sessions read it under the session's own"
+        "Written 2026-05-28T20:26:40.000Z. The record holds 15 reads of it by 2 readers, from"
+        f" {first} to {last}. 12 runs read it. 2 MCP sessions read it under the session's own"
         " run, which holds no grade. 4 reads named no run."
+        " 7 runs can be read here: 3 graded pass, 2 graded fail, 2 not graded."
+        " Of the runs stored in its namespace, 3 reported relying on it and 2 did not."
+        " 2 runs stored in another namespace cannot report it: a report names keys of the"
+        " run's own namespace."
+        " 3 runs are not shown: their rows are in a namespace this call did not read, were"
+        " erased, or were never opened."
+        " 2 run labels matched a run in more than one namespace read and took no grade."
+        " 2 or more runs that read this revision were graded fail."
     )
+    one_of_each = RunTally(1, 4, 2, 1, 1, 1, 0, 1, 1, 0, 1, ())
     singular = said(
-        ro.revision_name(DOCUMENT, Revision("", (3, 4)), None),
-        receipts=1,
+        ro.revision_name(MEMORY, Revision("", (7,)), None),
+        MEMORY,
+        one_of_each,
+        receipts=4,
         readers=1,
-        runs=1,
         session_runs=1,
         unlabelled_receipts=1,
     )
     assert singular == (
-        f"Revision 3. The record holds 1 read of it by 1 reader, from {first} to {last}."
-        " 1 run read it. 1 MCP session read it under the session's own run, which holds no"
+        f"Version 7. The record holds 4 reads of it by 1 reader, from {first} to {last}."
+        " 4 runs read it. 1 MCP session read it under the session's own run, which holds no"
         " grade. 1 read named no run."
+        " 2 runs can be read here: 1 graded pass, 0 graded fail, 1 not graded."
+        " Of the runs stored in its namespace, 1 reported relying on it and 0 did not."
+        " 1 run stored in another namespace cannot report it: a report names keys of the"
+        " run's own namespace."
+        " 1 run is not shown: its row is in a namespace this call did not read, was erased,"
+        " or was never opened."
+        " 1 run label matched a run in more than one namespace read and took no grade."
+    )
+    # A document has no reliance sentence, whatever the run rows hold.
+    document = said(
+        ro.revision_name(DOCUMENT, Revision("", (3, 4)), None),
+        DOCUMENT,
+        RunTally(1, 1, 1, 0, 0, 0, 1, 0, 1, 0, 0, ()),
+        receipts=1,
+        readers=1,
+        session_runs=0,
+        unlabelled_receipts=0,
+    )
+    assert document == (
+        f"Revision 3. The record holds 1 read of it by 1 reader, from {first} to {last}."
+        " 1 run read it. 1 run can be read here: 0 graded pass, 1 graded fail, 0 not graded."
     )
     # A zero count has no sentence.
     quiet = said(
         ro.revision_name(MEMORY, None, None),
+        MEMORY,
+        None,
         receipts=2,
         readers=1,
-        runs=0,
         session_runs=0,
         unlabelled_receipts=0,
     )
@@ -356,3 +404,281 @@ def test_the_longest_window_is_the_records_retention() -> None:
 
     assert int(days) == ro.MAX_WINDOW_DAYS
     assert ro.DEFAULT_WINDOW_DAYS <= ro.MAX_WINDOW_DAYS
+
+
+# ------------------------------------------------------------------ the runs of an entry
+
+KEY = "metric/active-users"
+TEAM = "team-metrics"
+HOME = "alice-home"
+
+
+def _run(
+    run_id: str,
+    namespace: str = TEAM,
+    grade: str = "",
+    used: tuple[str, ...] = (),
+    version: int = 1,
+) -> str:
+    """One version of a run's row."""
+    report = "[" + ", ".join(f"'{key}'" for key in used) + "]"
+    return (
+        "INSERT INTO loom.agent_runs"
+        " (org, namespace, agent, run_id, goal, status, grade, memories_used, version)"
+        f" VALUES ('o', '{namespace}', 'a', '{run_id}', 'g', 'completed', '{grade}', {report},"
+        f" {version})"
+    )
+
+
+def _tally(
+    served: list[tuple[str, int, int]],
+    runs: list[str],
+    *,
+    read: tuple[str, ...] = (TEAM,),
+    kind: str = MEMORY,
+    listed: int = ro.RUNS_LISTED,
+) -> dict[int, RunTally]:
+    """The tally the statement returns for each revision by its number. `served` holds
+    one (run label, revision number, seconds ago) for each receipt of `KEY` in `TEAM`;
+    `runs` are the run rows stored; `read` are the namespaces whose run rows are read."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    values = ", ".join(
+        f"('{now - timedelta(seconds=ago)}', 'o', '{TEAM}', '{kind}', '{KEY}', {rev}, '{label}')"
+        for label, rev, ago in served
+    )
+    receipts = (
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version, run_id)"
+        f" VALUES {values}"
+    )
+    ch = LocalCH(ddl("read_receipts"), ddl("agent_runs"), receipts, *runs)
+    rows = asyncio.run(
+        receipt_reads.run_tally(
+            ch,
+            "o",
+            TEAM,
+            kind,
+            KEY,
+            since=now - timedelta(hours=1),
+            until=now + timedelta(seconds=1),
+            groups=[[(1, "")], [(2, "")]],
+            run_namespaces=list(read),
+            listed=listed,
+        )
+    )
+    return {row.rev: row for row in rows}
+
+
+def _sums_hold(kind: str, tally: RunTally) -> None:
+    runs = ro.run_outcomes(kind, tally)
+    assert runs.readable + runs.elsewhere + runs.ambiguous == runs.runs
+    assert set(runs.grades) == {"pass", "fail", "ungraded"}
+    assert sum(runs.grades.values()) == runs.readable
+    reliance = (runs.reported, runs.retrieved_only, runs.reliance_unknown)
+    if kind == MEMORY:
+        assert sum(n for n in reliance if n is not None) == runs.readable
+    else:
+        assert reliance == (None, None, None)
+
+
+@needs_clickhouse
+def test_a_run_counts_once_however_many_receipts() -> None:
+    """Three reads under one run, whose row was written twice (graded after it closed).
+    Fails when a receipt or an earlier version of the row counts as a run of its own."""
+    tally = _tally(
+        [("run-a", 1, 30), ("run-a", 1, 20), ("run-a", 1, 10)],
+        [_run("run-a"), _run("run-a", grade="pass", version=2)],
+    )
+
+    assert set(tally) == {1}
+    assert (tally[1].runs, tally[1].readable, tally[1].passed, tally[1].ungraded) == (1, 1, 1, 0)
+    assert tally[1].listed == ("run-a",)
+
+
+@needs_clickhouse
+def test_a_label_with_no_row_counts_elsewhere_and_takes_no_grade() -> None:
+    """One label no run ever opened, and one whose failed run is stored in a namespace
+    the call does not read. Fails when either is graded, listed or told from the other."""
+    tally = _tally(
+        [("run-never-opened", 1, 20), ("run-at-home", 1, 10)],
+        [_run("run-at-home", HOME, grade="fail")],
+    )[1]
+
+    assert (tally.runs, tally.readable, tally.elsewhere, tally.ambiguous) == (2, 0, 2, 0)
+    assert (tally.passed, tally.failed, tally.ungraded) == (0, 0, 0)
+    assert (tally.reported, tally.retrieved_only, tally.reliance_unknown) == (0, 0, 0)
+    assert tally.listed == ()
+
+
+@needs_clickhouse
+def test_a_label_in_two_namespaces_is_ambiguous() -> None:
+    """Rows of two namespaces read hold one label. Fails when either row's grade is
+    counted or the label is listed."""
+    tally = _tally(
+        [("run-twice", 1, 10)],
+        [_run("run-twice", TEAM, grade="pass"), _run("run-twice", HOME, grade="fail")],
+        read=(TEAM, HOME),
+    )[1]
+
+    assert (tally.runs, tally.readable, tally.elsewhere, tally.ambiguous) == (1, 0, 0, 1)
+    assert (tally.passed, tally.failed, tally.ungraded) == (0, 0, 0)
+    assert tally.listed == ()
+    assert ro.run_outcomes(MEMORY, tally).flags == ()
+
+
+@needs_clickhouse
+def test_reported_and_retrieved_only_count_runs_of_the_items_namespace() -> None:
+    tally = _tally(
+        [("run-reports", 1, 30), ("run-reads", 1, 20), ("run-reports-another", 1, 10)],
+        [
+            _run("run-reports", used=("metric/churn", KEY)),
+            _run("run-reads"),
+            _run("run-reports-another", used=("metric/churn",)),
+        ],
+    )[1]
+
+    assert (tally.readable, tally.reported, tally.retrieved_only, tally.reliance_unknown) == (
+        3,
+        1,
+        2,
+        0,
+    )
+
+
+@needs_clickhouse
+def test_a_readable_run_stored_elsewhere_is_reliance_unknown() -> None:
+    """A run stored in another namespace the call reads names the same key text in its
+    report: the key of its own namespace. Fails when it counts as reported."""
+    tally = _tally(
+        [("run-at-home", 1, 10)],
+        [_run("run-at-home", HOME, grade="pass", used=(KEY,))],
+        read=(TEAM, HOME),
+    )[1]
+
+    assert (tally.readable, tally.passed) == (1, 1)
+    assert (tally.reported, tally.retrieved_only, tally.reliance_unknown) == (0, 0, 1)
+
+
+@needs_clickhouse
+def test_the_three_sums_hold() -> None:
+    """Runs of every kind over two revisions, one label under both. Fails when a label
+    is in two counts of one sum or in none."""
+    served = [
+        ("run-pass", 1, 90),
+        ("run-fail", 1, 80),
+        ("run-other-grade", 1, 70),
+        ("run-at-home", 1, 60),
+        ("run-twice", 1, 50),
+        ("run-never-opened", 1, 40),
+        ("run-pass", 2, 30),
+        ("run-unread", 2, 20),
+    ]
+    runs = [
+        _run("run-pass", grade="pass", used=(KEY,)),
+        _run("run-fail", grade="fail"),
+        _run("run-other-grade", grade="partial"),
+        _run("run-at-home", HOME, grade="fail"),
+        _run("run-twice", TEAM),
+        _run("run-twice", HOME),
+        _run("run-unread", "bob-home", grade="pass"),
+    ]
+
+    for kind in (MEMORY, DOCUMENT):
+        tally = _tally(served, runs, read=(TEAM, HOME), kind=kind)
+        first, second = tally[1], tally[2]
+        assert (first.runs, first.readable, first.elsewhere, first.ambiguous) == (6, 4, 1, 1)
+        # A stored grade that is neither pass nor fail is not graded.
+        assert (first.passed, first.failed, first.ungraded) == (1, 2, 1)
+        # A run that was served both revisions counts under each.
+        assert (second.runs, second.readable, second.elsewhere, second.passed) == (2, 1, 1, 1)
+        for row in (first, second):
+            _sums_hold(kind, row)
+    assert ro.run_outcomes(MEMORY, first)[5:8] == (1, 2, 1)
+    _sums_hold(MEMORY, RunTally(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ()))
+
+
+@needs_clickhouse
+def test_repeated_failures_needs_two_failed_readable_runs() -> None:
+    """Revision 1 has one failed run the call reads and two it does not; revision 2 has
+    two it reads. Fails when one failure, or failures of runs stored elsewhere, raise
+    the flag."""
+    tally = _tally(
+        [
+            ("run-f1", 1, 50),
+            ("run-h1", 1, 40),
+            ("run-h2", 1, 30),
+            ("run-f1", 2, 20),
+            ("run-f2", 2, 10),
+        ],
+        [
+            _run("run-f1", grade="fail"),
+            _run("run-f2", grade="fail"),
+            _run("run-h1", HOME, grade="fail"),
+            _run("run-h2", HOME, grade="fail"),
+        ],
+    )
+
+    once, twice = ro.run_outcomes(MEMORY, tally[1]), ro.run_outcomes(MEMORY, tally[2])
+    assert (once.grades["fail"], once.elsewhere, once.flags) == (1, 2, ())
+    assert (twice.grades["fail"], twice.flags) == (2, (ro.REPEATED_FAILURES,))
+    assert ro.FLAG_TITLES[ro.REPEATED_FAILURES] == (
+        "2 or more runs that read this revision were graded fail"
+    )
+    assert ro.REPEATED_FAILURES_MIN == 2
+
+
+@needs_clickhouse
+def test_the_listed_runs_are_the_readable_ones_served_most_recently() -> None:
+    """Fails when a run that is not readable takes a place, when an older read of a run
+    decides its place, or when the list passes its bound."""
+    tally = _tally(
+        [
+            ("run-old", 1, 50),
+            ("run-mid", 1, 40),
+            ("run-new", 1, 30),
+            ("run-at-home", 1, 20),
+            ("run-old", 1, 10),
+        ],
+        [_run("run-old"), _run("run-mid"), _run("run-new"), _run("run-at-home", HOME)],
+        listed=2,
+    )[1]
+
+    assert (tally.readable, tally.elsewhere) == (3, 1)
+    assert tally.listed == ("run-old", "run-new")
+
+
+def test_a_listed_run_reads_from_its_one_row_or_is_left_out() -> None:
+    """The rows read by id for the listed labels. A label whose row was erased since it
+    was counted, or that a second namespace now holds, is left out; a run stored outside
+    the item's namespace, and any run of a document, has no reported state."""
+    graded = datetime(2026, 3, 1, 12, 0, 0)
+
+    def row(run_id: str, namespace: str = TEAM, **changed: Any) -> dict[str, Any]:
+        stored = {
+            "namespace": namespace,
+            "run_id": run_id,
+            "status": "completed",
+            "grade": "",
+            "grade_source": "",
+            "graded_at": None,
+            "duration_ms": 0,
+            "names_key": 0,
+        }
+        return {**stored, **changed}
+
+    rows = [
+        row(
+            "run-b", grade="fail", grade_source="ci", graded_at=graded, duration_ms=40, names_key=1
+        ),
+        row("run-home", HOME, grade="pass", names_key=1),
+        row("run-twice"),
+        row("run-twice", HOME),
+    ]
+    labels = ("run-home", "run-erased", "run-twice", "run-b")
+
+    listed = ro.listed_runs(MEMORY, TEAM, labels, rows)
+
+    assert listed == [
+        ro.ListedRun(HOME, "run-home", "completed", "pass", "", None, 0, None),
+        ro.ListedRun(TEAM, "run-b", "completed", "fail", "ci", graded, 40, True),
+    ]
+    assert [run.reported for run in ro.listed_runs(DOCUMENT, TEAM, labels, rows)] == [None, None]

@@ -209,7 +209,7 @@ Cancel the usage credit of one run, or of the caller's labels over at most 30 da
 
 ## `run.revision_runs`
 
-The revisions of one memory, document or skill that reads were served in a window, with the reads, runs and readers of each.
+The revisions of one memory, document or skill that reads were served in a window, with the reads and readers of each and the runs that read it: how many can be read, their grades and whether they…
 
 `POST /v1/run.revision_runs` · MCP `loom_run_revision_runs` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -222,6 +222,7 @@ The revisions of one memory, document or skill that reads were served in a windo
 | `since` | `datetime \| None` | `None` | Start of the window; unset = 30 days before `until`. |
 | `until` | `datetime \| None` | `None` | End of the window, exclusive; unset or later than now = now. |
 | `limit` | `int` | `10` | Revisions listed, the most recently served first (1–50). |
+| `run_namespaces` | `list[str]` | *(computed)* | Also read run rows in these namespaces (`@me` is the end user's personal collection). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

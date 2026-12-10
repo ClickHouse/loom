@@ -677,7 +677,8 @@ LIMIT {lim:UInt32}
 revisions with the reads of each
 ([what an item's revisions were served to](../features/runs.md#what-an-items-revisions-were-served-to)).
 It runs two statements over the item's range of the sort key, both with `READER` and
-`SERVED` from `server/memory/store/receipt_reads.py`.
+`SERVED` from `server/memory/store/receipt_reads.py`, and, when a listed revision was
+read under a run, a third that joins the item's run labels to the run rows.
 
 The pairs the record holds, most recently served first (`revision_pairs`):
 
@@ -745,6 +746,69 @@ item_key)` is the key's prefix and `ts` its last column, so the window is a rang
   hexadecimal digits (`SESSION_RUN_ID_SQL` in `server/tasks/domain/session_runs.py`) is
   an MCP session's run and counts under `session_runs`; every other label that is not
   `-` counts under `runs`.
+
+The runs of the revisions listed (`run_tally`), where `{nss}` holds the item's namespace
+and the namespaces the call named and may read, and `<labelled>` is the inner condition
+of the second statement with `run_id != '-' AND NOT match(run_id, '^mcp-[0-9a-f]{40}$')`:
+
+```sql
+SELECT rev, count() AS runs,
+       countIf(held = 1) AS readable, countIf(held = 0) AS elsewhere,
+       countIf(held > 1) AS ambiguous,
+       countIf(held = 1 AND grade = 'pass') AS passed,
+       countIf(held = 1 AND grade = 'fail') AS failed,
+       countIf(held = 1 AND grade NOT IN ('pass', 'fail')) AS ungraded,
+       countIf(held = 1 AND run_ns = {ns:String} AND names_key) AS reported,
+       countIf(held = 1 AND run_ns = {ns:String} AND NOT names_key) AS retrieved_only,
+       countIf(held = 1 AND run_ns != {ns:String}) AS reliance_unknown,
+       arrayMap(run -> run.2, groupArraySortedIf({listed:UInt32})(
+           (-toInt64(toUnixTimestamp(last_served)), run_id), held = 1)) AS listed
+FROM (
+    SELECT rev, run_id, max(ts) AS last_served
+    FROM (
+        SELECT ts, run_id,
+               {revs:Array(UInt16)}[indexOf({pairs:Array(Tuple(UInt64, String))},
+                                            (version, content_sha256))] AS rev
+        FROM loom.read_receipts
+        WHERE <labelled>
+    )
+    GROUP BY rev, run_id
+) AS served
+LEFT JOIN (
+    SELECT run_id, count() AS held, any(namespace) AS run_ns, any(grade) AS grade,
+           any(has(memories_used, {key:String})) AS names_key
+    FROM loom.agent_runs FINAL
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+      AND run_id IN (SELECT run_id FROM loom.read_receipts WHERE <labelled>)
+    GROUP BY run_id
+) AS stored USING (run_id)
+GROUP BY rev
+```
+
+- **One statement counts every run.** Each label of a revision joins to the run rows
+  that hold it: one row is a readable run, none is a run stored elsewhere, erased or
+  never opened, and rows of two or more namespaces make the label ambiguous. The counts
+  that sum to `runs` come from this statement, `runs` included, so they agree with each
+  other; `run_outcomes` (`server/tasks/domain/revision_outcomes.py`) reads the flags and
+  the sentences from its row.
+- **Run rows are read in the named namespaces only.** The handler checks each name of
+  `run_namespaces` as a viewer's read (`readable_namespaces`) before any statement, and
+  `{nss}` holds what the check returned. The statement names no other namespace, so a
+  run stored elsewhere is one count, the same whether or not its row exists.
+- **The labels bound the run rows read.** `(org, namespace, run_id)` is the run
+  ledger's key, so the read takes the granules of the named namespaces that hold one of
+  the item's labels, and none of another namespace. For an item with 2,000 run labels
+  and 100 named namespaces of 2,000 run rows each, beside 2,000,000 run rows of other
+  namespaces under the same labels, the statement reads about 204,000 rows: the named
+  namespaces' run rows and the item's receipts twice
+  (`test_run_rows_over_a_hundred_namespaces_stay_in_the_stated_rows`). The read grows
+  with the run rows of the namespaces named, so it runs under the caller-shaped
+  ceilings and a refusal asks for fewer run namespaces or a shorter window.
+- **The listed runs are read by id.** The statement returns the 50 readable labels of
+  each revision that were served most recently, and `runs_by_id`
+  (`server/tasks/store/runs.py`) reads their rows in the same namespaces, the ids bound
+  a slice at a time. A label whose row is gone, or that a second namespace holds, by
+  the time of that read is left out of the list.
 - **No hash and no reader in the answer.** The statements group on the hash and count
   readers; the answer carries versions and counts.
 - **A failed read fails the op**, and both statements run under the caller-shaped
@@ -1046,19 +1110,20 @@ and the rows an older build wrote stay as they are.
 - `server/memory/domain/read_receipts.py` (`Item`, `Noted`, `revision_of`, `receipts`)
 - `server/memory/store/read_receipts.py`
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
-  every count of served reads shares; `revision_pairs`, `revision_counts`: the two
-  statements `run.revision_runs` runs; `broad_readers`: the readers of every memory key
+  every count of served reads shares; `revision_pairs`, `revision_counts`, `run_tally`: the
+  statements `run.revision_runs` runs over the record; `broad_readers`: the readers of every memory key
   of a namespace, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
   `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed
   under
-- `server/tasks/store/runs.py` (`receipted_items`, the statement `run.reliance` runs)
+- `server/tasks/store/runs.py` (`receipted_items`, the statement `run.reliance` runs;
+  `runs_by_id`, the rows of the runs `run.revision_runs` lists)
 - `server/tasks/domain/reliance.py` (`revisions_of`, `reliance`: the states)
 - `server/tasks/app/revision_runs.py` (`handle_run_revision_runs`) and
-  `server/tasks/domain/revision_outcomes.py` (`entries_of`, `window_of`, the statements'
-  sentences)
+  `server/tasks/domain/revision_outcomes.py` (`entries_of`, `window_of`, `run_outcomes`,
+  `listed_runs`, the statements' sentences)
 
 ## Related
 
