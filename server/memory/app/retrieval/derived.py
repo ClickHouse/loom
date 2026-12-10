@@ -77,9 +77,10 @@ async def fetch_derived_aggregate(
         {count, sum, avg, first_at, last_at, span_days,
          items: [{object, numeric_value, unit, occurred_at}, ...]}
 
-    `predicate` matches `verbs` when the caller passes them, else its
-    canonical verb, either one under the predicate-class floor. The match key
-    is (org, namespace, subject, predicate, category); any of
+    `predicate` matches `verbs` (the caller's synonym set, which includes the
+    canonical verb), else its canonical verb alone; the canonical verb's
+    predicate class is always added. The match key is
+    (org, namespace, subject, predicate, category); any of
     subject/predicate/category/object_like/date-window may be omitted.
 
     `*_canonical_expanded` are the query mention run through

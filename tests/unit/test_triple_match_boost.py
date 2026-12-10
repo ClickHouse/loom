@@ -5,6 +5,7 @@ CH-free: the matcher against a stub client and the graph-arm SQL.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -97,28 +98,31 @@ class _SynonymLLM:
         self.verbs.append(user)
         if self.answer is None:
             raise RuntimeError("synonym call failed")
-        return type("R", (), {"text": self.answer})()
+        return SimpleNamespace(text=self.answer)
+
+
+_TWO_VERBS = [("alice", "works_at", "acme"), ("?", "lives_in", "paris")]
 
 
 async def _triple_matching_over_three_namespaces(
-    monkeypatch: pytest.MonkeyPatch, llm: _SynonymLLM
+    monkeypatch: pytest.MonkeyPatch,
+    llm: _SynonymLLM,
+    triples: list[tuple[str, str, str]] = _TWO_VERBS,
 ) -> tuple[_CH, list[int]]:
-    """Run the graph stage's triple matching with two query triples and no
-    request org bound, so the synonym cache is neither read nor stored."""
-    from types import SimpleNamespace
-
+    """Run the graph stage's triple matching with `triples` and no request
+    org bound, so the synonym cache is neither read nor stored."""
     import server.core.ch as ch_mod
     import server.llm.client as llm_client
     from server.memory.app import search_llm
     from server.memory.app.search.graph import _run_triple_matching
 
-    async def two_triples(query: str, **kw: Any) -> list[tuple[str, str, str]]:
-        return [("alice", "works_at", "acme"), ("?", "lives_in", "paris")]
+    async def extracted(query: str, **kw: Any) -> list[tuple[str, str, str]]:
+        return triples
 
     ch = _CH()
     counted: list[int] = []
     monkeypatch.setattr(search_llm, "_VERB_SYNONYM_CACHE", {})
-    monkeypatch.setattr(search_llm, "extract_query_triples_llm", two_triples)
+    monkeypatch.setattr(search_llm, "extract_query_triples_llm", extracted)
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: llm)
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     ctx = SimpleNamespace(
@@ -162,6 +166,18 @@ async def test_every_namespace_binds_the_one_expanded_relation_set(
     assert len(first["rels0"]) > 1 and len(first["rels1"]) > 1
     for _sql, params in ch.calls[1:]:
         assert params["rels0"] == first["rels0"] and params["rels1"] == first["rels1"]
+
+
+@pytest.mark.asyncio
+async def test_a_verb_shared_by_two_triples_is_expanded_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm = _SynonymLLM(answer='["employed_at"]')
+    triples = [("alice", "works_at", "?"), ("bob", "works_at", "?")]
+    ch, counted = await _triple_matching_over_three_namespaces(monkeypatch, llm, triples)
+    assert len(llm.verbs) == 1 and sum(counted) == 1
+    for _sql, params in ch.calls:
+        assert params["rels0"] == params["rels1"] and len(params["rels0"]) > 1
 
 
 @pytest.mark.asyncio

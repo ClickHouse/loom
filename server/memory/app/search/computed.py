@@ -64,6 +64,16 @@ async def _canonical_terms(input: Any, term: str | None) -> list[str] | None:
         return None
 
 
+async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[str] | None:
+    """`predicate` and its LLM synonyms for the derived aggregate; None when
+    there is no predicate or the read is LLM-free."""
+    if not predicate or ctx.llm_free:
+        return None
+    from server.memory.app.search_llm import expand_verb_synonyms
+
+    return await expand_verb_synonyms(predicate, on_llm_call=ctx.search_budget.note_llm_call)
+
+
 async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
     """Derived-answer aggregate leg. Gated on the derived-answer query
     shapes; fail-open to None. An LLM-free read (`_is_llm_free`) makes no
@@ -94,22 +104,15 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                 # Expand each dimension SEPARATELY through the canonical
                 # map — a combined call returns a flat union that would
                 # cross-contaminate the per-dimension IN-lists. The
-                # self-canonical "user" subject needs no lookup.
-                cat_expanded, obj_expanded, subj_expanded = await asyncio.gather(
+                # self-canonical "user" subject needs no lookup. The
+                # predicate is expanded once for both reads below: a failed
+                # expansion is not cached, so each read would ask again.
+                cat_expanded, obj_expanded, subj_expanded, verbs = await asyncio.gather(
                     _canonical_terms(input, cat),
                     _canonical_terms(input, obj),
                     _canonical_terms(input, subj if subj != "user" else None),
+                    _predicate_verbs(ctx, pred),
                 )
-                # Expand the predicate once for both reads below: a failed
-                # expansion is not cached, so each read would ask again.
-                verbs: list[str] | None = None
-                if pred and not ctx.llm_free:
-                    from server.memory.app.search_llm import expand_verb_synonyms
-                    from server.memory.domain.search_text import canonicalize_verb
-
-                    verbs = await expand_verb_synonyms(
-                        canonicalize_verb(pred), on_llm_call=ctx.search_budget.note_llm_call
-                    )
                 agg = await fetch_derived_aggregate(
                     get_client(),
                     org=input.org,

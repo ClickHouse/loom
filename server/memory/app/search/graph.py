@@ -151,14 +151,14 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
     from server.core.ch import get_client as _get_ch_t
     from server.memory.app.retrieval import fetch_triple_matched_memories
 
-    # Expand each verb once for every namespace: a failed expansion is not
-    # cached, so asking per namespace would repeat the slow call.
-    verb_sets = await asyncio.gather(
-        *[
-            expand_verb_synonyms(v, on_llm_call=ctx.search_budget.note_llm_call)
-            for (_, v, _) in ctx.query_triples[:6]
-        ]
+    # Expand each distinct verb once for every namespace: a failed expansion
+    # is not cached, so asking again would repeat the slow call.
+    verbs = list(dict.fromkeys(v for (_, v, _) in ctx.query_triples))
+    expanded = await asyncio.gather(
+        *[expand_verb_synonyms(v, on_llm_call=ctx.search_budget.note_llm_call) for v in verbs]
     )
+    synonyms = dict(zip(verbs, expanded, strict=True))
+    verb_sets = [synonyms[v] for (_, v, _) in ctx.query_triples]
     _ch_t = _get_ch_t()
     for ns in ctx.namespaces:
         matched = await fetch_triple_matched_memories(

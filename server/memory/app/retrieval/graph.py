@@ -249,10 +249,9 @@ async def fetch_triple_matched_memories(
     '?' wildcards on subject or object are translated to "any value"
     via omitted WHERE clauses.
 
-    `verb_sets` holds the relation set of each of the first six triples, as
-    the caller expanded them once for every namespace it reads, so stored
-    triples with equivalent verbs ("likes" / "prefers" / "enjoys") all
-    match. None matches each triple's own verb.
+    `verb_sets` holds one relation set per query triple, in the same order,
+    so stored triples with equivalent verbs ("likes" / "prefers" / "enjoys")
+    all match. None matches each triple's own verb.
 
     Returns deduplicated memory_keys, capped at `max_keys`, ordered by
     match count desc (stronger triples first). Closed intervals are
@@ -262,14 +261,12 @@ async def fetch_triple_matched_memories(
     if not query_triples:
         return []
     if verb_sets is None:
-        verb_sets = [[v] for (_, v, _) in query_triples[:6]]
+        verb_sets = [[v] for (_, v, _) in query_triples]
 
     params: dict[str, Any] = {"org": org, "ns": namespace}
     validity_predicate = "AND (t.valid_to IS NULL OR t.valid_to >= now())"
     selects: list[str] = []
-    for i, ((s, _v, o), vset) in enumerate(
-        zip(query_triples[:6], verb_sets, strict=True),
-    ):
+    for i, ((s, _v, o), vset) in enumerate(zip(query_triples, verb_sets, strict=True)):
         where = [
             "tm.org = {org:String}",
             "tm.namespace = {ns:String}",

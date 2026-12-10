@@ -186,7 +186,7 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         org=ORG,
         namespace=NS,
         query_triples=[("user", "likes", "tea")],
-        verb_sets=[["likes"]] if c["triples"] else None,
+        verb_sets=[["likes", "enjoy"]] if c["triples"] else None,
     )
     await fetch_derived_aggregate(
         ch,
