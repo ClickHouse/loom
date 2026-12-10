@@ -2021,12 +2021,12 @@ over 20 cells is 116 a second, and 347 at a peak of three times that.
 
 The namespace write-contention gate runs two profiles, writes spread over user ids and every
 write's user id left at `'-'`, each at 2 and at 4 serving processes behind a round-robin
-client, each run on fresh stores; a run in which ClickHouse refused a statement for memory
-does not pass ([how it is measured](../benchmarks/results.md#namespace-write-contention)).
-Its control runs the same profile under the ClickHouse authority, judged without the
-lock-wait bar, since that authority's writes wait on KeeperMap fences, not on Postgres rows.
-A wait over 200 ms on `scope_generations` or `memory_current` is a commit queued behind
-another's generation row or heads: a commit advances its namespace's generation before it
-locks its heads, so one held by a search-document send keeps the namespace's other commits
-waiting. A 503 or an `ADMISSION_CONTENDED` is a write refused under load that a caller has
-to retry.
+client, each run on fresh stores; a run in which ClickHouse refused a statement for memory,
+or on a host whose 1-minute load reached its core count or that stalled on memory, does not
+pass ([how it is measured](../benchmarks/results.md#namespace-write-contention)). Its
+control runs the same profile under the ClickHouse authority, judged without the lock-wait
+bar, since that authority's writes wait on KeeperMap fences, not on Postgres rows. A wait
+over 200 ms on `scope_generations` or `memory_current` is a commit queued behind another's
+generation row or heads: a commit advances its namespace's generation before it locks its
+heads, so one held by a search-document send keeps the namespace's other commits waiting. A
+503 or an `ADMISSION_CONTENDED` is a write refused under load that a caller has to retry.

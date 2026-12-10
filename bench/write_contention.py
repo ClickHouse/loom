@@ -18,19 +18,21 @@ fake embedder and LLM.
   materialized view of a database of its own (`contention_probe`); `--ms 0` removes it.
   A search-document send inserts there while it holds its fence and heads.
 - `load` seeds ~2,000 memories in `org00/main` and 20 in each other namespace.
-- `run` drives the profile for `--seconds` and writes every answer's status and 5xx
-  code to `--out`, with the deletes that tombstoned a key, the host's 1-minute load and
-  the statements ClickHouse refused for memory in the run's window. Under Postgres it
-  waits once on an advisory lock of its own past `deadlock_timeout`, so the window's log
-  holds a wait the report must find.
-- `report` reads a run and the probe lines and Postgres log lines of the run's window,
-  and prints the gate: every op under 1% 503s, no other 5xx or dropped connection, no
-  `ADMISSION_CONTENDED`, no statement ClickHouse refused, and under Postgres no lock
-  wait over 200 ms on `memory_current` or `scope_generations`. It refuses a Postgres run
-  whose server did not log with `log_lock_waits = on`, `deadlock_timeout = 200ms` and a
-  `log_line_prefix` starting `%m [%p]` (`run` records them), a log with no line stamped
-  that way or stamped outside UTC, a log without the run's own wait, and a run whose
-  probes timed no Postgres transaction under Postgres or some under ClickHouse-only.
+- `run` drives the profile for `--seconds` and writes every answer's status and 5xx code to
+  `--out`, with the deletes that tombstoned a key, the host's most 1-minute load, its cores
+  and the most share of time its tasks all waited for memory, and the statements ClickHouse
+  refused for memory in the run's window. Under Postgres it waits once on an advisory lock
+  of its own past `deadlock_timeout`, so the window's log holds a wait the report must find,
+  and records the key of each user scope's refusal lock, so the report names a wait on one.
+- `report` reads a run and the probe lines and Postgres log lines of the run's window, and
+  prints the gate: every op under 1% 503s, no other 5xx or dropped connection, no
+  `ADMISSION_CONTENDED`, no statement ClickHouse refused, a host load under its cores and a
+  memory stall under 5% (a saturated host is no verdict), and under Postgres no lock wait
+  over 200 ms on `memory_current` or `scope_generations`. It refuses a Postgres run whose
+  server did not log with `log_lock_waits = on`, `deadlock_timeout = 200ms` and a
+  `log_line_prefix` starting `%m [%p]` (`run` records them), a log with no line stamped that
+  way or stamped outside UTC, a log without the run's own wait, and a run whose probes timed
+  no Postgres transaction under Postgres or some under ClickHouse-only.
 
 Under ClickHouse-only (`LOOM_STORAGE_AUTHORITY=clickhouse`) the same profile runs with no
 Postgres: the slowed insert holds the search document's KeeperMap fence alone, and the
@@ -64,7 +66,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
@@ -79,6 +81,8 @@ WORDS = (
 ).split()
 # Namespaces per org: org00 has six, org04 one.
 ORGS = {"org00": 6, "org01": 3, "org02": 2, "org03": 1, "org04": 1}
+# The user ids of mode `users`.
+USERS = [f"u{i}" for i in range(20)]
 MAIN_KEYS = [f"fact/{b:02d}/{i:03d}" for b in range(20) for i in range(100)]
 OPS = {
     "memory.get": 40,
@@ -96,6 +100,9 @@ PG_LOG_SETTINGS = {"log_lock_waits": "on", "deadlock_timeout": "200ms"}
 PG_LOG_PREFIX = "%m [%p]"
 # Probe records that only a Postgres transaction writes.
 PG_PROBES = ("commit", "bulk_commit", "send")
+# A host whose tasks all waited for memory this share of 10 seconds stalls every statement
+# (it swaps): a run on it is no verdict, like one whose load reached the cores.
+MEMORY_STALL_PCT_MAX = 5.0
 # The advisory lock `run` waits on once in the window, so its log holds a wait to find.
 CANARY_LOCK = 7_000_001
 
@@ -282,11 +289,19 @@ async def _slow_send(args: argparse.Namespace) -> None:
         )
 
 
-async def _postgres_facts() -> tuple[dict[str, int], dict[str, str]]:
+def advisory_key(key: int) -> str:
+    """A bigint advisory lock's key as the Postgres log prints it: its high and low 32
+    bits, unsigned."""
+    return f"{(key >> 32) & 0xFFFFFFFF},{key & 0xFFFFFFFF}"
+
+
+async def _postgres_facts() -> dict[str, Any]:
     """The gated tables' OIDs, since a wait queued on another waiter's tuple lock names its
-    relation only by OID, and the settings the server logs its lock waits with."""
+    relation only by OID; the settings the server logs its lock waits with; and the key
+    of each user scope's refusal lock (`refusals.lock_postgres`) as the log prints it."""
     import asyncpg
 
+    from server.memory.store import refusals
     from server.settings import settings
 
     conn = await asyncpg.connect(settings.pg_dsn)
@@ -299,14 +314,25 @@ async def _postgres_facts() -> tuple[dict[str, int], dict[str, str]]:
             name: await conn.fetchval("SELECT current_setting($1)", name)
             for name in [*PG_LOG_SETTINGS, "log_line_prefix"]
         }
+        refusal_locks = {}
+        for org in ORGS:
+            for user in ["-", *USERS]:
+                scope = refusals._scope("user_id", org, user)
+                key = await conn.fetchval("SELECT hashtextextended($1, 0)", scope)
+                refusal_locks[advisory_key(key)] = f"{org}/{user}"
     finally:
         await conn.close()
-    return oids, log_settings
+    return {
+        "relation_oids": oids,
+        "pg_log_settings": log_settings,
+        "refusal_locks": refusal_locks,
+    }
 
 
 async def _logged_wait() -> None:
-    """Wait 300 ms on an advisory lock another connection holds: Postgres logs the wait
-    at 200 ms, and a report that does not find it read no log of this run."""
+    """Wait 500 ms on an advisory lock another connection holds: Postgres logs the wait
+    at 200 ms, and a report that does not find it read no log of this run. The waiter's
+    lock timeout is far past both, so a waiter the host wakes late still logs it."""
     import asyncpg
 
     from server.settings import settings
@@ -315,11 +341,12 @@ async def _logged_wait() -> None:
     waiter = await asyncpg.connect(settings.pg_dsn)
     try:
         await holder.execute("SELECT pg_advisory_lock($1)", CANARY_LOCK)
-        await waiter.execute("SET lock_timeout = '300ms'")
-        try:
-            await waiter.execute("SELECT pg_advisory_lock($1)", CANARY_LOCK)
-        except asyncpg.LockNotAvailableError:
-            pass
+        await waiter.execute("SET lock_timeout = '2s'")
+        waiting = asyncio.create_task(waiter.execute("SELECT pg_advisory_lock($1)", CANARY_LOCK))
+        await asyncio.sleep(0.5)
+        await holder.execute("SELECT pg_advisory_unlock($1)", CANARY_LOCK)
+        with suppress(asyncpg.LockNotAvailableError):
+            await waiting
     finally:
         await waiter.close()
         await holder.close()
@@ -390,6 +417,7 @@ class Clients:
                 "calls": len(xs),
                 "p50_ms": round(xs[len(xs) // 2], 1),
                 "p99_ms": round(xs[min(len(xs) - 1, int(len(xs) * 0.99))], 1),
+                "max_ms": round(xs[-1], 1),
                 "status": dict(self.status[op]),
                 "codes_5xx": dict(self.codes.get(op, {})),
                 "messages_5xx": {
@@ -444,6 +472,16 @@ async def _load(args: argparse.Namespace) -> None:
     print(json.dumps(clients.summary(), indent=1))
 
 
+def memory_stall_pct() -> float | None:
+    """The share of the last 10 seconds in which every runnable task on the host waited
+    for memory, from Linux's pressure stall information; None without it."""
+    try:
+        full = Path("/proc/pressure/memory").read_text().splitlines()[1]
+        return float(full.split()[1].removeprefix("avg10="))
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 async def _run(args: argparse.Namespace) -> None:
     from server.core import pg
 
@@ -460,7 +498,7 @@ async def _run(args: argparse.Namespace) -> None:
     deletes: Counter[str] = Counter()
     async with _clickhouse() as ch:
         await own_stores(ch)
-    oids, pg_log_settings = await _postgres_facts() if pg.enabled() else ({}, {})
+    pg_facts = await _postgres_facts() if pg.enabled() else {}
     started = time.time()
     stop = started + args.seconds
 
@@ -468,7 +506,7 @@ async def _run(args: argparse.Namespace) -> None:
         return "-" if dash else u
 
     def writer() -> str:
-        return user(f"u{rng.randrange(20)}")
+        return user(rng.choice(USERS))
 
     def stored_key(org: str, ns: str) -> str:
         if (org, ns) == ("org00", "main"):
@@ -521,14 +559,21 @@ async def _run(args: argparse.Namespace) -> None:
                 deletes["failed" if "detail" in answer else outcome] += 1
 
     loads: list[float] = []
+    stalls: list[float | None] = []
+    done = asyncio.Event()
 
-    async def sample_load() -> None:
-        # The host's 1-minute load: a run on a saturated host is no verdict.
-        while time.time() < stop:
+    async def sample_host() -> None:
+        # A run on a saturated host is no verdict: sampled until the last answer.
+        while not done.is_set():
             loads.append(os.getloadavg()[0])
-            await asyncio.sleep(5)
+            stalls.append(memory_stall_pct())
+            with suppress(TimeoutError):
+                await asyncio.wait_for(done.wait(), 5)
 
-    await asyncio.gather(sample_load(), *(client() for _ in range(args.clients)))
+    sampler = asyncio.create_task(sample_host())
+    await asyncio.gather(*(client() for _ in range(args.clients)))
+    done.set()
+    await sampler
     if pg.enabled():
         await _logged_wait()
     ended = time.time()
@@ -543,10 +588,11 @@ async def _run(args: argparse.Namespace) -> None:
         "requests": calls,
         "rps": round(calls / (ended - started), 1),
         "host_load_1m_max": round(max(loads), 1),
+        "host_cores": os.cpu_count(),
+        "host_memory_stall_pct_max": None if None in stalls else max(s or 0.0 for s in stalls),
         "clickhouse_memory_refusals": await _memory_refusals(started, ended),
         "deletes": {k: deletes[k] for k in ("tombstoned", "missed", "failed")},
-        "relation_oids": oids,
-        "pg_log_settings": pg_log_settings,
+        **pg_facts,
         "ops": clients.summary(),
     }
     Path(args.out).write_text(json.dumps(out, indent=1))
@@ -560,6 +606,7 @@ _WAITING = re.compile(r"\[(\d+)\].*process \d+ still waiting for (.+?) after ([\
 _ACQUIRED = re.compile(r"\[(\d+)\].*process \d+ acquired (.+?) after ([\d.]+) ms")
 _RELATION = re.compile(r'(?:relation|index) "([\w.]+)"')
 _RELATION_OID = re.compile(r"of relation (\d+)")
+_ADVISORY = re.compile(r"(\w+) on advisory lock \[\d+,(\d+),(\d+),1\]")
 
 
 def in_window(lines: list[str], window: list[float]) -> list[str]:
@@ -609,6 +656,16 @@ def lock_waits(lines: list[str], oids: dict[str, int]) -> list[dict[str, Any]]:
         elif last is not None and "CONTEXT:" in line and (m := _RELATION.search(line)):
             last["relation"] = m[1].removeprefix("loom.").removesuffix("_pkey")
     return waits
+
+
+def _lock_name(wait: dict[str, Any], refusal_locks: dict[str, str]) -> str:
+    """The relation a wait was on or, for a user scope's refusal lock, that scope."""
+    if wait["relation"]:
+        return str(wait["relation"])
+    m = _ADVISORY.search(wait["lock"])
+    if m and (scope := refusal_locks.get(f"{m[2]},{m[3]}")):
+        return f"{m[1]} on the refusal lock of user {scope}"
+    return str(wait["lock"])
 
 
 def _spread(xs: list[float]) -> dict[str, Any]:
@@ -667,7 +724,7 @@ def report(args: argparse.Namespace) -> None:
     if args.pg_log:
         lines = in_window(Path(args.pg_log).read_text().splitlines(), run["window"])
         canary = re.compile(rf"advisory lock \[\d+,0,{CANARY_LOCK},1\]")
-        waits = lock_waits(lines, run["relation_oids"])
+        waits = lock_waits(lines, run.get("relation_oids", {}))
         if postgres and not any(canary.search(w["lock"]) for w in waits):
             raise SystemExit(
                 "the Postgres log holds no wait of the run's own advisory lock: it is not "
@@ -675,6 +732,17 @@ def report(args: argparse.Namespace) -> None:
             )
         waits = [w for w in waits if not canary.search(w["lock"])]
     ops = run["ops"]
+    # A run whose host had as much runnable work as cores, or stalled on memory, timed the
+    # host, not Loom.
+    load, cores = run.get("host_load_1m_max"), run.get("host_cores")
+    stall = run.get("host_memory_stall_pct_max")
+    unsaturated = (
+        load is not None
+        and cores is not None
+        and load < cores
+        and stall is not None
+        and stall < MEMORY_STALL_PCT_MAX
+    )
     shares = {op: round(100 * o["status"].get("503", 0) / o["calls"], 2) for op, o in ops.items()}
     statuses = [s for o in ops.values() for s, n in o["status"].items() if n]
     contended = sum(o["codes_5xx"].get("ADMISSION_CONTENDED", 0) for o in ops.values())
@@ -687,13 +755,18 @@ def report(args: argparse.Namespace) -> None:
         "requests": run["requests"],
         "rps": run["rps"],
         "host_load_1m_max": run.get("host_load_1m_max"),
+        "host_cores": cores,
+        "host_memory_stall_pct_max": stall,
         "clickhouse_memory_refusals": run.get("clickhouse_memory_refusals"),
         "deletes": run["deletes"],
         "share_503_pct": shares,
+        "slowest_call_ms": {op: o.get("max_ms") for op, o in ops.items()},
         "codes_5xx": {op: o["codes_5xx"] for op, o in ops.items() if o["codes_5xx"]},
         "admission_contended": contended,
         "pg_log_lines_read": None if lines is None else len(lines),
-        "lock_waits_over_200ms": dict(Counter(str(w["relation"] or w["lock"]) for w in waits)),
+        "lock_waits_over_200ms": dict(
+            Counter(_lock_name(w, run.get("refusal_locks", {})) for w in waits)
+        ),
         "gated_lock_wait_ms": _spread([w["ms"] for w in gated]),
         "commit_hold_ms": _spread([p["hold_ms"] for p in probes if p["kind"] == "commit"]),
         "bulk_commit_hold_ms": _spread(
@@ -714,6 +787,7 @@ def report(args: argparse.Namespace) -> None:
             "no_transport_error": "transport" not in statuses,
             "no_admission_contended": contended == 0,
             "clickhouse_unsaturated": run.get("clickhouse_memory_refusals") == 0,
+            "host_unsaturated": unsaturated,
         },
     }
     if postgres:

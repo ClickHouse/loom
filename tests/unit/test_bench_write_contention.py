@@ -31,7 +31,8 @@ CHECKPOINT = "2026-01-01 00:00:10.000 UTC [100] LOG:  checkpoint starting: time\
 CANARY = (
     "2026-01-01 00:00:59.200 UTC [140] LOG:  process 140 still waiting for ExclusiveLock on "
     f"advisory lock [16384,0,{wc.CANARY_LOCK},1] after 200.1 ms\n"
-    "2026-01-01 00:00:59.300 UTC [140] ERROR:  canceling statement due to lock timeout\n"
+    "2026-01-01 00:00:59.500 UTC [140] LOG:  process 140 acquired ExclusiveLock on "
+    f"advisory lock [16384,0,{wc.CANARY_LOCK},1] after 500.2 ms\n"
 )
 # A log of the window with no wait of the run's writes in it.
 QUIET = CHECKPOINT + CANARY
@@ -45,7 +46,8 @@ LOG = """\
 2026-01-01 00:00:00.200 UTC [126] STATEMENT:  INSERT INTO loom.scope_generations ...
 2026-01-01 00:00:00.250 UTC [127] LOG:  process 127 still waiting for ExclusiveLock on tuple (0,3) of relation 16412 of database 16384 after 200.3 ms
 2026-01-01 00:00:00.250 UTC [127] DETAIL:  Process holding the lock: 126. Wait queue: 127.
-2026-01-01 00:00:00.300 UTC [130] LOG:  process 130 still waiting for ExclusiveLock on advisory lock [16384,1,2,2] after 201.5 ms
+2026-01-01 00:00:00.300 UTC [130] LOG:  process 130 still waiting for ExclusiveLock on advisory lock [16384,1,2,1] after 201.5 ms
+2026-01-01 00:00:00.400 UTC [132] LOG:  process 132 still waiting for ShareLock on advisory lock [16384,0,9,1] after 200.4 ms
 2026-01-01 00:00:00.665 UTC [126] LOG:  process 126 acquired ShareLock on transaction 2419 after 665.477 ms
 2026-01-01 00:00:00.665 UTC [126] CONTEXT:  while locking tuple (0,3) in relation "scope_generations"
 2026-01-01 00:00:00.700 UTC [131] LOG:  process 131 still waiting for ShareLock on transaction 2500 after 200.2 ms
@@ -60,8 +62,21 @@ def test_each_logged_wait_in_the_window_has_its_relation_and_how_long_it_waited(
         ("scope_generations", 665.477),  # ended: the acquired line's time
         ("scope_generations", 200.3),  # queued on the tuple lock: named by OID alone
         (None, 201.5),  # an advisory lock names no relation
+        (None, 200.4),
         ("memory_current", 200.2),  # still waiting when the log ends
     ]
+
+
+@pytest.mark.parametrize(
+    ("key", "logged"),
+    [
+        # hashtextextended of the refusal scopes of org00's and org01's user '-'
+        (-2246650495076942488, "3771878215,712752488"),
+        (5015292327918828384, "1167713740,3528981344"),
+    ],
+)
+def test_an_advisory_key_reads_as_the_log_prints_it(key: int, logged: str) -> None:
+    assert wc.advisory_key(key) == logged
 
 
 def test_a_log_in_another_time_zone_is_refused() -> None:
@@ -93,9 +108,15 @@ def _report(
     authority: str = "postgres",
     status: dict[str, int] | None = None,
     refusals: int | None = 0,
+    load: float = 12.0,
+    stall: float | None = 0.5,
     log_settings: dict[str, str] | None = None,
     pg_probes: bool | None = None,
 ) -> dict[str, Any]:
+    if pg_probes is None:
+        pg_probes = authority == "postgres"
+    if log_settings is None:
+        log_settings = PG_LOG_SETTINGS if authority == "postgres" else {}
     run = {
         "authority": authority,
         "mode": "users",
@@ -103,14 +124,14 @@ def _report(
         "window": WINDOW,
         "requests": 300,
         "rps": 3.3,
+        "host_load_1m_max": load,
+        "host_cores": 32,
+        "host_memory_stall_pct_max": stall,
         "clickhouse_memory_refusals": refusals,
         "deletes": {"tombstoned": 3, "missed": 1, "failed": 0},
         "relation_oids": OIDS if authority == "postgres" else {},
-        "pg_log_settings": log_settings
-        if log_settings is not None
-        else PG_LOG_SETTINGS
-        if authority == "postgres"
-        else {},
+        "pg_log_settings": log_settings,
+        "refusal_locks": {"1,2": "org00/-"},
         "ops": {
             "memory.set": {
                 "calls": 200,
@@ -130,7 +151,7 @@ def _report(
         {"t": T0 - 5, "kind": "commit", "hold_ms": 900.0, "error": "AdmissionMoved"},  # load
     ]
     # Only a Postgres transaction times a commit or a send's heads.
-    if not (authority == "postgres" if pg_probes is None else pg_probes):
+    if not pg_probes:
         probes = [p for p in probes if p["kind"] not in wc.PG_PROBES]
     (tmp_path / "run.json").write_text(json.dumps(run))
     (tmp_path / "probe.jsonl").write_text("\n".join(json.dumps(p) for p in probes))
@@ -171,7 +192,8 @@ def test_a_contended_write_or_a_long_wait_on_a_gated_table_fails(
     out = _report(tmp_path, capsys, LOG + CANARY, {})
     assert out["lock_waits_over_200ms"] == {
         "scope_generations": 2,
-        "ExclusiveLock on advisory lock [16384,1,2,2]": 1,
+        "ExclusiveLock on the refusal lock of user org00/-": 1,
+        "ShareLock on advisory lock [16384,0,9,1]": 1,  # not a refusal lock: as logged
         "memory_current": 1,
     }
     assert out["gated_lock_wait_ms"]["n"] == 3
@@ -193,22 +215,29 @@ def test_a_postgres_log_without_the_runs_own_wait_is_refused(
 
 
 @pytest.mark.parametrize(
-    ("status", "refusals", "failed"),
+    ("status", "refusals", "load", "stall", "failed"),
     [
-        ({"200": 199, "500": 1}, 0, "no_other_5xx"),
-        ({"200": 199, "transport": 1}, 0, "no_transport_error"),
-        (None, 3, "clickhouse_unsaturated"),
-        (None, None, "clickhouse_unsaturated"),  # the count failed
+        ({"200": 199, "500": 1}, 0, 12.0, 0.5, "no_other_5xx"),
+        ({"200": 199, "transport": 1}, 0, 12.0, 0.5, "no_transport_error"),
+        (None, 3, 12.0, 0.5, "clickhouse_unsaturated"),
+        (None, None, 12.0, 0.5, "clickhouse_unsaturated"),  # the count failed
+        (None, 0, 32.0, 0.5, "host_unsaturated"),  # as much runnable work as cores
+        (None, 0, 12.0, 5.0, "host_unsaturated"),  # swapping
+        (None, 0, 12.0, None, "host_unsaturated"),  # not sampled
     ],
 )
-def test_another_failure_or_a_saturated_clickhouse_gives_no_pass(
+def test_another_failure_or_a_saturated_store_or_host_gives_no_pass(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     status: dict[str, int] | None,
     refusals: int | None,
+    load: float,
+    stall: float | None,
     failed: str,
 ) -> None:
-    out = _report(tmp_path, capsys, QUIET, {}, status=status, refusals=refusals)
+    out = _report(
+        tmp_path, capsys, QUIET, {}, status=status, refusals=refusals, load=load, stall=stall
+    )
     assert out["gate"][failed] is False and out["gate"]["passed"] is False
 
 
