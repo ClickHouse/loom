@@ -9669,6 +9669,7 @@ export interface MemoryProposalsInput {
   only?: "" | "ready";
   limit?: number;
   order?: "newest" | "oldest";
+  cursor?: string;
   count_only?: boolean;
 }
 
@@ -9733,6 +9734,7 @@ export interface ProposalPolicy {
 export interface MemoryProposalsOutput {
   proposals?: MemoryProposal[];
   total?: number;
+  next_cursor?: string;
   policy?: ProposalPolicy;
 }
 

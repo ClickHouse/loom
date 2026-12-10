@@ -20319,6 +20319,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
     order: NotRequired[Literal["newest", "oldest"]]
+    cursor: NotRequired[str]
     count_only: NotRequired[bool]
 
 
@@ -20331,12 +20332,14 @@ class MemoryProposalsBody(TypedDict, total=False):
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
     order: NotRequired[Literal["newest", "oldest"]]
+    cursor: NotRequired[str]
     count_only: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
     proposals: NotRequired[list["MemoryProposal"]]
     total: NotRequired[int]
+    next_cursor: NotRequired[str]
     policy: NotRequired["ProposalPolicy"]
 
 

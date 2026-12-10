@@ -50701,6 +50701,8 @@ pub struct MemoryProposalsOutput {
     pub proposals: Vec<MemoryProposal>,
     #[serde(default = "default_memory_proposals_output_total")]
     pub total: Integer,
+    #[serde(default = "default_memory_proposals_output_next_cursor")]
+    pub next_cursor: String,
     #[serde(default = "default_memory_proposals_output_policy")]
     pub policy: ProposalPolicy,
 }
@@ -50779,6 +50781,12 @@ pub struct MemoryProposalsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub count_only: Option<bool>,
 }
 impl Default for MemoryProposalsInput {
@@ -50797,6 +50805,7 @@ impl MemoryProposalsInput {
             only: None,
             limit: None,
             order: None,
+            cursor: None,
             count_only: None,
         }
     }
@@ -50830,6 +50839,10 @@ impl MemoryProposalsInput {
     }
     pub fn order(mut self, order: MemoryProposalsInputOrder) -> Self {
         self.order = Some(order);
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
         self
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
@@ -83649,6 +83662,9 @@ fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {
 }
 fn default_memory_proposals_output_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_proposals_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_proposal_policy_mode() -> ProposalPolicyMode {
     serde_json::from_str("\"manual\"").expect("schema default")

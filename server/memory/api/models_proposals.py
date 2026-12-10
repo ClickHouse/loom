@@ -47,10 +47,14 @@ class MemoryProposalsInput(BaseModel):
     # At most this many proposals returned, from the end `order` names.
     limit: int = Field(default=50, ge=1, le=500)
     # Which end of the queue is listed first: `newest` (the default) or `oldest`, the
-    # proposals that waited longest; both go by first write, to the second, then by last
-    # write in the same direction, then by id in one order for both. Past the scan cap
-    # the listing reads that end only. `count_only` counts the same rows either way.
+    # proposals that waited longest; both go by first write, to the second, then by id in
+    # the same direction. Past the scan cap one call reads that end only, and `cursor`
+    # reads on. `count_only` counts the same rows either way.
     order: Literal["newest", "oldest"] = "newest"
+    # The `next_cursor` of the answer before, to read the page after it. Send it with the
+    # same `order`, `only`, `prefix`, `tags` and `memory_keys`; `limit` may change. Empty
+    # (the default) reads the first page.
+    cursor: str = Field(default="", max_length=512)
     # Answer `total`, the exact number of pending proposals that match prefix, tags and
     # memory_keys, and the namespace's `policy`, with no proposal or graded count read;
     # default off.
@@ -219,9 +223,11 @@ class MemoryProposalsOutput(BaseModel):
     # The proposals in scope, in the asked `order` (newest first by default), with graded
     # counts and `ready`.
     proposals: list[MemoryProposal] = Field(default_factory=list)
-    # Proposals in scope before `only` and `limit`, up to the scan cap; exact with
-    # `count_only`.
+    # Proposals in scope from the cursor's position on, before `only` and `limit`, up to
+    # the scan cap; exact with `count_only`.
     total: int = 0
+    # Send as `cursor` to read the next page. Empty when the queue ended.
+    next_cursor: str = ""
     # The namespace's proposal policy: `mode` (manual / auto) and thresholds.
     policy: ProposalPolicy = Field(default_factory=ProposalPolicy)
 

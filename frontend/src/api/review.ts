@@ -419,13 +419,22 @@ export const PROPOSAL_LIST_LIMIT = 100;
 export type ProposalOrder = "newest" | "oldest";
 
 /** POST /v1/memory.proposals: the newest pending proposals, with `order: "oldest"` the ones
- *  that waited longest, or with `keys` only those under these keys. A server a release
- *  behind lists every proposal newest first and names `memory_keys` and `order` in
- *  `ignored_args`. `degraded` names what the server could not read for this answer. */
+ *  that waited longest, or with `keys` only those under these keys. `cursor` is the
+ *  `next_cursor` of the answer before, asked with the same order and keys, and reads the page
+ *  after it; an answer without `next_cursor` ended the queue. A server a release behind
+ *  lists every proposal newest first, names `memory_keys`, `order` and `cursor` in
+ *  `ignored_args` and answers no cursor. `degraded` names what the server could not read
+ *  for this answer. */
 export async function listProposals(
   id: Scope,
-  opts: RequestOpts & { keys?: string[]; order?: ProposalOrder } = {},
-): Promise<{ proposals: MemoryProposal[]; total: number; ignored_args?: string[]; degraded?: string[] }> {
+  opts: RequestOpts & { keys?: string[]; order?: ProposalOrder; cursor?: string } = {},
+): Promise<{
+  proposals: MemoryProposal[];
+  total: number;
+  next_cursor?: string;
+  ignored_args?: string[];
+  degraded?: string[];
+}> {
   return post(
     "/v1/memory.proposals",
     {
@@ -435,6 +444,8 @@ export async function listProposals(
       ...(opts.keys ? { memory_keys: opts.keys } : {}),
       // The default order is sent as no field, which every server lists the same.
       ...(opts.order === "oldest" ? { order: opts.order } : {}),
+      // The first page is asked with no field, so no server names one it ignored.
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
     },
     opts.signal,
   );
