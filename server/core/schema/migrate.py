@@ -38,6 +38,7 @@ import re
 import socket
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -48,7 +49,7 @@ from server.core.ch_names import NamedClient
 from server.core.hashing import sha256_text as _checksum
 from server.core.leases import LOCK_TABLE
 from server.core.paths import MIGRATIONS_DIR
-from server.core.schema import table_rebuild, vector_index_ddl, view_cutover
+from server.core.schema import block_columns, table_rebuild, vector_index_ddl, view_cutover
 from server.core.schema.journal import (
     baseline_map,
     classify_ledger,
@@ -666,11 +667,39 @@ def _apply_file(
             # The server forbids enabling NLP functions (ClickHouse Cloud),
             # and there it accepts stem() without the flag.
             settings.pop("allow_experimental_nlp_functions", None)
-        issue = functools.partial(_command, ch, stmt, settings or None, tolerated)
+        issue = _issue(ch, stmt, settings or None, tolerated, nlp_ok, codec)
         if mutations is not None and table is not None:
             mutations.run(i, stmt, table, issue)
         else:
             issue()
+
+
+def _issue(
+    ch: Client,
+    stmt: str,
+    settings: dict[str, int] | None,
+    tolerated: set[int],
+    nlp_ok: bool,
+    codec: CodecSettings,
+) -> Callable[[], None]:
+    """What sends one statement. One that sets the block-number columns is sent as it
+    is too; `block_columns.send` answers a server that takes them only at creation."""
+    issue = functools.partial(_command, ch, stmt, settings, tolerated)
+    if block_columns.statement_table(stmt) is None:
+        return issue
+    twin_settings = functools.partial(_twin_settings, nlp_ok, codec)
+    return functools.partial(block_columns.send, ch, stmt, issue, twin_settings)
+
+
+def _twin_settings(nlp_ok: bool, codec: CodecSettings, create: str) -> dict[str, int]:
+    """The settings a twin's CREATE is sent with: those a file's own CREATE of the
+    table gets."""
+    from server.core.schema.vector_codec_ddl import statement_settings
+
+    settings = _stmt_experimental_settings(create) or {}
+    if not nlp_ok:
+        settings.pop(_NLP_SETTING, None)
+    return {**settings, **statement_settings(create, codec)}
 
 
 def _command(ch: Client, stmt: str, settings: dict[str, int] | None, tolerated: set[int]) -> None:

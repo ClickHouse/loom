@@ -206,7 +206,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
         ("copy_sql", "INSERT INTO", "loom.{dst}"): 1,
-        ("apply", "DROP TABLE", "loom.{twin}"): 2,
+        ("apply", "DROP TABLE", "loom.{twin}"): 1,
+        ("exchange_twin", "DROP TABLE", "loom.{twin}"): 2,
     },
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
