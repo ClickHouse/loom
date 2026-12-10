@@ -408,8 +408,8 @@ async def copies_outside(
     """How many live copies the sync wrote for the registration its namespace's mirror
     stores, and how many of them `selection` does not hold, which the source's next turn
     retires. (0, 0) for a `live` registration, which keeps none, and for a namespace
-    without a mirror. Both counts come from the one listing the turn's sweep reads, so a
-    copy a running turn writes or retires meanwhile moves both or neither."""
+    without a mirror. Both counts come from the one listing the turn's sweep reads, each
+    copy judged by its own address, so they describe the same copies."""
     source = held.source
     if held.config.mode == "live":
         return 0, 0
