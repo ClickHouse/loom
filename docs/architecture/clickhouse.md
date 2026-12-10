@@ -847,7 +847,7 @@ is not a column of `namespaces`: many writers insert whole rows there, and a bui
 release behind would write the column back to its default.
 
 A process reads an org's state rows with one `FINAL` statement and keeps them 30 s
-(`server/knowledge/app/vector_index_state.py`), with the set of namespaces whose method
+(`server/core/vectors/index/state.py`), with the set of namespaces whose method
 is `hnsw` computed at that read, so a write to a namespace with no method costs a
 dictionary lookup and the unchanged chunk insert. An org that has such a namespace also
 reads the declared index's width then, and keeps it as long. The state is rows in
@@ -941,6 +941,17 @@ build the graphs. A pass reads the state table once, one row per
 namespace with every age computed by ClickHouse from its own clock. With no namespace
 whose method is `hnsw` that read is the whole pass, and once an hour a read of the
 table's partition metadata.
+
+The worker runs one index engine that any source table can use
+(`server/core/vectors/index/`). The engine takes an `IndexSpec`: a plane's index and
+state tables, the state table's migration, its worker and its cap setting, read at
+call time (`knowledge_vector_index_max_namespaces_per_org` for documents). It renders
+every state statement for the spec's state table. The build reaches the plane through
+a `Plane`: the spec, an `IndexStore` with the statements on the source and index tables
+(`server/knowledge/store/vector_index.py` for documents), `BuildHooks` with the
+erasure steps, the embedder's model and the worker's pass context, and the plane's
+own rules: the rows of a fill statement, the spare keys of a search, the key's parse
+and the dead-row bound.
 
 A `build` row says `building`, `ready`, `failed` or `off`, and its `detail` names the
 `reset`, the model and the width it is of. A namespace whose method is `hnsw` is built
@@ -1151,7 +1162,9 @@ both inserted fails the uniqueness check.
 | work a pass starts                             | in its first 100 s       | `PASS_BUDGET_SECONDS`                  |
 | pass deadline                                  | 420 s                    | `MAX_PASS_SECONDS`                     |
 
-The constants are in `server/knowledge/domain/vector_index.py` and the build's module.
+The constants are in `server/core/vectors/index/domain.py` and the build's module; the
+batch size, the spare keys and the dead-row bound are the document index's, in
+`server/knowledge/domain/vector_index.py`.
 The batch size, the rescoring bound and the recall floor are provisional until they are
 measured on a corpus of production size.
 
@@ -1169,13 +1182,13 @@ statement read `chunks` and never the index.
 namespace's ages computed by ClickHouse's clock, and the age of the newest beat of a
 process below the state table's migration. A process reads the beat once for every org
 and each org's rows once beside it, and keeps them 30 s
-(`vector_index_state.verified_states`): the rows are dropped with the beat, so no
+(`state.verified_states`): the rows are dropped with the beat, so no
 search decides on a state older than that. The rows are read with sequential
 consistency, so a `building` row or a `reset` another replica took before the read is
 in it, which is what the 31 s wait before a drop relies on. The read is only for an org
 that has a namespace whose method is `hnsw`: any other search costs the state read a
 write already shares. The rule is one function, `IndexState.refusal`
-(`server/knowledge/domain/vector_index.py`): the method is `hnsw`; the `build` row says
+(`server/core/vectors/index/domain.py`): the method is `hnsw`; the `build` row says
 `ready` and names the newest reset, the request's model and the query vector's width,
 with no erasure's drop to come; and the row was written in the last ten minutes and
 after that beat. The ages grow with the time since the read, so a stamp that goes stale
@@ -1251,7 +1264,7 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 | this process saw such a failure in the last 30 s                  | brute force | `failed`               | note       |
 | both statements returned a whole page                             | the index   | none                   | no         |
 
-When the state read a write shares (`vector_index_state.indexed_namespaces`) fails, no
+When the state read a write shares (`state.indexed_namespaces`) fails, no
 namespace is known to have an index: the search scans and names none in
 `vector_index_skipped`.
 
@@ -2001,6 +2014,8 @@ rows. When any replica is older, every Loom session turns the cache off when it 
   `server/core/schema/table_rebuild.py`: apply-time rewrites and rebuilds.
 - `server/core/vectors/codes_state.py`, `patch_parts.py`:
   vector read policy.
+- `server/core/vectors/index/`: the vector index engine (`IndexSpec`, the state
+  statements, the build).
 - `server/memory/store/rows.py`, `inserts.py`: the version-row builders.
 - `server/knowledge/domain/live_chunks.py`: `live_chunk_sql`, `LIVE_CHUNK_SQL_ALL`.
 - `server/erasure/store/census.py`: `_CENSUS`, `STEP_ONLY_TABLES`, `CANONICAL_OWNER_TABLES`,
