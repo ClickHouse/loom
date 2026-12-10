@@ -1862,13 +1862,15 @@ adds `select_sequential_consistency = 1` where it matters:
 - **Point reads after the caller's own write** (working memory, a document, a memory by
   key, a profile section) run inside `own_write_reads()`.
 - **Searches of a namespace written recently** (within
-  `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`; an empty pool
-  re-runs the search that way (`LOOM_CH_READ_YOUR_WRITES`). Under the Postgres authority
-  the search barrier's statement reads the write stamp of each namespace the barrier
-  captures, which every searched publication and direct write raises on the Postgres clock
-  ([storage authority](storage-authority.md#search)). A write is also known through
-  `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
-  the server's clock, before it answers.
+  `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`. An empty pool,
+  or a hit ingested within the window, re-runs the search that way while the wall budget
+  has time left (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
+  `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under
+  the Postgres authority the search barrier's statement reads the write stamp of each
+  namespace the barrier captures, which every searched publication and direct write
+  raises on the Postgres clock ([storage authority](storage-authority.md#search)). A write
+  is also known through `loom.namespace_write_keys`, one Keeper key per namespace that a
+  write sets, stamped by the server's clock, before it answers.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
 
@@ -1925,9 +1927,13 @@ single Keeper node, as in `deploy/clickhouse-config/keeper.xml`, needs nothing.
 - The server applies pending migrations at boot (`LOOM_BOOT_MIGRATE`). Set it to `false`
   for a branch server against a shared database. Every process serialises on the KeeperMap
   lock `loom._migration_lock`; a server without a Keeper is refused.
-- Every `ALTER` is sent with `alter_sync`, a mutating one also with `mutations_sync`, where
-  the user may change them. After a file the runner polls `system.mutations`; a failed
-  mutation, or one still running after `LOOM_MIGRATE_MUTATION_WAIT_S`, fails the file.
+- Every `ALTER` is sent with `alter_sync` where the user may change it. A statement that
+  mutates a loom table goes out with `mutations_sync = 0` (a `DELETE FROM` with
+  `lightweight_deletes_sync = 0`); the runner finds its mutation in `system.mutations` by
+  its command and polls it on every replica until it is done, before the next statement.
+  A failed mutation, or one still running after `LOOM_MIGRATE_MUTATION_WAIT_S`, fails the
+  file. The next run waits on a running one instead of issuing the statement again; a
+  failed one stops every run until it is removed with `KILL MUTATION`.
 - `-- loom: tolerate-error <code>` lets a statement that only some servers accept fail with
   that code (for example `MODIFY SETTING index_granularity` on OSS `ReplacingMergeTree`,
   code 472).

@@ -129,6 +129,19 @@ creates every view under the user running the migration
 (`DEFINER = CURRENT_USER`: the dump names its own user, which another server may not have), and waits for every mutation a file issues before
 recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
 
+**Long mutations.** A statement that mutates a loom table (`ALTER TABLE … UPDATE`,
+`DELETE`, `MATERIALIZE …`, a `DELETE FROM`) goes out without waiting; the runner finds
+the mutation it started in `system.mutations` by its command and polls it until it is
+done, before the next statement. A run that times out leaves the mutation running and
+the file unrecorded, and the next run waits on that mutation instead of issuing the
+statement again; a statement whose earlier mutation is done, or that was edited since,
+is issued again. Put a mutating command in a statement of its own: a statement that
+also holds a metadata command (`ADD INDEX …, MATERIALIZE INDEX …`) is issued again on a
+rerun, since `system.mutations` leaves the metadata command out. A failed mutation stops
+every run until its cause is fixed and it is removed with `KILL MUTATION`; the next run
+then issues the statement again.
+`parts_to_do` in `system.mutations` shows how far a mutation has got.
+
 **Pre-checks.** A file that must not run while the data holds something the file alone
 cannot see registers a check in `server/core/schema/prechecks.py`, keyed by its name
 without the number, so a renumbered file keeps it. The runner runs the check before the
