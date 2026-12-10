@@ -707,3 +707,103 @@ def test_an_mcp_call_sleeps_out_its_rate_limit_in_the_held_pool(
 
     assert asyncio.run(retry()) == admission.REQUESTS
     assert slept_in == [admission.HELD]
+
+
+def _rate_limited_pull(
+    monkeypatch: pytest.MonkeyPatch, during_sleep: Any = None
+) -> tuple[dict[str, Any], list[tuple[str, dict[str, int], dict[str, int]]]]:
+    """A real task.pull through `_call_tool` with no token, which the namespace tier
+    refuses once with a short retry hint. Returns the result and what the sleep, then the
+    handler, saw: the process slot and the org in-flight and held counts."""
+    import server.core.ratelimit as rl_mod
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call, mcp_outcome
+
+    seen: list[tuple[str, dict[str, int], dict[str, int]]] = []
+
+    def note() -> None:
+        running = admission.current()
+        seen.append(
+            (
+                running.slot if running else "",
+                dict(tenant_slots._IN_FLIGHT),
+                dict(tenant_slots._HELD),
+            )
+        )
+
+    async def inbox(payload: Any) -> Any:
+        note()
+        return base.output_model.model_construct()
+
+    async def sleep(_s: float) -> None:
+        note()
+        if during_sleep is not None:
+            during_sleep()
+
+    answers = [SimpleNamespace(allowed=False, retry_after_s=0.5)]
+
+    class _Limiter:
+        def check(self, *_a: Any, **_k: Any) -> Any:
+            return answers.pop() if answers else SimpleNamespace(allowed=True, retry_after_s=0.0)
+
+    base = OPERATIONS_BY_NAME["task.pull"]
+    op = dataclasses.replace(base, handler=inbox)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)
+    monkeypatch.setattr(mcp_call, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_call.asyncio, "sleep", sleep)
+    monkeypatch.setattr(rl_mod, "get_limiter", _Limiter)
+    monkeypatch.setattr(settings, "mcp_ratelimit_retry_max_wait_s", 2.0)
+
+    async def pull() -> dict[str, Any]:
+        args = {"org": "o", "namespace": "n", "inbox": "i", "wait_seconds": 0}
+        with admission.admitted(admission.Admission()), admission.entry():
+            return await mcp_call._call_tool(1, {"name": op.mcp_tool_name, "arguments": args})
+
+    return asyncio.run(pull()), seen
+
+
+@pytest.mark.usefixtures("_anonymous")
+def test_a_tokenless_mcp_call_sleeps_out_its_rate_limit_in_its_orgs_held_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call whose token names no org holds its org's slot from its authorization, so
+    the rate-limit wait moves both slots to the held pools and back."""
+    monkeypatch.setattr(tenant_slots, "_IN_FLIGHT", {})
+    monkeypatch.setattr(tenant_slots, "_HELD", {})
+    out, seen = _rate_limited_pull(monkeypatch)
+    assert out["result"]["isError"] is False, out
+    assert seen == [(admission.HELD, {}, {"o": 1}), (admission.REQUESTS, {"o": 1}, {})]
+    assert tenant_slots._IN_FLIGHT == {} and tenant_slots._HELD == {}
+
+
+@pytest.mark.usefixtures("_anonymous")
+def test_a_tokenless_mcp_call_whose_orgs_held_share_is_full_waits_as_a_request_and_runs_its_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the org's held share full, the wait stays in both request slots, so a request
+    arriving meanwhile finds no room and the admitted call's handler runs."""
+    monkeypatch.setattr(settings, "max_in_flight_requests", 1)
+    monkeypatch.setattr(settings, "tenant_max_concurrent_held", 1)
+    monkeypatch.setattr(settings, "replica_count", 1)
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(tenant_slots, "_IN_FLIGHT", {})
+    monkeypatch.setattr(tenant_slots, "_HELD", {"o": 1})  # another held call of the org
+    other = admission.Admission()
+    took: list[str] = []
+
+    def arrive() -> None:
+        if admission._room(admission.REQUESTS, 1):
+            other.take(admission.REQUESTS)
+        took.append(other.slot)
+
+    try:
+        out, seen = _rate_limited_pull(monkeypatch, arrive)
+    finally:
+        other.release_slot()
+    assert out["result"]["isError"] is False, out
+    assert took == [""]  # the request pool had no room
+    assert seen == [
+        (admission.REQUESTS, {"o": 1}, {"o": 1}),
+        (admission.REQUESTS, {"o": 1}, {"o": 1}),
+    ]
