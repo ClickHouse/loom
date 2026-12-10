@@ -242,6 +242,13 @@ def test_the_refreshable_rollups_and_the_rollup_reader() -> None:
         " now64(3)), now64(3) - toIntervalSecond(70)) AS fold_to\nSELECT\n"
     )
     assert cost.count(settle) == 2
+    unfolded = (
+        "        WHERE (org != '') AND (ts > since)"
+        " AND (((ts >= last_start) AND (ts < this_start) AND (ingested_at > last_mark))"
+        " OR ((ts >= this_start) AND (ts < next_start) AND (ingested_at > this_mark)))\n"
+        "    ), toDateTime64(0, 3)) AS first_unfolded,\n"
+    )
+    assert cost.count(unfolded) == 2
     assert (
         "WHERE (org != '') AND (ts > since) AND (ingested_at <= fold_to)"
         " AND (((ts >= last_start) AND (ts < this_start) AND (ingested_at > last_mark))"
