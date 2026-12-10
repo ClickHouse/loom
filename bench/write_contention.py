@@ -19,11 +19,12 @@ fake embedder and LLM.
   A search-document send inserts there while it holds its fence and heads.
 - `load` seeds ~2,000 memories in `org00/main` and 20 in each other namespace.
 - `run` drives the profile for `--seconds` and writes every answer's status and 5xx code to
-  `--out`, with the deletes that tombstoned a key, the host's most 1-minute load, its cores
-  and the most share of time its tasks all waited for memory, and the statements ClickHouse
-  refused for memory in the run's window. Under Postgres it waits once on an advisory lock
-  of its own past `deadlock_timeout`, so the window's log holds a wait the report must find,
-  and records the key of each user scope's refusal lock, so the report names a wait on one.
+  `--out`, with the deletes that tombstoned a key, the host's highest 1-minute load, its
+  cores and its highest memory stall (the share of time its tasks all waited for memory),
+  and the statements ClickHouse refused for memory in the run's window. Under Postgres it
+  waits once on an advisory lock of its own past `deadlock_timeout`, so the window's log
+  holds a wait the report must find, and records the key of each user scope's refusal lock,
+  so the report names a wait on one.
 - `report` reads a run and the probe lines and Postgres log lines of the run's window, and
   prints the gate: every op under 1% 503s, no other 5xx or dropped connection, no
   `ADMISSION_CONTENDED`, no statement ClickHouse refused, a host load under its cores and a
@@ -314,12 +315,15 @@ async def _postgres_facts() -> dict[str, Any]:
             name: await conn.fetchval("SELECT current_setting($1)", name)
             for name in [*PG_LOG_SETTINGS, "log_line_prefix"]
         }
-        refusal_locks = {}
-        for org in ORGS:
-            for user in ["-", *USERS]:
-                scope = refusals._scope("user_id", org, user)
-                key = await conn.fetchval("SELECT hashtextextended($1, 0)", scope)
-                refusal_locks[advisory_key(key)] = f"{org}/{user}"
+        users = {
+            refusals._scope("user_id", org, user): f"{org}/{user}"
+            for org in ORGS
+            for user in ["-", *USERS]
+        }
+        rows = await conn.fetch(
+            "SELECT s, hashtextextended(s, 0) AS key FROM unnest($1::text[]) AS s", list(users)
+        )
+        refusal_locks = {advisory_key(row["key"]): users[row["s"]] for row in rows}
     finally:
         await conn.close()
     return {
@@ -331,8 +335,9 @@ async def _postgres_facts() -> dict[str, Any]:
 
 async def _logged_wait() -> None:
     """Wait 500 ms on an advisory lock another connection holds: Postgres logs the wait
-    at 200 ms, and a report that does not find it read no log of this run. The waiter's
-    lock timeout is far past both, so a waiter the host wakes late still logs it."""
+    at 200 ms, and a report that does not find it read no log of this run. A waiter the
+    host first runs after the holder's 500 ms is granted the lock and logs nothing, so the
+    report refuses that run."""
     import asyncpg
 
     from server.settings import settings

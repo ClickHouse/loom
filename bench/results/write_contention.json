@@ -1,7 +1,7 @@
 {
  "harness": "bench/write_contention.py",
  "setup": {
-  "host": "32 cores, shared with other workloads; each run started at a 1-minute load under 16 and a memory stall under 1%, and a run whose load reached 32 or whose memory stall reached 5% was taken again (host_load_1m_max, host_memory_stall_pct_max per run)",
+  "host": "32 cores, shared with other workloads (host_load_1m_max, host_memory_stall_pct_max per run); a run that gave no verdict for its host was taken again",
   "clickhouse": "clickhouse/clickhouse-server:latest (26.11.15.10) in Docker, data on a 6 GiB tmpfs, max_server_memory_usage 3 GiB, container 9 GiB",
   "postgres": "postgres:16 in Docker, data on tmpfs, fsync, synchronous_commit and full_page_writes off, no standby, max_connections 400, log_lock_waits on, deadlock_timeout 200ms, log_timezone UTC",
   "providers": "fake embedder and LLM",
@@ -1577,6 +1577,183 @@
      "max_ms": 144.2,
      "status": {
       "200": 101
+     },
+     "codes_5xx": {},
+     "messages_5xx": {}
+    }
+   }
+  }
+ ],
+ "excluded_runs": [
+  {
+   "excluded_because": "its 1-minute load reached 33.5 on the 32 cores; taken before `run` recorded the host's cores and memory stall, so its gate has no host bar",
+   "authority": "clickhouse",
+   "mode": "users",
+   "processes": 2,
+   "requests": 2024,
+   "rps": 18.0,
+   "host_load_1m_max": 33.5,
+   "clickhouse_memory_refusals": 0,
+   "deletes": {
+    "tombstoned": 87,
+    "missed": 1,
+    "failed": 0
+   },
+   "share_503_pct": {
+    "memory.bulk_set": 0.0,
+    "memory.delete": 0.0,
+    "memory.get": 0.0,
+    "memory.pin": 0.0,
+    "memory.search": 0.32,
+    "memory.set": 0.22,
+    "working_memory.get": 0.0,
+    "working_memory.set": 0.0
+   },
+   "codes_5xx": {
+    "memory.search": {
+     "BACKEND_UNAVAILABLE": 1
+    },
+    "memory.set": {
+     "BACKEND_UNAVAILABLE": 1
+    }
+   },
+   "admission_contended": 0,
+   "pg_log_lines_read": null,
+   "lock_waits_over_200ms": {},
+   "gated_lock_wait_ms": {
+    "n": 0
+   },
+   "commit_hold_ms": {
+    "n": 0
+   },
+   "bulk_commit_hold_ms": {
+    "n": 0
+   },
+   "send_fence_hold_ms": {
+    "n": 639,
+    "p50": 190.3,
+    "p99": 624.5,
+    "max": 21335.2
+   },
+   "send_head_lock_hold_ms": {
+    "n": 0
+   },
+   "commits_rolled_back": {
+    "commit": {
+     "of": 0,
+     "by_error": {}
+    },
+    "bulk_commit": {
+     "of": 0,
+     "by_error": {}
+    }
+   },
+   "bulk_returns_to_verdicts": null,
+   "gate": {
+    "under_1pct_503": true,
+    "no_other_5xx": true,
+    "no_transport_error": true,
+    "no_admission_contended": true,
+    "clickhouse_unsaturated": true,
+    "passed": true
+   },
+   "pg_log_settings": {},
+   "seed": 87887528,
+   "window": [
+    1796897152.2919838,
+    1796897264.9408169
+   ],
+   "ops": {
+    "memory.bulk_set": {
+     "calls": 52,
+     "p50_ms": 2191.3,
+     "p99_ms": 37349.9,
+     "status": {
+      "200": 52
+     },
+     "codes_5xx": {},
+     "messages_5xx": {}
+    },
+    "memory.delete": {
+     "calls": 88,
+     "p50_ms": 605.3,
+     "p99_ms": 2109.3,
+     "status": {
+      "200": 88
+     },
+     "codes_5xx": {},
+     "messages_5xx": {}
+    },
+    "memory.get": {
+     "calls": 932,
+     "p50_ms": 40.0,
+     "p99_ms": 410.8,
+     "status": {
+      "200": 932
+     },
+     "codes_5xx": {},
+     "messages_5xx": {}
+    },
+    "memory.pin": {
+     "calls": 52,
+     "p50_ms": 495.3,
+     "p99_ms": 1491.1,
+     "status": {
+      "200": 52
+     },
+     "codes_5xx": {},
+     "messages_5xx": {}
+    },
+    "memory.search": {
+     "calls": 313,
+     "p50_ms": 160.5,
+     "p99_ms": 1018.4,
+     "status": {
+      "200": 312,
+      "503": 1
+     },
+     "codes_5xx": {
+      "BACKEND_UNAVAILABLE": 1
+     },
+     "messages_5xx": {
+      "BACKEND_UNAVAILABLE": [
+       "Session protection state could not be confirmed; retry shortly"
+      ]
+     }
+    },
+    "memory.set": {
+     "calls": 449,
+     "p50_ms": 501.7,
+     "p99_ms": 2102.8,
+     "status": {
+      "200": 448,
+      "503": 1
+     },
+     "codes_5xx": {
+      "BACKEND_UNAVAILABLE": 1
+     },
+     "messages_5xx": {
+      "BACKEND_UNAVAILABLE": [
+       "Session protection state could not be confirmed; retry shortly"
+      ]
+     }
+    },
+    "working_memory.get": {
+     "calls": 64,
+     "p50_ms": 16.9,
+     "p99_ms": 242.2,
+     "status": {
+      "200": 64
+     },
+     "codes_5xx": {},
+     "messages_5xx": {}
+    },
+    "working_memory.set": {
+     "calls": 74,
+     "p50_ms": 16.6,
+     "p99_ms": 146.6,
+     "status": {
+      "200": 74
      },
      "codes_5xx": {},
      "messages_5xx": {}

@@ -1793,21 +1793,19 @@ longer. The ClickHouse authority on the same build is the control.
 - **Bulk returns**: the passes a `memory.bulk_set` call made through its verdicts after its
   first, under Postgres; a ClickHouse-only batch writes once.
 - **Saturation**: each run counts the statements ClickHouse refused for memory in its window
-  and records the host's most 1-minute load, its cores and its most memory stall (the share
-  of 10 seconds in which every runnable task waited for memory, from Linux's pressure stall
-  information); the gate gives no pass to a run with a refusal or an uncounted one, or whose
-  load reached the cores or memory stall 5% (a saturated host is no verdict), and fails one
-  with any 5xx but a 503 or a dropped connection.
+  and records the host's highest 1-minute load, its cores and its highest memory stall (the
+  share of 10 seconds in which every runnable task waited for memory, from Linux's pressure
+  stall information); the gate gives no pass to a run with a refusal or an uncounted one,
+  or whose load reached the cores or memory stall 5% (a saturated host is no verdict), and
+  fails one with any 5xx but a 503 or a dropped connection.
 
 The report reads only the probe and Postgres log lines of the run's window. The runs used
 one host with 32 cores shared with other workloads, ClickHouse 26.11 in Docker with 3 GiB of
 memory and its data on a 6 GiB tmpfs (a run writes more than 2 GiB), `postgres:16` with no
 standby on tmpfs with `fsync`, `synchronous_commit` and `full_page_writes` off, the fake
 embedder and LLM, the background workers on the first process, and fresh stores for each run
-of 90 seconds, with up to 400 Postgres connections. Each run started on a host with a
-1-minute load under 16 and a memory stall under 1%; the three runs whose load reached 32 or
-whose memory stall reached 5% were taken again, and the table holds the run that passed
-both. No run had a statement refused for memory. Times in ms, every figure in
+of 90 seconds, with up to 400 Postgres connections. A run that gave no verdict for its host
+was taken again. No run had a statement refused for memory. Times in ms, every figure in
 [`bench/results/write_contention.json`](../../bench/results/write_contention.json):
 
 | Authority  | Processes | User ids | Requests a second | Most load | Most memory stall % | ClickHouse memory refusals | Forgets    | Most 503s (op) | `memory.set` p50 / p99 | 503 codes                                  | Gated waits over 200 ms | Postgres log lines read | Commit hold p50 / p99 | Bulk commit hold p50 / p99 | Send fence hold p50 / p99 | Slowest `memory.bulk_set` / send fence hold | Send head hold p50 / p99 | Commits rolled back (single / bulk) | Rolled back on                  | Bulk returns to verdicts | Gate   |
@@ -1845,17 +1843,18 @@ slowed send holding its fence 178 to 187 ms at p50 and 793 ms at most, the slowe
 `memory.bulk_set` at 4.6 to 7.7 s, and 114 to 169 forgets a run. Its writes take no
 namespace-wide lock and reach no verdict again at commit: same-key writes wait on the key's
 fence, and a write takes one stripe of each refusal scope (a forget every stripe of its
-user's), so the slowed send holds back only the writes that share a stripe with it.
+user's), so the slowed send holds back the writes that share a stripe with it and every
+forget of its user. With every user id at `'-'` a forget therefore waits for every write in
+flight in its org: `memory.delete` reached 4,191 and 3,187 ms at p99 in those runs, against
+1,531 and 1,651 ms with the writes spread, where under Postgres the `'-'` runs show no such
+rise.
 
-A host that swaps stalls every statement, which is why a run with a memory stall gives no
-verdict. In one run taken before the harness sampled the memory stall, with the host's load
-at most 27.9, every ClickHouse statement, a one-row insert among them, took 4 to 10 s for
-about 30 s near the run's end: a send held its fence 8.5 s, a `memory.bulk_set` took 26 s, a
-session protection proof passed its 5 s deadline (`BACKEND_UNAVAILABLE`), and the run's
-window outlasted its 90 seconds by 19 s. A repeat that sampled the host stalled the same way
-while the host's memory stall stood at 20 to 28% (its load passed the cores too): statements
-of 5 to 31 s with almost no CPU or I/O wait in `system.query_log`, and a send that held its
-fence 4.3 s. No run in the table stalled: its slowest fence hold was under 0.8 s.
+A saturated host stalls every statement, which is why such a run gives no verdict. The run
+under `excluded_runs` in the same file, taken before the harness recorded the host's cores
+and memory stall, ran at a load of 33.5 on the 32 cores: a send held its fence 21.3 s, a
+`memory.bulk_set` took 37.3 s, `memory.set` and `memory.search` each answered one
+`BACKEND_UNAVAILABLE`, and the run's window outlasted its 90 seconds by 22.6 s. No run in
+the table stalled: its slowest fence hold was under 0.8 s.
 
 ```bash
 # Postgres: log_lock_waits=on, deadlock_timeout=200ms, log_timezone=UTC and the default
