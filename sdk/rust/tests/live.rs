@@ -4,6 +4,109 @@ use clickhouse_loom::{
 };
 use serde_json::json;
 
+#[tokio::test]
+#[ignore = "requires the authenticated integration server and disposable tenant tokens"]
+async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_single_finish() {
+    use clickhouse_loom::{MemoryDeleteInput, RunBeginInput, RunGetInput, RunRelianceInput};
+    let base_url = std::env::var("LOOM_RUST_LIVE_BASE_URL").unwrap();
+    let org = std::env::var("LOOM_RUST_LIVE_ORG").unwrap();
+    let admin_token = std::env::var("LOOM_RUST_LIVE_ADMIN_TOKEN").unwrap();
+    let writer_token = std::env::var("LOOM_RUST_LIVE_WRITER_TOKEN").unwrap();
+    let other_token = std::env::var("LOOM_RUST_LIVE_OTHER_TOKEN").unwrap();
+    let admin = client(&base_url, &org, "rust-live", &admin_token);
+    admin
+        .namespace_register(NamespaceRegisterInput::new("sdk@example.test"))
+        .await
+        .unwrap();
+    let root = client(&base_url, &org, "rust-live", &writer_token);
+    let mut task = root
+        .start_run_with_options(
+            RunBeginInput::new("Read the recorded task preference")
+                .user_id("task-user")
+                .session_id("task-session"),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap();
+    let key = format!("run-handle/{}", uuid::Uuid::new_v4());
+    let value = format!("The task {key} uses a single recorded preference.");
+    let saved = task
+        .client()
+        .memory_set(MemorySetInput::new(&key, value.clone()))
+        .await
+        .unwrap();
+    assert!(!saved.noop);
+    let stored = task
+        .client()
+        .memory_get(MemoryGetInput::new(&key))
+        .await
+        .unwrap();
+    assert_eq!(stored.value, Some(json!(value)));
+    assert_eq!(stored.user_id.as_deref(), Some("task-user"));
+    assert_eq!(stored.session_id.as_deref(), Some("task-session"));
+    task.delivered([key.as_str()]).unwrap();
+    task.used([key.as_str(), "unserved-key"]).unwrap();
+    let done = task
+        .complete("The recorded preference answers the task")
+        .await
+        .unwrap();
+    assert_eq!(done.filtered_out, ["unserved-key"]);
+    assert_eq!(done.result.data.used_applied, 1.into());
+    let before = root.run_get(RunGetInput::new(task.id())).await.unwrap();
+    assert!(before.found);
+    let row = before.run.as_ref().unwrap();
+    assert_eq!(row.user_id.as_deref(), Some("task-user"));
+    assert_eq!(row.session_id.as_deref(), Some("task-session"));
+    assert_eq!(
+        row.memories_used.as_ref().unwrap(),
+        std::slice::from_ref(&key)
+    );
+    assert!(before.memories_written.contains(&key));
+    let reliance = root
+        .run_reliance(RunRelianceInput::new(task.id()))
+        .await
+        .unwrap();
+    assert!(reliance.found);
+    assert!(reliance.items.iter().any(|item| item.key == key));
+    assert!(task.complete("again").await.is_err());
+    let after = root.run_get(RunGetInput::new(task.id())).await.unwrap();
+    assert_eq!(before.run, after.run);
+    let unrelated = client(&base_url, &org, "other", &other_token);
+    assert!(
+        !unrelated
+            .run_get(RunGetInput::new(task.id()))
+            .await
+            .unwrap()
+            .found
+    );
+    assert!(
+        !unrelated
+            .run_reliance(RunRelianceInput::new(task.id()))
+            .await
+            .unwrap()
+            .found
+    );
+    let deleted = root
+        .memory_delete(
+            MemoryDeleteInput::new(&key)
+                .user_id("task-user")
+                .session_id("task-session"),
+        )
+        .await
+        .unwrap();
+    assert!(deleted.found);
+    assert!(deleted.tombstoned);
+    let cleaned = root
+        .memory_get(
+            MemoryGetInput::new(&key)
+                .user_id("task-user")
+                .session_id("task-session"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleaned.found, Some(false));
+}
+
 fn client(base_url: &str, org: &str, namespace: &str, token: &str) -> Client {
     Client::builder(org, namespace, "rust-live")
         .base_url(base_url)
