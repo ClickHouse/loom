@@ -143,7 +143,7 @@ async def test_the_backfilled_clause_deletes_by_stamp_and_holds_a_lengthening(ch
         TABLE,
         frozenset({RETENTION}),
         TableState(TABLE),
-        lightweight=True,
+        lightweight=frozenset({TABLE}),
         gauges=defaultdict(dict),
     )
     assert outcome.get("restamped"), outcome

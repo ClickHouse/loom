@@ -3740,6 +3740,9 @@ type SkillDeleteOutput = wire.SkillDeleteOutput
 // SkillEvidence is a model used by Loom operations.
 type SkillEvidence = wire.SkillEvidence
 
+// SkillEvidenceEntry is a model used by Loom operations.
+type SkillEvidenceEntry = wire.SkillEvidenceEntry
+
 // SkillFetchSubject is a model used by Loom operations.
 type SkillFetchSubject = wire.SkillFetchSubject
 
