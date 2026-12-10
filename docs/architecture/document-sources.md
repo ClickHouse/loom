@@ -573,26 +573,35 @@ form carries the member's actor and is never retired. A source assigned again un
 name takes a new id, so it owns none of the earlier source's addresses.
 
 Under the namespace's source lease the request writes the row inactive and queues one
-retirement entry with `reason` `removed`, filed under the namespace itself. It then
-takes the source's turn lease and retires the copies in pages of up to 500, the bound of
+retirement entry with `reason` `removed`, filed under the namespace itself. It then takes
+the source's turn lease and retires the copies in pages of up to 500, the bound of
 `knowledge.bulk_delete`, for at most 20 seconds. Each page is one commit and one
-`knowledge.delete` audit row that carries the source id, the count and the reason. The
-answer's `documents_pending` is the number of copies still live. A sync turn in flight
-holds the turn lease, so the request retires nothing and the worker finishes. A lease or
-a page that fails in the request is logged and the request still answers the count: the
-row is already inactive and the entry queued, so the removal stands and the worker
-finishes. The op's latency budget prices this request as its `assigned` shape, apart
-from every other removal.
+`knowledge.delete` audit row that carries the source id, the count and the reason. Under the
+Postgres authority the copies also include those a sync turn committed whose publication to
+ClickHouse is still owed or parked: each is retired from its newest commit, in pages after
+the ones ClickHouse lists. The answer's `documents_pending` is the number of copies still
+live. Under the Postgres authority it adds the owed copies left, up to 500, and it can count
+a copy too many, never too few: a copy whose tombstone is committed but not yet published
+still counts. A sync turn in flight holds the turn lease, so the request retires nothing and
+the worker finishes. A lease or a page that fails in the request is logged and the request
+still answers the count: the row is already inactive and the entry queued, so the removal
+stands and the worker finishes. The op's latency budget prices this request as its
+`assigned` shape, apart from every other removal.
 
-The `knowledge_source_retire` worker retires the rest the same way, under the turn lease
-and inside its pass bound. It clears the entry only when a scan of the range finds no
-live copy and the entry is older than a sync turn's bound plus 60 seconds
-(`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` + 60 s), so a turn that began before the
-removal cannot write a copy after the entry is gone. While the entry is pending, a
-source of that name is refused with 409 `SOURCE_RETIRING`, by `worker_assign`, `add` and
-the sealed registration alike. Once it is cleared the name is free. Retiring a
-namespace's sources queues the same entry for each assigned source, and the namespace's
-erasure removes the entry with the namespace's other state.
+The `knowledge_source_retire` worker retires the rest the same way, under the turn lease and
+inside its pass bound. It clears the entry only when the entry is older than a sync turn's
+bound plus 60 seconds (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` + 60 s), so a turn that
+began before the removal cannot write a copy after the entry is gone, and a scan of the
+range finds no live copy. Under the Postgres authority it first reads that no newest commit
+of the range written by the sync still waits on its publication, a tombstone included, so an
+owed live version cannot land in ClickHouse after the entry is gone with nothing over it. A
+retirement's tombstone that stays parked keeps the entry pending until an operator publishes
+it ([knowledge documents](storage-authority.md#knowledge-documents)), as does one owed in an
+org that is not active. While the entry is pending, a source of that name is refused with
+409 `SOURCE_RETIRING`, by `worker_assign`, `add` and the sealed registration alike. Once it
+is cleared the name is free. Retiring a namespace's sources queues the same entry for each
+assigned source, and the namespace's erasure removes the entry with the namespace's other
+state.
 
 No search hit and no read of a copy remains when `remove` returns, for a source of up to
 about 5,000 copies with no sync turn in flight. Otherwise none remains within one turn's

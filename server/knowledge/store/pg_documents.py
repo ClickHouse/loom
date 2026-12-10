@@ -632,6 +632,45 @@ async def owed_ending(org: str, namespace: str, suffix: str) -> Literal["parked"
     return "parked" if row["parked"] else "owed" if row["owed"] else ""
 
 
+async def owed_heads(
+    org: str,
+    namespace: str,
+    prefix: str,
+    actor: str,
+    after: str,
+    limit: int,
+    *,
+    tombstones: bool,
+) -> list[str]:
+    """The addresses under `prefix` and past `after`, in order and at most `limit`, whose
+    head `actor` wrote and whose head's own delivery is owed or parked: live heads only,
+    or tombstones too. The head decides, so an older delivery under a newer head is not
+    named. One range of the deliveries' primary key; each match reads its head's whole
+    row for the actor, so `limit` also bounds the document text read."""
+    if pg.unstorable([org, namespace, prefix, after]):
+        return []  # no delivery holds what Postgres cannot store
+    # The columns compare bytewise (COLLATE "C"), so the prefix's range ends where its
+    # last character, always ':', is raised by one.
+    end = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    live = "" if tombstones else "AND NOT h.deleted "
+    rows = await pg.fetch(
+        "SELECT d.source_uri FROM loom.knowledge_deliveries d "
+        "JOIN loom.knowledge_heads h ON h.org = d.org AND h.namespace = d.namespace "
+        "AND h.source_uri = d.source_uri AND h.version = d.version "
+        "WHERE d.org = $1 AND d.namespace = $2 AND d.source_uri >= $3 AND d.source_uri < $4 "
+        f"AND d.source_uri > $5 AND NOT d.settled {live}AND h.row->>'actor' = $6 "
+        "ORDER BY d.source_uri LIMIT $7",
+        org,
+        namespace,
+        prefix,
+        end,
+        after,
+        actor,
+        limit,
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
 async def backlog(cap: int) -> pg_pipeline.Backlog:
     """The knowledge deliveries owed, for the pipeline gauges: not parked (up to `cap`),
     parked, and the age of the oldest owed one by its head's commit."""
