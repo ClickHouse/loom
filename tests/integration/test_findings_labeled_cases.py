@@ -189,15 +189,11 @@ async def conflicting_records(ns: _Ns) -> None:
         memory_type="semantic",
     )
     assert second["conflict_verdict"] == "conflict", second
-
-    async def flagged() -> int:
-        """The namespace's rows flagged as conflicting."""
-        return ns.count(
-            "SELECT count() FROM loom.memory FINAL WHERE org = {org:String} "
-            "AND namespace = {ns:String} AND tombstoned_at IS NULL AND status = 'conflicted'"
-        )
-
-    n = await eventually(flagged, description="the pair is flagged")
+    # Both flags are written before memory.set answers.
+    n = ns.count(
+        "SELECT count() FROM loom.memory FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND tombstoned_at IS NULL AND status = 'conflicted'"
+    )
     assert n == 2, f"{n} rows are flagged as conflicting: only the pair may be"
 
 
