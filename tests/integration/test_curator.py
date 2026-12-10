@@ -25,12 +25,14 @@ from typing import Any
 import pytest
 
 from server.core import ch_params
+from server.core.ch import query_tag
 from server.knowledge.app import document_state
 from server.knowledge.app.gap_drafts import BuiltGap
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.gaps import gap_id, normalize_query
 from server.memory.app import curator_citing, curator_drafts, curator_questions, curator_status
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as curator_store
 from server.memory.store import learnings as learnings_store
 from server.memory.workers import curator as worker
@@ -929,6 +931,72 @@ async def test_definitions_that_name_no_document_do_not_fill_the_scan(
     assert _listed(stale) == [
         (f"citing/{n:05d}", "source_gone", f"document:kb://missing-{n}.md") for n in (2, 1, 0)
     ]
+
+
+def _plant_documents(ch_client: Any, o: _Org, namespace: str, count: int) -> None:
+    """Write `count` shared documents of the namespace as rows, in one part, document
+    `n` at the address `kb://copy-<n>.md`."""
+    stamp = time.time_ns()
+    ch_client.insert(
+        "loom.documents",
+        [
+            [o.org, namespace, f"kb://copy-{n:05d}.md", f"Copy {n}", "Text.", stamp + n]
+            for n in range(count)
+        ],
+        column_names=["org", "namespace", "source_uri", "title", "content", "version"],
+    )
+
+
+async def test_the_locate_reads_the_documents_the_definitions_name_and_no_other(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+) -> None:
+    """Fails when the locate reads the namespace's document rows where no definition
+    names one, or reads all of them to find the one a definition names: its read grows
+    with the namespace's facts, not with its documents (`system.query_log`)."""
+    team = await org.namespace("off")
+    _plant_facts(
+        ch_client, org, team, 3, prefix="citing", grounding="cited", evidence=_cites_missing
+    )
+
+    async def located() -> tuple[list[str], int]:
+        """The sources of the located rows, and the rows the statement read."""
+        tag = f"citing-locate-{uuid.uuid4().hex}"
+        with query_tag(tag):
+            rows = await curator_store.citing_rows(
+                org.org, team, statuses=SERVED_STATUSES, limit=curator_store.SCAN_CAP + 1
+            )
+        ch_client.command("SYSTEM FLUSH LOGS query_log")
+        read = ch_client.query(
+            "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' "
+            "AND position(log_comment, {tag:String}) > 0",
+            parameters={"tag": tag},
+        ).result_rows
+        assert len(read) == 1, read
+        return [str(r["source_resource_id"]) for r in rows], int(read[0][0])
+
+    # The read counts whole granules of the facts' table, which other namespaces'
+    # rows share, so each read is compared with the read before any document: the
+    # documents outnumber what a write beside this test adds to those granules.
+    _, without = await located()
+    documents = 40_000
+    _plant_documents(ch_client, org, team, documents)
+    sources, read = await located()
+    assert sources == ["", "", ""] and read - without < documents // 2, (read, without)
+
+    _plant_facts(
+        ch_client,
+        org,
+        team,
+        1,
+        prefix="defined",
+        memory_type="definition",
+        source_resource_id="kb://copy-02500.md",
+    )
+    # The key range of the one address in each part of the documents' table.
+    sources, read = await located()
+    assert sources[0] == "kb://copy-02500.md" and len(sources) == 4
+    assert read - without < documents // 2, (read, without)
 
 
 async def test_past_the_cap_only_the_citing_kinds_are_cut(

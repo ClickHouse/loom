@@ -111,15 +111,20 @@ _SHOWN_CHARS_SQL = """
 
 # The served facts of the namespace-wide scope that can go stale with a document: those
 # graded `cited`, and the definitions whose source is the address of a document row of
-# the namespace, read by the documents' sort key. A definition whose source is a gap id
-# or a query group is no part of the scan. No value and no `evidence` is read under
-# FINAL.
+# the namespace. A definition whose source is a gap id or a query group is no part of
+# the scan. The document rows are looked up by the sources the namespace's definitions
+# name, a set of keys of the documents' sort key, so the read grows with the
+# namespace's facts and not with its documents; any version of a definition names a
+# key, which only widens the lookup. No value and no `evidence` is read under FINAL.
 _CITING_ROWS_SQL = (
     "SELECT toString(memory_id) AS id, version, grounding, memory_type, source_resource_id "
     f"{_LIVE} AND user_id = '-' AND session_id = '-' "
     "AND (grounding = 'cited' OR (memory_type = 'definition' AND source_resource_id != '' "
     "AND source_resource_id IN (SELECT source_uri FROM loom.documents "
-    "WHERE org = {org:String} AND namespace = {ns:String}))) "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri IN (SELECT source_resource_id FROM loom.memory "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND memory_type = 'definition' AND source_resource_id != '')))) "
     "ORDER BY version DESC, memory_id LIMIT {lim:UInt32}"
 )
 
