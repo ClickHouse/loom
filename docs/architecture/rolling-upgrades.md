@@ -3054,6 +3054,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      record without a location keeps nothing, and the mixed-version gate does not check
      this rule.
 
+166. **A document hit's source freshness `not_syncing`** (no migration): on a hit of a
+     copy a source's worker keeps, N serves `use_guidance.freshness.source` as
+     `unchanged`, `not_syncing` or `unknown` from the source's sync state, and
+     `not_applicable` on a writer's own document. N-1 serves `unknown` for every
+     document hit. The value is derived on each read and stored in no row, blob or
+     parked page, so N-1 never reads `not_syncing`; while both builds serve, the same
+     hit can read `not_syncing` from N and `unknown` from N-1. A client generated with
+     a closed enum reads the value once it is regenerated. Nothing runs after the
+     rollout, and a rollback needs no step. `tests/unit/test_knowledge_use_guidance.py`
+     checks the value, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
