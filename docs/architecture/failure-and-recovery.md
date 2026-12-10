@@ -440,7 +440,7 @@ Details are in [ClickHouse](clickhouse.md#vector-storage).
 ### Search cost per tenant
 
 With no vector index a search costs the size of the namespaces it reads, so one org can take
-the vector scans every other org waits on. Two bounds keep that cost per tenant
+the vector scans every other org waits on. Three bounds keep that cost per tenant
 (`server/core/tenant_slots.py`, `server/memory/app/scan_ceiling.py`):
 
 - **Vector-scan slots.** An org starts no new request scanning memory vectors while
@@ -480,6 +480,22 @@ the vector scans every other org waits on. Two bounds keep that cost per tenant
   a failed count, carries no flag. The count's lifetime and bounds are the
   `LOOM_NAMESPACE_SCAN_SIZE_*` settings in the [configuration
   reference](../reference/configuration.md).
+- **Scope ceiling.** Past `LOOM_SEARCH_SCOPE_CEILING_ROWS` vector rows (default 1,000,000;
+  0 = off), a `memory.search` or `memory.search_trace` that reads the whole namespace
+  answers 422 `SCOPE_TOO_LARGE` with `field: read_scope`, before its slot or any model
+  call. A search reads the whole namespace when it has scope `private`, no agent (or `*`,
+  `-`), and no `user_id`, `session_id` or `session_ids`; a read scope narrower than the
+  namespace sets them. The bound judges the request's shape, not the rows it reads: a
+  narrowed search serves whatever it matches, so naming an agent that is the namespace's
+  only writer, or `session_ids: ["-"]` over rows written with no session, scans as much as
+  the refused search. It is judged on the flag's count, so a process's first such search,
+  or one after a failed count, serves. Deletes keep tombstone rows and do not bring a
+  namespace back under the line; an org admin's `erasure.request` over a `namespace_list`
+  with `purge: true` does, and a narrowed read serves either way. Ops that search inside,
+  such as `memory.ask` and `context.pack`, are not refused. The dashboard's header search
+  and a Memories search with no agent filter read the whole namespace, so past the line
+  the header search says to filter the Memories list by agent and the Memories list shows
+  the refusal's message; an agent filter on the Memories list narrows its search.
 
 ### Measuring
 

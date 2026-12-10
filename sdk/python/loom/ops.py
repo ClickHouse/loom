@@ -285,6 +285,7 @@ OpName = Literal[
     "memory.changes",
     "memory.clear",
     "memory.consolidate",
+    "memory.consolidate_apply",
     "memory.copy_rule.delete",
     "memory.copy_rule.list",
     "memory.copy_rule.run",
@@ -746,6 +747,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.changes",
     "memory.clear",
     "memory.consolidate",
+    "memory.consolidate_apply",
     "memory.copy_rule.delete",
     "memory.copy_rule.list",
     "memory.copy_rule.run",
@@ -3873,6 +3875,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "stable",
         15000,
+        True,
+        False,
+    ),
+    "memory.consolidate_apply": OpSpec(
+        "memory.consolidate_apply",
+        "MemoryConsolidateApplyInput",
+        "MemoryConsolidateApplyBody",
+        "MemoryConsolidateApplyOutput",
+        True,
+        "writer",
+        "experimental",
+        35000,
         True,
         False,
     ),
@@ -11208,6 +11222,7 @@ class CuratorProposals(TypedDict, total=False):
     decided_7d: NotRequired[int]
     over_scan_cap: NotRequired[bool]
     with_opinion: NotRequired[int]
+    opinion_withheld: NotRequired[int]
     unavailable: NotRequired[str]
 
 
@@ -11257,6 +11272,7 @@ class CuratorOpinions(TypedDict, total=False):
     "The opinions on the namespace's pending proposals, the newest proposal first."
 
     items: NotRequired[list["CuratorOpinion"]]
+    withheld: NotRequired[list["CuratorWithheldOpinion"]]
     unavailable: NotRequired[str]
 
 
@@ -11269,13 +11285,21 @@ class CuratorOpinion(TypedDict, total=False):
     reason: Required["CuratorCode"]
     guide_revision: Required[int]
     prompt_version: Required[int]
-    earlier_guide: NotRequired[bool]
 
 
 class CuratorCode(TypedDict, total=False):
     "A code of a closed set and the words for it, the same on every surface."
 
     code: Required[str]
+    title: Required[str]
+
+
+class CuratorWithheldOpinion(TypedDict, total=False):
+    "A pending proposal whose stored opinion is not served: the model read other text"
+
+    memory_id: Required[str]
+    memory_key: Required[str]
+    reason: Required[str]
     title: Required[str]
 
 
@@ -15218,6 +15242,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     kind: Required[str]
     credential_mode: NotRequired[str]
     owned_by_caller: NotRequired[bool]
+    paused: NotRequired[bool]
     access: NotRequired[str]
     crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
@@ -15237,6 +15262,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
+    assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -15285,9 +15311,23 @@ class KnowledgeSourceWorker(TypedDict, total=False):
     profile_digest: NotRequired[str]
     connection_id: NotRequired[Optional[str]]
     connection_generation: NotRequired[str]
+    status: NotRequired[Optional[str]]
+    last_synced_at: NotRequired[Optional[str]]
+    requested_at: NotRequired[Optional[str]]
+    resources: NotRequired[Optional[list[str]]]
 
 
 WorkerMode = Literal["live", "snapshot", "selected_refresh"]
+
+
+class KnowledgeSourceAssignment(TypedDict, total=False):
+    "What the subject that assigned a source to a worker subject wrote for it, answered"
+
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: Required[bool]
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
@@ -15317,6 +15357,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     kind: Required[str]
     credential_mode: NotRequired[str]
     owned_by_caller: NotRequired[bool]
+    paused: NotRequired[bool]
     access: NotRequired[str]
     crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
@@ -15510,6 +15551,7 @@ class KnowledgeSourceRemoveBody(TypedDict, total=False):
 class KnowledgeSourceRemoveOutput(TypedDict, total=False):
     name: Required[str]
     documents_pending: NotRequired[int]
+    copies: NotRequired[str]
 
 
 class KnowledgeSourceRotateInput(TypedDict, total=False):
@@ -15559,6 +15601,7 @@ class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
     name: Required[str]
     enabled: NotRequired[bool]
     starts_after: NotRequired[str]
+    copies: NotRequired[str]
 
 
 class KnowledgeSourceUpdateInput(TypedDict, total=False):
@@ -15574,6 +15617,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
     mine_decisions: NotRequired[Optional[bool]]
+    paused: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -15589,6 +15633,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
     mine_decisions: NotRequired[Optional[bool]]
+    paused: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -15600,6 +15645,9 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
     probe: NotRequired["KnowledgeSourceProbe"]
+    copies: NotRequired[str]
+    copies_withheld_at: NotRequired[str]
+    copies_delete_at: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -17279,6 +17327,7 @@ class MemorySearchHit(TypedDict, total=False):
     similarity: Required[float]
     below_threshold: NotRequired[Optional[bool]]
     governed: NotRequired[Optional[bool]]
+    author: NotRequired[Optional[str]]
     tags: NotRequired[Optional[list[str]]]
     reinforcement_count: NotRequired[Optional[int]]
     used_count: NotRequired[Optional[int]]
@@ -17840,6 +17889,71 @@ class MemoryConsolidateResult(TypedDict, total=False):
     canonical_value: Required[str]
     merged_keys: Required[list[str]]
     cluster_size: Required[int]
+    cluster_hash: NotRequired[str]
+    members: NotRequired[list["ConsolidateMember"]]
+
+
+class ConsolidateMember(TypedDict, total=False):
+    "One memory of a previewed cluster, as the merge read it."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    content_sha256: Required[str]
+    value: Required[str]
+    value_truncated: NotRequired[bool]
+
+
+class MemoryConsolidateApplyInput(TypedDict, total=False):
+    "Write the clusters a `memory.consolidate` dry run previewed, with no model call."
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    clusters: Required[list["ConsolidateApplyCluster"]]
+
+
+class ConsolidateApplyCluster(TypedDict, total=False):
+    "One `consolidated` entry of a `memory.consolidate` dry run, as it was answered."
+
+    cluster_hash: Required[str]
+    canonical_key: Required[str]
+    canonical_value: Required[str]
+    members: Required[list["ConsolidateApplyMember"]]
+
+
+class ConsolidateApplyMember(TypedDict, total=False):
+    "A member of a previewed cluster, as the preview answered it; `value` is not read."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    content_sha256: Required[str]
+
+
+class MemoryConsolidateApplyBody(TypedDict, total=False):
+    "Write the clusters a `memory.consolidate` dry run previewed, with no model call."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    clusters: Required[list["ConsolidateApplyCluster"]]
+
+
+class MemoryConsolidateApplyOutput(TypedDict, total=False):
+    clusters: NotRequired[list["ConsolidateApplyResult"]]
+
+
+class ConsolidateApplyResult(TypedDict, total=False):
+    cluster_hash: Required[str]
+    status: Required[str]
+    reason: NotRequired[str]
+    canonical_key: NotRequired[str]
+    retired_keys: NotRequired[list[str]]
 
 
 class MemoryCopyRuleDeleteInput(TypedDict, total=False):
@@ -20116,6 +20230,7 @@ class MemoryProposal(TypedDict, total=False):
     copied_from: NotRequired[str]
     copy_rule: NotRequired[str]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
+    source: NotRequired[Optional["ProposalSource"]]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -20131,6 +20246,15 @@ class ProposalChecks(TypedDict, total=False):
     failed: Required[int]
     unavailable: Required[int]
     required: NotRequired[bool]
+
+
+class ProposalSource(TypedDict, total=False):
+    "Where the proposal's writer said its text came from. Loom stores the trace a"
+
+    source_class: NotRequired[str]
+    kind: NotRequired[str]
+    refs: NotRequired[list[str]]
+    state: NotRequired[Literal["readable", "unavailable", "none", "not_recorded", ""]]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -20615,7 +20739,7 @@ class MemorySearchInput(TypedDict, total=False):
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
-    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
         Literal[
             "semantic", "lexical", "hybrid", "bm25_hybrid", "related", "graph", "rrf", "temporal"
@@ -20707,7 +20831,7 @@ class MemorySearchBody(TypedDict, total=False):
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
-    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
         Literal[
             "semantic", "lexical", "hybrid", "bm25_hybrid", "related", "graph", "rrf", "temporal"
@@ -20788,6 +20912,7 @@ class MemorySearchBody(TypedDict, total=False):
 
 class MemorySearchOutput(TypedDict, total=False):
     results: Required[list["MemorySearchHit"]]
+    taken_up_results: NotRequired[list["MemorySearchHit"]]
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
     reader_block: NotRequired[str]

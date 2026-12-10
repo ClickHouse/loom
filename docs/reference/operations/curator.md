@@ -19,8 +19,8 @@ Report what in a namespace needs a person and what its sessions start with.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sections` | `list[Literal['proposals', 'flagged', 'stale', 'primer', 'pin', 'unpin', 'opinions', 'budget', 'stewardship', 'drafts']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of them. |
-| `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20). |
-| `memory_ids` | `list[str]` | *(computed)* | The proposals whose opinions the `opinions` section returns, at most 100: every one of them that has an opinion, whatever `limit` is. |
+| `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20); the `opinions` section returns that many opinions and that many withheld entries. |
+| `memory_ids` | `list[str]` | *(computed)* | The proposals whose opinions the `opinions` section returns, at most 100: every one of them that has an opinion or a withheld one, whatever `limit` is. |
 | `candidate_ids` | `list[str]` | *(computed)* | The review candidates the `drafts` section lists, at most 100: those of them that are drafted answers waiting for review. |
 
 | Output field | Type | Meaning |

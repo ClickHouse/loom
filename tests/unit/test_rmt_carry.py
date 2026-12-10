@@ -43,6 +43,8 @@ class _FakeCH:
         self.ack_ages: dict[str, int] = {}
         # Processes with a carried insert running (system.processes); None: unreadable.
         self.running: set[str] | None = set()
+        # What the version lookup raises in place of its rows.
+        self.lookup_error: Exception | None = None
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
         if "AS ms" in sql:  # the server clock: this host's
@@ -74,6 +76,11 @@ class _FakeCH:
             if ("loom", "memory") not in keys:
                 return []
             return [{"database": "loom", "table": "memory", "name": c} for c in self.live]
+        if self.lookup_error is not None:
+            raise self.lookup_error
+        for name in re.findall(r"\w+", sql.split("FROM")[0])[1:]:
+            if name not in self.live:  # as the server answers a column the table lacks
+                raise server_error(f"Unknown expression identifier `{name}` in scope SELECT", 47)
         keys = {tuple(k) for k in (params or {})["keys"]}
         return [r for r in self.stored if TABLE_STATE.key_of(r) in keys]
 
@@ -147,6 +154,37 @@ def test_a_known_column_a_row_omits_is_not_carried() -> None:
     row = _row("k1")
     row.pop("evidence")
     assert "evidence" not in _carry(ch, [row])[0][0]
+
+
+def test_a_lookup_naming_a_dropped_column_rereads_the_lists_and_the_retry_lands() -> None:
+    """A later release dropped a column this build still carries. The lookup that names
+    it is answered as a retry, not as an internal error on every write until the next
+    poll, and the retry reads the lists again and writes without the column."""
+    from server.core.errors import BackendUnavailableError
+
+    ch = _FakeCH(_live("retired"), [_row("k1", retired="kept")])
+    assert _carry(ch, [_row("k1")])[0][0]["retired"] == "kept"
+    del ch.live["retired"]  # ALTER TABLE … DROP COLUMN
+    ch.stored = [_row("k1")]
+    with pytest.raises(BackendUnavailableError, match="changed under this write"):
+        _carry(ch, [_row("k1")])
+    assert TABLE_STATE.stored is None
+    rows = [_row("k1")]
+    assert _carry(ch, rows) == [rows]
+    assert _column_reads(ch) == 2 and TABLE_STATE.stored == frozenset(ch.live)
+
+
+def test_a_lookup_that_fails_for_another_reason_is_raised_as_it_is() -> None:
+    """Only a column the table lacks means the lists are behind: any other server
+    error reaches the caller unchanged and the lists stay."""
+    ch = _FakeCH(_live("new_col"), [_row("k1", new_col="from-N")])
+    _carry(ch, [_row("k1")])
+    before = TABLE_STATE.stored
+    ch.lookup_error = server_error("Memory limit (for query) exceeded", 241)
+    with pytest.raises(type(ch.lookup_error)) as caught:
+        _carry(ch, [_row("k1")])
+    assert caught.value is ch.lookup_error
+    assert TABLE_STATE.stored is before and before is not None
 
 
 async def test_a_migration_rereads_the_column_lists_in_the_background(

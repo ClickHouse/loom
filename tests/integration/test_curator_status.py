@@ -41,6 +41,7 @@ NO_PROPOSALS = {
     "unavailable": "",
     # No pending proposal has a model's opinion: the namespace's mode is not `assist`.
     "with_opinion": 0,
+    "opinion_withheld": 0,
 }
 NO_FINDINGS: dict[str, Any] = {"items": [], "unavailable": ""}
 NO_PRIMER = {
@@ -636,8 +637,8 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
         "primer": NO_PRIMER,
         "pin": NO_FINDINGS,
         "unpin": NO_FINDINGS,
-        # The opinions section has the shape of a list section, and is empty here.
-        "opinions": NO_FINDINGS,
+        # No opinion is served and none is withheld here.
+        "opinions": {**NO_FINDINGS, "withheld": []},
         "stewardship": NO_STEWARDSHIP,
         "drafts": NO_DRAFTS,
     }

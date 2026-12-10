@@ -900,6 +900,11 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — a memory.search or memory.search_trace reads the whole namespace and the namespace holds more vector rows than `search_scope_ceiling_rows`.
+    class ScopeTooLarge < Error
+      CODE = "SCOPE_TOO_LARGE"
+    end
+
     # `SECTION_NOT_FOUND`: Server code
     class SectionNotFound < Error
       CODE = "SECTION_NOT_FOUND"
@@ -998,6 +1003,11 @@ module ClickHouse
     # `SOURCE_NOT_SERVED`: Server code
     class SourceNotServed < Error
       CODE = "SOURCE_NOT_SERVED"
+    end
+
+    # `SOURCE_PAUSED`: HTTP 409. 409 — the worker source is paused, so it takes no refresh request.
+    class SourcePaused < Error
+      CODE = "SOURCE_PAUSED"
     end
 
     # `SOURCE_QUOTA`: Server code
@@ -1130,7 +1140,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (225 codes); a code not
+    # The Error subclass for each server code (227 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1312,6 +1322,7 @@ module ClickHouse
       "SCHEMA_NOT_FOUND" => SchemaNotFound,
       "SCHEMA_PENDING" => SchemaPending,
       "SCHEMA_REQUIRES_KEY" => SchemaRequiresKey,
+      "SCOPE_TOO_LARGE" => ScopeTooLarge,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,
       "SELF_SERVICE_OFF" => SelfServiceOff,
@@ -1332,6 +1343,7 @@ module ClickHouse
       "SOURCE_METADATA_LOCKED" => SourceMetadataLocked,
       "SOURCE_NOT_FOUND" => SourceNotFound,
       "SOURCE_NOT_SERVED" => SourceNotServed,
+      "SOURCE_PAUSED" => SourcePaused,
       "SOURCE_QUOTA" => SourceQuota,
       "SOURCE_REPLACED" => SourceReplaced,
       "SOURCE_RETIRING" => SourceRetiring,

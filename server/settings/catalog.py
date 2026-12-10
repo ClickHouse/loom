@@ -916,6 +916,10 @@ class ClickHouseSettings(BaseModel):
     # UPDATE, a column type change) to finish on every replica; past it the
     # file fails unrecorded.
     migrate_mutation_wait_s: int = 600
+    # Seconds a migration that changes a refreshable view's query waits, with the
+    # view stopped, for a refresh still running on any replica; past it the file
+    # fails unrecorded and the view stays stopped until a retry.
+    migrate_view_drain_timeout_s: int = 900
 
     # --- vector search ---
     # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose
@@ -3202,16 +3206,9 @@ class MemorySettings(BaseModel):
     # rest are recorded for the projection repair to follow. 0 = the repair follows all.
     memory_bulk_follow_max_pairs: Annotated[int, LIVE] = Field(default=1024, ge=0)
     # Similarity reads one request runs at once (at least 1): a bulk write's conflict
-    # checks, and a coding capture's reads of the stored memories nearest its facts.
+    # checks and value-update peer reads, and a coding capture's reads of the stored
+    # memories nearest its facts.
     bulk_conflict_check_concurrency: int = Field(default=8, ge=1)
-    # Facts per batched candidate lookup (conflict and value-update peers) on
-    # the write path; matches the per-fact concurrency so wall time stays flat.
-    # 0 = one statement per fact.
-    memory_write_candidate_batch: int = 6
-    # How a bulk write reads each fact's conflict and value-update peers: batched = one join
-    # per memory_write_candidate_batch facts; per_fact = memory.set's codes-first read per
-    # fact, for large namespaces (it may pick another last peer where distances tie).
-    memory_bulk_peer_read: Literal["batched", "per_fact"] = "batched"
 
     # Cosine ≥ this with a canonical-form mismatch marks a write 'duplicate'
     # with a duplicate_of pointer instead of 'conflicted'. Per-namespace
@@ -3462,14 +3459,22 @@ class MemorySettings(BaseModel):
     # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
     # `degraded` and namespace.audit flags it; 0 = off.
     namespace_scan_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
+    # Vector rows (every memory_embeddings row of the namespace, about two a memory) past
+    # which a memory.search or memory.search_trace that reads the whole namespace answers
+    # 422 SCOPE_TOO_LARGE; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only
+    # flags writes and may be set lower.
+    search_scope_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
     # Seconds each process keeps a namespace's vector row count for the
-    # `namespace_scan_ceiling_rows` flag before counting again.
+    # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before
+    # counting again.
     namespace_scan_size_ttl_s: Annotated[int, LIVE] = Field(default=300, gt=0)
     # Namespaces whose vector row count each process keeps for the
-    # `namespace_scan_ceiling_rows` flag; past it the oldest count goes.
+    # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it
+    # the oldest count goes.
     namespace_scan_size_max_namespaces: Annotated[int, LIVE] = Field(default=4096, gt=0)
-    # Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per
-    # process; a write that finds this many skips its refresh.
+    # Vector row counts for the `namespace_scan_ceiling_rows` flag and the
+    # `search_scope_ceiling_rows` bound running at once per process; a write or search that
+    # finds this many skips its refresh.
     namespace_scan_size_max_counts: Annotated[int, LIVE] = Field(default=8, gt=0)
     # Label-propagation communities over the entity co-occurrence graph, per
     # namespace, into loom.entity_communities (read by namespace.taxonomy and
@@ -4756,16 +4761,23 @@ class ObservabilitySettings(BaseModel):
     audit_verifier_interval_seconds: int = 3600
     # Length, seconds, of one audit window. Each closed window is sealed as a
     # chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last
-    # `audit_checkpoint_verify_windows`
-    # are recounted every pass: a short recount is a deletion, which per-row
+    # `audit_checkpoint_verify_windows` are recounted at most once per
+    # `audit_verifier_interval_seconds`: a short recount is a deletion, which per-row
     # hashes cannot see.
     audit_checkpoint_window_seconds: int = 3600
     # Seconds after a window closes before it is sealed.
     audit_checkpoint_grace_seconds: int = 600
-    # Most recent sealed windows recounted every pass (at least 1).
+    # Most recent sealed windows recounted, at most once per
+    # `audit_verifier_interval_seconds` (at least 1).
     audit_checkpoint_verify_windows: int = Field(default=24, ge=1)
     # Most windows one pass seals; a backlog is sealed over later passes.
     audit_checkpoint_max_seal_per_pass: int = 48
+    # Most audit windows the verifier walks in one keyset read (a span); a merged part
+    # is read about once per span instead of once per window (at least 1).
+    audit_verify_span_windows: int = Field(default=24, ge=1)
+    # Seconds between audit verifier passes while closed windows wait to be verified
+    # (a catch-up), instead of `audit_verifier_interval_seconds`.
+    audit_verifier_behind_interval_seconds: int = Field(default=60, ge=1)
 
     # OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and
     # `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same
@@ -4927,8 +4939,8 @@ class ObservabilitySettings(BaseModel):
     capacity_read_max_bytes: int = Field(default=67_108_864, ge=1)
     # MiB of Postgres working memory for capacity statements; at least 1 MiB.
     capacity_pg_work_mem_mib: int = Field(default=4, ge=1)
-    # Most audit rows one verifier pass checks; past it the newest go unchecked and the
-    # pass says so.
+    # Most audit rows one verifier pass checks; the rest waits for the next pass, which
+    # comes after `audit_verifier_behind_interval_seconds`.
     audit_verify_max_rows_per_pass: Annotated[int, LIVE] = Field(default=500000, ge=1)
 
 
@@ -6206,15 +6218,20 @@ class StorageSettings(BaseModel):
     # a row whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Background delivery of committed memory revisions and knowledge documents a request
-    # did not publish (the pg_delivery and knowledge_pg_delivery workers).
+    # did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention
+    # sweep workers run whatever it says.
     pg_delivery_enabled: bool = True
-    # Seconds between delivery passes while there is work.
+    # Seconds between delivery and retention sweep passes while there is work.
     pg_delivery_interval_seconds: int = 2
-    # Seconds between delivery passes that found nothing.
+    # Seconds between delivery and retention sweep passes that found nothing.
     pg_delivery_idle_interval_seconds: int = 10
-    # Deliveries one delivery pass publishes; also the expired deletion evidence and settled
-    # knowledge deliveries one pass sweeps, and the revisions one payload clearing batch checks.
+    # Deliveries one delivery pass publishes, the rows one retention sweep batch deletes,
+    # and the revisions one payload clearing batch checks.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
+    # Seconds between a retention sweep's walks from the head of its index, which find the
+    # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
+    # older time, a delivery settled after its lease).
+    pg_sweep_rescan_seconds: Annotated[int, LIVE] = Field(default=600, ge=60)
     # The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse
     # backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md).
     pg_payload_clear_enabled: bool = False
@@ -7120,6 +7137,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
+    # At most 50 clusters, each a candidate read, one embedding, one summary and its
+    # members' tombstones; no cluster starts after 30 s and the last one started ends.
+    "memory.consolidate_apply": 35000,
     # A save is a claim, three point reads and one insert, four reads for a new rule,
     # which also counts the namespace's live rules; a list one FINAL read of at most 100
     # rows on the full sort-key prefix.

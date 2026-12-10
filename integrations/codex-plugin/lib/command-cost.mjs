@@ -44,14 +44,21 @@
 //   starts (`make -j8 check`, `npm --prefix web run build`,
 //   `uv run make -j8 check`), where a redirect after it leaves the runner
 //   (`make > build.log`); the `run` of a tool whose `run` takes a program
-//   or a file and the `exec` of `npm`, `pnpm` or `yarn` (`RUN_TAKES`:
-//   `uv run --extra dev pytest`, `go run ./cmd/server`,
-//   `npm exec -- tsc`); and a shell, an interpreter or a wrapper that a
-//   word before it starts (`starts`: `uv run python scripts/build.py`,
-//   `npx tsx build.ts`, `pnpm exec node build.js`). Any other word after a
-//   program is its own: a target, a script, a folder or a filter
-//   (`make eval`, `npm run profile`, `tox run`, `vitest run`,
-//   `mypy python`).
+//   or a file (`RUN_TAKES`: `uv run --extra dev pytest`,
+//   `go run ./cmd/server`) and the `exec` of `npm`, `pnpm`, `yarn` or `bun`
+//   by any of its spellings, `npm x`, `bun x`, `pnpm dlx` and `yarn dlx`
+//   (`EXEC_WORDS`: `npm exec -- tsc`,
+//   `pnpm dlx --package typescript tsc`); and a shell, an interpreter or a
+//   wrapper that a word before it starts (`starts`:
+//   `uv run python scripts/build.py`, `npx tsx build.ts`,
+//   `pnpm exec node build.js`). `npx`, `bunx`, `uvx` and `pnpx` start a
+//   program only as the call's program or after a word that starts one.
+//   Any other word after a program is its own: a target, a script, a
+//   folder or a filter (`make eval`, `npm run profile`, `tox run`,
+//   `vitest run`, `mypy python`). Not known: a wrapper outside these lists
+//   (`corepack npx tsx build.ts` is `corepack npx tsx`), `uv tool run`, and
+//   `cargo make` before a flag (`cargo make --no-workspace build` is
+//   `cargo make`).
 // - of unknown cost: a wrapper, a shell or an interpreter given a script
 //   file, a program that acts outside the checkout, a wait. The call's time
 //   may be that command's, so the call is not noted.
@@ -109,14 +116,20 @@ const wordSet = (words) => new Set(words.split(" "));
 // leaves out: a build tool and a package runner.
 export const RUNNERS = wordSet(
   "npm pnpm yarn cargo go make just rake tox nox invoke ninja cmake gradle mvn bazel " +
-    "uv poetry pdm hatch pipenv npx bunx deno bun swift dart",
+    "uv poetry pdm hatch pipenv npx bunx uvx pnpx deno bun swift dart",
 );
 // The runners whose next word is a program (`npx tsc`), those whose `run`
-// takes one (`uv run pytest`), those whose `exec` does (`pnpm exec tsc`), and
-// those whose `run` takes a program, a script or a file.
-const LAUNCHERS = wordSet("npx bunx");
+// takes one (`uv run pytest`), those with a word of their own that does
+// (`pnpm exec tsc`, `bun x vite`: any other word after them is a script's
+// name), and those whose `run` takes a program, a script or a file.
+const LAUNCHERS = wordSet("npx bunx uvx pnpx");
 const RUN_LAUNCHERS = wordSet("uv poetry pdm hatch pipenv");
-const EXEC_LAUNCHERS = wordSet("npm pnpm yarn");
+const EXEC_WORDS = new Map([
+  ["npm", wordSet("exec x")],
+  ["pnpm", wordSet("exec dlx")],
+  ["yarn", wordSet("exec dlx")],
+  ["bun", wordSet("exec x")],
+]);
 const RUN_TAKES = new Set([...RUN_LAUNCHERS, ...wordSet("npm pnpm yarn bun deno go cargo swift dart bazel")]);
 // A command whose time is not the repository's, beside the programs that
 // only read (`READ_PROGRAMS`): a shell builtin, a program that moves files
@@ -192,9 +205,9 @@ function lead(words) {
   // are above). `starts(i)`: the word after `named[i]` is a program. A
   // launcher after any other word is that word's target (`make npx`).
   const starts = (i) =>
-    (LAUNCHERS.has(named[i]) && (i === 0 || starts(i - 1))) ||
+    (LAUNCHERS.has(named[i]) && (i === head - 1 || starts(i - 1))) ||
     (named[i] === "run" && RUN_LAUNCHERS.has(named[i - 1])) ||
-    (named[i] === "exec" && EXEC_LAUNCHERS.has(named[i - 1]));
+    Boolean(EXEC_WORDS.get(named[i - 1])?.has(named[i]));
   const at = named.length - 1;
   const last = named[at];
   const runner = RUNNERS.has(last) && (named.length === head || starts(at - 1));

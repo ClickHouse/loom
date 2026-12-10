@@ -18,13 +18,11 @@ import types
 import typing
 from typing import Any
 
-from server.auth.context import current_auth
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     ReadFilters,
-    read_filters_bound,
     scope_and,
 )
 from server.knowledge.app import copy_freshness
@@ -418,6 +416,8 @@ def _handler_drive(module: str):
 _HANDLER_ROWS = rows_by_substring(
     {
         "system.columns": [{"name": "consumer", "n": 1}],
+        # cost.summary: the rollup's marks, so its rollup read and cache totals render after them.
+        "AS this_month": [{"this_month": _DT.date(), "marks": []}],
         "loom.namespace_registry": [
             {
                 "org": ORG,
@@ -891,8 +891,11 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await A.earliest_audit_ts(ch=ch)
     await A.latest_checkpoints(10, ch=ch)
     await A.list_by_request_id("r1", ch=ch)
-    await A.verify_window(3600, ch=ch)
-    await A.verify_window(3600, after=(_DT, "r1", "0" * 64), limit=10, ch=ch)
+    await A.verify_page((0, 3600), ch=ch)
+    await A.verify_page((0, 3600), after=[ORG, NS, "memory.set", 1, "r1", "0" * 64], ch=ch)
+    await A.latest_progress("audit.verify_progress", ch=ch)
+    await A.system_rows_since("audit.verify_requeue", None, ch=ch)
+    await A.system_rows_since("audit.verify_requeue", 1.5, ch=ch)
     await A.reported_tamper_keys(90000, ch=ch)
     await A.window_stats(_DT, _DT, ch=ch)
     await C.allowlist_exists(ORG, NS, "k1", "k2", ch=ch)
@@ -1044,9 +1047,6 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await PL.failure_notes(org=ORG, namespace=NS, memory_key="k1")
     await PL.stats_by_revision(org=ORG, namespace=NS, memory_key="k1")
     await PL.unfolded(org=ORG, namespace=NS, memory_key="k1", since="2026-01-01")
-    await CF.candidate_rows_many(
-        user_id="-", org=ORG, namespace=NS, items=[("k1", "preference", SMALL_VEC, 0.5)], ch=ch
-    )
     # The per-write peer read — stage A, stage B, the join fallback.
     _peer = {
         "org": ORG,
@@ -1068,10 +1068,6 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     scoped = dict(_peer)
     await CF._peer_rows_joined(ch, scoped, scope_and(one_user, scoped, "m"))
     await CF._foreign_pinned_rows(ch, dict(_peer), one_user)
-    with read_filters_bound(current_auth(), one_user):  # the narrowed batch and its pinned arm
-        await CF.candidate_rows_many(
-            user_id="u1", org=ORG, namespace=NS, items=[("k1", "preference", SMALL_VEC, 0.5)], ch=ch
-        )
     await CF.check_against_shared(
         org=ORG, namespace=NS, target_key="k1", memory_type="preference", embedding=SMALL_VEC
     )
@@ -1669,8 +1665,13 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads behind `memory.proposals`: the count, the locate in either order and the
     preview fetch, with and without the prefix, tags and keys, under the whole namespace or
     a narrowed scope. The handlers case fills `count_only` and its stub locates no row,
-    which leaves the filtered locate and the fetch undriven."""
+    which leaves the filtered locate and the fetch undriven. Then the reads of the
+    sources a page states: the live threads, the kinds of the review candidates and the
+    sessions that hold a run."""
+    from server.knowledge.store import conversations
+    from server.memory.store import learnings
     from server.memory.store import proposals as store
+    from server.tasks.store import runs
 
     scope = (
         WHOLE_NAMESPACE
@@ -1691,6 +1692,9 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         oldest_first=c["order"] == "oldest",
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
+    await conversations.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
+    await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
+    await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:

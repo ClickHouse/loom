@@ -183,6 +183,46 @@ async def test_duplicate_is_replaced_by_its_canonical_in_its_slot(truth: SimpleN
 
 
 @pytest.mark.asyncio
+async def test_a_seated_canonical_carries_its_own_content_hash(
+    truth: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A seated canonical carries its own content hash, so the served-window check, which
+    keeps a hit only when the head holds the body it served, keeps it."""
+    from server.memory.app.search import guidance
+
+    dup_sha, canon_sha = "a" * 64, "b" * 64
+    truth.status = {"dup_a": _dup("c-1")}
+    truth.canon = {"c-1": dict(_canon("canon_a"), content_sha256=canon_sha)}
+    head = {
+        "version": 7,
+        "status": "active",
+        "source_class": "asserted",
+        "verified_by": "human:reviewer",
+        "verified_sha256": canon_sha,
+        "content_sha256": canon_sha,
+        "tags": [],
+        "files": [],
+    }
+
+    seen: list[list[tuple[str, ...]]] = []
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        # an assert here would be swallowed by the guidance read's broad except
+        seen.append(keys)
+        return {keys[0]: head}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    dup = _hit("dup_a", rank=0.9)
+    dup._row_content_sha256 = dup_sha
+    ctx = _ctx([dup])
+    await sd.hide_pool_duplicates(ctx)
+    kept = await guidance.attach_search_guidance(ctx.input, ctx.all_hits)
+    assert seen == [[("o", "ns", "a", "-", "s1", "canon_a")]]
+    assert [h.memory_key for h in kept] == ["canon_a"]
+    assert kept[0].use_guidance is not None and kept[0].use_guidance.review == "human"
+
+
+@pytest.mark.asyncio
 async def test_duplicate_whose_canonical_is_already_in_the_pool_is_dropped(
     truth: SimpleNamespace,
 ) -> None:

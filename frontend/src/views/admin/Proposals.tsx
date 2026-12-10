@@ -17,7 +17,7 @@ import {
   type ProposalOrder,
   type Scope,
 } from "../../api";
-import { curatorStatus, type CuratorOpinion } from "../../api/curator";
+import { curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
@@ -42,6 +42,7 @@ import type { SuiteResults } from "../../api/suiteResults";
 import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
+import { ProposalSourceRow } from "./ProposalSource";
 
 const HEADERS = [
   { label: "Fact" },
@@ -226,13 +227,13 @@ export function ProposalsPanel() {
   // no call, and a read that fails leaves the rows without the line. The lines on screen
   // stay until the read answers, so a row changes height once when the list is read again.
   const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
-  const [opinions, setOpinions] = useState<Map<string, CuratorOpinion>>(new Map());
+  const [opinions, setOpinions] = useState<Map<string, OpinionOnProposal>>(new Map());
   useAbortableEffect(
     (signal, live) => {
       const ids = (rows ?? []).map((p) => p.memory_id);
       if (!readsOpinions || ids.length === 0) return void setOpinions(new Map());
       curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
-        .then((r) => live() && setOpinions(new Map((r.opinions?.items ?? []).map((o) => [o.memory_id, o]))))
+        .then((r) => live() && setOpinions(opinionsByProposal(r)))
         .catch(() => live() && setOpinions(new Map()));
     },
     [rows, readsOpinions],
@@ -647,13 +648,15 @@ function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal
 }
 
 /** The model's opinion on a row, on a line of its own under the advice: the server's words
- *  for the verdict. A row without an opinion draws nothing. */
-function ProposalOpinion({ opinion }: { opinion: CuratorOpinion | undefined }) {
+ *  for the verdict, or for why the stored opinion is withheld. A row with neither draws
+ *  nothing. */
+function ProposalOpinion({ opinion }: { opinion: OpinionOnProposal | undefined }) {
   if (!opinion) return null;
   return (
     <div className="mt-1 text-xs text-text-muted" data-testid="proposal-opinion">
-      Model opinion: {opinion.verdict.title}
-      {opinion.earlier_guide && ". Given under an earlier guide."}
+      {"served" in opinion
+        ? `Model opinion: ${opinion.served.verdict.title}`
+        : `Needs a new opinion: ${opinion.withheld.title}`}
     </div>
   );
 }
@@ -681,7 +684,7 @@ function ProposalFacts({
 }: {
   proposal: MemoryProposal;
   reader: string;
-  opinion?: CuratorOpinion;
+  opinion?: OpinionOnProposal;
   citations?: CitationRead;
 }) {
   const actor = proposal.actor ?? "";
@@ -693,6 +696,7 @@ function ProposalFacts({
         {proposal.memory_key}
       </MetaRow>
       {source && <MetaRow label="Copied from">{source}</MetaRow>}
+      <ProposalSourceRow proposal={proposal} />
       {actor && (
         <MetaRow label="Proposed by">
           <Proposer actor={actor} reader={reader} />
@@ -722,10 +726,14 @@ function ProposalFacts({
       <ReviewCitations listed={proposal.citation_check} read={citations} />
       {opinion && (
         <MetaRow label="Model opinion">
-          {opinion.verdict.title}. {opinion.reason.title}.
-          <span className="block text-text-muted">
-            {opinion.earlier_guide && "Given under an earlier guide. "}An opinion is not evidence.
-          </span>
+          {"served" in opinion ? (
+            <>
+              {opinion.served.verdict.title}. {opinion.served.reason.title}.
+              <span className="block text-text-muted">An opinion is not evidence.</span>
+            </>
+          ) : (
+            `Needs a new opinion. ${opinion.withheld.title}.`
+          )}
         </MetaRow>
       )}
     </MetaList>

@@ -26,12 +26,12 @@ import os
 import time
 import weakref
 from asyncio import sleep
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
 from typing import Any, Literal
 from uuid import UUID
 
-from server.core import provider_process, request_work, retirement
+from server.core import provider_process, request_work, retirement, write_stamps
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError
 from server.settings import settings
@@ -1125,14 +1125,17 @@ async def transaction() -> AsyncIterator[Any]:
                 # Not rolled back here: the release rolls back a BEGIN whose answer was lost.
                 _raise_if_unavailable(e)
                 raise
-            try:
-                yield conn
-            except BaseException as e:
-                lost = _lost(conn)
-                await _rollback(conn, tx)
-                if isinstance(e, Exception):
-                    _raise_if_unavailable(e, lost=lost)
-                raise
+            with write_stamps.collecting() as noted:
+                try:
+                    yield conn
+                    # The last statement before the commit (`server.core.write_stamps`).
+                    await write_stamps.raise_noted(conn, noted)
+                except BaseException as e:
+                    lost = _lost(conn)
+                    await _rollback(conn, tx)
+                    if isinstance(e, Exception):
+                        _raise_if_unavailable(e, lost=lost)
+                    raise
             # The standby wait is outside the statement timeout (the module docstring).
             committing = True
             try:
@@ -1230,6 +1233,52 @@ async def fetchrow(sql: str, *args: Any) -> Any:
 async def fetchval(sql: str, *args: Any) -> Any:
     row = await fetchrow(sql, *args)
     return row[0] if row else None
+
+
+async def table_stats(tables: Sequence[str]) -> list[Any]:
+    """Vacuum statistics of these `loom` tables: dead rows counted since the statistics
+    last started, the row estimate vacuum and analyse leave (-1 before either ran), the
+    seconds since the last vacuum (None with none on record) and the age of the table's
+    oldest unfrozen transaction id."""
+    return await fetch(
+        "SELECT c.relname AS table, coalesce(s.n_dead_tup, 0) AS dead_tuples, c.reltuples, "
+        "extract(epoch FROM now() - greatest(s.last_autovacuum, s.last_vacuum)) AS vacuum_age, "
+        "age(c.relfrozenxid) AS xid_age "
+        "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
+        "WHERE n.nspname = 'loom' AND c.relname = ANY($1::text[])",
+        list(tables),
+    )
+
+
+# What holds back the data horizon vacuum of the current database's tables reads, in
+# transaction ids, 0 for a kind that holds none: a session's snapshot or transaction
+# (this database's, or a physical walsender's, which carries a standby's feedback), a
+# replication slot's xmin, a prepared transaction. A lazy VACUUM (in
+# pg_stat_progress_vacuum) and a logical walsender (in pg_stat_replication, with a
+# database) show a backend_xmin that holds nothing back, so they are left out; the
+# pids of both views are shown to every role, as backend_xmin is. A slot's
+# catalog_xmin holds back the system catalogs only, so it is read on its own.
+_DATABASE_STATS = """
+SELECT age(d.datfrozenxid) AS xid_age, mxid_age(d.datminmxid) AS mxid_age,
+  coalesce((SELECT max(greatest(age(a.backend_xmin), age(a.backend_xid)))
+    FROM pg_stat_activity a
+    WHERE (a.datid = d.oid OR a.datid IS NULL) AND a.pid <> pg_backend_pid()
+      AND a.pid NOT IN (SELECT v.pid FROM pg_stat_progress_vacuum v)
+      AND NOT (a.datid IS NOT NULL AND a.pid IN (SELECT r.pid FROM pg_stat_replication r))
+  ), 0) AS backend,
+  coalesce((SELECT max(age(xmin)) FROM pg_replication_slots), 0) AS replication_slot,
+  coalesce((SELECT max(age(transaction)) FROM pg_prepared_xacts
+    WHERE database = current_database()), 0) AS prepared_xact,
+  coalesce((SELECT max(age(catalog_xmin)) FROM pg_replication_slots), 0) AS catalog_xmin_age
+FROM pg_database d WHERE d.datname = current_database()
+"""
+
+
+async def database_stats() -> Any:
+    """The current database's transaction id and multixact ages (its oldest table sets
+    both; Postgres stops taking writes near 2^31) and its xmin horizon by holder."""
+    return await fetchrow(_DATABASE_STATS)
 
 
 @asynccontextmanager

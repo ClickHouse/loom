@@ -12,7 +12,9 @@ newest pass did, how many of the questions people keep asking it drafted an answ
 how many a shared document could answer and why not the others, what the curator spent
 of its share of the namespace's daily cost cap, and one line per opinion: whether the
 model read the pending proposal as fitting the namespace's guide, why, and the
-proposal's key, and one line per drafted answer that waits for review: its key, whether
+proposal's key, then how many proposals need a new opinion with one line each: whether
+the text or the guide changed since the model read them, and the key; and one line per
+drafted answer that waits for review: its key, whether
 its question is still kept and whether its quotes stand in the document it cites. The
 last lines count the items under stewardship that wait, by state,
 and say which task inbox receives the weekly reminder, or that reminders are off or not
@@ -402,11 +404,43 @@ def _titled(code: object) -> str:
 
 def _opinion(item: Mapping[str, Any]) -> str:
     """One opinion: the verdict, the reason and the proposal's key."""
-    earlier = "  (on an earlier revision of the guide)" if item.get("earlier_guide") else ""
     return (
         f"  {_titled(item.get('verdict'))} ({_titled(item.get('reason'))}): "
-        f"{_line(item.get('memory_key'))}{earlier}"
+        f"{_line(item.get('memory_key'))}"
     )
+
+
+# What an item marked `earlier_guide` reads as. A server one release behind serves an
+# opinion given under an earlier revision of the guide that way, and lists none as
+# withheld.
+_EARLIER_GUIDE = {"reason": "evidence_changed", "title": "Guide changed since opinion"}
+
+
+def _opinions(section: Mapping[str, Any], proposals: object) -> list[str]:
+    """The model's reading of the pending proposals: one line a served verdict, then
+    the proposals whose opinion is withheld, counted and one line each with why. The
+    count is the one the `proposals` section carries, else the entries listed. No write
+    applies an opinion, and a namespace with none prints no line."""
+    items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
+    served = [i for i in items if not i.get("earlier_guide")]
+    withheld = [w for w in section.get("withheld") or [] if isinstance(w, Mapping)]
+    withheld += [
+        {**_EARLIER_GUIDE, "memory_key": i.get("memory_key")}
+        for i in items
+        if i.get("earlier_guide")
+    ]
+    out = [f"opinions: {len(served)}", *map(_opinion, served)] if served else []
+    counted = proposals.get("opinion_withheld") if isinstance(proposals, Mapping) else None
+    count = counted if type(counted) is int else len(withheld)
+    if not count and not withheld:
+        return out
+    listed = f", {len(withheld)} listed" if len(withheld) < count else ""
+    out.append(f"needs a new opinion: {count}{listed}")
+    out += [
+        f"  {_line(w.get('title') or w.get('reason') or '')}: {_line(w.get('memory_key'))}"
+        for w in withheld
+    ]
+    return out
 
 
 def _drafts(section: Mapping[str, Any]) -> list[str]:
@@ -530,12 +564,10 @@ def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
         if name == "drafts":
             out += _drafts(section)
             continue
-        items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
         if name == "opinions":
-            # A model's reading of the pending proposals: no write applies one, and a
-            # namespace with none prints no line.
-            out += [f"opinions: {len(items)}", *map(_opinion, items)] if items else []
+            out += _opinions(section, answer.get("proposals"))
             continue
+        items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
         out.append(f"{name}: {len(items)}")
         out += [_finding(i) for i in items]
         listed += len(items)

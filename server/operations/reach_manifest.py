@@ -613,6 +613,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.schema_checks.list": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "knowledge.schema_checks.run": (
         "sdk_method",
@@ -791,6 +792,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "memory.consolidate": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.consolidate_apply": (
         "sdk_method",
         "dashboard",
     ),

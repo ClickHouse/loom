@@ -3,8 +3,8 @@
 A schema check records which databases, tables, columns and types of a registered
 ClickHouse source a shared memory or a document depends on. A namespace admin writes the
 list; no model reads or extends it. A run compares the list with the source and stores
-what it saw. The group has four experimental operations; the dashboard calls `set`,
-`get` and `run` ([in the dashboard](#in-the-dashboard)):
+what it saw. The group has four experimental operations, and the dashboard calls each
+([in the dashboard](#in-the-dashboard)):
 
 | Operation                      | Role   | What it does                                                    |
 | ------------------------------ | ------ | --------------------------------------------------------------- |
@@ -325,6 +325,40 @@ The source's name is shown to every reader of the item, which the dialog says ab
 buttons. The dialog shows a registration's name and databases and sends its name: the
 host, the account and the password stay on the server.
 
+### The Schema checks tab
+
+The Review queue's **Schema checks** tab, at `/admin/review_queue?tab=schema_checks`,
+lists every check attached in the namespace, so a check that drifted, could not run or
+was left on earlier content is seen without opening its item. Every role that reads the
+namespace sees the tab. Nothing is read until it opens; it then calls
+`knowledge.schema_checks.list` for the page's namespace with the caller's role, and
+again when the filter changes and after a detach.
+
+- Above the list, the number of attached checks (`counts.total`) and one chip for each
+  state with its number from `counts.by_state`, in the order `drift`, `unable`,
+  `out_of_date`, `missing`, `never_run`, `passed`. The numbers cover the whole
+  namespace whatever the filter, as the operation answers them.
+- A chip filters the list to its state, and several may be chosen. The choice is sent as
+  the operation's `state` list and kept in the address as `check_state`, the states
+  joined by commas (`?tab=schema_checks&check_state=drift,unable`); a value that is no
+  state is dropped. Opening another tab or switching namespace removes it.
+- A row shows the target's key (a **Document** badge for a document, the agent for a
+  memory that has one), the registration's name, the state in the section's words with
+  the reason for `unable`, and when the newest result was checked, marked when it is of
+  earlier content or of an earlier definition.
+- A row opens its document's preview or its memory's drawer with the Schema check
+  section open, where the check is run, changed or detached.
+- A check in state `missing` has nothing to open, so its row offers **Detach**. It stays
+  in view for every role, unavailable below admin with the role it needs. It asks first,
+  sends an empty `objects` through `knowledge.schema_checks.set` and reads the list
+  again; a refusal is said and the row stays. Results already recorded are kept.
+
+The list is whole, at most 500 rows, and the tab draws 50 at a time. A namespace with no
+check says where one is attached, a filter that matches none offers to clear it, a failed
+read shows the failure with **Retry**, and a server that does not serve the operation
+gets its own line. The tab counts and derives nothing, and it adds nothing to the Review
+queue's count in the rail.
+
 ## From a failed check to a report
 
 A [knowledge report](knowledge-reports.md) about the checked memory or document cites a
@@ -366,6 +400,10 @@ that moment, and it costs the list's one statement on the table and its head rea
 for each namespace the pass derives. The task holds the number alone. The key is left
 out while a live replica is older than the table, and a count that cannot be read ends
 the namespace's turn in that pass with nothing posted.
+
+Without opening its item, a failing check is seen in two places: this count in the week's
+task, and [the Schema checks tab](#the-schema-checks-tab) of the Review queue, which names
+each check and its state.
 
 ## Bounds
 

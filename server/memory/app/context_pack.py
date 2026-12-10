@@ -598,12 +598,9 @@ _OTHER_NAMESPACES_NAMED = 5  # not a setting: keeps one line of the section shor
 async def _taken_up_others(input: ContextPackInput) -> list[str]:
     """`_PackState.taken_up_others`, read: the fan-out's own gates decide what is
     readable, and `taken_up` only narrows it."""
-    from server.auth.fanout import namespaces_to_search
-    from server.identity.app.namespace_membership import taken_up
+    from server.identity.app.namespace_membership import taken_up_memory_namespaces
 
-    split = await namespaces_to_search(input.org, input.namespace, "all_mine", kinds="memory")
-    others = [ns for ns in split.read if ns != input.namespace]
-    return await taken_up(input.org, others) if others else []
+    return await taken_up_memory_namespaces(input.org, input.namespace)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1105,8 +1102,9 @@ async def _pack_memories(st: _PackState) -> None:
     search_input._context_pack_block_tokens = int(_memories_token_budget)
     search_input._reader_session_id = named(input.session_id)
     # A pack runs on every chat turn: its read costs embeddings and ClickHouse reads,
-    # and no LLM call in any mode, while the recipe keeps its recall width. A caller
-    # that wants the recipe's LLM legs calls memory.search.
+    # and no LLM call in any mode, while the recipe keeps its recall width, less the
+    # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
+    # memory.search.
     search_input._llm_free = True
     out = await handle_memory_search(search_input)
     found = list(out.results or [])

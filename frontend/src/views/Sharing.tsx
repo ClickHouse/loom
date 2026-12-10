@@ -224,8 +224,8 @@ export function Sharing() {
         <p className="mt-2 text-xs text-text-muted leading-relaxed">
           {spanned && `Totals span the ${spanned} you hold a grant on. `}A write is any operation that puts knowledge
           into a namespace — a memory, a captured observation, a seeded conversation, a typed record. A recall is a
-          memory search or a code read. A cross-namespace recall is a search that fanned out across all your own
-          namespaces, not only the one it was addressed to.
+          memory search or a code read. A cross-namespace recall is a search that read more than the namespace it was
+          addressed to: all your own namespaces, or the ones you took up.
         </p>
       </section>
 

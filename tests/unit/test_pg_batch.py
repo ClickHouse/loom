@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg, pg_lease
+from server.core import lease_writes, leases, pg, pg_lease
 from server.core.ch_writes import MAX_PARTITIONS_PER_INSERT, partition_blocks
 from server.core.errors import BackendUnavailableError
 from server.memory.store import pg_batch, pg_memory, pg_publish, refusals
@@ -60,6 +60,10 @@ class _Batching:
         self.hold: set[str] = set()
         self.release = asyncio.Event()
         self.alone: BaseException | None = None
+        # What every memory insert raises, and the fence admissions the next ones wait at
+        # (seconds on the batch's clock, the busy fence met).
+        self.refuse_rows: BaseException | None = None
+        self.fence_waits: list[tuple[float, str]] = []
         self.refuse_documents: BaseException | None = None
         self.withhold_documents: set[str] = set()
         self.refuse_retirement = False
@@ -89,10 +93,16 @@ class _Batching:
 
         async def _memory(rows: Any, *, ch: Any, published: bool) -> int:
             assert published
+            if self.fence_waits:
+                waited = self.fence_waits.pop(0)
+                self.clock.advance(waited[0])
+                lease_writes._admissions.get().append(waited)  # what `_admit` records
             await self.inserting.wait()
             keys = [r["memory_key"] for r in rows]
             self.tried.append(keys)
             _held_back(rows, self.erased)
+            if self.refuse_rows is not None:
+                raise self.refuse_rows
             if len(keys) == 1 and self.hold & set(keys):
                 await self.release.wait()
             if len(keys) == 1 and self.alone is not None:
@@ -942,3 +952,178 @@ def test_rows_spanning_more_partitions_than_a_block_takes_are_split() -> None:
     assert [len({created_month(r) for r in b}) for b in blocks] == [cap, 5]
     assert sum(len(b) for b in blocks) == len(rows)
     assert partition_blocks(rows[:3], created_month) == [rows[:3]]
+
+
+# Every commit a flush leaves to the delivery worker is logged with the stage and the
+# cause that left it.
+
+
+def _hand_offs(caplog: pytest.LogCaptureFixture) -> list[dict[str, str]]:
+    """The fields of each 'left to the delivery worker' line, the cause whole."""
+    out = []
+    for record in caplog.records:
+        line = record.getMessage()
+        if "left to the delivery worker: stage=" not in line:
+            continue
+        head, rest = line.split(" cause=", 1)
+        cause, tail = rest.split(" flush_size=", 1)
+        fields = dict(f.split("=", 1) for f in ("flush_size=" + tail).split(" "))
+        out.append({"stage": head.rsplit("=", 1)[1], "cause": cause, **fields})
+    return out
+
+
+def _fence(stripe: int) -> str:
+    return f"memory_refusal/{'ab' * 32}/{stripe}"
+
+
+async def test_a_lease_run_out_behind_a_flush_at_the_fences_logs_stage_queued(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One flush at a time: a commit whose lease runs out while the flush ahead waits at
+    the fences is logged with that flush's time and fence wait, and the fence it met."""
+    batch = _Batching(monkeypatch)
+    batch.fence_waits = [(6.0, "abababab/3")]
+    batch.inserting.clear()
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await batch.submit("ahead", 1, wait=False)
+        await asyncio.sleep(0)  # its flush starts and waits at the fences
+        await batch.submit("late", 2, wait=False, lease_s=4)
+        batch.inserting.set()
+        await pg_batch.drain(timeout_s=5)
+    [line] = _hand_offs(caplog)
+    assert line["stage"] == "queued" and line["cause"] == "TimeoutError"
+    assert float(line["queued_s"]) == pytest.approx(6.0)
+    assert float(line["lease_left_s"]) == pytest.approx(-2.0)
+    assert float(line["flush_s"]) == pytest.approx(6.0)
+    assert float(line["fence_wait_s"]) == pytest.approx(6.0)
+    assert line["ahead_fence"] == "abababab/3" and line["flush_size"] == "1"
+
+
+async def test_a_lease_run_out_waiting_for_the_pace_names_no_flush_ahead(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A flush that ended before the commit was queued did not hold it in the queue: the
+    line names no flush ahead, though one waited at a fence before."""
+    batch = _Batching(monkeypatch, interval_ms=30_000)
+    batch.fence_waits = [(6.0, "abababab/3")]
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await batch.submit("first", 1)
+        with pytest.raises(pg_lease.PublicationPending):
+            await batch.submit("late", 2, lease_s=4)  # the pace holds it 24 s
+    [line] = _hand_offs(caplog)
+    assert line["stage"] == "queued" and float(line["queued_s"]) == pytest.approx(24.0)
+    assert (line["flush_s"], line["fence_wait_s"], line["ahead_fence"]) == ("0.00", "0.00", "")
+
+
+async def test_a_lease_run_out_during_the_heads_read_logs_stage_after_read(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.heads_take = 5.0
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        with pytest.raises(pg_lease.PublicationPending):
+            await batch.submit("k", 1, lease_s=4)
+    [line] = _hand_offs(caplog)
+    assert line["stage"] == "after_read" and line["cause"] == "TimeoutError"
+    assert float(line["lease_left_s"]) == pytest.approx(4.0) and "ahead_fence" not in line
+
+
+async def test_a_group_clickhouse_did_not_answer_logs_stage_unanswered(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.refuse_rows = BackendUnavailableError("ClickHouse is unavailable", operation="insert")
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await asyncio.gather(batch.submit("k1", 1), batch.submit("k2", 2), return_exceptions=True)
+    lines = _hand_offs(caplog)
+    assert [line["stage"] for line in lines] == ["unanswered", "unanswered"]
+    assert {line["cause"] for line in lines} == {
+        "BackendUnavailableError status 503 operation=insert"
+    }
+    assert {line["flush_size"] for line in lines} == {"2"} and batch.handed_over == []
+
+
+async def test_a_commit_refused_alone_logs_stage_refused(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.refuse_memory = {"bad"}
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await asyncio.gather(
+            batch.submit("good", 1), batch.submit("bad", 2), return_exceptions=True
+        )
+    [line] = _hand_offs(caplog)
+    assert (line["stage"], line["cause"], line["flush_size"]) == ("refused", "RuntimeError", "2")
+    assert "a send of 2 commits together was refused (RuntimeError); one at a time" in caplog.text
+
+
+async def test_a_group_of_one_clickhouse_refused_logs_refused_and_is_handed_over(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A one-commit group fails whole, as an unanswered one does: the error, not the
+    branch, says which it was."""
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    batch = _Batching(monkeypatch)
+    batch.alone = DatabaseError("Code: 117. DB::Exception: Cannot parse input. (INCORRECT_DATA)")
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        with pytest.raises(pg_lease.PublicationPending):
+            await batch.submit("bad", 1)
+    [line] = _hand_offs(caplog)
+    assert (line["stage"], line["cause"]) == ("refused", "DatabaseError code 117")
+    assert batch.handed_over == [("o", "n", 1)]
+
+
+async def test_a_retirement_that_fails_alone_logs_stage_retirement(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.refuse_retirement = True
+    owed = MEMORY_ROW | AUDIT_ROW | OLD_VECTORS
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await asyncio.gather(
+            pg_batch.submit(batch.committed("a", 1, targets=owed), ch=batch.ch),
+            pg_batch.submit(batch.committed("b", 2, targets=owed), ch=batch.ch),
+            return_exceptions=True,
+        )
+    lines = _hand_offs(caplog)
+    assert [(line["stage"], line["cause"]) for line in lines] == [
+        ("retirement", "RuntimeError")
+    ] * 2
+
+
+async def test_a_flush_that_fails_logs_stage_flush_failed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.inserting.clear()
+    entry = asyncio.ensure_future(batch.submit("k", 1))
+    for _ in range(10):
+        await asyncio.sleep(0)
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        pg_batch._batch().task.cancel()
+        await pg_batch.drain(timeout_s=5)
+    with pytest.raises(pg_lease.PublicationPending):
+        await entry
+    [line] = _hand_offs(caplog)
+    assert (line["stage"], line["cause"], line["flush_size"]) == (
+        "flush_failed",
+        "CancelledError",
+        "1",
+    )
+
+
+async def test_a_lease_store_refusal_at_admission_logs_its_kind_and_fence_id(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch = _Batching(monkeypatch)
+    batch.refuse_rows = leases.LeaseUnavailable(
+        "the lease store did not answer", operation=_fence(3)
+    )
+    batch.refuse_documents = batch.refuse_rows
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        with pytest.raises(pg_lease.PublicationPending):
+            await batch.submit("k", 1)
+    [line] = _hand_offs(caplog)
+    assert line["cause"] == "LeaseUnavailable status 503 kind=lease_store fence=abababab/3"
+    assert "ab" * 32 not in caplog.text

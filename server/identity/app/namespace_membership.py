@@ -940,6 +940,16 @@ async def taken_up(org: str, namespaces: Sequence[str], *, ch: Any | None = None
     return [ns for ns in namespaces if ns in taken]
 
 
+async def taken_up_memory_namespaces(org: str, home: str) -> list[str]:
+    """The memory namespaces besides `home` that the caller took up, in fan-out order:
+    the fan-out's own gates decide what is readable, and `taken_up` only narrows it."""
+    from server.auth.fanout import namespaces_to_search
+
+    split = await namespaces_to_search(org, home, "all_mine", kinds="memory")
+    others = [ns for ns in split.read if ns != home]
+    return await taken_up(org, others) if others else []
+
+
 async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str, dict[str, str]]:
     """kind/visibility/title/description for a handful of namespaces; {} on error, noted
     (fail-open to the private defaults and the name's kind — never sink list_mine)."""

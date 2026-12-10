@@ -716,6 +716,18 @@ type ConnectionListInput = wire.ConnectionListInput
 // ConnectionListOutput is the response from connection.list.
 type ConnectionListOutput = wire.ConnectionListOutput
 
+// ConsolidateApplyCluster is a model used by Loom operations.
+type ConsolidateApplyCluster = wire.ConsolidateApplyCluster
+
+// ConsolidateApplyMember is a model used by Loom operations.
+type ConsolidateApplyMember = wire.ConsolidateApplyMember
+
+// ConsolidateApplyResult is a model used by Loom operations.
+type ConsolidateApplyResult = wire.ConsolidateApplyResult
+
+// ConsolidateMember is a model used by Loom operations.
+type ConsolidateMember = wire.ConsolidateMember
+
 // ConsolidationRunRow is a model used by Loom operations.
 type ConsolidationRunRow = wire.ConsolidationRunRow
 
@@ -1015,6 +1027,9 @@ type CuratorStatusOutput = wire.CuratorStatusOutput
 
 // CuratorStewardship is a model used by Loom operations.
 type CuratorStewardship = wire.CuratorStewardship
+
+// CuratorWithheldOpinion is a model used by Loom operations.
+type CuratorWithheldOpinion = wire.CuratorWithheldOpinion
 
 // DatasetClarificationOut is a model used by Loom operations.
 type DatasetClarificationOut = wire.DatasetClarificationOut
@@ -1790,6 +1805,9 @@ type KnowledgeSourceAddOutput = wire.KnowledgeSourceAddOutput
 // KnowledgeSourceAssignedItem is a model used by Loom operations.
 type KnowledgeSourceAssignedItem = wire.KnowledgeSourceAssignedItem
 
+// KnowledgeSourceAssignment is a model used by Loom operations.
+type KnowledgeSourceAssignment = wire.KnowledgeSourceAssignment
+
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
 type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 
@@ -2200,6 +2218,12 @@ type MemoryClearInput = wire.MemoryClearInput
 
 // MemoryClearOutput is the response from memory.clear.
 type MemoryClearOutput = wire.MemoryClearOutput
+
+// MemoryConsolidateApplyInput is the request to memory.consolidate_apply.
+type MemoryConsolidateApplyInput = wire.MemoryConsolidateApplyInput
+
+// MemoryConsolidateApplyOutput is the response from memory.consolidate_apply.
+type MemoryConsolidateApplyOutput = wire.MemoryConsolidateApplyOutput
 
 // MemoryConsolidateInput is the request to memory.consolidate.
 type MemoryConsolidateInput = wire.MemoryConsolidateInput
@@ -3307,6 +3331,9 @@ type ProposalCitationCheck = wire.ProposalCitationCheck
 
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy = wire.ProposalPolicy
+
+// ProposalSource is a model used by Loom operations.
+type ProposalSource = wire.ProposalSource
 
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput
@@ -7800,6 +7827,20 @@ func (s MemoryService) Consolidate(ctx context.Context, opts ...Option[MemoryCon
 	return callOperation[MemoryConsolidateOutput](s.client, ctx, "memory.consolidate", in)
 }
 
+// ConsolidateApply calls memory.consolidate_apply.
+func (s MemoryService) ConsolidateApply(ctx context.Context, in MemoryConsolidateApplyInput) (*MemoryConsolidateApplyOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryConsolidateApplyOutput](s.client, ctx, "memory.consolidate_apply", in)
+}
+
 // CopyRuleDelete calls memory.copy_rule.delete.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) CopyRuleDelete(ctx context.Context, ruleID string, opts ...Option[MemoryCopyRuleDeleteInput]) (*MemoryCopyRuleDeleteOutput, error) {
@@ -11044,6 +11085,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.changes":                     {idempotent: true, readOnly: true},
 	"memory.clear":                       {idempotent: true, readOnly: false},
 	"memory.consolidate":                 {idempotent: false, readOnly: false},
+	"memory.consolidate_apply":           {idempotent: true, readOnly: false},
 	"memory.copy_rule.delete":            {idempotent: true, readOnly: false},
 	"memory.copy_rule.list":              {idempotent: true, readOnly: true},
 	"memory.copy_rule.run":               {idempotent: false, readOnly: false},

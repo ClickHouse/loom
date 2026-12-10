@@ -9,6 +9,7 @@ from typing import Any
 
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.knowledge.app.conversations import readable_threads
 from server.memory.api.models_lifecycle import (
     MemoryEvidenceInput,
     MemoryEvidenceItem,
@@ -18,31 +19,32 @@ from server.memory.api.models_lifecycle import (
     MemoryProvenanceOutput,
 )
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.provenance import classify_trace
 from server.observability import audit as _audit
 from server.observability.budget_shape import note_budget_shape
 
+# What `memory.provenance` calls each kind of source; an `app` trace and one of no
+# convention are labelled from their own text.
+_SOURCE_LABELS = {
+    "manual": "Added manually",
+    "conversation": "From a conversation",
+    "learning": "From a reviewed learning",
+    "run": "From a run",
+    "contrast": "From two sessions compared",
+    "document": "From an imported document",
+    "extracted": "Extracted from messages",
+    "observed": "Captured from tool activity",
+    "consolidated": "Consolidated from other memories",
+}
 
-def _classify_source(source_trace: str) -> tuple[str, str, str]:
-    """Map a raw source_trace to (kind, thread_id, human_label).
 
-    kind ∈ {conversation, extracted, observed, consolidated, app, manual, other}.
-    thread_id is set only for the `conversation:<id>` convention.
-    """
-    s = (source_trace or "").strip()
-    if not s:
-        return ("manual", "", "Added manually")
-    if s.startswith("conversation:"):
-        return ("conversation", s[len("conversation:") :], "From a conversation")
-    if "://" in s:  # app-defined URI, e.g. myapp://finding/detected
-        scheme, _, rest = s.partition("://")
-        return ("app", "", f"{scheme} · {rest}" if rest else scheme)
-    if s.startswith("extract:"):
-        return ("extracted", "", "Extracted from messages")
-    if s.startswith("observe"):
-        return ("observed", "", "Captured from tool activity")
-    if s.startswith("consolidate") or s == "memory.consolidate":
-        return ("consolidated", "", "Consolidated from other memories")
-    return ("other", "", s)
+def _source_label(kind: str, source_trace: str) -> str:
+    """The words for a source of `kind` stated by `source_trace`."""
+    trace = source_trace.strip()
+    if kind == "app":
+        scheme, _, rest = trace.partition("://")
+        return f"{scheme} · {rest}" if rest else scheme
+    return _SOURCE_LABELS.get(kind, trace)
 
 
 _EVIDENCE_SCOPE_BY_SUPPORT = {
@@ -263,35 +265,28 @@ async def handle_memory_provenance(
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    row = await memory_repo.get_by_key(
-        identity, input.memory_key, fresh=True, scope=request_scope()
-    )
+    scope = request_scope()
+    row = await memory_repo.get_by_key(identity, input.memory_key, fresh=True, scope=scope)
     if row is None:
         return MemoryProvenanceOutput(found=False)
 
     source_trace = getattr(row, "source_trace", "") or ""
-    kind, thread_id, label = _classify_source(source_trace)
+    source = classify_trace(source_trace)
+    thread_id = source.refs[0] if source.kind == "conversation" and source.refs else ""
 
     thread_exists = False
     thread_title = ""
-    if kind == "conversation" and thread_id:
-        ch = _get_client()
-        params = {"o": input.org, "n": input.namespace, "t": thread_id}
-        # A deleted or erased conversation is not retained: its tombstoned messages and
-        # thread row neither make the link live nor hand back the title.
-        conv = await ch.query_one(
-            "SELECT count() AS n FROM loom.conversations "
-            "WHERE org = {o:String} AND namespace = {n:String} "
-            "AND thread_id = {t:String} AND tombstoned_at IS NULL",
-            params,
-        )
-        thread_exists = bool(conv and int(conv.get("n") or 0) > 0)
+    if thread_id:
+        # A deleted or erased conversation is not retained, and one outside the caller's
+        # read scope is not the caller's to open: neither makes the link live nor hands
+        # back the title.
+        thread_exists = bool(await readable_threads(input.org, input.namespace, [thread_id], scope))
         if thread_exists:
-            tt = await ch.query_one(
+            tt = await _get_client().query_one(
                 "SELECT title FROM loom.conversation_threads FINAL "
                 "WHERE org = {o:String} AND namespace = {n:String} "
                 "AND thread_id = {t:String} AND tombstoned_at IS NULL LIMIT 1",
-                params,
+                {"o": input.org, "n": input.namespace, "t": thread_id},
             )
             thread_title = (tt or {}).get("title", "") or ""
 
@@ -343,8 +338,8 @@ async def handle_memory_provenance(
         source_resource_id=source_resource_id,
         links=links,
         source_trace=source_trace,
-        source_kind=kind,
-        source_label=label,
+        source_kind=source.kind,
+        source_label=_source_label(source.kind, source_trace),
         thread_id=thread_id,
         thread_exists=thread_exists,
         thread_title=thread_title,

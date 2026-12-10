@@ -35,7 +35,7 @@ def test_the_counted_worker_is_the_retirement_pass() -> None:
     """Fails when the worker the 28-day reading names, or the one whose keys are kept,
     is not the retirement pass's own name."""
     assert status_store.COUNTS_READING_WORKER == WORKER
-    assert set(status.PUBLIC_COUNTS) == {WORKER}
+    assert set(status.PUBLIC_COUNTS) == {WORKER, "audit_verifier"}
     assert status.PUBLIC_COUNTS[WORKER] == frozenset(COUNTS)
 
 

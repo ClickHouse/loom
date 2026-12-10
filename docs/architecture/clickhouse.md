@@ -493,9 +493,10 @@ of three mechanisms:
    never moves the reinforcement signal.
 2. **Refreshable materialized views** (`REFRESH EVERY 1 MINUTE APPEND`) append rows newer
    than their high-water mark: BM25 statistics, the daily cost rollup, hourly exposure
-   breadth, last seen per subject, the request SLIs per minute. The SLI rollup's mark is
-   `agent_events.ingested_at`, when ClickHouse took the row, so a delayed flush is not
-   skipped.
+   breadth, last seen per subject, the request SLIs per minute. The marks of the SLI rollup
+   and the cost rollup are `agent_events.ingested_at`, when ClickHouse took the row, so a
+   delayed flush is not skipped. The cost rollup keeps one mark per month, in a row that
+   sorts into that month's partition and commits with the rows it vouches for.
 3. **Workers** poll for rows that need work and write new versions: stub embeddings
    (`embedding_worker`, `code_embed_recovery`), entities (`entity_extractor`), usage folds
    (`usage_fold`), deferred extraction (`extraction_queue`, `observe_extract`), failed
@@ -1835,17 +1836,19 @@ per-namespace bounds ([skill packages](skills.md#a-save)), the archive gate of a
 fetch (an archive or a newer publish another replica acknowledged decides what
 `skill.get` serves; [skill packages](skills.md#reading-team-skills)), the order of a
 namespace's vector index resets and the state read of a write an erasure overtook
-([the state table](#the-index-row-is-written-first)), a knowledge delete's read after a
-restore and, under the Postgres authority, three more: the read that drops a knowledge head
-ClickHouse no longer holds, the erasure's read of the document ids it refuses afterwards
-([storage authority](storage-authority.md#knowledge-documents)) and the originals
-sweep's ClickHouse read after its read of the unpublished commits
+([the state table](#the-index-row-is-written-first)), the audit verifier's walk (a
+window it closes holds every row Postgres published before the pass;
+[audit](../features/observability/audit.md#the-verifier-worker)), a knowledge delete's
+read after a restore and, under the Postgres authority, three more: the read that drops
+a knowledge head ClickHouse no longer holds, the erasure's read of the document ids it
+refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)) and
+the originals sweep's ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)). They hold
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
 `loom.auth_attempts`, `loom.signing_keys`, `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
-`loom.chunk_vector_state` has more than one.
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
+`loom.chunk_vector_state` or `loom.audit_log` has more than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own

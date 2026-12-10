@@ -181,12 +181,18 @@
           "default": 24,
           "minimum": 1,
           "type": "integer",
-          "description": "Most recent sealed windows recounted every pass (at least 1)."
+          "description": "Most recent sealed windows recounted, at most once per `audit_verifier_interval_seconds` (at least 1)."
         },
         "audit_checkpoint_window_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted every pass: a short recount is a deletion, which per-row hashes cannot see."
+          "description": "Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted at most once per `audit_verifier_interval_seconds`: a short recount is a deletion, which per-row hashes cannot see."
+        },
+        "audit_verifier_behind_interval_seconds": {
+          "default": 60,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between audit verifier passes while closed windows wait to be verified (a catch-up), instead of `audit_verifier_interval_seconds`."
         },
         "audit_verifier_enabled": {
           "default": true,
@@ -202,7 +208,13 @@
           "default": 500000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most audit rows one verifier pass checks; past it the newest go unchecked and the pass says so."
+          "description": "Most audit rows one verifier pass checks; the rest waits for the next pass, which comes after `audit_verifier_behind_interval_seconds`."
+        },
+        "audit_verify_span_windows": {
+          "default": 24,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most audit windows the verifier walks in one keyset read (a span); a merged part is read about once per span instead of once per window (at least 1)."
         },
         "auth_attempts_concurrency": {
           "default": 8,
@@ -297,7 +309,7 @@
           "default": 8,
           "minimum": 1,
           "type": "integer",
-          "description": "Similarity reads one request runs at once (at least 1): a bulk write's conflict checks, and a coding capture's reads of the stored memories nearest its facts."
+          "description": "Similarity reads one request runs at once (at least 1): a bulk write's conflict checks and value-update peer reads, and a coding capture's reads of the stored memories nearest its facts."
         },
         "bulk_conflict_check_max_entries": {
           "default": 200,
@@ -4816,15 +4828,6 @@
           "type": "integer",
           "description": "Supersession pairs one bulk write follows on the triple plane in the request; the rest are recorded for the projection repair to follow. 0 = the repair follows all."
         },
-        "memory_bulk_peer_read": {
-          "default": "batched",
-          "enum": [
-            "batched",
-            "per_fact"
-          ],
-          "type": "string",
-          "description": "How a bulk write reads each fact's conflict and value-update peers: batched = one join per memory_write_candidate_batch facts; per_fact = memory.set's codes-first read per fact, for large namespaces (it may pick another last peer where distances tie)."
-        },
         "memory_calibration_namespace_miss_ttl_s": {
           "default": 60.0,
           "exclusiveMinimum": 0,
@@ -6030,11 +6033,6 @@
           "type": "integer",
           "description": "Leases (max pass plus lease margin each) after a webhook.remove in which delivery passes still mark the removed memory webhook's events dead."
         },
-        "memory_write_candidate_batch": {
-          "default": 6,
-          "type": "integer",
-          "description": "Facts per batched candidate lookup (conflict and value-update peers) on the write path; matches the per-fact concurrency so wall time stays flat. 0 = one statement per fact."
-        },
         "mentor_max_hints_per_session": {
           "default": 6,
           "type": "integer",
@@ -6049,6 +6047,11 @@
           "default": 600,
           "type": "integer",
           "description": "Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a column type change) to finish on every replica; past it the file fails unrecorded."
+        },
+        "migrate_view_drain_timeout_s": {
+          "default": 900,
+          "type": "integer",
+          "description": "Seconds a migration that changes a refreshable view's query waits, with the view stopped, for a refresh still running on any replica; past it the file fails unrecorded and the view stays stopped until a retry."
         },
         "model_calls_off_drop_per_pass": {
           "default": 500,
@@ -6152,19 +6155,19 @@
           "default": 8,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per process; a write that finds this many skips its refresh."
+          "description": "Vector row counts for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound running at once per process; a write or search that finds this many skips its refresh."
         },
         "namespace_scan_size_max_namespaces": {
           "default": 4096,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag; past it the oldest count goes."
+          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it the oldest count goes."
         },
         "namespace_scan_size_ttl_s": {
           "default": 300,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag before counting again."
+          "description": "Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before counting again."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,
@@ -6557,22 +6560,22 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Deliveries one delivery pass publishes; also the expired deletion evidence and settled knowledge deliveries one pass sweeps, and the revisions one payload clearing batch checks."
+          "description": "Deliveries one delivery pass publishes, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
         },
         "pg_delivery_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Background delivery of committed memory revisions and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers)."
+          "description": "Background delivery of committed memory revisions and knowledge documents a request did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention sweep workers run whatever it says."
         },
         "pg_delivery_idle_interval_seconds": {
           "default": 10,
           "type": "integer",
-          "description": "Seconds between delivery passes that found nothing."
+          "description": "Seconds between delivery and retention sweep passes that found nothing."
         },
         "pg_delivery_interval_seconds": {
           "default": 2,
           "type": "integer",
-          "description": "Seconds between delivery passes while there is work."
+          "description": "Seconds between delivery and retention sweep passes while there is work."
         },
         "pg_delivery_lease_seconds": {
           "default": 30,
@@ -6672,6 +6675,12 @@
           "minimum": 100,
           "type": "integer",
           "description": "Milliseconds a Postgres statement may run, and a background task may wait for a pooled connection or a dedicated session, before it fails."
+        },
+        "pg_sweep_rescan_seconds": {
+          "default": 600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between a retention sweep's walks from the head of its index, which find the rows left below its cursor (one a concurrent sweep skipped, a job saved with an older time, a delivery settled after its lease)."
         },
         "platform_admins": {
           "default": "",
@@ -7031,6 +7040,12 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds the schema status (applied against shipped migrations) is cached for the health probe."
+        },
+        "search_scope_ceiling_rows": {
+          "default": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Vector rows (every memory_embeddings row of the namespace, about two a memory) past which a memory.search or memory.search_trace that reads the whole namespace answers 422 SCOPE_TOO_LARGE; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only flags writes and may be set lower."
         },
         "search_trace_log_enabled": {
           "default": false,

@@ -1408,12 +1408,13 @@ per row of it (the probes recorded no row count: the 250k rows are those after t
 scope is one agent's and one user's rows, about 1/400 of the namespace's: a scope of a few
 dozen rows still reads tens of MiB, a granule of every part of its partitions.
 
-**The write path's conflict check** reads the writer's scope too. At 250k, each
-`memory.set` read 164 to 185 MiB. With the batched read, `memory.bulk_set` read 6.0 to 6.6
-GiB a call, held up to 4.7 GiB in one statement and failed 65 to 93 statements a round of
-20 calls on the memory cap, leaving 5 to 22 entries unchecked; with
-`LOOM_MEMORY_BULK_PEER_READ=per_fact` it read 3.0 to 4.1 GiB, held at most 154 MiB and
-failed none (three rounds each, alternated on the same rows).
+**The write path's conflict check** reads the writer's scope too. At 250k, each `memory.set`
+read 164 to 185 MiB. Reading its facts' peers through one batched join, `memory.bulk_set`
+read 6.0 to 6.6 GiB a call, held up to 4.7 GiB in one statement and failed 65 to 93
+statements a round of 20 calls on the memory cap, leaving 5 to 22 entries unchecked; reading
+each fact's peers codes-first, the read `memory.set` and every bulk write take, it read 3.0
+to 4.1 GiB, held at most 154 MiB and failed none (three rounds each, alternated on the same
+rows).
 
 **Erasure** at zipf 200k (`erasure.request`, purge), of different orgs and users in each
 authority's run:
@@ -1494,11 +1495,49 @@ these stores, and no partition of it passed 7 in any of a run's samples. The dec
 [publication](../architecture/storage-authority.md#publication).
 
 A series is used only when every write each of its runs served was published by its own
-process's flush before its settle ended. In each other series run on the same host and
-stores, at least one run's flushes left writes to the delivery worker, on a `TimeoutError`,
-a `FenceUnavailableError` or a `BackendUnavailableError`, at 4 and at 16 processes among
-others. The cause is not established, so those series are not used and their runs are not in
-the artifact.
+process's flush before its settle ended. The other series left writes to the delivery worker
+through parked refusal fences. A send treats any error after it passed its fences as one
+that may have started the insert, including a refusal known to precede the send, so it
+leaves its fences to expire, 142 s at the defaults. Here ClickHouse refused the insert short
+of disk space (code 243), it started too late for the start guard after the host stalled, or
+`rmt_carry` refused it before sending. A flush that meets one of those stripes waits at it
+up to the 60 s write limit, and its process, which sends one flush at a time, holds every
+later commit in its queue meanwhile: their 4 s leases run out there (`stage=queued`), and
+the waiting flush ends at the limit (`kind=admission_deadline`, `fence_wait_s=60.01`, naming
+the parked fence). These series ran on one shared host with ClickHouse (on a 2 GiB tmpfs)
+and Postgres on tmpfs, five runs each unless noted, at 8 writes a second for 120 s with a
+30 s settle; the counts are the server logs' lines (`pg_batch: left to the delivery worker`,
+by stage and cause, and `lease_writes: fences left to expire`), and the runs are not in the
+artifact:
+
+| Series                              | Runs with hand-offs | Writes left | Queued behind a flush | At a fence | Lease store | Other | Sends that parked fences | On a parked fence | Write p99, median run | 1-minute load |
+| ----------------------------------- | ------------------- | ----------- | --------------------- | ---------- | ----------- | ----- | ------------------------ | ----------------- | --------------------- | ------------- |
+| 16 processes                        | 3 of 5              | 469         | 429                   | 14         | 9           | 17    | 28                       | 333               | 0.4 s                 | 58 to 207     |
+| 4 processes                         | 1 of 5              | 206         | 202                   | 4          | 0           | 0     | 4                        | 206               | 0.2 s                 | 13 to 40      |
+| 16 processes, 64 orgs               | 5 of 5              | 1,163       | 1,069                 | 73         | 0           | 21    | 82                       | 1,035             | 18 s                  | 21 to 193     |
+| 16 processes, 32 busy loops, 4 runs | 4 of 4              | 532         | 447                   | 27         | 28          | 30    | 28                       | 344               | 51 s                  | 120 to 204    |
+| 1 process, 32 busy loops, 3 runs    | 3 of 3              | 601         | 514                   | 2          | 10          | 75    | 4                        | 126               | 13 s                  | 73 to 80      |
+
+"On a parked fence" counts the writes left at a fence that a send parked in the 142 s
+before, and those queued behind a flush that spent at least half their wait at such a fence.
+The 146 sends that parked fences were refused for disk space (81), started too late (28),
+were refused by `rmt_carry` before sending (34), or were refused as overloaded or cancelled
+(3). "Lease store" is a fence take whose KeeperMap statement failed or timed out
+(`LeaseUnavailable`), 38 of its 47 beside the busy loops; "Other" is sends that Postgres or
+ClickHouse did not answer or refused as late, and commits whose lease ran out during the
+heads read.
+
+Bounding the fence wait by the flush's lease does not help. With the wait ending at the
+group's earliest lease, the 16-process series left 1,958 writes and the 4-process one 2,150
+(1-minute load 16 to 206), nearly all at a fence: a group's wait ends at its oldest commit's
+lease, often under a second away, so a stripe held by a live sender fails a group of several
+commits that the longer wait would have admitted (write p99 medians 18 s and 5.4 s). Handing
+a commit the fences refused to the delivery worker at once as well left 1,602 at 16
+processes (p99 median 0.5 s): sent one at a time, a refused group's commits had spent their
+leases at the fence. Neither change is kept. What would cut these hand-offs is fewer parks:
+a send known not to have started releasing its fences, which changes when fences are
+released and needs a model of the fenced send first, and a flush that meets a busy stripe
+not holding the rest of its process's queue.
 
 **Flush-sized inserts without a server.** `parts` sends a flush's inserts into the memory
 tables with no serving process in the way (not a flush's `audit_log` insert): each publisher
@@ -1602,11 +1641,11 @@ WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND position(query, '<org>'
   AND event_time BETWEEN toDateTime(<first>) AND toDateTime(<last>) + 1;
 ```
 
-`authority --to` switches the recorded authority between runs on these private stores,
-which a deployment never does. `measure --ops` and `--calls` narrow a run (the bulk peer
-read rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the server's
-`LOOM_MEMORY_BULK_PEER_READ`), `pg` without `--dead-fraction` times a vacuum of the rows
-as loaded, and `load-ch --offset` grows a load (the 500k run grew the 250k one).
+`authority --to` switches the recorded authority between runs on these private stores, which
+a deployment never does. `measure --ops` and `--calls` narrow a run (the bulk peer read
+rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the batched join and
+the per-fact codes-first read), `pg` without `--dead-fraction` times a vacuum of the rows as
+loaded, and `load-ch --offset` grows a load (the 500k run grew the 250k one).
 
 ### Documents at scale
 

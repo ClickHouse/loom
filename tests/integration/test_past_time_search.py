@@ -932,6 +932,55 @@ async def test_search_user_erasure_then_search_before_it(
     assert own["results"] == [] and own["coverage"] == never["coverage"]
 
 
+@pytest.mark.parametrize("erasure", ["finished", "running"])
+async def test_search_fills_top_k_past_a_row_an_erasure_reaches(
+    client,
+    admin,  # noqa: F811 — the imported fixture
+    me,
+    ch_client,
+    erasure: str,
+) -> None:
+    """Three rows match a search for two at a time when the best-ranked was a user's.
+    Once an erasure reaches that user the same search answers the two others: the row
+    takes neither place, and the answer counts two candidates, lists no gap and names
+    nothing of the user. `finished` is an erasure that has removed the row. `running`
+    is one still unfinished that names the user in another case than the rows carry, as
+    an erasure matches a user id: the row is ranked, chosen and then dropped by the
+    fence. Fails when a dropped row keeps its place: one hit comes back while a third
+    row matches."""
+    now = _now()
+    k = now - _h(2)
+    user = f"alice-{uuid.uuid4().hex[:6]}"
+    lease = "the Osaka office note on the harbor lease renewal"
+    _put(ch_client, me, "theirs", lease, now - _h(3), user_id=user)
+    _put(ch_client, me, "parking", "the Osaka office note on parking", now - _h(3), user_id="bob")
+    _put(ch_client, me, "badges", "the Osaka office note on badges", now - _h(3), user_id="carol")
+    asked = {"user_id": "*", "known_as_of": k, "top_k": 2}
+    query = "Osaka office note harbor lease renewal"
+    before = await _search(client, me, query, **asked)
+    assert _keys(before)[0] == "theirs" and len(before["results"]) == 2
+    assert before["candidates_total"] == 3
+    running = None
+    if erasure == "running":
+        running = _ledger_row(ch_client, me, "user_id", user.upper(), "in_progress")
+    else:
+        body = {"scope_type": "user_id", "scope_value": user, "requester": "o@l.test"}
+        r = await _post(admin, "erasure.request", {"org": me["org"], **body})
+        assert r.status_code == 200, r.text
+    try:
+        # The rows were written with no vector: the words leg ranks them in either mode.
+        for mode in ("hybrid", "lexical"):
+            out = await _search(client, me, query, search_mode=mode, **asked)
+            assert sorted(_keys(out)) == ["badges", "parking"], mode
+            assert out["candidates_total"] == 2, mode
+            assert out["coverage"]["gaps"] == [], mode
+            assert "theirs" not in str(out) and "harbor" not in str(out), mode
+            assert user not in str(out).lower(), mode
+    finally:
+        if running is not None:
+            _ledger_version(ch_client, me, running, "user_id", user.upper(), "completed", 2)
+
+
 @pytest.mark.parametrize("purge", [False, True])
 async def test_search_namespace_erasure_then_search_before_it(
     client,

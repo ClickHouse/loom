@@ -16,6 +16,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any
 
 from server.core import ch_errors, pg, pg_lease
@@ -85,10 +86,12 @@ async def publish_audit_outbox(limit: int) -> int:
     rows wait for their claim to end. Returns how many were published."""
     published = claimed = 0
     while claimed < limit:
-        rows, start_by = await pg_memory.claim_outbox(limit - claimed)
-        if not rows:
+        rows, parked, start_by = await pg_memory.claim_outbox(limit - claimed)
+        if not rows and not parked:
             break
-        claimed += len(rows)
+        claimed += len(rows) + parked
+        if not rows:
+            continue  # the claim only parked rows: others may be due
         error = await _publish_audits(rows, start_by)
         if error is None:
             published += len(rows)
@@ -107,6 +110,12 @@ async def publish_audit_outbox(limit: int) -> int:
             else:
                 await _refused([row], error)
     return published
+
+
+async def oldest_owed_audit_ts() -> datetime | None:
+    """The oldest `ts` of an audit row Postgres owes ClickHouse and will publish (None:
+    none): the audit verifier closes no window at or after it."""
+    return await pg_memory.oldest_owed_audit_ts()
 
 
 async def _stops_pass(error: Exception) -> bool:

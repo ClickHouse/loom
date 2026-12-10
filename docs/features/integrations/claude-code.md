@@ -2181,9 +2181,9 @@ In a call that is read:
 - a word that starts another command is no program, since the flags after it are not
   its own: `time`, `env`, `exec`, `command`, `nohup`, `nice`, `timeout`, `gtimeout`,
   `xargs`, `eval`, `watch`, `sudo`, `doas`, `su`, `uv`, `poetry`, `pipx`, `npx`, `pdm`,
-  `hatch`, `pipenv`, `bunx`, `stdbuf`, `strace`, `ltrace`, `parallel`, `caffeinate`,
-  `xvfb-run`, `valgrind`, `unbuffer`, `mpiexec`, `mpirun`, `ionice`, `taskset` and
-  `setsid`. A wrapper that is not on this list is a program, and a flag after a script
+  `hatch`, `pipenv`, `bunx`, `uvx`, `pnpx`, `stdbuf`, `strace`, `ltrace`, `parallel`,
+  `caffeinate`, `xvfb-run`, `valgrind`, `unbuffer`, `mpiexec`, `mpirun`, `ionice`,
+  `taskset` and `setsid`. A wrapper that is not on this list is a program, and a flag after a script
   it runs by its path is counted as its own;
 - an interpreter that is given a script is no program: `bash`, `sh`, `zsh`, `dash`,
   `ksh`, `csh`, `tcsh`, `fish`, `ash`, `busybox`, `pwsh`, `powershell`, `node`,
@@ -2489,14 +2489,19 @@ test run, or a build and an echo of its status. Each command of the call is one 
   is the call's program or that a word before it starts (`make -j8 check`,
   `make V=1 check`, `npm --prefix web run build`, `uv run make -j8 check`), where a
   redirect after it leaves the runner (`make > build.log`); the `run` of a tool whose
-  `run` takes a program or a file and the `exec` of `npm`, `pnpm` or `yarn`
+  `run` takes a program or a file and the `exec` of `npm`, `pnpm`, `yarn` or `bun` by any
+  of its spellings, `npm x`, `bun x`, `pnpm dlx` and `yarn dlx`
   (`uv run --extra dev pytest`, `go run ./cmd/server`, `cargo run --release`,
-  `npm exec -- tsc`); and a
-  shell, an interpreter or a wrapper started by `npx`, `bunx`, the `run` of `uv`,
-  `poetry`, `pdm`, `hatch` or `pipenv`, or the `exec` of `npm`, `pnpm` or `yarn`
-  (`uv run python scripts/build.py`, `npx tsx build.ts`, `pnpm exec node build.js`).
-  Any other word after a program is its own, a target, a script, a folder or a
-  filter: `make eval`, `npm run profile`, `tox run`, `vitest run`, `mypy python`. The
+  `npm exec -- tsc`, `pnpm dlx --package typescript tsc`); and a shell, an interpreter
+  or a wrapper started by `npx`, `bunx`, `uvx` or `pnpx`, the `run` of `uv`, `poetry`,
+  `pdm`, `hatch` or `pipenv`, or such an `exec`
+  (`uv run python scripts/build.py`, `npx tsx build.ts`, `pnpm exec node build.js`). `npx`, `bunx`, `uvx` and `pnpx` start a program only as
+  the call's program or after a word that starts one: after any other word they are
+  that word's target (`make npx`). Any other word after a program is its own, a
+  target, a script, a folder or a filter: `make eval`, `npm run profile`, `tox run`,
+  `vitest run`, `mypy python`. A wrapper outside these lists is not known as one
+  (`corepack npx tsx build.ts` is named `corepack npx tsx`), nor is `uv tool run`, nor
+  `cargo make` before a flag (`cargo make --no-workspace build` is `cargo make`). The
   quick programs are a closed list, so any other program is timed, and the words after
   it, quoted or not, are read as its bare words.
 - **Of unknown cost**: a wrapper (`timeout`, `env`, `sudo`), a shell or an interpreter
@@ -2567,7 +2572,7 @@ starts is not noted (`uv run --frozen pytest`), nor is one whose script after th
 is spelled like a wrapper (`pdm run watch --port 3000`) or one that sends a `run`'s
 output to a file (`cargo run > out.log`). A wrapper script of a build tool is no runner
 (`./gradlew --info test` is `gradlew`), and an interpreter that `pnpm`, `yarn` or `bun`
-starts with no `exec` stays in the name (`pnpm tsx build.ts` is `pnpm tsx`). A redirect between a runner and its target
+starts with no `exec`, `x` or `dlx` stays in the name (`pnpm tsx build.ts` is `pnpm tsx`). A redirect between a runner and its target
 leaves the runner (`make 2>err.log check` is `make`), and a bare word after a word
 that starts a program reads as that program (`npx tsx build` is named). It notes no call with a wrapper or a script
 file, so a repository whose slow command is `bash scripts/test.sh` gets no line. A

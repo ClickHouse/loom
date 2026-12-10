@@ -80,11 +80,14 @@ SELECT d.row FROM due d LEFT JOIN LATERAL (
 ORDER BY s.last_served NULLS FIRST, d.next_attempt_at
 LIMIT $2
 """
-# As loom.knowledge_ingestions' TTL: a job no run has saved for 30 days.
+# As loom.knowledge_ingestions' TTL: a job no run has saved for 30 days, oldest first
+# from the retention worker's cursor ($2), on `knowledge_jobs_by_update`.
 _EXPIRE = (
     "WITH gone AS (DELETE FROM loom.knowledge_jobs WHERE ctid IN ("
     f"SELECT ctid FROM loom.knowledge_jobs WHERE {_EXPIRED}"
-    " LIMIT $1) RETURNING 1) SELECT count(*) FROM gone"
+    " AND updated_at >= coalesce($2::timestamptz, '-infinity')"
+    " ORDER BY updated_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING updated_at)"
+    " SELECT count(*), max(updated_at) FROM gone"
 )
 _TOKEN_OF = f"SELECT lease_token FROM loom.knowledge_jobs WHERE {_KEY}"
 
@@ -141,7 +144,9 @@ async def project(row: dict[str, Any]) -> None:
 
 # Every write below commits in a transaction, acknowledged as durably as the standby
 # allows (`server.core.pg`): an accepted job, a version, a take's token or a cancel
-# that a failover lost would let a stale run's save through or drop the job.
+# that a failover lost would let a stale run's save through or drop the job. Except
+# `expire`, one autocommit delete whose lost answer costs nothing: the next batch
+# deletes what is still there.
 
 
 async def _write(sql: str, *args: Any) -> Any:
@@ -334,7 +339,19 @@ async def due(limit: int, *, stale_after_s: float) -> list[dict[str, Any]]:
     return [_decode(r["row"]) for r in rows]
 
 
-async def expire(limit: int) -> int:
-    """Delete up to `limit` jobs no run has saved for 30 days; returns how many."""
-    got = await _write(_EXPIRE, int(limit))
-    return int(got[0])
+async def expire(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
+    """Delete up to `limit` jobs no run has saved for 30 days, oldest first from `after`
+    (the retention worker's cursor). Returns how many, and the latest save deleted."""
+    row = await pg.fetchrow(_EXPIRE, int(limit), after)
+    return int(row[0]), row[1]
+
+
+async def expired_age(after: datetime | None = None) -> float:
+    """Seconds since the first job `expire` would delete from `after` expired; 0 for none."""
+    age = await pg.fetchval(
+        f"SELECT extract(epoch FROM now() - updated_at - make_interval(days => {TTL.days})) "
+        f"FROM loom.knowledge_jobs WHERE {_EXPIRED} "
+        "AND updated_at >= coalesce($1::timestamptz, '-infinity') ORDER BY updated_at LIMIT 1",
+        after,
+    )
+    return float(age or 0)
