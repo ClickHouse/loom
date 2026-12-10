@@ -1274,7 +1274,7 @@ async def test_a_cleanup_that_cannot_revoke_the_row_still_has_the_worker_delete_
 
     async def refused(_conn: Connection, _account: Any, *, generation: int, **_: Any) -> bool:
         revocations.append(generation)
-        raise pg.PostgresUnavailableError("Postgres did not answer")
+        raise pg.PostgresUnavailableError("Postgres refused the revocation")
 
     monkeypatch.setattr(enrollment, "revoke_account", refused)
     alice = world.person("alice")
@@ -1299,7 +1299,6 @@ async def test_a_cleanup_whose_row_revocation_is_never_answered_asks_the_worker_
     from server.knowledge.app import mcp_worker_authorize
     from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
 
-    monkeypatch.setattr(mcp_worker_authorize, "_ROW_SECONDS", 0.2)
     asked, answers = asyncio.Event(), asyncio.Event()
 
     async def silent(_conn: Connection, _account: Any, **_: Any) -> bool:

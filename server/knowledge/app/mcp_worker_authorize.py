@@ -69,10 +69,8 @@ _CLEANUP_WAIT_SECONDS = 0.2  # not a setting: the wait between two of them
 # cancelled request left running, the audit row among them, and its cancellation can
 # arrive once the cleanup is running.
 _CLEANUP_SECONDS = 3.0  # not a setting: inside the shutdown's wait for writes
-# How long the cleanup waits for Postgres to revoke Loom's own row. The wait ends then
-# whatever the revocation's transaction is doing, and the rest of the bound is the
-# worker's. A row Postgres did not revoke stays active with its token deleted until its
-# owner disconnects it, and the worker refuses a read through it.
+# How long the cleanup waits for Postgres to revoke Loom's own row, whatever its
+# transaction is doing; the rest of the bound is the worker's (`_revoke_row`).
 _ROW_SECONDS = 1.0  # not a setting: a share of the cleanup's bound
 
 _Name = Annotated[str, StringConstraints(min_length=1, max_length=255)]
