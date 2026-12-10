@@ -1113,6 +1113,8 @@
  "ops_procedure_plane_min_pairs": 20,
  "ops_procedure_plane_retention_warn": 0.5,
  "ops_procedure_plane_window_days": 7,
+ "org_registry_required": false,
+ "org_reserved_names": "",
  "orphan_vector_reconcile_enabled": true,
  "orphan_vector_reconcile_grace_seconds": 600,
  "orphan_vector_reconcile_interval_seconds": 600,
