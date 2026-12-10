@@ -32,6 +32,7 @@ from server.memory.app import proposal_citations, proposal_sources
 from server.memory.app.conflicts_ops import forget_review_counts
 from server.memory.domain import proposal_advice
 from server.memory.domain.delete_marks import copy_rule_of
+from server.memory.domain.trust import hash_is_set
 from server.memory.store import proposals as proposals_repo
 from server.memory.store.usage import used_harm_totals
 from server.observability import degradations
@@ -47,7 +48,6 @@ def _asked_keys(input: MemoryProposalsInput) -> list[str]:
 
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
     from server.memory.app import proposals as _p
-    from server.memory.store import conflicts as conflicts_repo
 
     # Checked here, after the namespace grant, so a caller outside it is refused first.
     if input.count_only and input.only:
@@ -163,13 +163,10 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     for p, check, source in zip(page, counted, read, strict=True):
         p.citation_check = check
         p.source = source
-    if scope.narrowed:
-        # A contradicting row outside the scope is not named, not even by its id.
-        visible = await conflicts_repo.ids_in_scope(
-            ch, input.org, input.namespace, [i for p in page for i in p.conflict_with], scope
-        )
-        for p in page:
-            p.conflict_with = [i for i in p.conflict_with if i in visible]
+    # As the sources: the keys that hold the same text are read for the rows this answer
+    # returns, across the caller's scope and not the page or the listing's filter.
+    await _name_same_text(ch, input.org, input.namespace, page, scope)
+    await _keep_visible_conflicts(ch, input.org, input.namespace, page, scope)
     # Last, from the fields this answer serves: a conflict outside the caller's scope
     # gives no reason, and a row beyond the page is not advised.
     now = _now()
@@ -218,8 +215,54 @@ def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
         now=now,
         checks_held=(p.checks is not None and p.checks.required and p.checks.state != "satisfied"),
         source_unavailable=p.source is not None and p.source.state == "unavailable",
+        same_text=p.same_text_total > 0,
     )
     p.advice_reasons = [ProposalAdviceReason(code=r.code, title=r.title) for r in reasons]
+
+
+async def _keep_visible_conflicts(
+    ch: Any, org: str, namespace: str, page: list[MemoryProposal], scope: ReadFilters
+) -> None:
+    """Under a scope below the namespace, drops from each row of `page` the contradicting
+    rows outside the scope: such a row is not named, not even by its id."""
+    from server.memory.store import conflicts as conflicts_repo
+
+    if not scope.narrowed:
+        return
+    visible = await conflicts_repo.ids_in_scope(
+        ch, org, namespace, [i for p in page for i in p.conflict_with], scope
+    )
+    for p in page:
+        p.conflict_with = [i for i in p.conflict_with if i in visible]
+
+
+# The other keys a row names; one more is read, so the row's own key can be dropped.
+_SAME_TEXT_KEYS = 5
+
+
+async def _name_same_text(
+    ch: Any, org: str, namespace: str, page: list[MemoryProposal], scope: ReadFilters
+) -> None:
+    """Sets `same_text_keys` and `same_text_total` on each row of `page` whose stored
+    hash another key's pending proposal inside `scope` holds too: one read for the rows
+    this answer returns, by the hashes it serves. A `high` row serves none, so it is
+    never compared, and neither is a row whose hash is unset. Unread, no row is marked:
+    the listing never fails on a comparison."""
+    hashes = sorted({p.content_sha256 for p in page if hash_is_set(p.content_sha256)})
+    try:
+        groups = await proposals_repo.same_text(ch, org, namespace, hashes, scope)
+    except Exception as e:  # noqa: BLE001 — the listing never fails on a comparison
+        degradations.partial("memory.proposals", "same_text_unread", e)
+        log.warning("memory.proposals: same text unreadable for %s: %s", namespace, e)
+        return
+    for p in page:
+        if p.content_sha256 not in groups:
+            continue
+        keys, first = groups[p.content_sha256]
+        p.same_text_keys = [key for key in first if key != p.memory_key][:_SAME_TEXT_KEYS]
+        # A row decided since it was located is not in its group: the total never falls
+        # below the keys named.
+        p.same_text_total = max(keys - 1, len(p.same_text_keys))
 
 
 async def _usage_counts(

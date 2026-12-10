@@ -50482,6 +50482,10 @@ pub struct MemoryProposal {
     pub citation_check: Option<ProposalCitationCheck>,
     #[serde(default = "default_memory_proposal_source")]
     pub source: Option<ProposalSource>,
+    #[serde(default = "default_memory_proposal_same_text_keys")]
+    pub same_text_keys: Vec<String>,
+    #[serde(default = "default_memory_proposal_same_text_total")]
+    pub same_text_total: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82801,6 +82805,12 @@ fn default_proposal_source_state() -> ProposalSourceState {
 }
 fn default_memory_proposal_source() -> Option<ProposalSource> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_proposal_same_text_keys() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_proposal_same_text_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {
     serde_json::from_str("[]").expect("schema default")

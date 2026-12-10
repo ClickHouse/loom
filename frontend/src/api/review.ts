@@ -275,6 +275,12 @@ export interface MemoryProposal {
   /** Where the writer said the text came from and whether this caller can read it now;
    *  absent from a server a release behind. */
   source?: ProposalSource | null;
+  /** Up to five other keys, in key order, under which a pending proposal this caller can
+   *  read holds the same stored text; absent from a server a release behind. */
+  same_text_keys?: string[];
+  /** How many other keys hold the same text, also past the ones listed; absent from a
+   *  server a release behind. */
+  same_text_total?: number;
 }
 
 /** `server/memory/api/models_proposals.py::ProposalSource`: the source a proposal's writer

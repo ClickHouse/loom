@@ -1487,6 +1487,14 @@ with the class the server stamped on the row: Loom does not verify that the text
 from the source. A proposal whose source cannot be read carries the reason **Source
 cannot be read** among its chips, in the list and in the review; it changes no advice.
 
+A proposal whose text another key's pending proposal also holds carries the reason **Same
+text also proposed** among its chips, in the list and in the review, and its review has a
+**Same text** row after the source: "Also proposed under" and up to five of the other
+keys, then "and N more" when more keys hold the text. Each key is a link that opens that
+proposal's review. The text is the same when the stored hash is: two wordings of one fact
+do not name each other. The reason changes no advice, and both proposals can still be
+accepted.
+
 When a listed proposal's key is covered by a regression suite, the tab has a **Suite
 checks** column beside **Graded runs**: the state of the suite's checks for each proposal's
 content, such as **4 of 4 passed**, **1 failed**, **No results yet** or **Results
