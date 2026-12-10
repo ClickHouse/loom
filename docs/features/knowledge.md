@@ -3438,6 +3438,16 @@ Deleting a report's target deletes no report: the target then reads as gone, the
 still reads their own words, and a maintainer's reason is shown to nobody while the target
 cannot be read.
 
+A person reports a problem from the dashboard with **Report a problem…**: in a memory's
+**More** menu, on each hit of the Library's **Find a passage**, and on each memory and
+document row of a run's [read list](runs.md#what-a-run-read). The dialog asks whether the
+item is incorrect or out of date, what is wrong and, optionally, what it should say. It
+files the report in the namespace that holds the item, about the revision on screen, and
+changes nothing else. It then says whether the report was filed, was already filed and is
+still open, or was not filed because a report in the same words is closed, and links to
+the report. It takes the writer role on the namespace that holds the item
+([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
+
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter
 for evidence, dismisses or reopens it, each of the three with a reason, and links a

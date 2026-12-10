@@ -1,7 +1,10 @@
 // The problem report clients, imported from here rather than through the `api.ts` barrel:
-// only the Review queue's Reports tab and the stewardship review dialog call them.
+// only the Review queue's Reports tab, the stewardship review dialog and the report dialog
+// call them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import { ApiError } from "../lib/errors";
+import { isOpAbsent } from "../lib/opAbsent";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
@@ -118,17 +121,36 @@ export interface NewReport {
   target_doc_id?: string;
   problem: string;
   suggested_correction?: string;
+  /** The run that hit the problem. */
+  run_id?: string;
 }
 
 /** POST /v1/knowledge.reports.submit (writer): file a report. A target that holds another
  *  write now answers 409 and files nothing; the same words from the same reporter about the
- *  same target answer with the report already filed, in the `state` it is in now. */
+ *  same target answer with the report already filed, in the `state` it is in now. A call
+ *  sent again with the same `idempotencyKey` and words answers what the first one did. */
 export async function submitReport(
   id: Scope,
   report: NewReport,
+  opts: { idempotencyKey?: string } = {},
 ): Promise<{ report_id: string; state: ReportState; version: number }> {
-  return post("/v1/knowledge.reports.submit", { org: id.org, namespace: id.namespace, ...report });
+  return post("/v1/knowledge.reports.submit", { org: id.org, namespace: id.namespace, ...report }, undefined, opts);
 }
+
+/** The states of a report that asks for nothing more: the same words filed again answer
+ *  with that report and file nothing. */
+export const CLOSED_STATES: readonly string[] = ["resolved", "dismissed"];
+
+/** The most characters the server takes as a report's problem, and as its suggested
+ *  correction. */
+export const PROBLEM_MAX = 2000;
+export const CORRECTION_MAX = 4000;
+
+/** A server that serves no reports answers a submit as any path it does not know. The
+ *  report's own 404 carries the server's code: the target is gone, or the caller cannot
+ *  read it. */
+export const reportsAbsent = (e: unknown) =>
+  isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND");
 
 /** A maintainer's action on a report that names no revision and no item. */
 export type ReportAction = "take" | "release" | "request_evidence" | "dismiss" | "reopen";

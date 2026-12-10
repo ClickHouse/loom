@@ -1367,6 +1367,22 @@ opens one report, and `/admin/review_queue?tab=reports&key=<target key>`, the ke
 percent-encoded, lists the reports about one memory or document. A report that does not
 exist, or that is not the caller's to read, shows one notice and no dialog.
 
+A person files a report with **Report a problem…**, which sits in a memory's **More**
+menu beside **This misled** and **Mark as wrong…**, on each hit of the Library's **Find a
+passage**, and on each memory and document row of a run's **What this run read**. Its
+dialog says that it asks the namespace's administrators to correct the item and that
+nothing changes now. It takes the kind (**Incorrect** or **Out of date**), what is wrong
+and, optionally, what the item should say, and files one report about the revision on
+screen in the namespace that holds the item. Opened from a run's read list, it reads the
+item first, reports it as it reads now with the run's id, and says when the item changed
+since the run read it. After **File report** it says "Problem report filed", or "You
+already reported this" for a report in the same words that is still open, each with
+**Open the report**, which opens that namespace's Reports tab at the report; a report in
+the same words that is closed files nothing and the dialog asks for other words. An item
+that changed since it was read files nothing and says so, and a failure keeps what was
+typed. The control stays in view for a person who is not a writer of the namespace that
+holds the item, unavailable with the role it needs.
+
 The dialog holds the acts the report's state allows. An admin presses **Take** or
 **Release**, and gives a reason to **Ask for evidence**, **Dismiss** or **Reopen**;
 **Link a related report** takes the other report's id and adds it to the links the report

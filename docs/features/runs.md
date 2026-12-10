@@ -245,6 +245,13 @@ Namespace column when an item was read outside the run's namespace, and says und
 list which namespaces were read and how many were not. After a refusal it offers the
 run's namespace alone.
 
+Each memory and document row with a revision listed offers **Report a problem…**, which
+files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace
+that holds it, with the run's id. The report is about the item as it reads now, not the
+revision the run was served: the dialog reads the item, sends the revision it has now,
+and says when that revision is not among those the run read. A row with no revision
+listed and a skill's row offer no report, and an item that is gone files none.
+
 ### What is listed
 
 A read is listed when its receipt names the run and the item is held by the run's

@@ -536,8 +536,46 @@ reference, and the reporter cannot add evidence to it there (rule 145).
 
 ## Dashboard
 
-The dashboard files a report from one place: a correction request in the
-[stewardship](stewardship.md#reviewing) review dialog. It submits an `incorrect` report in
+The dashboard files a report from two controls: **Report a problem…**, on a memory, a
+document passage and a row of a run's read list, and a correction request in the
+stewardship review dialog.
+
+**Report a problem…** opens one dialog wherever it is pressed. It takes the kind
+(`incorrect` or `outdated`), what is wrong and, optionally, what the item should say, and
+sends one `knowledge.reports.submit` and no other write. The report is filed in the
+namespace that holds the item, which is not always the namespace the page reads: a
+passage found in another place and an item a run read in another namespace are reported
+there, and the control is unavailable, with the role it needs, to a person who is not a
+writer of that namespace. What names the revision depends on where the dialog opens:
+
+| Opened from                               | The report names                                                                                                                                               |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A memory's **More** menu                  | The row on screen under its identity tuple, with the `version_text` and `content_sha256` the drawer's `memory.get` served. The dialog reads nothing.           |
+| A hit of the Library's **Find a passage** | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                           |
+| A row of a run's **What this run read**   | The item as it reads now: the dialog reads it with `memory.get` (under every agent) or `knowledge.get` and sends that revision, with the run's id as `run_id`. |
+
+A memory's version is sent as the decimal text the read served and never passes through a
+number. From a run's read list the dialog says that the report is about the item as it
+reads now, and that the item changed since the run read it when the revision it read is
+not among those the run was served: the read record holds no `doc_id`, and for a shared
+copy it holds the copy's version, so the record cannot name what a report is about. A
+row with no revision listed, and a row that is neither a memory nor a document, offers no
+report. An item that the read no longer finds shows that it is gone and files nothing.
+
+The dialog sends an `Idempotency-Key` that it keeps for as long as the words stay the
+same, so a second press and a retry after a failure file nothing more; other words take
+another key. It then says what the answer's `state` means. `open` reads "Problem report
+filed" and `taken` or `needs_evidence` reads "You already reported this", each with a
+link to the report on the Reports tab of the namespace it was filed in. `resolved` or
+`dismissed` says that nothing was filed, because a report in these words is closed, and
+keeps the form for other words. A 409 `PRECONDITION_FAILED` says that the item changed
+and files nothing: the dialog does not read the item again to send a newer revision, and
+the revision on screen cannot be sent again. Any other refusal is one alert under the
+form, which keeps what was typed. A server that does not serve the op answers 404 with no
+error code, and the dialog then says that reports are not available on the deployment.
+
+A correction request in the [stewardship](stewardship.md#reviewing) review dialog
+submits an `incorrect` report in
 the reviewer's words, then records the review, so a refused report records no review. A
 memory's report names the `version_text` and `content_sha256` that `memory.get` served
 with the text on screen, under the shared row's identity tuple. A document's names the
