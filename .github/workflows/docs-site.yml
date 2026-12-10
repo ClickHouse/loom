@@ -39,7 +39,7 @@ jobs:
           package-manager-cache: false
       - name: Install docs dependencies
         working-directory: docs
-        # npm 10, bundled with Node 22, skips docs/package.json overrides on nested dependencies.
+        # npm 10, bundled with Node 22, misses the css-what override on svgo's and node-html-parser's copies.
         run: npx --yes npm@11.21.3 ci --no-audit --no-fund
       - name: Run docs tests
         working-directory: docs
