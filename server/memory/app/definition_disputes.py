@@ -87,7 +87,7 @@ async def handle_memory_definitions_disputes(
         only = fold_name(input.term)
         if not only:
             raise ValidationError("term is empty once folded; pass a definition's term or an alias")
-    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
     with own_write_reads():
         return await disputes(input.org, input.namespace, only)
 

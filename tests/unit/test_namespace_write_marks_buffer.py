@@ -253,11 +253,11 @@ def test_the_timers_flush_is_attributed_to_the_buffer(
 
 def test_the_wiring_registers_the_memory_planes_insert_observer() -> None:
     from server.core import ch as chmod
-    from server.memory.app import recent_writes
+    from server.memory.app import graph_write_marks
 
-    assert recent_writes.observe_insert in chmod._INSERT_OBSERVERS
+    assert graph_write_marks.observe_insert in chmod._INSERT_OBSERVERS
     before = list(chmod._INSERT_OBSERVERS)
-    chmod.add_insert_observer(recent_writes.observe_insert)  # idempotent
+    chmod.add_insert_observer(graph_write_marks.observe_insert)  # idempotent
     assert chmod._INSERT_OBSERVERS == before
 
 

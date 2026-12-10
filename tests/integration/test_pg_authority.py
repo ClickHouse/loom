@@ -2081,8 +2081,9 @@ async def test_a_request_whose_key_a_retry_took_over_cannot_commit_under_it(
 
 
 async def _blocked_by(watcher: Any, pid: int) -> int:
-    """A backend waiting on a lock `pid` holds (0 for none), read from another connection
-    than the holder's: inside an open transaction pg_stat_activity is one snapshot."""
+    """A backend waiting on a lock `pid` holds (0 for none). `watcher` may be the holder:
+    the snapshot is cleared first, as pg_stat_activity is read once per transaction."""
+    await watcher.execute("SELECT pg_stat_clear_snapshot()")
     blocked = await watcher.fetchval(
         "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", pid
     )
@@ -5779,6 +5780,430 @@ async def test_an_erasure_run_again_waits_out_what_an_earlier_run_removed(
         await pg.close_pool()
 
 
+# An erasure's Postgres step in pages of `pg_erasure_page_rows` heads and revisions, each
+# run as a saga runs it, so the last page's mark is read from the ledger.
+
+
+@contextlib.asynccontextmanager
+async def _erasure_saga(org: str, scope_type: str, scope_value: str) -> AsyncIterator[str]:
+    """The step's process state: a ledger row for the erasure, recorded after the test's
+    writes (an open row refuses every commit into its org), its saga and step scopes, and
+    the ClickHouse client a user's refusal capture reads."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.erasure.store import mutations, pg_ledger
+
+    erasure_id = str(uuid.uuid4())
+    ch = get_client()
+    await ch.connect()
+    try:
+        await pg_ledger.record(
+            {
+                "org": org,
+                "id": erasure_id,
+                "scope_type": scope_type,
+                "scope_value": scope_value,
+                "requested_at": datetime.now(UTC),
+            }
+        )
+        with mutations.saga_scope(erasure_id), mutations.step_scope("pg_memory.delete"):
+            yield erasure_id
+    finally:
+        try:
+            await ch.disconnect()
+        finally:
+            await pg.close_pool()
+
+
+class _PageCrash(Exception):
+    """Raised by a spy between two pages."""
+
+
+def _spy_pages(
+    monkeypatch: pytest.MonkeyPatch, after: Any = None
+) -> list[tuple[int, list[float], bool]]:
+    """Each page's result, recorded once its transaction committed; `after(n)` runs
+    then, before page n + 1 begins."""
+    from server.erasure.store import steps_pg
+
+    real = steps_pg._erase_page
+    pages: list[tuple[int, list[float], bool]] = []
+
+    async def spy(*args: Any) -> tuple[int, list[float], bool]:
+        result = await real(*args)
+        pages.append(result)
+        if after is not None:
+            await after(len(pages))
+        return result
+
+    monkeypatch.setattr(steps_pg, "_erase_page", spy)
+    return pages
+
+
+async def _memory_rows(pg_conn: Any, org: str, where: str = "true") -> dict[str, int]:
+    """The org's heads left, by namespace and key, each with its head and revisions
+    counted. A revision whose head is gone is not in it (`_revisions_left`)."""
+    found = await pg_conn.fetch(
+        "SELECT c.namespace || '/' || c.memory_key AS k, 1 + (SELECT count(*) FROM "
+        "loom.memory_revisions r WHERE r.org = c.org AND r.memory_id = c.memory_id) AS n "
+        f"FROM loom.memory_current c WHERE c.org = $1 AND {where}",
+        org,
+    )
+    return {r["k"]: r["n"] for r in found}
+
+
+async def _revisions_left(pg_conn: Any, org: str) -> int:
+    found = await pg_conn.fetchval("SELECT count(*) FROM loom.memory_revisions WHERE org = $1", org)
+    return int(found)
+
+
+async def _leased_deliveries(pg_conn: Any, org: str) -> None:
+    """A delivery with a 20 s lease on every revision of `org`."""
+    from server.memory.store import pg_memory
+
+    await pg_conn.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_token, "
+        "lease_until) SELECT org, namespace, seq, $2, 2, now() + interval '20 seconds' "
+        "FROM loom.memory_revisions WHERE org = $1" + _OVER_SETTLED,
+        org,
+        pg_memory.MEMORY_ROW,
+    )
+
+
+async def test_a_user_erasure_removes_its_scope_in_pages_and_marks_the_last(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At 3 rows a page, each of the user's 7 memories (a head and a revision) is a page
+    of its own, and only the last page marks the step."""
+    from server.erasure.store import pg_ledger, steps_pg
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    for i in range(7):
+        body = _set(ns, f"k{i}", f"fact number {i}", user_id=user)
+        assert (await call("memory.set", body)).status_code == 200
+    await _published(pg_conn, org)
+    ids = await pg_conn.fetch("SELECT memory_id FROM loom.memory_current WHERE org = $1", org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 3)
+    marked: list[bool] = []
+
+    async with _erasure_saga(org, "user_id", user) as erasure_id:
+
+        async def after(_: int) -> None:
+            marked.append("pg_memory.delete" in await pg_ledger.pg_steps(org, erasure_id))
+
+        pages = _spy_pages(monkeypatch, after)
+        removed, _ = await steps_pg._erase_once(org, None, user)
+        assert await pg_ledger.pg_steps(org, erasure_id) == {"pg_memory.delete"}
+    assert removed == 14
+    assert len(pages) == 7
+    assert marked == [False] * (len(pages) - 1) + [True]
+    assert [last for *_, last in pages] == marked
+    for table in ("memory_current", "memory_revisions", "memory_usage_counters"):
+        assert not await pg_conn.fetchval(
+            f"SELECT count(*) FROM loom.{table} WHERE org = $1", org
+        ), table
+    assert not await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org
+    )
+    erased = await pg_conn.fetch("SELECT memory_id FROM loom.erased_memories WHERE org = $1", org)
+    assert {r["memory_id"] for r in erased} == {r["memory_id"] for r in ids}
+
+
+@pytest.mark.parametrize("scope", ["user_id", "namespace"])
+async def test_an_erasure_holds_no_lock_between_its_pages(
+    call: Any, pg_conn: Any, org: str, scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once a page committed, its scope's refusal locks and its tables are free: a commit
+    of the org or a migration's ALTER waits at most one page."""
+    from server.erasure.store import steps_pg
+    from server.memory.store import refusals
+    from server.settings import settings
+
+    namespaces = [f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2)]
+    user = f"u-{uuid.uuid4().hex[:6]}"
+    for ns in namespaces:
+        for i in range(2):
+            body = _set(ns, f"k{i}", f"fact {i} of {ns}", user_id=user)
+            assert (await call("memory.set", body)).status_code == 200
+    await _published(pg_conn, org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 2)
+    names = [refusals._scope("org", org, "")]
+    if scope == "user_id":
+        names.append(refusals._scope("user_id", org, user))
+    else:
+        names += [refusals._scope("namespace", org, ns) for ns in namespaces]
+    free: list[bool] = []
+
+    async def after(page: int) -> None:
+        if page != 1:
+            return
+        tx = pg_conn.transaction()
+        await tx.start()
+        try:
+            for name in names:
+                free.append(
+                    await pg_conn.fetchval(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))", name
+                    )
+                )
+            await pg_conn.execute(
+                "LOCK TABLE loom.memory_revisions IN ACCESS EXCLUSIVE MODE NOWAIT"
+            )
+            free.append(True)
+        finally:
+            await tx.rollback()
+
+    pages = _spy_pages(monkeypatch, after)
+    async with _erasure_saga(org, scope, user if scope == "user_id" else namespaces[0]):
+        if scope == "user_id":
+            await steps_pg._erase_once(org, None, user)
+        else:
+            await steps_pg._erase_once(org, namespaces, None)
+    assert len(pages) == 4
+    assert free == [True] * (len(names) + 1)
+
+
+async def test_an_erasure_stopped_between_pages_is_resumed_from_what_is_left(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run stopped after its second page committed the first two and marked nothing.
+    The rerun removes the rest, marks the step, and still waits out the publishers the
+    first two pages removed, which it reads from their evidence."""
+    from server.erasure.store import pg_ledger, steps_pg
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    for i in range(7):
+        body = _set(ns, f"k{i}", f"fact number {i}", user_id=user)
+        assert (await call("memory.set", body)).status_code == 200
+    await _published(pg_conn, org)
+    # The pages take memories in no set order, so every revision has a held delivery.
+    await _leased_deliveries(pg_conn, org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 3)
+
+    async def after(page: int) -> None:
+        if page == 2:
+            raise _PageCrash
+
+    async with _erasure_saga(org, "user_id", user) as erasure_id:
+        pages = _spy_pages(monkeypatch, after)
+        with pytest.raises(_PageCrash):
+            await steps_pg._erase_once(org, None, user)
+        assert await pg_ledger.pg_steps(org, erasure_id) == set()
+        assert len(await _memory_rows(pg_conn, org)) == 5
+        left = await pg_conn.fetch(
+            "SELECT extract(epoch FROM quiet_at - now()) AS s FROM loom.erased_memories "
+            "WHERE org = $1",
+            org,
+        )
+        assert len(left) == 2 and all(15 < r["s"] for r in left)
+        # The rerun removes no held delivery of its own: a lease above 15 s is the
+        # evidence of the first run's pages.
+        await pg_conn.execute("DELETE FROM loom.memory_deliveries WHERE org = $1", org)
+        removed, leases = await steps_pg._erase_once(org, None, user)
+        assert removed == 10
+        assert 15 < max(leases) <= 20
+        assert await pg_ledger.pg_steps(org, erasure_id) == {"pg_memory.delete"}
+    assert len(pages) == 7
+    assert not await _memory_rows(pg_conn, org)
+    assert not await _revisions_left(pg_conn, org)
+
+
+async def _consolidated(call: Any, ns: str, key: str, *sources: str) -> None:
+    """A consolidated row of another identity, built from `sources` in `ns`."""
+    tags = ["consolidated", *(f"src:{k}" for k in sources)]
+    body = _set(ns, key, f"a summary of {', '.join(sources)}", tags=tags)
+    assert (await call("memory.set", body)).status_code == 200
+
+
+async def test_a_user_page_removes_the_consolidated_rows_it_fed_before_the_user_rows(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At one row a page, the first page is the consolidated row the user's only memory
+    fed, whole, and none of the user's rows: a page that removed the user's row first
+    would leave the summary unfound by every later page."""
+    from server.erasure.store import pg_ledger, steps_pg
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns, "k", "a fact", user_id=user))).status_code == 200
+    await _consolidated(call, ns, "summary", "k")
+    await _published(pg_conn, org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+    left: list[dict[str, int]] = []
+
+    async def after(page: int) -> None:
+        left.append(await _memory_rows(pg_conn, org))
+        if page == 1:
+            raise _PageCrash
+
+    async with _erasure_saga(org, "user_id", user) as erasure_id:
+        _spy_pages(monkeypatch, after)
+        with pytest.raises(_PageCrash):
+            await steps_pg._erase_once(org, None, user)
+        assert left == [{f"{ns}/k": 2}]
+        assert not await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND user_id = '-'", org
+        )
+        await steps_pg._erase_once(org, None, user)
+        assert await pg_ledger.pg_steps(org, erasure_id) == {"pg_memory.delete"}
+    assert not await _memory_rows(pg_conn, org)
+    assert not await _revisions_left(pg_conn, org)
+
+
+@pytest.mark.parametrize(("limit", "pages"), [(2, 3), (10, 1)])
+async def test_a_consolidated_row_fed_from_two_pages_goes_with_the_first(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch, limit: int, pages: int
+) -> None:
+    """A summary of two of the user's memories leaves in the first page; at 2 rows a page
+    the memories follow one a page with no dependent left, and at 10 all go in one."""
+    from server.erasure.store import steps_pg
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    for key in ("a", "b"):
+        body = _set(ns, key, f"the fact {key}", user_id=user)
+        assert (await call("memory.set", body)).status_code == 200
+    await _consolidated(call, ns, "summary", "a", "b")
+    await _published(pg_conn, org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", limit)
+    left: list[dict[str, int]] = []
+
+    async def after(_: int) -> None:
+        left.append(await _memory_rows(pg_conn, org))
+
+    seen = _spy_pages(monkeypatch, after)
+    async with _erasure_saga(org, "user_id", user):
+        removed, _ = await steps_pg._erase_once(org, None, user)
+    assert removed == 6
+    assert len(seen) == pages
+    assert f"{ns}/summary" not in left[0]
+    assert left[-1] == {}
+    assert not await _revisions_left(pg_conn, org)
+    if pages > 1:
+        assert left[0] == {f"{ns}/a": 2, f"{ns}/b": 2}
+        assert len(left[1]) == 1
+
+
+async def test_a_user_page_takes_a_consolidated_row_only_where_the_user_wrote_its_key(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user holds key a in one namespace and key b in another. A summary built from a
+    in the first is the user's dependent; one built from a in the second, where the user
+    wrote only b, is not, and stays."""
+    from server.erasure.store import steps_pg
+    from server.settings import settings
+
+    ns1, ns2 = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    user = f"u-{uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns1, "a", "fact a", user_id=user))).status_code == 200
+    assert (await call("memory.set", _set(ns2, "b", "fact b", user_id=user))).status_code == 200
+    await _consolidated(call, ns1, "summary", "a")
+    await _consolidated(call, ns2, "summary", "a")
+    await _published(pg_conn, org)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 10)
+    pages = _spy_pages(monkeypatch)
+    async with _erasure_saga(org, "user_id", user):
+        removed, _ = await steps_pg._erase_once(org, None, user)
+    assert removed == 6
+    assert len(pages) == 1
+    assert await _memory_rows(pg_conn, org) == {f"{ns2}/summary": 2}
+
+
+async def test_a_memory_with_more_revisions_than_a_page_is_removed_whole(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At 2 rows a page, a memory with 4 revisions is one page of 5 rows: every revision,
+    its delivery and the id's evidence go together."""
+    from server.erasure.store import steps_pg
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    for value in ("tea at nine", "coffee at ten", "juice at noon", "water at one"):
+        assert (await call("memory.set", _set(ns, "long", value))).status_code == 200
+    assert (await call("memory.set", _set(ns, "short", "a fact"))).status_code == 200
+    await _published_or_delivered(pg_conn, org)
+    assert await _memory_rows(pg_conn, org) == {f"{ns}/long": 5, f"{ns}/short": 2}
+    await _leased_deliveries(pg_conn, org)
+    ids = {
+        r["memory_key"]: r["memory_id"]
+        for r in await pg_conn.fetch(
+            "SELECT memory_key, memory_id FROM loom.memory_current WHERE org = $1", org
+        )
+    }
+    # Only the long memory's deliveries are held, so its page's leases are its own
+    # whichever page comes first: the short page leaves no evidence to wait on.
+    await pg_conn.execute(
+        "DELETE FROM loom.memory_deliveries WHERE org = $1 AND seq IN (SELECT seq FROM "
+        "loom.memory_revisions WHERE org = $1 AND memory_id = $2)",
+        org,
+        ids["short"],
+    )
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 2)
+    pages = _spy_pages(monkeypatch)
+    async with _erasure_saga(org, "namespace", ns):
+        removed, leases = await steps_pg._erase_once(org, [ns], None)
+    assert removed == 7
+    assert sorted(n for n, *_ in pages) == [2, 5]
+    whole = next(page for page in pages if page[0] == 5)
+    assert len(whole[1]) == 4 and all(s > 15 for s in whole[1])  # its four deliveries
+    assert not await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org
+    )
+    assert await pg_conn.fetchval(
+        "SELECT quiet_at > now() + interval '15 seconds' FROM loom.erased_memories "
+        "WHERE org = $1 AND memory_id = $2",
+        org,
+        ids["long"],
+    )
+
+
+@pytest.mark.parametrize("scope", ["user_id", "namespace"])
+async def test_an_erasure_pages_through_revisions_whose_head_is_gone(
+    call: Any, pg_conn: Any, org: str, scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Memories of three revisions each whose heads are gone go one a page at 4 rows a
+    page, and only the last page marks. A user's scope also takes the user's revisions
+    under a pair whose head is another identity's, which stays."""
+    from server.erasure.store import pg_ledger, steps_pg
+    from server.settings import settings
+
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    keys = ["k0", "k1", "k2"] + (["shared"] if scope == "user_id" else [])
+    for key in keys:
+        for i in range(3):
+            body = _set(ns, key, f"{key} take {i}", user_id=user)
+            assert (await call("memory.set", body)).status_code == 200
+    await _published_or_delivered(pg_conn, org)
+    assert await _revisions_left(pg_conn, org) == 3 * len(keys)
+    await pg_conn.execute(
+        "DELETE FROM loom.memory_current WHERE org = $1 AND memory_key <> 'shared'", org
+    )
+    await pg_conn.execute(
+        "UPDATE loom.memory_current SET user_id = 'someone-else' WHERE org = $1", org
+    )
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 4)
+    marked: list[bool] = []
+
+    async with _erasure_saga(org, scope, user if scope == "user_id" else ns) as erasure_id:
+
+        async def after(_: int) -> None:
+            marked.append("pg_memory.delete" in await pg_ledger.pg_steps(org, erasure_id))
+
+        pages = _spy_pages(monkeypatch, after)
+        if scope == "user_id":
+            removed, _ = await steps_pg._erase_once(org, None, user)
+        else:
+            removed, _ = await steps_pg._erase_once(org, [ns], None)
+    assert removed == 3 * len(keys)
+    assert [n for n, *_ in pages] == [3] * len(keys)
+    assert marked == [False] * (len(keys) - 1) + [True]
+    assert not await _revisions_left(pg_conn, org)
+    if scope == "user_id":
+        assert await _memory_rows(pg_conn, org) == {f"{ns}/shared": 1}
+
+
 @pytest.mark.parametrize("then", ["parked", "settled"])
 async def test_a_fenced_holder_is_waited_out_after_its_delivery_moves_on(
     call: Any, pg_conn: Any, org: str, then: str
@@ -6250,6 +6675,87 @@ async def test_a_redacted_head_is_not_served_until_a_new_value_is_written(
     assert r.status_code == 200, r.text
     found = (await call("memory.search", {"namespace": ns, "query": "office Madrid"})).json()
     assert "k" in [h["memory_key"] for h in found["results"]]
+
+
+async def test_a_duplicate_is_hidden_by_its_postgres_head_without_a_clickhouse_status_read(
+    call: Any,
+    pg_conn: Any,
+    org: str,
+    ch_client: Any,
+    control_plane_url: str,
+    mint_test_token: Any,
+) -> None:
+    """A moved key's old row is a `duplicate` of the destination, its search document
+    stamped `active` as older writes left it, and the destination has no search document of
+    its own, so only the old row can bring it into the pool. A search, namespace-wide or
+    under a token narrowed to the row's user, seats the destination in the old row's slot,
+    reads the status from the Postgres head, and sends ClickHouse no status read of
+    `loom.memory`."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    old = "the greenhouse waters alpine strawberries facing the south wall"
+    ident = {"namespace": ns, "agent": "a", "user_id": "alice"}
+    assert (await call("memory.set", _set(ns, "old", old, user_id="alice"))).status_code == 200
+    moved = await call(
+        "memory.move",
+        {**ident, "from_key": "old", "to_key": "new", "value": "kept in the facilities binder"},
+    )
+    assert moved.status_code == 200, moved.text
+    head = await pg_conn.fetchrow(
+        "SELECT row->>'status' AS status FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = $2 AND memory_key = 'old'",
+        org,
+        ns,
+    )
+    assert head["status"] == "duplicate"
+    await _published(pg_conn, org)
+    restamp = {"org": org, "ns": ns}
+    ch_client.command(
+        "INSERT INTO loom.memory_embeddings "
+        "SELECT * REPLACE ('active' AS status, version + 1 AS version) FROM ("
+        "  SELECT * FROM loom.memory_embeddings FINAL WHERE org = {org:String} "
+        "  AND namespace = {ns:String} AND memory_key = 'old' AND tombstoned_at IS NULL)",
+        parameters=restamp,
+    )
+    ch_client.command(
+        "DELETE FROM loom.memory_embeddings WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key = 'new'",
+        parameters=restamp,
+    )
+    mirror = ch_client.query(
+        "SELECT toString(status) FROM loom.memory_embeddings FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key = 'old' AND tombstoned_at IS NULL",
+        parameters=restamp,
+        settings=_SEQUENTIAL,
+    ).result_rows
+    assert mirror == [("active",)]
+
+    own_user = mint_test_token(
+        org=org, namespaces=["*"], roles=["writer"], read_scope="own_user", read_user_id="alice"
+    )
+    query = {"namespace": ns, "agent": "a", "query": old, "auto_touch": False}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        narrowed = await c.post(
+            "/v1/memory.search",
+            json={"org": org, **query},
+            headers={"Authorization": f"Bearer {own_user}"},
+        )
+    for r in (await call("memory.search", query), narrowed):
+        assert r.status_code == 200, r.text
+        body = r.json()
+        served = [(h["memory_key"], h.get("resolved_from")) for h in body["results"]]
+        assert served == [("new", "old")], body
+        assert not any("duplicates_unhidden" in d for d in body.get("degraded") or []), body
+        ch_client.command("SYSTEM FLUSH LOGS query_log")
+        statements = [
+            str(q)
+            for (q,) in ch_client.query(
+                "SELECT query FROM system.query_log WHERE type = 'QueryFinish' "
+                "AND event_date >= yesterday() AND position(log_comment, {rid:String}) > 0",
+                parameters={"rid": r.headers["X-Request-Id"]},
+            ).result_rows
+        ]
+        assert statements, "the request's statements are tagged with its id"
+        assert not [s for s in statements if "AS row_status" in s], statements
 
 
 async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
@@ -8244,3 +8750,299 @@ async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluste
         ]
         runs = await call("consolidations.list", {"namespace": ns})
         assert runs.status_code == 200 and runs.json()["rows"] == [], runs.text
+
+
+# A namespace's write stamp (`server/core/write_stamps.py`).
+
+_STAMP_SQL = "SELECT stamp FROM loom.namespace_write_stamps WHERE org = $1 AND namespace = $2"
+
+
+async def _until_lock_waited(holder: Any, waiter: asyncio.Task[Any]) -> None:
+    """Wait until another session waits on a lock `holder` holds. `waiter` is the task
+    meant to wait: should it end first, its own error is raised."""
+    pid = holder.get_server_pid()
+    for _ in range(200):
+        if waiter.done():
+            waiter.result()
+            raise AssertionError("the task ended without waiting on the held lock")
+        if await _blocked_by(holder, pid):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("no session waited on the held lock")
+
+
+async def test_a_published_write_raises_its_namespaces_stamp_at_its_clear(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    made = await call("memory.set", _set(ns, "k", "a stamped fact", classify=False))
+    assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    committed = await pg_conn.fetchval(
+        "SELECT max(committed_at) FROM loom.memory_revisions WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    stamp = await pg_conn.fetchval(_STAMP_SQL, org, ns)
+    assert stamp is not None and stamp >= committed
+    assert await pg_conn.fetchval(_STAMP_SQL, org, f"{ns}-other") is None
+
+
+async def test_a_commit_only_write_is_stamped_once_its_delivery_clears(
+    call: Any, pg_conn: Any, org: str, process_ch: None
+) -> None:
+    """A revision committed with no publication leaves the stamp where it was; the
+    delivery a search's barrier makes raises it."""
+    from server.core import pg
+    from server.memory.store import inserts, pg_memory, rows
+
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    made = await call("memory.set", _set(ns, "k", "first fact", classify=False))
+    assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    # Aged past the slack first, so a raise at this commit would show.
+    aged = await pg_conn.fetchval(
+        "UPDATE loom.namespace_write_stamps SET stamp = stamp - interval '1 hour' "
+        "WHERE org = $1 AND namespace = $2 RETURNING stamp",
+        org,
+        ns,
+    )
+    assert aged is not None
+    stored = await pg_conn.fetchval(
+        "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
+    )
+    head = rows._hydrate(pg_memory.decode_row(stored))
+    tombstone = rows.build_memory_version_row(
+        head, version=rows.next_version(), tombstoned_at=datetime.now(UTC).replace(tzinfo=None)
+    )
+    try:
+        await inserts.insert_memory_versions([tombstone], publish_now=False)
+    finally:
+        await pg.close_pool()
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == aged
+    before = await pg_conn.fetchval("SELECT statement_timestamp()")
+    found = await call("memory.search", {"namespace": ns, "query": "first fact"})
+    assert found.status_code == 200, found.text
+    await _published(pg_conn, org)
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) >= before
+
+
+async def test_a_direct_record_write_has_its_stamp_committed_before_its_answer(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """loom.memory_records has no delivery and no transaction around its insert: the
+    stamp is raised in a transaction of its own before the op answers."""
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    schema = {
+        "namespace": ns,
+        "name": "prefs",
+        "fields": [{"name": "owner", "type": "string", "required": True}],
+        "created_by": "stamp-test",
+    }
+    assert (await call("memory_schema.register", schema)).status_code == 200
+    before = await pg_conn.fetchval("SELECT statement_timestamp()")
+    body = {
+        "namespace": ns,
+        "agent": "a",
+        "user_id": "u",
+        "schema_name": "prefs",
+        "memory_key": "weekly",
+        "fields": {"owner": {"value": "alice"}},
+    }
+    written = await call("memory.record.write", body)
+    assert written.status_code == 200, written.text
+    after = await pg_conn.fetchval("SELECT statement_timestamp()")
+    stamp = await pg_conn.fetchval(_STAMP_SQL, org, ns)
+    assert stamp is not None and before <= stamp <= after
+
+
+async def test_a_chunked_set_answers_only_once_its_stamp_committed(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """The chunk insert's stamp is raised before the set answers. While another session
+    holds the stamp's row, the set waits; held past `pg_commit_lock_timeout_ms`, the raise
+    fails and the set answers with no chunks."""
+    old = datetime.now(UTC) - timedelta(hours=1)  # past the slack, so it is raised
+
+    async def hold_row(ns: str) -> Any:
+        await pg_conn.execute(
+            "INSERT INTO loom.namespace_write_stamps VALUES ($1, $2, $3)", org, ns, old
+        )
+        hold = pg_conn.transaction()
+        await hold.start()
+        await pg_conn.execute(
+            "SELECT 1 FROM loom.namespace_write_stamps WHERE org = $1 AND namespace = $2 "
+            "FOR UPDATE",
+            org,
+            ns,
+        )
+        return hold
+
+    def chunked(ns: str) -> Awaitable[httpx.Response]:
+        return call("memory.set", _set(ns, "long", "a long value " * 200, classify=False))
+
+    refused = f"stamp-{uuid.uuid4().hex[:8]}"
+    hold = await hold_row(refused)
+    try:
+        failed = await asyncio.wait_for(chunked(refused), timeout=60)
+    finally:
+        await hold.rollback()
+    assert failed.status_code == 200 and failed.json()["chunks_written"] == 0, failed.text
+
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    hold = await hold_row(ns)
+    try:
+        started = await pg_conn.fetchval("SELECT clock_timestamp()")
+        written = asyncio.create_task(chunked(ns))
+        await _until_lock_waited(pg_conn, written)
+        await asyncio.sleep(0.5)  # well within the lock timeout
+        assert not written.done()
+    finally:
+        await hold.rollback()
+    made = await written
+    assert made.status_code == 200 and made.json()["chunks_written"] > 0, made.text
+    # The raise's statement time: it started before the hold ended, and waited.
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) >= started
+
+
+async def test_a_parked_delivery_leaves_the_stamp_and_a_stubs_publication_raises_it(
+    call: Any, pg_conn: Any, org: str, process_ch: None
+) -> None:
+    """Past its attempts, a delivery owing its memory row is parked by its claim and
+    clears nothing; one owing only its search document publishes a stub, whose clear
+    raises the stamp."""
+    from server.core import pg
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    for key in ("k0", "k1"):
+        made = await call("memory.set", _set(ns, key, f"fact {key}", classify=False))
+        assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    seqs = [
+        r["seq"]
+        for r in await pg_conn.fetch(
+            "SELECT seq FROM loom.memory_revisions WHERE org = $1 AND namespace = $2 ORDER BY seq",
+            org,
+            ns,
+        )
+    ]
+    old = datetime.now(UTC) - timedelta(hours=1)
+    await pg_conn.execute(
+        "UPDATE loom.namespace_write_stamps SET stamp = $3 WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+        old,
+    )
+
+    async def owe(seq: int, targets: int) -> None:
+        await pg_conn.execute(
+            "INSERT INTO loom.memory_deliveries "
+            "(org, namespace, seq, targets, lease_until, attempts, held) "
+            "VALUES ($1, $2, $3, $4, now() - interval '1 second', $5, false)",
+            org,
+            ns,
+            seq,
+            targets,
+            settings.pg_delivery_max_attempts,
+        )
+
+    try:
+        await owe(seqs[0], pg_memory.MEMORY_ROW)
+        assert await pg_memory.claim_due(10, scope=(org, ns)) == []  # parked
+        assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == old
+        await owe(seqs[1], pg_memory.SEARCH_DOC)
+        claims = await pg_memory.claim_due(10, scope=(org, ns))
+        assert [c.seq for c in claims] == [seqs[1]]
+        before = await pg_conn.fetchval("SELECT statement_timestamp()")
+        landed, _ = await pg_delivery.publish_claims(claims, worker=False)
+        assert landed == 1
+    finally:
+        await pg.close_pool()
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) >= before
+
+
+async def test_crossed_stamp_sets_both_commit_and_one_within_the_slack_is_left(
+    pg_conn: Any, org: str
+) -> None:
+    """Two transactions raising {a, b} and {b, a} both commit, and a stamp within the
+    slack is left as it is."""
+    from server.core import pg, write_stamps
+
+    a, b, fresh = (f"{p}-{uuid.uuid4().hex[:6]}" for p in ("A", "b", "f"))
+
+    async def stamp(pairs: list[tuple[str, str]]) -> None:
+        async with pg.transaction():
+            assert write_stamps.note(pairs)
+            await asyncio.sleep(0.05)  # both open before either raises
+
+    try:
+        async with pg.transaction():
+            pass  # the pool is open before the fresh stamp is taken
+        now = await pg_conn.fetchval(
+            "INSERT INTO loom.namespace_write_stamps VALUES ($1, $2, clock_timestamp()) "
+            "RETURNING stamp",
+            org,
+            fresh,
+        )
+        await asyncio.gather(stamp([(org, a), (org, b), (org, fresh)]), stamp([(org, b), (org, a)]))
+    finally:
+        await pg.close_pool()
+    assert await pg_conn.fetchval(_STAMP_SQL, org, a) >= now
+    assert await pg_conn.fetchval(_STAMP_SQL, org, b) >= now
+    assert await pg_conn.fetchval(_STAMP_SQL, org, fresh) == now
+
+
+async def test_a_raise_that_waits_on_a_later_raise_keeps_the_later_stamp(
+    pg_conn: Any, org: str
+) -> None:
+    """A raise whose snapshot shows an old stamp waits on the lock of a raise to a later
+    time; once that commits, the later stamp stands."""
+    from server.core import pg, write_stamps
+
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    old = datetime.now(UTC) - timedelta(hours=1)
+    later = datetime.now(UTC) + timedelta(hours=1)
+    await pg_conn.execute(
+        "INSERT INTO loom.namespace_write_stamps VALUES ($1, $2, $3)", org, ns, old
+    )
+
+    async def raise_one() -> None:
+        async with pg.transaction() as conn:
+            await write_stamps.raise_stamps(conn, [(org, ns)])
+
+    raised: asyncio.Task[None] | None = None
+    try:
+        async with pg_conn.transaction():
+            await pg_conn.execute(
+                "UPDATE loom.namespace_write_stamps SET stamp = $3 "
+                "WHERE org = $1 AND namespace = $2",
+                org,
+                ns,
+                later,
+            )
+            raised = asyncio.create_task(raise_one())
+            await _until_lock_waited(pg_conn, raised)
+        await raised
+    finally:
+        if raised is not None and not raised.done():
+            raised.cancel()
+            await asyncio.gather(raised, return_exceptions=True)
+        await pg.close_pool()
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == later
+
+
+async def test_an_erasure_leaves_the_namespaces_stamp(call: Any, pg_conn: Any, org: str) -> None:
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    made = await call("memory.set", _set(ns, "k", "a fact to erase", user_id="alice"))
+    assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    stamp = await pg_conn.fetchval(_STAMP_SQL, org, ns)
+    assert stamp is not None
+    erased = await call(
+        "erasure.request", {"scope_type": "user_id", "scope_value": "alice", "requester": "t"}
+    )
+    assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == stamp

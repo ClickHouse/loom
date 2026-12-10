@@ -115,11 +115,11 @@ def _no_vector_index_state() -> Iterator[None]:
     """A knowledge write asks which namespaces have a vector index, and the answer is
     kept per org for a cache period: without this a test would be served the state
     another test's fake answered, and only the first write of an org would read it."""
-    from server.knowledge.app import vector_index_state
+    from server.core.vectors.index import state as index_state
 
-    vector_index_state.reset_cache()
+    index_state.reset_cache()
     yield
-    vector_index_state.reset_cache()
+    index_state.reset_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -564,8 +564,10 @@ def _no_repo_job_sandbox() -> Iterator[None]:
 
     before = sandbox._available
     sandbox._available = False
+    sandbox._choom.cache_clear()  # _choom caches what a test's stubbed shutil.which returned
     yield
     sandbox._available = before
+    sandbox._choom.cache_clear()
 
 
 @pytest.fixture(autouse=True)

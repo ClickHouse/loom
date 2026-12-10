@@ -800,7 +800,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.consolidate_apply": ("sdk_method",),
+    "memory.consolidate_apply": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.copy_rule.delete": (
         "sdk_method",
         "dashboard",
@@ -1177,6 +1180,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.tune_apply": ("sdk_method",),
     "namespace.validate": (
         "sdk_method",
         "plugin_hook",
@@ -1211,6 +1215,9 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.create": ("sdk_method",),
+    "org.get": ("sdk_method",),
+    "org.list": ("sdk_method",),
     "org.model_calls": (
         "sdk_method",
         "dashboard",
@@ -1219,6 +1226,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.update": ("sdk_method",),
     "policy.check": (
         "sdk_method",
         "dashboard",

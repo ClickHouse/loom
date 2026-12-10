@@ -541,6 +541,7 @@ async def test_a_migrate_behind_a_vacuums_lock_fails_at_that_file_and_resumes(
             assert "026_idempotency_vacuum.sql" not in applied
         finally:
             await lock.close()
-        assert await pg_migrate.migrate(connect=_connect) == ["026_idempotency_vacuum.sql"]
+        # The next run starts at the migration that waited; later ones follow it.
+        assert (await pg_migrate.migrate(connect=_connect))[0] == "026_idempotency_vacuum.sql"
     finally:
         await drop_database(admin_dsn, name)

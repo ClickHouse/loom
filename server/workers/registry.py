@@ -335,6 +335,11 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         "keeper_sweep_interval_seconds",
     ),
+    # Always on: a cell's copy of its orgs' rows in the router's org directory, and the
+    # registration of the orgs placed before the directory; with LOOM_CELL unset a pass does
+    # nothing.
+    _Worker("org_directory_sync", "server.identity.workers.org_directory_sync", None, 2),
+    _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60),
     # Always on: the exports and imports a platform admin queued over the API, one a pass.
     _Worker(
         "instance_transfers",

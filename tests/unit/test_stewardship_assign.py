@@ -665,7 +665,7 @@ class Postgres:
         self.ch = RecordingCH().on("FROM loom.memory FINAL", lambda _sql, _params: [self._row()])
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg_memory, "heads_by_keys", self._heads_by_keys)
-        monkeypatch.setattr(pg_memory, "unsearchable_through", self._nothing_behind)
+        monkeypatch.setattr(pg_memory, "barrier", self._nothing_behind)
         monkeypatch.setattr(app, "live_revisions", self._live_revisions)
 
     def _row(self) -> dict[str, Any]:
@@ -690,8 +690,8 @@ class Postgres:
     ) -> dict[tuple[str, ...], dict[str, Any]]:
         return {k: self.heads[k] for k in keys if k in self.heads}
 
-    async def _nothing_behind(self, *_: Any, **__: Any) -> dict[str, int]:
-        return {}
+    async def _nothing_behind(self, *_: Any, **__: Any) -> pg_memory.Barrier:
+        return pg_memory.Barrier({}, False)
 
     async def _live_revisions(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
         return await live_revisions(org, ns, ch=self.ch, **kw)  # type: ignore[arg-type]

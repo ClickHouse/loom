@@ -13,11 +13,12 @@ that is empty and already declared for the new width gets no statement at all.
 
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
 # TRUNCATE is refused above the server's table-size limit unless the statement lifts
 # it; a publication runs under a drained fence and must not wait for an operator.
-TRUNCATE = "TRUNCATE TABLE loom.chunk_vectors SYNC SETTINGS max_table_size_to_drop = 0"
-_ROWS = "SELECT count() AS rows FROM loom.chunk_vectors"
+TRUNCATE = f"TRUNCATE TABLE {DOCUMENT_INDEX.index_table} SYNC SETTINGS max_table_size_to_drop = 0"
+_ROWS = f"SELECT count() AS rows FROM {DOCUMENT_INDEX.index_table}"
 
 
 async def reset_derived_index(dimensions: int, *, ch: _CHClient | None = None) -> None:
@@ -34,9 +35,9 @@ async def reset_derived_index(dimensions: int, *, ch: _CHClient | None = None) -
         await client.execute(TRUNCATE)
     declared = await client.query_one(
         vector_index_ddl.DECLARED,
-        {"table": vector_index_ddl.INDEX_TABLE, "name": vector_index_ddl.INDEX_NAME},
+        {"table": DOCUMENT_INDEX.index_name, "name": vector_index_ddl.INDEX_NAME},
     )
     if declared is not None and str(declared["type_full"]) == wanted:
         return
-    for statement in vector_index_ddl.redeclare_statements(dimensions):
+    for statement in vector_index_ddl.redeclare_statements(DOCUMENT_INDEX.index_name, dimensions):
         await client.execute(statement)

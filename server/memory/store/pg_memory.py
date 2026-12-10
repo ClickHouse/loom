@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import pg, pg_lease
+from server.core import pg, pg_lease, write_stamps
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -35,6 +35,7 @@ from server.core.errors import (
 )
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
+from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
@@ -44,7 +45,8 @@ from server.memory.domain.redaction_lineage import (
     is_content_hash,
     later_copies,
 )
-from server.memory.store import suite_gate
+from server.memory.domain.search_types import RowKey
+from server.memory.store import dedup, suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
     LIVE_HEADS_IDS_MAX,
@@ -531,30 +533,52 @@ async def parked_heads(
     ]
 
 
-async def unsearchable_through(
-    org: str, namespaces: Sequence[str] | None, owed: int = SEARCHED
-) -> dict[str, int]:
-    """The namespaces (any of the org's when None) holding a revision that owes ClickHouse
-    one of the `owed` targets, each with its current generation: the barrier a search
-    admitted now sees through (a later commit numbers its revision above it)."""
+@dataclass(frozen=True)
+class Barrier:
+    """What a search's barrier saw: each namespace holding a revision that still owes
+    ClickHouse a target, with its current generation, and whether one it reads has a write
+    stamp within the read-your-writes window."""
+
+    behind: dict[str, int]
+    fresh: bool
+
+
+async def barrier(
+    org: str, namespaces: Sequence[str] | None, owed: int, window_s: float
+) -> Barrier:
+    """One statement, so one snapshot: the namespaces (any of the org's when None) holding
+    a revision that owes ClickHouse one of the `owed` targets, each with its current
+    generation (a later commit numbers its revision above it), and whether one of them has
+    a write stamp within `window_s` on Postgres's clock. A stamp may trail its write by
+    `write_stamps.SLACK_S`, so the window is widened by that; `window_s` <= 0 reads no
+    stamps."""
     if pg.unstorable(org):
-        return {}  # Postgres holds no such org, so nothing of it is owed
+        return Barrier({}, False)  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
-    scoped = ""
+    scoped = stamped = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND g.scope = ANY($3::text[])"
+        stamped = " AND s.namespace = ANY($3::text[])"
     # The namespace list filters scope_generations, so each listed namespace is one probe
     # of memory_deliveries_owed that stops at its first row owing one of `owed`.
-    rows = await pg.fetch(
+    sql = (
         "SELECT g.scope, g.generation FROM loom.scope_generations g "
         f"WHERE g.org = $1{scoped} AND EXISTS ("
         "  SELECT 1 FROM loom.memory_deliveries d "
         "  WHERE d.org = g.org AND d.namespace = g.scope "
-        f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)",
-        *args,
+        f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)"
     )
-    return {r["scope"]: int(r["generation"]) for r in rows}
+    if window_s > 0:
+        args.append(float(window_s + write_stamps.SLACK_S))
+        sql += (
+            " UNION ALL SELECT NULL, NULL WHERE EXISTS ("
+            f"  SELECT 1 FROM {write_stamps.TABLE} s WHERE s.org = $1{stamped}"
+            f"  AND s.stamp >= statement_timestamp() - make_interval(secs => ${len(args)}))"
+        )
+    rows = await pg.fetch(sql, *args)
+    behind = {r["scope"]: int(r["generation"]) for r in rows if r["scope"] is not None}
+    return Barrier(behind, fresh=any(r["scope"] is None for r in rows))
 
 
 # Evidence expires by age, so a refusal never waits on the sweep, which only reclaims it.
@@ -1140,7 +1164,7 @@ async def _complete_in(
     # `_lock_held`'s lock, with what is left of each delivery and the milliseconds since
     # its revision's commit on Postgres's clock.
     locked = await conn.fetch(
-        "SELECT d.targets, d.lease_token, "
+        "SELECT d.org, d.namespace, d.targets, d.lease_token, "
         "extract(epoch FROM clock_timestamp() - r.committed_at) * 1000 AS lag_ms "
         "FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
         f"ON (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq), {_HELD_LIST} "
@@ -1171,6 +1195,10 @@ async def _complete_in(
         done,
         LATE_DELIVERY_S,
     )
+    # A searched target cleared: the namespace's write stamp is raised before the commit.
+    cleared = {(r["org"], r["namespace"]) for r in locked if int(r["targets"]) & done & SEARCHED}
+    if cleared and not write_stamps.note(cleared):
+        raise RuntimeError("a searched delivery was cleared outside pg.transaction()")
     searchable = []
     for r in locked:  # a revision whose last search target this cleared
         owed = int(r["targets"])
@@ -2470,6 +2498,28 @@ async def live_versions(
         )
         for r in rows
     }
+
+
+async def duplicate_status(
+    org: str, rows: Sequence[RowKey], *, scope: ReadFilters
+) -> list[dedup.DuplicateStatus]:
+    """The status, and the canonical a duplicate names, of the live head of each row a
+    search pooled in `scope`: what the search's duplicate step hides by. An expired head
+    answers too, as `dedup.status_by_rows` does."""
+    keys = sorted({(org, *r) for r in rows if r.memory_key and not pg.unstorable((org, *r))})
+    if not keys:
+        return []
+    args: list[Any] = _key_arrays(keys)
+    found = await pg.fetch(
+        "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        "coalesce(c.row->>'status', 'active') AS row_status, "
+        "c.row->>'duplicate_of' AS canonical_id"
+        + _EXACT_KEYS
+        + "WHERE c.row->>'tombstoned_at' IS NULL"
+        + _scope_sql(scope, args),
+        *args,
+    )
+    return [dedup.DuplicateStatus.from_row(r) for r in found]
 
 
 async def fold_usage(

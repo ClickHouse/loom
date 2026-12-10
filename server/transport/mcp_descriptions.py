@@ -993,6 +993,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`checks`), when a suite covers its key; `checks.required` = an "
         "accept needs them satisfied. `source` is where the writer said the "
         "text came from and whether the caller can read it. "
+        "`same_text_keys` names other keys whose pending proposal holds the "
+        "same text. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
@@ -2093,6 +2095,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "apply it with its guard. Nothing is applied; show a proposal to the person to "
         "approve, never apply it yourself."
     ),
+    "namespace.tune_apply": (
+        "Apply drafts of the guide and the categories from namespace.tune that a person "
+        "reviewed, each by its `target`, `id` and `current_revision`, and nothing else: "
+        "show the drafts and get the person's approval first. The server computes the "
+        "drafts again and writes only one it still proposes; a draft that moved is "
+        "`refused`. `results` has one status per proposal, and an applied guide draft "
+        "answers `undo`, the write that puts the guide back."
+    ),
     "knowledge.inspect": (
         "A namespace's documents, read-only: live and deleted counts by format and source "
         "scheme, retired versions, live chunks per embedding model and how many search "
@@ -2243,7 +2253,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.record.history": "Every version of one typed record, newest first.",
     "conversation.threads": "Recent conversation threads of a namespace, newest first.",
-    "cost.budget_status": "This namespace's upstream spend in the last 24 h against its cap.",
+    "cost.budget_status": "This namespace's daily upstream spend against its cap.",
     "cost.agent_summary": (
         "The coding agent's own spend (turns, sessions, cost) over a date "
         "window, grouped by model or another dimension."
@@ -2622,8 +2632,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "knowledge.get": (
         "Fetch one document by `source_uri` (latest version; `include_superseded=true` "
-        "reads a soft-deleted one). Cite the source_uri with its `revision`, and quote "
-        "the passage you rely on."
+        "reads a soft-deleted one). Cite the source_uri with the revision it returns, "
+        "and quote the passage you rely on."
     ),
     "code.search": (
         "Search the shared code index of a repository by concept ('quota enforcement'). "

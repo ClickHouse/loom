@@ -114,6 +114,19 @@ upgrade does not make older writers participate in those fences
    A rollback to writers without fences loses this guarantee; remove settings those
    builds do not accept before starting them.
 
+## The org registry
+
+On a [cell](../architecture/cells.md#the-org-directory) of a router, the router migrates
+first (`loom router migrate`), then the cells. Until every router replica runs the new build
+the org ops answer 503, and a name that is another spelling of a placed org can still be
+placed. Setting `LOOM_ORG_REGISTRY_REQUIRED=true` makes the registry required once every
+live process of the cell runs its gate and the `org_backfill` worker has registered the orgs
+placed there; `loom doctor`'s `org_registry_switch` line says when `backfilled_at` is set.
+Between the switch and that line's `required and backfilled`, run no org-writing CLI
+command: a CLI connected before `required_at` is not covered by the closing pass's wait.
+Once required, the registry stays required, and a build below the gate's migration (166)
+must not start again on the cell: `loom doctor` names such a process.
+
 ## Upgrade procedure
 
 1. Read the release's [GitHub Release](https://github.com/ClickHouse/loom/releases) notes
@@ -758,10 +771,10 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
-After a rollback to a build before `169_code_paths_staging.sql`, an index another Loom
+After a rollback to a build before `171_code_paths_staging.sql`, an index another Loom
 instance shipped stays at its last applied shipment: the pending batches are not applied
 and expire, both operations answer as unknown, and the older build's workers take the
-entry over as the paragraph above says (rule 164).
+entry over as the paragraph above says (rule 168).
 Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
 than one clearing horizon after the newer build serves alone again; once a clearing pass
 has run, run `loom reconcile` only with a build that carries

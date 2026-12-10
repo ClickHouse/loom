@@ -90,8 +90,9 @@ are on `agent.account` and `agent.deployment`.
 | Work the report queue             | `knowledge.reports.list`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.evidence` ([each call](#work-the-report-queue))    | `agent.client.knowledge.reports_list(...)`, `.reports_get(...)`, `.reports_update(...)`, `.reports_evidence(...)`                                        |
 | Corrections                       | `knowledge.corrections.open --data @open.json`; `loom corrections list`, `show`, `cancel`, `accept` ([corrections](../architecture/corrections.md))  | `agent.client.knowledge.corrections_open(...)`, `.corrections_get(...)`, `.corrections_list(...)`, `.corrections_cancel(...)`, `.corrections_apply(...)` |
 | Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> kinds:='[]'`; `loom worklist` ([what waits for a decision](#what-waits-for-a-decision))                           | `agent.client.namespace.worklist(...)`                                                                                                                   |
+| Ask AI: the draft cards           | `namespace.tune`, then `namespace.tune_apply` with the chosen ids ([reviewed drafts](#apply-reviewed-tune-drafts))                                   | `agent.client.namespace.tune(...)`, `.tune_apply(...)`                                                                                                   |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                                                |
-| Review queue (merge duplicates)   | `memory.consolidate dry_run:=true`, then `memory.consolidate_apply --data @chosen.json` ([chosen clusters](#merge-chosen-near-duplicates))           | `agent.client.memory.consolidate(...)`, `.consolidate_apply(...)`                                                                                        |
+| Review queue (merge duplicates)   | `loom memory consolidate --out`, then `--apply` ([chosen clusters](#merge-chosen-near-duplicates)); `memory.consolidate`, `memory.consolidate_apply` | `agent.client.memory.consolidate(...)`, `.consolidate_apply(...)`                                                                                        |
 | Review queue (proposals)          | `loom proposals list`, `show <key>` with citations, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script)) | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                            |
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's team or product: `memory.set` with `applies_to` in its value                | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                             | `agent.client.conflicts.resolve(...)`                                                                                                                    |
@@ -241,7 +242,29 @@ command says to run it again and exits 1.
 `memory.consolidate` with `dry_run` previews each cluster of near-duplicates: the text
 the model merged it into, its `members` and a `cluster_hash`.
 `memory.consolidate_apply` writes the clusters chosen from that answer, each as previewed
-and with no model call:
+and with no model call.
+
+`loom memory consolidate` makes the two calls as two commands, with the preview saved
+between them:
+
+```bash
+loom memory consolidate --namespace team --agent bot --out clusters.json
+loom memory consolidate --namespace team --agent bot --apply clusters.json
+loom memory consolidate --namespace team --agent bot --apply clusters.json --only <hash>
+```
+
+`--out` writes the preview's answer to the file unchanged and prints one line for each
+cluster: its hash, how many memories it merges and the key the merged memory takes. The
+file holds memory text, so only its owner can read it. `--apply` alone prints the file's
+clusters and sends nothing. With `--only`, repeated for each cluster and at most 50, it
+merges the clusters named and prints each one's status. The command has no form that
+merges every cluster. A hash binds the namespace, the agent and the user id of its
+preview, so both commands take the same `--agent` and `--user-id`. The command sends a
+cluster answered `not_reached` again, until none is left or a call reaches none of the
+clusters it was sent. It exits 0 when every cluster named is `applied` or
+`already_applied`, and 1 otherwise.
+
+The same two calls with `loom call`:
 
 ```console
 $ loom call memory.consolidate agent=<agent> dry_run:=true > preview.json
@@ -253,6 +276,36 @@ Send a chosen entry as it was answered. A cluster whose text, key or members dif
 the preview, or whose memories changed since, is answered `skipped` with `changed` and
 nothing of it is written; preview again. A cluster answered `not_reached` is sent again
 ([what each answer means](../features/memory/conflicts-and-refusal.md#duplicates)).
+
+## Apply reviewed tune drafts
+
+`namespace.tune` drafts changes to a namespace's guide and categories.
+`namespace.tune_apply` applies the drafts a person chose from that answer, each named by
+its `target`, `id` and `current_revision`, never by a value:
+
+```console
+$ loom call namespace.tune namespace=<ns> > drafts.json
+$ jq '.proposals[] | select(.target == "namespace.guide") | {id, current_revision, proposed}' drafts.json
+$ loom call namespace.tune_apply namespace=<ns> \
+    proposals:='[{"target":"namespace.guide","id":"<id>","current_revision":<n>}]' \
+    | jq '.results[] | {target, status, code, detail, revision, undo}'
+```
+
+Pass the `min_rows` and `max_category_proposals` the first call was made with when they
+were not the defaults. A draft that changed since it was read is answered `refused` or
+`not_proposed` and nothing of it is written; read the drafts again
+([what each status means](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)).
+
+An applied guide draft answers `undo` with a `restore_revision` and an
+`expected_revision`. To put the guide back, read the earlier text and save it over the
+draft's revision; with a `restore_revision` of 0 there was no guide, and `content=""`
+clears it:
+
+```console
+$ loom call namespace.guide_get namespace=<ns> revision:=<restore_revision> | jq '{content}' > earlier.json
+$ jq '. + {namespace: "<ns>", expected_revision: <expected_revision>}' earlier.json > undo.json
+$ loom call namespace.guide_set --data @undo.json
+```
 
 ## Work the report queue
 
@@ -295,14 +348,15 @@ dashboard shows the same report on the **Review queue**'s **Curator** tab.
 ```console
 $ loom curator status --namespace support
 curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 0, primer 1, unpin 1
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
 flagged: 1
   Reported harmful (4): refund-window  fix with memory.update_by_id
 stale: 1
   Linked code changed: upload-backoff (src/uploads/retry.py::retry_upload)  fix with memory.update_by_id
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
-pin: 0
+pin: 1
+  Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it (served on 5 of 7 days to 4 readers in 9 sessions): deploy-checklist  fix with memory.pin
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
 stewardship: 3 overdue, 1 due, 2 with nobody to act
@@ -352,6 +406,12 @@ $ loom call memory.update_by_id memory_id=<memory_id> if_match_sha256=<hash> val
 The write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
 report. An `unpin` finding's arguments are complete: pass them to `memory.unpin` as they
 are.
+
+A pin candidate's line says the days of the last 7 it was served on, then the readers and
+sessions it was served to, as counts; it says the days alone when its readers were not
+counted. When the namespace's read record could not be counted, the section line says so
+after its count, `pin: 2 (Facts read by many readers are not listed: the read record
+could not be counted)`, and the list holds only the facts served on 3 days or more.
 
 The last lines are about [stewardship](../architecture/stewardship.md#reminders): how
 many items wait for a person, by state, and how many name nobody who can act, or

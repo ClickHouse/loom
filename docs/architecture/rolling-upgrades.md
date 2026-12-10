@@ -1353,7 +1353,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `sections` list that names one of them with a validation error, and its answer
     holds no field for them. A client that wants every section sends the empty list,
     which both builds accept, and reads a section missing from the answer as not
-    computed; `loom curator status` does both. No gate holds the rollout, and a rollback
+    computed; `loom curator status` does both. N-1 lists in `pin` only the facts served
+    on 3 of the last 7 days and sends no `readers`, `sessions` or `partial`; the command
+    and the dashboard print the days alone for a finding without `readers`. No gate
+    holds the rollout, and a rollback
     leaves nothing behind. `tests/unit/test_curator_status.py` and
     `tests/unit/test_cli_curator.py` check N's side, and the mixed-version gate does not
     check this rule.
@@ -2985,10 +2988,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      clock passes its `ts`; uncapped, that row would hide every org's later events from
      N-1. It misses the rows with a `ts` at or below the max that the 70 s
      `ingested_at` margin has not yet let a refresh fold, for at most the margin plus
-     one refresh. Budgets read the ledger and are unaffected. A rollback keeps N's query,
-     so N-1's `cost.summary` keeps that lag until N serves again; nothing else needs a
-     step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
-     new rollup, and the mixed-version gate does not check this rule.
+     one refresh. Budgets read `loom.agent_spend_hourly` and are unaffected. A rollback
+     keeps N's query, so N-1's `cost.summary` keeps that lag until N serves again; nothing
+     else needs a step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's
+     tail over the new rollup, and the mixed-version gate does not check this rule.
 
 161. **A consolidation preview that is applied** (`memory.consolidate_apply`, and
      `cluster_hash` and `members` on each `consolidated` entry of a `memory.consolidate`
@@ -3030,13 +3033,63 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_cli_curator.py` check how N reads N-1's answer; the mixed-version
      gate does not check this rule.
 
-164. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+164. **A namespace's write stamp** (`loom.namespace_write_stamps`, a Postgres table N-1
+     never reads, rules 1 and 9): N raises it before the commit of each clear of a
+     searched target and of each transaction that holds a direct ClickHouse write, and
+     after any other direct write. N-1 raises none, so while N-1 serves, a write it
+     cleared or wrote directly leaves no stamp. N's search reads the stamps of every
+     namespace it reads in its barrier's statement, and N keeps setting and reading the
+     KeeperMap write key, and keeps the re-reads that catch such a write, until N-1 no
+     longer serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback
+     needs no step: N-1 ignores the table and reads its own key.
+     `tests/unit/test_write_stamps.py` checks when N raises it and
+     `tests/unit/test_search_barrier.py` how a search reads it; the mixed-version gate
+     does not check this rule.
+
+165. **An upload record's location** (`loom.blob_uploads.location`, migration
+     `169_blob_upload_location.sql`): N records the object an end user's upload stores
+     before storing it, and a user erasure on N keeps every object another user's record
+     locates and the catalog rows naming them, so that user's upload of the same bytes
+     in flight keeps its original. N-1 inserts its records without the column and reads
+     none of it, and its user erasure still deletes every object under an original's
+     prefix and every catalog row of it. While N-1 serves, another user's upload of the
+     same bytes in flight can answer `410 BLOB_GONE` once its document lands, from an
+     N-1 erasure, or from an N erasure when N-1 wrote that upload: N reads a record
+     without a location as one that keeps nothing. Nothing runs after the rollout, and a
+     rollback needs no step. `tests/unit/test_document_object_store.py` checks that a
+     record without a location keeps nothing, and the mixed-version gate does not check
+     this rule.
+
+166. **An erasure's Postgres step runs in pages** (`pg_erasure_page_rows`, a new LIVE
+     setting N-1 neither reads nor needs; no migration, no wire change): N removes the
+     scope in transactions of at most that many heads and revisions, each cut from what
+     Postgres still holds, so no cursor or list lives in a process. N-1 resuming a saga N
+     started runs its one transaction over what N's pages left. N removed every user row
+     in the same page as the consolidated rows it fed, so N-1's read of the dependents
+     through the keys still held misses none still present. N resumes an N-1 run the same
+     way, and an N-1 run committed all of its scope or none. Only N's last page marks the
+     step, so a restore between pages runs it again on either build. A rollback needs no
+     step. `tests/integration/test_pg_authority.py` checks a run stopped between pages and
+     resumed, and the mixed-version gate does not check this rule.
+
+167. **A document hit's source freshness `not_syncing`** (no migration): on a hit of a
+     copy a source's worker keeps, N serves `use_guidance.freshness.source` as
+     `unchanged`, `not_syncing` or `unknown` from the source's sync state, and
+     `not_applicable` on a writer's own document. N-1 serves `unknown` for every
+     document hit. The value is derived on each read and stored in no row, blob or
+     parked page, so N-1 never reads `not_syncing`; while both builds serve, the same
+     hit can read `not_syncing` from N and `unknown` from N-1. A client generated with
+     a closed enum reads the value once it is regenerated. Nothing runs after the
+     rollout, and a rollback needs no step. `tests/unit/test_knowledge_use_guidance.py`
+     checks the value, and the mixed-version gate does not check this rule.
+
+168. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
-     `169_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     `171_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
      instance indexes as their own (rule 152) and write the state the apply writes. So
-     while any live replica's schema version is below 169, or no heartbeat has been
+     while any live replica's schema version is below 171, or no heartbeat has been
      read, N refuses `code.paths_ingest` with a 503 and a 30-second retry: no batch
      exists before the fleet is on N. N-1's erasure purges both tables, which it finds
      in the live schema. After a rollback pending batches are not applied and expire;
@@ -3090,7 +3143,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 164);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 168);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

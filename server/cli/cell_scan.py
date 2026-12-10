@@ -64,6 +64,7 @@ LOG_TABLES = frozenset(
         "loom.instance_transfer_orgs",
         # Refreshable views reading loom.agent_events.
         "loom.agent_cost_rollup_daily",
+        "loom.agent_spend_hourly",
         "loom.subject_last_seen",
         "loom_telemetry.sli_minute",
     }

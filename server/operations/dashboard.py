@@ -193,6 +193,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
+    # ---- a platform's own administration
+    dict.fromkeys(
+        ("org.create", "org.get", "org.list", "org.update"),
+        "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
+        "router; a self-hosted dashboard has no org directory to show",
+    ),
     # ---- a chat client's own feature
     dict.fromkeys(
         (
@@ -215,7 +221,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent withdraws its own share and the handler refuses any other caller; "
             "a person revokes a grant from the Sharing page with grants.revoke"
         ),
-        "memory.consolidate_apply": "the Duplicates tab merges through memory.consolidate",
         "memory.import": (
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"
@@ -239,6 +244,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "namespace.summary": (
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
+        ),
+        "namespace.tune_apply": (
+            "the tune card applies a draft through the draft's own op "
+            "(namespace.register_category, namespace.guide_set)"
         ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"

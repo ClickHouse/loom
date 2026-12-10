@@ -23,6 +23,7 @@ _DIRS = (
     "server/knowledge/app",
     "server/tracker/app",
     "server/llm",
+    "server/core/vectors/index",
 )
 _INDEX = "server/code/app/index/"
 _INDEX_PKG = "server.code.app.index"

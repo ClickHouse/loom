@@ -26,7 +26,7 @@ def warning() -> BudgetWarning:
 
 @pytest.fixture
 def delivery(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    lease = SimpleNamespace(renewed_at=time.monotonic(), let_expire=Mock())
+    lease = SimpleNamespace(name="budget", renewed_at=time.monotonic(), let_expire=Mock())
     take = AsyncMock(return_value=lease)
     release = AsyncMock()
     monkeypatch.setattr(lease_writes.leases, "take", take)

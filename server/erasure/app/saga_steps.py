@@ -22,6 +22,13 @@ from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import state as index_state
+from server.core.vectors.index.domain import (
+    DROP_DONE,
+    DROP_PENDING,
+    RESET_ERASURE,
+    SEARCH_HOLD_SECONDS,
+)
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_chunk_vectors as chunk_vector_steps
@@ -32,14 +39,8 @@ from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope, recorded
 from server.knowledge.app import mirrors as knowledge_mirrors
-from server.knowledge.app import vector_index_state
 from server.knowledge.app.sources import retire_sources_of
-from server.knowledge.domain.vector_index import (
-    DROP_DONE,
-    DROP_PENDING,
-    RESET_ERASURE,
-    SEARCH_HOLD_SECONDS,
-)
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import run_feedback
 from server.memory.app.code_links import queue_lease
 from server.workers.registry import DEADLINE_CAP_SECONDS
@@ -351,7 +352,7 @@ async def _wait_out_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sle
     or of every namespace of the org for None: one that read a chunk before
     `chunks.supersede` ended would write its vector back after the drop. Nothing,
     unless a build filled inside the statement's time limit."""
-    wait_s = await vector_index_state.fill_wait_seconds(org, namespaces)
+    wait_s = await index_state.fill_wait_seconds(DOCUMENT_INDEX, org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
 
@@ -378,18 +379,18 @@ async def _step_drop_chunk_vectors_by_user(
     namespaces = sorted(
         {
             *await chunk_vector_steps.namespaces_of_user(org, user_id),
-            *await vector_index_state.pending_drops(org),
+            *await index_state.pending_drops(DOCUMENT_INDEX, org),
         }
     )
     if not namespaces:
         return 0
-    await vector_index_state.request_reset(
-        org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
+    await index_state.request_reset(
+        DOCUMENT_INDEX, org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
     )
     await sleep(SEARCH_HOLD_SECONDS)
     dropped = await chunk_vector_steps.drop_partitions_by_namespace(org, namespaces)
-    await vector_index_state.request_reset(
-        org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
+    await index_state.request_reset(
+        DOCUMENT_INDEX, org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
     )
     return dropped
 

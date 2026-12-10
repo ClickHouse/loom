@@ -144,7 +144,7 @@ lists the checks that prove a call reached the intended provider.
   `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) on both of its attempts by default (one
   retry, `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES`). A query whose vector is in the
   embedding cache still answers.
-- **Check:** the server log's `query embed exceeded …s (attempt n/m)` warnings, and
+- **Check:** the server log's `search embed exceeded …s (attempt n/m)` warnings, and
   `loom.agent_events` rows with `error_code = 'EMBED_TIMEOUT'`. A provider that hangs
   sets no health flag; `/v1/health` shows `provider_failing:<name>` only when it also
   answers errors. Also check the provider's status page.

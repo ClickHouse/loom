@@ -302,7 +302,7 @@ def test_each_month_gets_one_part_holding_its_sentinel(world: World) -> None:
     world.refresh()
     # Two rows squash into one block anyway: what keeps a large refresh in one
     # block per month is that the query's SETTINGS reach the refresh's INSERT.
-    world.raw.command("SYSTEM FLUSH LOGS")
+    world.raw.command("SYSTEM FLUSH LOGS query_log")
     settings = world.raw.query(
         "SELECT Settings FROM system.query_log WHERE type = 'QueryFinish' "
         "AND query_kind = 'Insert' AND startsWith(log_comment, {c:String}) "

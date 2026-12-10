@@ -631,7 +631,7 @@ the caller for. The header has no org field, and the namespace in its `shape` is
 compared with the entry's. A part is refused before anything is stored when the
 namespace has no entry or one this deployment indexes, when
 `LOOM_CODE_PATHS_APPLY_ENABLED` is off, while a live replica runs a build without the
-staging tables ([rolling upgrades](rolling-upgrades.md), rule 164), and while the
+staging tables ([rolling upgrades](rolling-upgrades.md), rule 168), and while the
 namespace is being erased. An upload asks the erasure ledger again under its lease,
 right before it stores a row, since the second it began: one that was held up past an
 erasure stores nothing, and the namespace's purge waits for the uploads that had

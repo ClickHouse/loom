@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import as_aware_utc
+from server.knowledge.domain.mcp_worker_source import copied_at
 
 OK = "ok"
 IMPORTING = "importing"
@@ -24,6 +25,8 @@ REVOKED = "revoked"
 # A status only a person ends: by changing the assignment, or for the first two by
 # asking for a sync.
 NEEDS_PERSON = frozenset({NEEDS_RECONNECT, BLOCKED, REVOKED})
+# What a turn that ended without an error leaves.
+HEALTHY = frozenset({OK, IMPORTING})
 
 # What a turn's error code leaves: the status, and whether the code is its reason.
 _ERRORS: dict[str, tuple[str, bool]] = {
@@ -191,9 +194,36 @@ def silent(
     """Whether the source is silent: it is not paused, its last turn ended ok or
     importing, and nobody has verified it for more than SILENT_SECONDS and at most
     `max_age`, the copy age bound, so its copies are still stored."""
-    if paused or state.status not in (OK, IMPORTING):
+    if paused or state.status not in HEALTHY:
         return False
     return SILENT_SECONDS < unverified_seconds(state, created_at=created_at, now=now) <= max_age
+
+
+def source_freshness(
+    detail: dict[str, Any] | None, *, worker_copy_digest: str | None, now: datetime
+) -> str:
+    """Whether the source of a worker's copy is syncing, from the source's sync state
+    `detail` (None when it has no row or was not read): `unchanged`, `not_syncing` or
+    `unknown`. An MCP worker source's copy (`worker_copy_digest`, the resource digest
+    its address names) is judged by its own copied stamp alone: the state keeps one
+    per resource. An assigned source's copy is `not_syncing` when the source needs a
+    person, its last turn failed or nobody verified it for more than SILENT_SECONDS,
+    and `unchanged` only when a verified turn was read and the status is in HEALTHY.
+    A state with no stamp, or a status this build does not know, is `unknown`."""
+    if detail is None:
+        return "unknown"
+    if worker_copy_digest is not None:
+        status, stamp = OK, _time(copied_at(detail, worker_copy_digest))
+    else:
+        state = turn_state(detail)
+        if state.status in NEEDS_PERSON or state.status == FAILED:
+            return "not_syncing"
+        status, stamp = state.status, _time(state.verified_at)
+    if stamp is None:
+        return "unknown"
+    if (now - stamp).total_seconds() > SILENT_SECONDS:
+        return "not_syncing"
+    return "unchanged" if status in HEALTHY else "unknown"
 
 
 def expired_within(copies_expired_at: str, *, now: datetime) -> bool:
@@ -327,6 +357,7 @@ __all__ = [
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",
+    "HEALTHY",
     "IMPORTING",
     "MAX_BACKOFF_SECONDS",
     "MAX_CHECKPOINT_BYTES",
@@ -349,6 +380,7 @@ __all__ = [
     "own_request",
     "shown",
     "silent",
+    "source_freshness",
     "turn_state",
     "unverified_seconds",
     "verified_stamp",

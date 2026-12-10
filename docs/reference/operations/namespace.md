@@ -138,8 +138,8 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `capture_generation_io` | `bool \| None` | Whether prompt/completion text goes to Langfuse; None inherits the server default. |
 | `coverage_sweep` | `bool \| None` | Forces the extraction coverage sweep on or off; None lets the density gates decide. |
 | `consolidation_enabled` | `bool \| None` | True when background `memory.consolidate` runs on this namespace. |
-| `daily_cost_cap_usd` | `float \| None` | Upstream spend cap per rolling 24 hours, in USD; 0 inherits the global cap. |
-| `daily_user_cost_cap_usd` | `float \| None` | Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default. |
+| `daily_cost_cap_usd` | `float \| None` | Upstream spend cap over the current hour and the 24 before it, in USD; 0 inherits the global cap. |
+| `daily_user_cost_cap_usd` | `float \| None` | Separate daily cap for each named user_id, USD; 0 inherits the server default. |
 | `budget_alert_inbox` | `str \| None` | Task inbox owned by this namespace for budget warnings; empty disables them. |
 | `reminder_inbox` | `str \| None` | Task inbox owned by this namespace that receives its weekly reminder; empty for none. |
 | `conflict_threshold` | `float \| None` | Cosine at which a write is flagged `conflicted`; None inherits the server threshold. |
@@ -420,7 +420,7 @@ Create a shared memory workspace within an org; caller becomes admin.
 | `coverage_sweep` | `bool \| None` | `None` | The extraction coverage sweep per namespace. |
 | `consolidation_enabled` | `bool \| None` | `None` | background memory.consolidate |
 | `daily_cost_cap_usd` | `float \| None` | `None` | 0.0 inherits the global cap. |
-| `daily_user_cost_cap_usd` | `float \| None` | `None` | Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default. |
+| `daily_user_cost_cap_usd` | `float \| None` | `None` | Separate daily cap for each named user_id, USD; 0 inherits the server default. |
 | `budget_alert_inbox` | `str \| None` | `None` | Existing task inbox owned by this namespace for budget warnings; empty disables them. |
 | `reminder_inbox` | `str \| None` | `None` | Task inbox owned by this namespace that receives its weekly reminder, where every reader of the inbox sees how much waits and which accounts should act; empty turns the reminder off and None, the default, keeps the stored inbox. |
 | `conflict_threshold` | `float \| None` | `None` | Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD. |
@@ -666,6 +666,30 @@ Draft changes to a namespace's extraction rules, categories and guide from what 
 | `chunking` | `ChunkingSample \| None` | The namespace's documents re-chunked at the current values, the evidence a chunking draft is judged on; null when the namespace has no live document or the sample could not be read. |
 | `skipped` | `list[str]` | Sections that drafted nothing, as "section: reason": a read that failed, or evidence that rules the draft out. |
 | `model_used` | `bool` | Proposals use no model: every draft is built from the rows, the documents, the audit and the current settings. |
+
+## `namespace.tune_apply`
+
+Apply the guide and category drafts of `namespace.tune` that a person reviewed, each named by its id.
+
+`POST /v1/namespace.tune_apply` · MCP `loom_namespace_tune_apply` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `proposals` | `list[TuneApplyProposal]` | required | The drafts to apply, 1 to 20, in the order they are applied. |
+| `min_rows` | `int` | `5` | The `min_rows` the drafts were read with (default 5, 2 to 10,000). |
+| `max_category_proposals` | `int` | `5` | The `max_category_proposals` the drafts were read with (default 5, 0 to 20). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[TuneApplyResult]` | One result per proposal, in the order sent. |
+| `applied` | `int` | Results with status `applied`. |
+| `noop` | `int` | Results with status `noop`. |
+| `refused` | `int` | Results with status `refused`. |
+| `not_proposed` | `int` | Results with status `not_proposed`. |
+| `not_applicable` | `int` | Results with status `not_applicable`. |
+| `failed` | `int` | Results with status `failed`. |
 
 ## `namespace.validate`
 

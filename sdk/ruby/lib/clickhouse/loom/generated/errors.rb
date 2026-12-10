@@ -235,6 +235,11 @@ module ClickHouse
       CODE = "CATEGORY_NOT_FOUND"
     end
 
+    # `CELL_FULL`: HTTP 409. 409 — `org.create` found the cell it places new orgs on closed, not attached, or at its placement limit (`loom cell limit`).
+    class CellFull < Error
+      CODE = "CELL_FULL"
+    end
+
     # `CELL_NOT_READY`: Server code
     class CellNotReady < Error
       CODE = "CELL_NOT_READY"
@@ -393,6 +398,11 @@ module ClickHouse
     # `DEFINITION_PROMOTION_REFUSED`: HTTP 422. 422 — a definition is promoted only from its live namespace-wide row under a `definition/` key, to that same key, and a row of another type is never promoted under a `definition/` key.
     class DefinitionPromotionRefused < Error
       CODE = "DEFINITION_PROMOTION_REFUSED"
+    end
+
+    # `DIRECTORY_RECONCILING`: HTTP 409. 409 — the cell an org is placed on has not read the router's org directory to its end since its last control claim or a directory restore, so the directory writes no row of its orgs yet; the message…
+    class DirectoryReconciling < Error
+      CODE = "DIRECTORY_RECONCILING"
     end
 
     # `DUPLICATE_FIELD`: Server code
@@ -735,6 +745,11 @@ module ClickHouse
       CODE = "ORDER_RECENT_NO_RERANK"
     end
 
+    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the router's org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name…
+    class OrgExists < Error
+      CODE = "ORG_EXISTS"
+    end
+
     # `ORG_MISMATCH`: Server code
     class OrgMismatch < Error
       CODE = "ORG_MISMATCH"
@@ -743,6 +758,16 @@ module ClickHouse
     # `ORG_NOT_FOUND`: HTTP 404. 404 — the org a call acts in has no row in this cell's org registry, which is required here (docs/architecture/cells.md, "The org registry").
     class OrgNotFound < Error
       CODE = "ORG_NOT_FOUND"
+    end
+
+    # `ORG_NOT_PLACED`: Server code
+    class OrgNotPlaced < Error
+      CODE = "ORG_NOT_PLACED"
+    end
+
+    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which only the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority).
+    class OrgRegistryUnavailable < Error
+      CODE = "ORG_REGISTRY_UNAVAILABLE"
     end
 
     # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry").
@@ -1165,7 +1190,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (232 codes); a code not
+    # The Error subclass for each server code (237 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1214,6 +1239,7 @@ module ClickHouse
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
+      "CELL_FULL" => CellFull,
       "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
       "CHECKS_REQUIRED" => ChecksRequired,
@@ -1246,6 +1272,7 @@ module ClickHouse
       "DEFINITION_CEILING" => DefinitionCeiling,
       "DEFINITION_NAME_TAKEN" => DefinitionNameTaken,
       "DEFINITION_PROMOTION_REFUSED" => DefinitionPromotionRefused,
+      "DIRECTORY_RECONCILING" => DirectoryReconciling,
       "DUPLICATE_FIELD" => DuplicateField,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
@@ -1314,8 +1341,11 @@ module ClickHouse
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
       "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
       "ORDER_RECENT_NO_RERANK" => OrderRecentNoRerank,
+      "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
       "ORG_NOT_FOUND" => OrgNotFound,
+      "ORG_NOT_PLACED" => OrgNotPlaced,
+      "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
       "ORG_SUSPENDED" => OrgSuspended,
       "ORG_TOO_LONG" => OrgTooLong,
       "OVERLOADED" => Overloaded,

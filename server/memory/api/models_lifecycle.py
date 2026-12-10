@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.past_time import Coverage
 from server.memory.api.models_common import _Identity
 from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.use_guidance import UseGuidance
@@ -90,6 +91,9 @@ class MemoryDefinitionsListInput(BaseModel):
 
     org: str
     namespace: str
+    # A record time: the definitions the namespace shared then, each graded against its
+    # source as it stood then. None = what is held now.
+    known_as_of: datetime | None = None
 
 
 class LostName(BaseModel):
@@ -120,6 +124,8 @@ class MemoryDefinitionsListOutput(BaseModel):
     ceiling: int
     # At most twice the ceiling, the most recently promoted first.
     definitions: list[DefinitionEntry]
+    # Set when `known_as_of` was sent: what the answer covers.
+    coverage: Coverage | None = None
 
 
 # ============================================================

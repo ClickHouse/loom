@@ -419,6 +419,14 @@ class AuthSettings(BaseModel):
     # LOOM_INSTANCE_HEARTBEAT_SECONDS) and the window of a process that reads it on demand.
     # LOOM_JWT_REVOCATION_MAX_STALE_SECONDS must be at least three times this.
     tenancy_mode_cache_s: float = Field(default=5.0, ge=1.0)
+    # Make this cell's org registry required: once every live process runs its gate and
+    # the router's org directory holds every org placed here, an org with no registry row
+    # answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell.
+    org_registry_required: Annotated[bool, LIVE] = False
+    # Comma-separated org names, beside the built-in list (www, api, admin, ...) and the
+    # cells' own host labels, that only a platform admin's org.create may take; read by
+    # the router. "" = the built-in list alone.
+    org_reserved_names: Annotated[str, LIVE] = ""
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.
     router_pg_dsn: str = ""
@@ -802,9 +810,10 @@ class ClickHouseSettings(BaseModel):
     # update_by_id, delete) re-reads once with select_sequential_consistency=1.
     # Costs only on a miss; a no-op on single-node MergeTree.
     ch_read_your_writes: bool = True
-    # memory.search on a namespace this process wrote within this many seconds
-    # reads with select_sequential_consistency from the start. 0 = off (the
-    # empty-pool retry remains the backstop).
+    # Seconds a namespace counts as just written: its reads at the search barrier and
+    # facts.traverse use select_sequential_consistency
+    # (docs/architecture/clickhouse.md#read-your-writes). 0 = off (the empty-pool retry
+    # remains the backstop).
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
     # client-side bound that frees the pool slot. 0 = no general read bound.
@@ -3758,7 +3767,7 @@ class MemoryAskSettings(BaseModel):
     # cosine only.
     memory_ask_recency_weight: Annotated[float, LIVE] = 0.2
 
-    # Fraction of the namespace's 24 h cost cap at which the cascade routes every ask cheap,
+    # Fraction of the namespace's daily cost cap at which the cascade routes every ask cheap,
     # with no escalation. 0 = off.
     memory_ask_synth_budget_cheap_ratio: Annotated[float, LIVE] = 0.7
     # Adaptive synthesis output budget: max(window rule, ratio * evidence tokens), capped at
@@ -4062,9 +4071,9 @@ class MemorySearchSettings(BaseModel):
     # namespace. A guard, not a tuning knob: set well above what one person
     # holds, so it bounds a runaway sweep rather than trimming normal ones.
     memory_search_fanout_max_namespaces: Annotated[int, LIVE] = Field(default=32, ge=1)
-    # Seconds memory.search's reranker endpoint (a named endpoint of rerank_endpoints_json,
-    # or builtin:cohere) may take to answer; past it the search keeps its input order and
-    # says so in `degraded`. builtin:openai is an LLM call and waits llm_request_timeout_s.
+    # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
+    # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
+    # search keeps its input order and says so in `degraded`.
     memory_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
     # Places a search hit moves down within the served results when its linked code
     # changed, was not found again or is gone (0 moves nothing).
@@ -4208,10 +4217,12 @@ class MemorySearchSettings(BaseModel):
     memory_search_floor_mode: Annotated[
         Literal["readmit", "ids_only", "drop"], CaseFolded, LIVE
     ] = "readmit"
-    # Per-attempt bound (seconds) on the query embedding; after the retries
-    # the search answers 503 EMBED_TIMEOUT. 0 = unbounded.
+    # Per-attempt bound (seconds) on every embed a search makes. After the retries the query
+    # embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion
+    # phrase, date-difference operand) drops its leg, and an entity's embed drops that
+    # entity's boost. 0 = unbounded.
     memory_search_embed_bound_s: Annotated[float, LIVE] = 2.5
-    # Retries of a query embedding after a timed-out first attempt, each bounded by
+    # Retries of a search's embed after a timed-out first attempt, each bounded by
     # `memory_search_embed_bound_s`.
     memory_search_embed_bound_retries: Annotated[int, LIVE] = 1
     # A query of at most this many words embeds each all-lowercase word of 4+
@@ -5864,11 +5875,12 @@ class RuntimeSettings(BaseModel):
     traffic_class_registry_ttl_seconds: int = 300
 
     # Daily LLM spend cap per namespace, USD: the workers and request steps that check it
-    # skip or refuse their model work once the rolling 24 h cost reaches it. Overridden per
-    # namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
+    # skip or refuse their model work once the cost of the current hour and the 24 before it
+    # reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0
+    # disables on both tiers.
     default_daily_cost_cap_usd: float = 1.0
-    # Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it.
-    # A namespace's daily_user_cost_cap_usd overrides this default when positive.
+    # Separate daily cap per named user_id within a namespace, over the same hours, USD; 0
+    # disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive.
     default_daily_user_cost_cap_usd: Annotated[float, LIVE] = Field(default=0.0, ge=0)
     # Fraction of a cap that warns its namespace's configured inbox on the next check.
     cost_budget_alert_share: Annotated[float, LIVE] = Field(default=0.8, gt=0, le=1)
@@ -6047,11 +6059,14 @@ class StorageSettings(BaseModel):
     document_blob_gc_interval_seconds: int = 3600
     # Seconds an original must have gone unwritten before the sweep may remove
     # it. A write stores its original before the document row that names it, so
-    # a younger original may belong to a write still in flight. Erasure ignores
-    # it and deletes every original of its scope. With a bucket, the settings refuse
-    # one under a minimum: a write's upload budget plus its row insert's retries
-    # (906 s at the defaults; a much larger value leaves room for what the minimum
-    # does not count), or an unbounded write timeout, read timeout or pool wait.
+    # a younger original may belong to a write still in flight. A namespace's
+    # erasure deletes every original of its scope; a user's deletes every object of
+    # their originals except another user's write of the same bytes, and keeps the
+    # catalog row of such a write recorded less than this ago, whose row may land late.
+    # With a bucket, the settings refuse one under a minimum: a write's upload
+    # budget plus its row insert's retries (906 s at the defaults; a much larger
+    # value leaves room for what the minimum does not count), or an unbounded write
+    # timeout, read timeout or pool wait.
     document_blob_min_age_seconds: int = 3600
     # Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an
     # object in document_s3_bucket); an original is read from where its row says.
@@ -6268,6 +6283,12 @@ class StorageSettings(BaseModel):
     # Document ids an erasure reads from ClickHouse per statement, and keeps as deletion
     # evidence per insert: what one page of a large scope holds in memory.
     pg_erasure_evidence_page_rows: int = Field(default=10_000, ge=1)
+    # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
+    # holds the scope's refusal locks, and a user erasure the organization's, so a page
+    # should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a
+    # migration's ALTER waits. A memory with more revisions is a page of its own, and a
+    # user page also scans the consolidated heads of the namespaces it removes rows from.
+    pg_erasure_page_rows: Annotated[int, LIVE] = Field(default=2000, ge=1)
 
     # ---- timeouts, budgets and caches ----
     # Longest wait, in seconds, between retries of a failed dashboard-asset publish (the
@@ -6878,11 +6899,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
-    # Up to eighteen reads, and one more for each further slice of a list of ids. Side by
-    # side: the three proposal counts; a GROUP BY over the namespace's usage totals and
-    # one over its failed runs with the rows they name; the stale links and a tag read
-    # over the namespace's rows; a GROUP BY over the served days of the last 7 days and
-    # which of those ids are not pinned; the pinned rows, the lengths of their values,
+    # Up to twenty-one reads, and one more for each further slice of a list of ids or
+    # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
+    # usage totals and one over its failed runs with the rows they name; the stale links
+    # and a tag read over the namespace's rows; a GROUP BY over the served days of the
+    # last 7 days beside one over the namespace's memory receipts of those days, refused
+    # past 4,000,000 rows or 1 second, then the rows under the keys it returned, which
+    # of the ids are not pinned and the served days of the facts listed for their
+    # readers; the pinned rows, the lengths of their values,
     # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
     # the revisions and hashed values of the facts the lists show. For a namespace in
     # `assist` mode, four more: the mode, the pending proposals without their values,
@@ -7305,6 +7329,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # format fails, every extractor's capabilities read at once (5 s in all, cached for a
     # minute).
     "namespace.tune": 8000,
+    # Four reads (plain tags, categories, guide, key prefixes), then at most 20 writes,
+    # a category write with its embedding call.
+    "namespace.tune_apply": 5000,
     "namespace.browse": 120,
     "namespace.cancel_request": 80,
     "namespace.delete": 60,
@@ -7356,6 +7383,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "ops.projection_failures.list": 300,
     "ops.projection_failures.resolve": 500,
     "ops.projection_failures.retry": 3000,
+    # One router call: a create or an update is one directory transaction under the name
+    # lock, a get or a list one read.
+    "org.create": 300,
+    "org.get": 100,
+    "org.list": 200,
+    "org.update": 300,
     "org.model_calls": 50,
     "org.set_model_calls": 100,
     "policy.check": 500,
