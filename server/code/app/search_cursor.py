@@ -323,7 +323,8 @@ def disclose(
     the pool was ranked at, whether the index moved past it, the offset
     served, and the fallback reason when the pool could not be read.
     `applied_since`: a shipped index was applied since the pool was ranked, which
-    moves the index past the pool whatever commit it ends at."""
+    moves the index past the pool whatever commit it ends at, so the page is stale also
+    when the pool holds no commit (a grep pool)."""
     current = dict(as_of or {})
     current["page_offset"] = int(offset)
     if page_commit:
@@ -331,6 +332,8 @@ def disclose(
         current["page_stale"] = applied_since or bool(
             current.get("commit") and page_commit != str(current.get("commit"))
         )
+    elif applied_since:
+        current["page_stale"] = True
     if fallback:
         current["page_fallback"] = fallback
     return current

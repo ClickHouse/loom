@@ -165,6 +165,10 @@ def test_disclose_marks_drift_and_fallback() -> None:
     at_a = {"commit": "a" * 40}
     d = paging.disclose(at_a, page_commit="a" * 40, offset=0, fallback="", applied_since=True)
     assert d["page_stale"] is True
+    # and so it did for a pool that holds no commit (a grep pool); none applied: no mark
+    d = paging.disclose(at_a, page_commit="", offset=0, fallback="", applied_since=True)
+    assert d["page_stale"] is True and "page_commit" not in d
+    assert "page_stale" not in paging.disclose(at_a, page_commit="", offset=0, fallback="")
 
 
 # ---- exclude_unit_ids in the search service -------------------------------
@@ -873,6 +877,64 @@ def test_grep_excludes_paths_and_issues_a_cursor_for_the_extracted_tail(
     assert page.chunks_matched == len(chunks)
     assert page.partial is unmapped
     assert page.partial_reason == out.partial_reason
+
+
+@pytest.mark.parametrize("indexer", ["external", "local"])
+def test_a_grep_page_after_a_shipment_says_page_stale_though_its_pool_holds_no_commit(
+    monkeypatch: pytest.MonkeyPatch, indexer: str
+) -> None:
+    """A grep pool holds the matched lines and no commit. For an entry another Loom
+    instance indexes it carries the shipment the entry had applied last before the scan,
+    and a later page compares it with the marks its block is made from: after a shipment
+    was applied it says `page_stale`, since the lines it serves may be gone, and with no
+    shipment between the pages it says nothing of it, as before. An entry this
+    deployment indexes itself keeps a pool without a shipment and pages as before."""
+    entry = {"org": "o", "namespace": "n", "repo": "acme/x"}
+    if indexer == "external":
+        entry["indexer"] = "external"
+    for name, value in {
+        "code_self_service_enabled": False,
+        "code_repos_json": json.dumps([entry]),
+        "code_repo": "",
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    repo = _GrepRepo([_chunk("a.cpp", 3), _chunk("b.cpp", 3)])
+    head, applied = "a" * 40, ["batch-1"]
+
+    async def state_rows(org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        return {"git_head": {"value": head}, "index_shipment": {"value": applied[0]}}
+
+    async def _as_of(repo_: Any, org: str, ns: str, **kw: Any) -> dict[str, Any]:
+        return {"commit": head}
+
+    repo.state_rows = state_rows  # type: ignore[attr-defined]
+    monkeypatch.setattr(grep, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(grep, "index_as_of", _as_of)
+    puts: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        paging, "put_pool", lambda org, ns, key, payload, **kw: puts.append(payload)
+    )
+    inp = CodeGrepInput(org="o", namespace="n", pattern="needle", limit=2)
+    out = asyncio.run(grep.handle_code_grep(inp))
+    assert out.next_cursor and len(puts) == 1
+    assert puts[0].get("shipment") == ("batch-1" if indexer == "external" else None)
+
+    async def _get_pool(org: str, ns: str, key: str) -> dict[str, Any]:
+        return {
+            "payload": json.loads(json.dumps(puts[0])),
+            "indexed_commit": "",
+            "created_at": None,
+        }
+
+    monkeypatch.setattr(paging, "get_pool", _get_pool)
+    paged = inp.model_copy(update={"cursor": out.next_cursor})
+    page = asyncio.run(grep.handle_code_grep(paged))
+    assert page.matches and "page_stale" not in page.as_of  # no shipment between the pages
+
+    applied[0] = "batch-2"  # a complete shipment was applied since the scan
+    page = asyncio.run(grep.handle_code_grep(paged))
+    assert page.as_of.get("page_stale") is (True if indexer == "external" else None)
+    assert "page_commit" not in page.as_of
 
 
 def test_grep_cursor_for_another_pattern_is_a_400(monkeypatch: pytest.MonkeyPatch) -> None:

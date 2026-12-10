@@ -22,6 +22,7 @@ from server.code.api.models_grep import (
     RelatedGrepEvidence,
 )
 from server.code.app.common import (
+    AsOfAcross,
     answer_args,
     as_of_beside,
     as_of_watch,
@@ -638,6 +639,7 @@ async def _grep_lines(
             match_commits=scan.match_commits,
             scope=scope,
             degraded=scan_noted,
+            shipment=as_of.applied if isinstance(as_of, AsOfAcross) else None,
         )
     lead = await _grep_lead(org, ns, input, bodies, started, page_budget, offset, related_pattern)
     # one entry per matched FILE (ids and paths alike — grep has no unit ids,
@@ -1465,11 +1467,15 @@ def _issue_grep_cursor(
     match_commits: dict[tuple[str, int], str],
     scope: SearchScope,
     degraded: Sequence[str] = (),
+    shipment: str | None = None,
 ) -> str:
     """Store every extracted line (served ones included, so offsets are
     pool positions) and return the cursor for the page after `served`;
     "" when nothing was extracted past it or the tier is off. `degraded`: the
-    scan's notes, which each later page names again."""
+    scan's notes, which each later page names again. `shipment`: the shipment an entry
+    another Loom instance indexes had applied last before the scan, which a later page
+    compares with the one applied by then (`AsOfAcross.applied`); None for any other
+    entry, whose pool carries none."""
     from server.code.app import search_cursor as paging
 
     if not paging.enabled() or len(matches) <= served:
@@ -1493,6 +1499,7 @@ def _issue_grep_cursor(
             "partial": partial,
             "partial_reason": partial_reason,
             "degraded": list(degraded),
+            **({"shipment": shipment} if shipment is not None else {}),
             **({"context_source": context_source} if context_source else {}),
             **({"complete_contexts": sorted(complete_contexts)} if complete_contexts else {}),
         },
@@ -1661,7 +1668,15 @@ async def _serve_grep_page(
             has_more=has_more,
             chunks_matched=int(payload.get("chunks_matched") or 0),
             truncated=bool(payload.get("truncated")) or has_more,
-            as_of=paging.disclose(await across.after(), page_commit="", offset=offset, fallback=""),
+            as_of=paging.disclose(
+                await across.after(),
+                page_commit="",
+                offset=offset,
+                fallback="",
+                # by the marks the block was made from, after the page's own reads; a pool
+                # an earlier build stored carries no shipment and is not judged by it
+                applied_since=payload.get("shipment", across.applied_after) != across.applied_after,
+            ),
             trace_run_id=trace_run_id,
             partial=bool(payload.get("partial") or context_budget.get("partial")),
             partial_reason=_notes(
