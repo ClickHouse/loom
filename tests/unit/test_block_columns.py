@@ -235,6 +235,34 @@ def test_on_chdb_a_table_with_rows_is_copied_into_the_twin(
     assert ch.commands.index(copy) < ch.commands.index("EXCHANGE TABLES loom.t AND loom.t_rebuild")
 
 
+def test_on_chdb_the_old_table_a_boot_stopped_after_its_exchange_left_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "chdb")
+    ch = _CH({"t": [7, True], "t_rebuild": [7, False]})
+    assert "nothing to do" in bc.apply(ch, "t", _no_settings)
+    assert ch.commands == ["DROP TABLE loom.t_rebuild SYNC"]
+    assert ch.tables == {"t": [7, True]}
+
+
+def test_on_a_server_a_twin_beside_a_table_that_carries_the_pair_is_left() -> None:
+    # There it is the operator tool's, or the empty table of a stopped boot.
+    ch = _CH({"t": [7, True], "t_rebuild": [7, False]})
+    bc.apply(ch, "t", _no_settings)
+    assert ch.commands == [] and "t_rebuild" in ch.tables
+
+
+def test_on_chdb_a_twin_that_carries_the_pair_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "chdb")
+    ch = _CH({"t": [7, True], "t_rebuild": [7, True]})
+    bc.apply(ch, "t", _no_settings)
+    assert ch.commands == []
+
+
 # -- the runner ----------------------------------------------------------------
 
 BEFORE = "ALTER TABLE loom.t ADD COLUMN IF NOT EXISTS extra UInt8"
@@ -340,7 +368,9 @@ def test_the_doctor_names_a_table_that_kept_its_layout(monkeypatch: pytest.Monke
     monkeypatch.setattr(doctor, "_doctor_ch_query", rows)
     name, grade, detail = doctor._doctor_block_columns_check(SimpleNamespace())
     assert (name, grade) == ("block_number_columns", doctor.WARN)
-    assert detail.startswith("loom.conversations, loom.documents: created without")
+    assert detail.startswith("loom.conversations, loom.documents: without the block-number columns")
+    # Either cause leaves a table in the list, so the line names both.
+    assert "`loom migrate` sets them where a migration is pending" in detail
     assert "ALTER UPDATE mutation" in detail
     assert asked == [
         (

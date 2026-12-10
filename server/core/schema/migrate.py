@@ -685,10 +685,11 @@ def _issue(
     """What sends one statement. One that sets the block-number columns is sent as it
     is too; `block_columns.send` answers a server that takes them only at creation."""
     issue = functools.partial(_command, ch, stmt, settings, tolerated)
-    if block_columns.statement_table(stmt) is None:
+    table = block_columns.statement_table(stmt)
+    if table is None:
         return issue
     twin_settings = functools.partial(_twin_settings, nlp_ok, codec)
-    return functools.partial(block_columns.send, ch, stmt, issue, twin_settings)
+    return functools.partial(block_columns.send, ch, table, issue, twin_settings)
 
 
 def _twin_settings(nlp_ok: bool, codec: CodecSettings, create: str) -> dict[str, int]:

@@ -417,9 +417,9 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
 
 def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
     """The `block_number_columns` doctor line: WARN naming each table a migration set
-    the block-number columns on that exists without them. A ClickHouse that sets them
-    only at creation refused the migration's ALTER and the table held rows, so it kept
-    its layout (`server/core/schema/block_columns.py`)."""
+    the block-number columns on that exists without them. Either a migration is pending,
+    or a ClickHouse that sets them only at creation refused the migration's ALTER on a
+    table that held rows (`server/core/schema/block_columns.py`)."""
     from server.core.schema import block_columns
 
     try:
@@ -436,9 +436,10 @@ def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
     return (
         "block_number_columns",
         WARN,
-        f"{tables}: created without the block-number columns, which this ClickHouse sets "
-        "only at creation. A retention restamp of these tables runs as an ALTER UPDATE "
-        "mutation, as on a server without lightweight updates. No action is needed.",
+        f"{tables}: without the block-number columns. `loom migrate` sets them where a "
+        "migration is pending. On a ClickHouse that sets them only at creation, a table "
+        "that held rows keeps its layout: a retention restamp of it runs as an ALTER UPDATE "
+        "mutation, as on a server without lightweight updates, and no action is needed.",
     )
 
 

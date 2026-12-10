@@ -10,7 +10,8 @@ would share one (`_block_number`, `_block_offset`), so it takes the settings onl
 
 The runner sends the statement as its file states it. On that refusal, per table:
 
-- it carries both settings: nothing, and the statement counts as applied;
+- it carries both settings: nothing, and the statement counts as applied; on chDB, a
+  `<t>_rebuild` without them, which a stopped boot left, is dropped;
 - it is empty (a fresh install): a twin with its own DDL plus the two settings is
   exchanged in and the empty table dropped (`table_rebuild.exchange_twin`);
 - it holds rows: it keeps its layout and the file records. A boot never copies rows,
@@ -117,6 +118,11 @@ def apply(ch: Any, table: str, create_settings: Callable[[str], dict[str, int]])
     of the three states it was in. `create_settings` gives the settings the twin's
     CREATE is sent with."""
     if carried(ch, table):
+        twin = table + table_rebuild.TWIN_SUFFIX
+        if table_rebuild.copies_at_boot() and not carried(ch, twin):
+            # The old table of a boot that stopped after its exchange, with every row.
+            # On a server it is empty, or the operator tool's.
+            ch.command(f"DROP TABLE loom.{twin} SYNC")
         return f"loom.{table} carries the block-number columns already; nothing to do"
     rows = table_rebuild.row_count(ch, table)
     if rows and not table_rebuild.copies_at_boot():
@@ -136,13 +142,12 @@ def apply(ch: Any, table: str, create_settings: Callable[[str], dict[str, int]])
 
 
 def send(
-    ch: Any, stmt: str, issue: Callable[[], None], create_settings: Callable[[str], dict[str, int]]
+    ch: Any, table: str, issue: Callable[[], None], create_settings: Callable[[str], dict[str, int]]
 ) -> None:
-    """Send a statement `statement_table` matches; on the refusal, `apply`."""
+    """Send the statement that sets the pair on `loom.<table>`; on the refusal, `apply`."""
     try:
         issue()
     except Exception as e:
-        table = statement_table(stmt)
-        if table is None or not refused(e):
+        if not refused(e):
             raise
         print(f"    ~ {apply(ch, table, create_settings)}")

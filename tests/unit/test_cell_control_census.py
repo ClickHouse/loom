@@ -209,6 +209,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("apply", "DROP TABLE", "loom.{twin}"): 1,
         ("exchange_twin", "DROP TABLE", "loom.{twin}"): 2,
     },
+    # On chDB, the old table a boot stopped after its exchange left.
+    "server/core/schema/block_columns.py": {("apply", "DROP TABLE", "loom.{twin}"): 1},
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
         ("submit_mutation", "ALTER TABLE", "{table}"): 1,
