@@ -61,6 +61,12 @@ vector search once the worker's walk over every memory reaches them, one slice o
    read. An erasure requested while the export reads refuses the export at its end,
    which removes what it wrote. One the source runs after the export does not reach the
    bundle: export again, or run the same erasure on the target once the import finishes.
+   Under the Postgres memory authority, also set `LOOM_PG_HELD_WRITES_PER_NAMESPACE` and
+   `LOOM_PG_HELD_WRITES_PER_ORG` to 0 and, while the org is still active on the source, wait
+   until the `held_admission` pass's outcome reports `held` and `held_inactive_orgs` 0
+   (`/v1/admin/workers.status`): the bundle carries committed memories only, so a write
+   still held when the export reads is not in it, and no pass takes an inactive org's
+   writes.
 3. Export, on the source:
 
    ```bash

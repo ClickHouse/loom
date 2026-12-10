@@ -5920,9 +5920,17 @@ async def test_an_expiry_pass_leaves_a_moved_head_for_the_next_one(
     batches: list[list[str]] = []
 
     async def _over_heads(
-        rows: list[dict[str, Any]], read: Any, *, ch: Any, exact: bool, on_commit: Any
+        rows: list[dict[str, Any]],
+        read: Any,
+        *,
+        ch: Any,
+        exact: bool,
+        on_commit: Any,
+        carry_held: bool = False,
+        **_: Any,
     ) -> None:
-        assert exact
+        # Both the first commit and the retry carry a held write over the expired head.
+        assert exact and carry_held
         batches.append([r["memory_key"] for r in rows])
         if any(r["memory_key"] == "moved" for r in rows):
             raise pg_memory.AdmissionContendedError("the memory changed while it was read")
@@ -5962,7 +5970,7 @@ async def test_an_expiry_batch_refused_again_is_left_whole_for_the_next_pass(
     monkeypatch.setattr(settings, "storage_authority", "postgres")
 
     async def _always_moved(
-        rows: list[dict[str, Any]], read: Any, *, ch: Any, exact: bool, on_commit: Any
+        rows: list[dict[str, Any]], read: Any, *, ch: Any, exact: bool, on_commit: Any, **_: Any
     ) -> None:
         assert exact
         raise pg_memory.AdmissionContendedError("the memory changed while it was read")
@@ -7284,6 +7292,7 @@ async def test_a_commits_audit_row_names_the_caller_not_the_rows_earlier_writer(
 
     async def _commit_versions(rows: Any, audit_rows: Any, **_: Any) -> Any:
         audits.extend(audit_rows)
+        return pg_memory.Committed(rows=rows, audits=audit_rows, seqs=[], targets=[])
 
     monkeypatch.setattr(pg_memory, "commit_versions", _commit_versions)
     row = {"org": "o", "namespace": "n", "memory_key": "k", "memory_id": "m", "version": 2}

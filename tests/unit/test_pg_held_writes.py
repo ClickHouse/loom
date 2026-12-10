@@ -11,6 +11,8 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import types
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,7 +22,7 @@ import pytest
 from fastapi import HTTPException
 
 import server.memory.app.write as write_mod
-from server.core import idempotency, pg
+from server.core import idempotency, instances, pg
 from server.core.errors import EmbedderUnreachableError, ValidationError
 from server.core.pg import PostgresUnavailableError
 from server.embedding.documents import embedder_outage
@@ -64,8 +66,14 @@ def holds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[pg_held.HeldWrite, dict
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(settings, "pg_held_writes_per_namespace", 10)
     monkeypatch.setattr(settings, "pg_held_writes_per_org", 100)
+    monkeypatch.setattr(instances, "every_live_replica_at", _fleet_at_admission)
     monkeypatch.setattr(pg_held, "hold", _hold)
     return stored
+
+
+def _fleet_at_admission(migration: int) -> bool:
+    """Every live replica runs the admission's migration, and no later one."""
+    return migration <= held_writes.ADMISSION_MIGRATION
 
 
 def _failing(error: Exception) -> Any:
@@ -146,6 +154,7 @@ async def test_a_hold_that_fails_counts_as_its_own_failure(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(settings, "pg_held_writes_per_namespace", 10)
     monkeypatch.setattr(settings, "pg_held_writes_per_org", 100)
+    monkeypatch.setattr(instances, "every_live_replica_at", _fleet_at_admission)
     monkeypatch.setattr(pg_held, "hold", _hold)
     monkeypatch.setattr(write_mod, "_handle_memory_set", _failing(EmbedderUnreachableError()))
     with pytest.raises(type(refusal)):
@@ -670,22 +679,28 @@ async def test_a_held_revision_names_the_head_it_read(
     assert (revised.principal["subject"], revised.token_id) == ("reviser", "tok-r")
 
 
-@pytest.mark.parametrize("bound", ["pg_held_writes_per_namespace", "pg_held_writes_per_org"])
-def test_holding_is_off_and_cannot_be_switched_on_in_this_build(
-    bound: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("bound", "default"),
+    [("pg_held_writes_per_namespace", 1000), ("pg_held_writes_per_org", 10000)],
+)
+def test_holding_is_on_by_default_and_a_bound_of_0_or_an_older_replica_turns_it_off(
+    monkeypatch: pytest.MonkeyPatch, bound: str, default: int
 ) -> None:
-    import pydantic
-
     from server.settings import Settings
     from server.settings._live import coerce
 
-    assert Settings.model_fields[bound].default == 0
-    monkeypatch.setenv(f"LOOM_{bound.upper()}", "1")
-    with pytest.raises(pydantic.ValidationError):
-        Settings()
-    # A live update, as an operator would make it, is refused too.
-    with pytest.raises(ValueError):
-        coerce(Settings, bound, 1)
+    assert Settings.model_fields[bound].default == default
+    for name in ("pg_held_writes_per_namespace", "pg_held_writes_per_org"):
+        monkeypatch.setattr(settings, name, Settings.model_fields[name].default)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(instances, "every_live_replica_at", _fleet_at_admission)
+    assert held_writes.holding()
+    # A live replica below the migration, or a fleet not read: nothing is held.
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: False)
+    assert not held_writes.holding()
+    monkeypatch.setattr(instances, "every_live_replica_at", _fleet_at_admission)
+    monkeypatch.setattr(settings, bound, coerce(Settings, bound, 0))
+    assert not held_writes.holding()
 
 
 async def test_a_set_whose_verdict_keeps_going_stale_past_the_deadline_raises_the_holdable_error(
@@ -1098,7 +1113,7 @@ async def test_a_set_that_committed_before_it_failed_is_not_held(
     from server.memory.store import pg_memory, pg_publish
 
     async def _commit_versions(*_: Any, **__: Any) -> Any:
-        return object()
+        return types.SimpleNamespace(admitted_held=False)
 
     monkeypatch.setattr(pg_memory, "commit_versions", _commit_versions)
     monkeypatch.setattr(pg_publish, "_writer", lambda: "service:w")
@@ -1311,7 +1326,17 @@ async def test_a_deletes_commit_supersedes_only_the_actors_held_writes(actor: st
         key=pg_memory.HeldKey("o", "n", "k", "-", None),
         actor=actor,
     )
-    await pg_memory._forget_values(_Conn(), [], forget)
+    await pg_memory._held_writes(
+        _Conn(),
+        [],
+        {},
+        [],
+        refuse_values=False,
+        forget_held=forget,
+        carry_held=False,
+        admitting=None,
+        supersedes=[],
+    )
     held = [
         (sql, args)
         for sql, args in calls
@@ -1322,12 +1347,239 @@ async def test_a_deletes_commit_supersedes_only_the_actors_held_writes(actor: st
 
 
 def test_the_statements_that_lock_several_held_writes_take_them_in_one_order() -> None:
-    """A forget and a redaction share no earlier lock: each locks the held writes it
-    changes in `(org, held_id)` order, so they cannot deadlock on two writes of one key."""
-    from server.memory.store import pg_memory
+    """A redaction shares no earlier lock with a forget or a clear: each locks the held
+    writes it changes in `(org, held_id)` order, so they cannot deadlock on two writes of one
+    key. A release shares none with anything that locks them, so it skips what is locked."""
+    from server.memory.store import pg_held, pg_held_admission, pg_memory
 
-    for sql in (pg_memory.SUPERSEDE_HELD, pg_memory.FORGET_HELD, pg_memory.REFUSE_REDACTED_HELD):
+    statements = (
+        pg_memory.SUPERSEDE_HELD,
+        pg_memory.FORGET_HELD,
+        pg_memory.REFUSE_REDACTED_HELD,
+        pg_held._CLEAR_HELD,
+    )
+    for sql in statements:
         assert "ORDER BY h.org, h.held_id FOR UPDATE OF h" in " ".join(sql.split())
+    assert "FOR UPDATE OF h SKIP LOCKED" in " ".join(pg_held_admission.RELEASE.split())
+    assert "FOR UPDATE SKIP LOCKED" in " ".join(pg_held_admission.SWEEP_VERDICTS.split())
+
+
+async def test_a_clear_takes_each_users_lock_alone_before_it_supersedes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As a forget does: a write of that user checking the refusals waits for the clear's,
+    so it never commits text the clear refuses."""
+    from server.memory.store import refusals
+
+    steps: list[Any] = []
+
+    class Conn:
+        async def fetch(self, sql: str, *_args: Any) -> list[dict[str, Any]]:
+            if sql == pg_held._CLEAR_HELD:
+                steps.append("supersede")
+                return []
+            return [{"user_id": "u"}, {"user_id": "v"}]
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> Any:
+        yield Conn()
+
+    async def lock(_conn: Any, rows: Any, **kw: Any) -> None:
+        steps.append(([r["user_id"] for r in rows], kw))
+
+    async def record(_conn: Any, _rows: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(refusals, "lock_postgres", lock)
+    monkeypatch.setattr(refusals, "record_postgres", record)
+    assert await pg_held.clear("o", "n", None, None) == 0
+    assert steps == [(["u", "v"], {"forgetting": True}), "supersede"]
+
+
+@pytest.mark.parametrize("erasure", [("user_id", "o", "u"), ("namespace", "o", "n")])
+async def test_the_sweeps_try_locks_are_the_ones_an_erasure_holds_alone(
+    erasure: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`try_lock_unerased` tries the lock names an erasure takes exclusively: a user
+    erasure's org lock, another's namespace lock."""
+    from server.memory.store import refusals
+
+    held: list[str] = []
+    tried: list[str] = []
+
+    async def _advisory(conn: Any, name: str, *, exclusive: bool) -> None:
+        if exclusive:
+            held.append(name)
+
+    class Conn:
+        async def fetchval(self, sql: str, name: str) -> bool:
+            tried.append(name)
+            return name not in held
+
+    monkeypatch.setattr(refusals, "_advisory_lock", _advisory)
+    row = {"org": "o", "namespace": "n", "user_id": "u"}
+    await refusals.lock_postgres(Conn(), [row], erasure=erasure)
+    assert await refusals.try_lock_unerased(Conn(), "o", "n") is False
+    assert held[0] in tried
+    assert await refusals.try_lock_unerased(Conn(), "o2", "n") is True
+
+
+async def test_the_erasure_sweep_locks_the_scopes_first_and_leaves_an_erased_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sweep takes the writer locks of the scopes it read before it locks a held write,
+    as a commit does, skipping the rows another statement holds; the writes of a scope an
+    erasure is running in (`try_lock_unerased`: its org or its namespace) are left, and
+    another org's are swept."""
+    from server.memory.store import pg_held_admission, refusals
+
+    steps: list[Any] = []
+    swept = {"org": "o1", "namespace": "n", "user_id": "u", "held_id": uuid.uuid4()}
+    erased = {"org": "o2", "namespace": "n", "user_id": "u", "held_id": uuid.uuid4()}
+
+    class Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            if "FOR UPDATE" not in sql:
+                steps.append("read")
+                return [swept, erased]
+            assert "FOR UPDATE OF h SKIP LOCKED" in sql
+            steps.append(("lock rows", args[-1]))
+            return []
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> Any:
+        yield Conn()
+
+    async def unerased(conn: Any, org: str, namespace: str) -> bool:
+        return org != "o2"
+
+    async def lock(conn: Any, rows: Any, **kw: Any) -> None:
+        steps.append(("lock scopes", list(rows)))
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(refusals, "try_lock_unerased", unerased)
+    monkeypatch.setattr(refusals, "lock_postgres", lock)
+    assert await pg_held_admission.sweep_erased(10) == (0, "")
+    assert steps == ["read", ("lock scopes", [swept]), ("lock rows", [swept["held_id"]])]
+
+
+async def test_the_erasure_sweep_records_one_refusal_call_per_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The writes a pass deletes have their text refused in one call per erasure scope,
+    not one per write, and are deleted in one statement."""
+    from server.memory.store import pg_held_admission, refusals
+
+    def row(user: str, scope_type: str, scope_value: str) -> dict[str, Any]:
+        return {
+            "org": "o",
+            "namespace": "n",
+            "user_id": user,
+            "held_id": uuid.uuid4(),
+            "scope_type": scope_type,
+            "scope_value": scope_value,
+        }
+
+    rows = [row("u1", "namespace", "n"), row("u2", "namespace", "n"), row("u3", "user_id", "u3")]
+    deletes: list[Any] = []
+
+    class Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            return rows
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            deletes.append(sorted(args[1]))
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> Any:
+        yield Conn()
+
+    async def unerased(conn: Any, org: str, namespace: str) -> bool:
+        return True
+
+    async def lock(conn: Any, rows: Any, **kw: Any) -> None:
+        return None
+
+    recorded: list[Any] = []
+
+    async def record(conn: Any, texts: Any, *, scope_kind: str, scope_value: Any) -> None:
+        recorded.append((scope_kind, scope_value, texts))
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(refusals, "try_lock_unerased", unerased)
+    monkeypatch.setattr(refusals, "lock_postgres", lock)
+    monkeypatch.setattr(refusals, "held_text_rows", lambda rs: [r["held_id"] for r in rs])
+    monkeypatch.setattr(refusals, "record_postgres", record)
+    assert await pg_held_admission.sweep_erased(10) == (3, "")
+    ids = [r["held_id"] for r in rows]
+    assert recorded == [("namespace", None, ids[:2]), ("user_id", "u3", ids[2:])]
+    assert deletes == [sorted(ids)]
+
+
+async def test_a_full_sweep_page_moves_the_cursor_past_its_last_pair_and_reads_every_pair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full page answers a cursor past its last pair (when it was held, the write, the
+    erasure), and the writes it deletes have their text refused under every erasure that
+    covers them, those whose pairs fall past the page included."""
+    from server.memory.store import pg_held_admission, refusals
+
+    held_at = datetime(2030, 1, 1, tzinfo=UTC)
+    first, second = uuid.uuid4(), uuid.uuid4()
+    by_namespace, by_user = uuid.uuid4(), uuid.uuid4()
+
+    def pair(held_id: uuid.UUID, erasure: uuid.UUID, scope_type: str, value: str) -> Any:
+        return {
+            "org": "o",
+            "namespace": "n",
+            "user_id": "u",
+            "held_id": held_id,
+            "held_at": held_at,
+            "erasure_id": erasure,
+            "scope_type": scope_type,
+            "scope_value": value,
+        }
+
+    page = [
+        pair(first, by_namespace, "namespace", "n"),
+        pair(second, by_namespace, "namespace", "n"),
+    ]
+    every = [*page, pair(second, by_user, "user_id", "u")]
+
+    class Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            if "FOR UPDATE" in sql:
+                return every
+            return page
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            return None
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> Any:
+        yield Conn()
+
+    async def unerased(conn: Any, org: str, namespace: str) -> bool:
+        return True
+
+    async def lock(conn: Any, rows: Any, **kw: Any) -> None:
+        return None
+
+    recorded: list[Any] = []
+
+    async def record(conn: Any, texts: Any, *, scope_kind: str, scope_value: Any) -> None:
+        recorded.append((scope_kind, scope_value, texts))
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(refusals, "try_lock_unerased", unerased)
+    monkeypatch.setattr(refusals, "lock_postgres", lock)
+    monkeypatch.setattr(refusals, "held_text_rows", lambda rs: [r["held_id"] for r in rs])
+    monkeypatch.setattr(refusals, "record_postgres", record)
+    erased, cursor = await pg_held_admission.sweep_erased(2)
+    assert erased == 2
+    assert cursor == f"{held_at.isoformat()}|{second}|{by_namespace}"
+    assert recorded == [("namespace", None, [first, second]), ("user_id", "u", [second])]
 
 
 async def test_under_the_clickhouse_authority_nothing_is_held_or_read(

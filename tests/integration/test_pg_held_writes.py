@@ -30,13 +30,14 @@ from tests.integration.test_pg_authority import process_ch as process_ch
 @pytest.fixture(autouse=True)
 async def _own_pool(pg_authority: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     """This process's pool, closed after each test, so none carries a test's settings into
-    the next. This build caps both bounds at 0; the test patches past the cap to the
-    defaults of the build that admits held writes."""
-    from server.core import pg
+    the next. The bounds here are the defaults, and the fleet gate is stubbed to pass: this
+    process reads no heartbeats, so it would otherwise hold nothing."""
+    from server.core import instances, pg
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_held_writes_per_namespace", 1000)
     monkeypatch.setattr(settings, "pg_held_writes_per_org", 10000)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
     yield
     await pg.close_pool()
 
@@ -1387,28 +1388,6 @@ async def test_forgetting_a_key_spares_a_write_over_a_live_head_and_other_sessio
         )
         == "superseded"
     )
-
-
-async def test_a_clear_and_a_delete_version_leave_held_writes_as_they_are(
-    call: Any, pg_conn: Any, org: str
-) -> None:
-    """Only memory.delete supersedes held writes: a delete_version of the key's older
-    version and a clear of the agent's rows leave them held, for the admission to judge."""
-    ns = f"held-{uuid.uuid4().hex[:8]}"
-    first = (await call("memory.set", _set(ns, "k", "the dog is Biscuit"))).json()
-    assert (await call("memory.set", _set(ns, "k", "the dog is Rex"))).status_code == 200
-    await _held(_write(org, ns, "k", "the dog is Max"))
-    await _held(_write(org, ns, "unwritten", "a key the clear covers"))
-    body = {"namespace": ns, "agent": "a", "memory_key": "k", "version": first["version"]}
-    r = await call("memory.delete_version", body)
-    assert r.status_code == 200, r.text
-    r = await call("memory.clear", {"namespace": ns, "agent": "a", "confirm_subject": "a"})
-    assert r.status_code == 200, r.text
-    rows = await _held_rows(pg_conn, org)
-    assert [(r["memory_key"], r["verdict"]) for r in rows] == [
-        ("k", "held"),
-        ("unwritten", "held"),
-    ]
 
 
 async def test_a_code_members_delete_supersedes_only_the_writes_it_held(

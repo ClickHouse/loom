@@ -802,7 +802,11 @@ async def _commit_batch(
     while True:
         try:
             committed = await pg_publish.commit(
-                state.memory_rows, targets=targets, admission=admission, idempotent=True
+                state.memory_rows,
+                targets=targets,
+                admission=admission,
+                idempotent=True,
+                supersedes_held=[identity_key(r) for r in state.memory_rows],
             )
             break
         except AdmissionMoved as moved:

@@ -21,6 +21,7 @@ import asyncpg
 
 from server.core import idempotency, pg
 from server.core.secrets_at_rest import resealed, unseal
+from server.memory.domain.lock import REFUSES
 from server.memory.store import pg_memory, refusals
 from server.memory.store.pg_memory import IdempotencyFenced
 from server.memory.store.rows import IdentityKey
@@ -216,6 +217,65 @@ async def forget(
             pg_memory.FORGET_HELD, org, namespace, memory_key, user_id, session_id, actor
         )
         await refusals.record_postgres(conn, refusals.held_text_rows(gone))
+
+
+# The lock modes that refuse a delete, as SQL literals.
+_NO_DELETE = ", ".join(f"'{mode}'" for mode, what in sorted(REFUSES.items()) if "delete" in what)
+
+# The held write `h`'s key has a live head with a lock in force
+# (`server.memory.domain.lock.effective_mode`), which a clear leaves.
+_LOCKED_HEAD = (
+    "SELECT 1 FROM loom.memory_current c WHERE (c.org, c.namespace, c.agent, c.user_id, "
+    "c.session_id, c.memory_key) = (h.org, h.namespace, h.agent, h.user_id, h.session_id, "
+    "h.memory_key) AND c.row->>'tombstoned_at' IS NULL "
+    f"AND c.row->>'lock_mode' IN ({_NO_DELETE}) AND (c.row->>'lock_until' IS NULL "
+    "OR (c.row->>'lock_until')::timestamp > (now() AT TIME ZONE 'UTC'))"
+)
+
+
+async def clear(org: str, namespace: str, user_id: str | None, agent: str | None) -> int:
+    """Supersede the writes held in `namespace` under `user_id` and of `agent` (None:
+    any) before now, and clear their requests: what `memory.clear` of that scope asks of
+    the writes held before it, a key with no head included. A write held to a key whose
+    head has a lock in force stays, as the clear leaves that head and the write would have
+    survived it committed; a lock added between this statement and the clear's page of
+    that key loses the write. Their text is refused, as the clear refuses its tombstones',
+    under each of their users' admission locks, which keep that user's commits out; a write
+    held while the clear runs may survive it, as a `memory.set` sent meanwhile may. The
+    number superseded."""
+    if pg.unstorable((org, namespace, user_id or "", agent or "")):
+        return 0
+    async with pg.transaction() as conn:
+        users = await conn.fetch(_CLEARED_USERS, org, namespace, user_id, agent)
+        if not users:
+            return 0
+        # Each user's admission lock, as a forget takes it: the refusal is in before a write
+        # of that user checks it.
+        scopes = [{"org": org, "namespace": namespace, "user_id": r["user_id"]} for r in users]
+        await refusals.lock_postgres(conn, scopes, forgetting=True)
+        gone = await conn.fetch(_CLEAR_HELD, org, namespace, [r["user_id"] for r in users], agent)
+        await refusals.record_postgres(conn, refusals.held_text_rows(gone))
+    return len(gone)
+
+
+_CLEARED = (
+    "h.org = $1 AND h.namespace = $2 AND h.verdict = 'held' AND h.held_at < now() "
+    "AND ($4::text IS NULL OR h.agent = $4)"
+)
+# The users of the writes a clear of user $3 (NULL: every user) supersedes.
+_CLEARED_USERS = (
+    "SELECT DISTINCT h.user_id FROM loom.memory_held_writes h "
+    f"WHERE {_CLEARED} AND ($3::text IS NULL OR h.user_id = $3)"
+)
+_CLEAR_HELD = f"""
+WITH o AS ({pg_memory.HELD_ROWS}
+  WHERE {_CLEARED} AND h.user_id = ANY($3::text[]) AND NOT EXISTS ({_LOCKED_HEAD})
+  {pg_memory.HELD_ORDER} FOR UPDATE OF h)
+UPDATE loom.memory_held_writes h SET verdict = 'superseded', verdict_at = now(),
+  detail = 'cleared', request = '{{}}', principal = '{{}}'
+FROM o WHERE (h.org, h.held_id) = (o.org, o.held_id)
+RETURNING o.org, o.namespace, o.agent, o.user_id, o.session_id, o.memory_key, o.v
+"""
 
 
 async def status(org: str, held_id: str) -> dict[str, Any] | None:

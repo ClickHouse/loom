@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
 from server.core import org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
@@ -46,7 +46,7 @@ from server.memory.domain.redaction_lineage import (
     later_copies,
 )
 from server.memory.domain.search_types import RowKey
-from server.memory.store import dedup, suite_gate
+from server.memory.store import dedup, refusals, suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
     LIVE_HEADS_IDS_MAX,
@@ -69,6 +69,9 @@ from server.memory.store.sql import (
 )
 from server.observability import pg_pipeline
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.memory.store.pg_held_admission import Ticket
 
 log = logging.getLogger(__name__)
 
@@ -362,6 +365,8 @@ class Committed:
     # time.monotonic() past which this holder's lease may have run out: it sends
     # nothing more (an erasure waits out only the leases it removed).
     deadline: float = 0.0
+    # Whether the commit recorded the verdict of the held write it admitted.
+    admitted_held: bool = False
 
 
 # The scope names of the policy generations, which no namespace may take.
@@ -665,11 +670,13 @@ UPDATE loom.memory_held_writes h SET verdict = 'superseded', verdict_at = now(),
 FROM o WHERE (h.org, h.held_id) = (o.org, o.held_id)
 RETURNING o.org, o.namespace, o.agent, o.user_id, o.session_id, o.memory_key, o.v
 """
-# A forget (`pg_held.forget`) and a redaction share no earlier lock, so both take held
-# writes in this order. The other lockers are serialised before they reach them: a commit
-# and a redaction by the namespace's generation row, an erasure by its scope locks.
-_HELD_ORDER = "ORDER BY h.org, h.held_id"
-_HELD = (
+# A redaction shares no earlier lock with a forget (`pg_held.forget`) or a clear
+# (`pg_held.clear`), so all three take held writes in this order. The other lockers are
+# serialised before they reach them: a commit and a redaction by the namespace's generation
+# row, an erasure by its scope locks; a release (`pg_held_admission.release`) skips the rows
+# another statement holds.
+HELD_ORDER = "ORDER BY h.org, h.held_id"
+HELD_ROWS = (
     "SELECT h.org, h.held_id, h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, "
     "h.request->'value' AS v FROM loom.memory_held_writes h"
 )
@@ -678,10 +685,10 @@ _HELD = (
 # tombstones ($1-$6), by the actor $7 when it is not NULL (a code namespace's member deletes
 # only what it wrote).
 SUPERSEDE_HELD = f"""
-WITH o AS ({_HELD}
+WITH o AS ({HELD_ROWS}
   WHERE (h.org, h.namespace, h.agent, h.user_id, h.session_id, h.memory_key)
     = ($1, $2, $3, $4, $5, $6) AND h.verdict = 'held'
-    AND ($7::text IS NULL OR h.actor = $7) {_HELD_ORDER} FOR UPDATE OF h)
+    AND ($7::text IS NULL OR h.actor = $7) {HELD_ORDER} FOR UPDATE OF h)
 {_SUPERSEDE}"""
 
 # A memory.delete of a key as such (`HeldForget.key` in its commit, `pg_held.forget` for a
@@ -689,7 +696,7 @@ WITH o AS ({_HELD}
 # every session), by the actor $6 when it is not NULL, by any agent but one holding over its
 # own live head.
 FORGET_HELD = f"""
-WITH o AS ({_HELD}
+WITH o AS ({HELD_ROWS}
   WHERE h.org = $1 AND h.namespace = $2 AND h.memory_key = $3 AND h.user_id = $4
     AND ($5::text IS NULL OR h.session_id = $5) AND h.verdict = 'held'
     AND ($6::text IS NULL OR h.actor = $6)
@@ -697,7 +704,7 @@ WITH o AS ({_HELD}
       WHERE (c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key)
         = (h.org, h.namespace, h.agent, h.user_id, h.session_id, h.memory_key)
         AND c.row->>'tombstoned_at' IS NULL)
-  {_HELD_ORDER} FOR UPDATE OF h)
+  {HELD_ORDER} FOR UPDATE OF h)
 {_SUPERSEDE}"""
 
 # A redaction (`redact`): the key's ($1-$6) writes still held whose text is the redacted
@@ -706,7 +713,7 @@ REFUSE_REDACTED_HELD = f"""
 WITH o AS (SELECT h.org, h.held_id FROM loom.memory_held_writes h
   WHERE (h.org, h.namespace, h.user_id, h.agent, h.session_id, h.memory_key)
     = ($1, $2, $3, $4, $5, $6) AND h.verdict = 'held' AND h.content_sha256 = $7
-  {_HELD_ORDER} FOR UPDATE OF h)
+  {HELD_ORDER} FOR UPDATE OF h)
 UPDATE loom.memory_held_writes h SET verdict = 'refused', verdict_at = now(),
   detail = 'redacted', request = '{{}}', principal = '{{}}'
 FROM o WHERE (h.org, h.held_id) = (o.org, o.held_id)
@@ -967,21 +974,62 @@ def _batch_indexes(
     return per_scope, scopes, heads, keys
 
 
-async def _forget_values(
-    conn: Any, stored: Sequence[Mapping[str, Any]], held: HeldForget | None
-) -> None:
-    """Record the refusals of `stored`'s text, then supersede the held writes `held` names
-    and refuse their text. Runs before the heads are written, so `FORGET_HELD` spares a
-    write held over the head being tombstoned, and `SUPERSEDE_HELD` takes it by its key."""
-    from server.memory.store import refusals
+async def _held_writes(
+    conn: Any,
+    stored: Sequence[Mapping[str, Any]],
+    heads: Mapping[IdentityKey, int],
+    seqs: Sequence[tuple[str, str, int]],
+    *,
+    refuse_values: bool,
+    forget_held: HeldForget | None,
+    carry_held: bool,
+    admitting: Ticket | None,
+    supersedes: Sequence[IdentityKey],
+) -> bool:
+    """What a commit owes the held writes and the erasures' refusals, before its heads are
+    written: a forgetting commit refuses its rows' text, and a memory.delete's supersedes
+    the writes held that `forget_held` names and refuses their text (one held over the head
+    the delete tombstones is spared by `FORGET_HELD` and superseded by its key); one that
+    supersedes none carries their base to its new heads; any other carries the base of the
+    writes held over a head whose value and liveness it keeps (a conflict mark, a tag, a
+    pin or a lock), but on the keys the write path's own write names (`supersedes`); one
+    admitting a held write judges and records it (`pg_held_admission.record_in_commit`).
+    Whether it recorded that verdict."""
+    from server.memory.store import pg_held_admission
 
-    await refusals.record_postgres(conn, stored)
-    if held is None:
-        return
-    gone = list(await conn.fetch(SUPERSEDE_HELD, *held.head, held.actor))
-    if held.key is not None:
-        gone += await conn.fetch(FORGET_HELD, *held.key, held.actor)
-    await refusals.record_postgres(conn, refusals.held_text_rows(gone))
+    if refuse_values:
+        await refusals.record_postgres(conn, stored)
+    gone = []
+    if forget_held is not None:
+        gone += await conn.fetch(SUPERSEDE_HELD, *forget_held.head, forget_held.actor)
+    if forget_held is not None and forget_held.key is not None:
+        gone += await conn.fetch(FORGET_HELD, *forget_held.key, forget_held.actor)
+    if gone:
+        await refusals.record_postgres(conn, refusals.held_text_rows(gone))
+    if carry_held:
+        await pg_held_admission.carry_base(
+            conn,
+            list(heads),
+            [seqs[i][2] for i in heads.values()],
+            [int(stored[i]["version"]) for i in heads.values()],
+        )
+    else:
+        kept = {
+            k: i
+            for k, i in heads.items()
+            if k not in supersedes and stored[i].get("tombstoned_at") is None
+        }
+        if kept:
+            await pg_held_admission.carry_base(
+                conn,
+                list(kept),
+                [seqs[i][2] for i in kept.values()],
+                [int(stored[i]["version"]) for i in kept.values()],
+                unchanged=[str(stored[i].get("content_sha256") or "") for i in kept.values()],
+            )
+    if admitting is not None:
+        return await pg_held_admission.record_in_commit(conn, admitting, stored, seqs)
+    return False
 
 
 async def commit_versions(
@@ -995,6 +1043,9 @@ async def commit_versions(
     publisher_lease: bool = True,
     refuse_values: bool = False,
     forget_held: HeldForget | None = None,
+    carry_held: bool = False,
+    admitting: Ticket | None = None,
+    supersedes_held: Sequence[IdentityKey] = (),
 ) -> Committed:
     """Commit `rows` (full loom.memory version rows): heads, revisions with
     `audits[i]` (row i's hash-only loom.audit_log row), deliveries (`targets`: one
@@ -1005,7 +1056,8 @@ async def commit_versions(
     LOOM_PG_REQUEST_LEASE_SECONDS under `COMMIT_TOKEN`; with `publisher_lease` False
     nobody does, and the delivery worker may claim them at once. Raises AdmissionMoved when
     a generation the admission captured has moved; the admission's `recheck` raises
-    whatever refusal the head at commit calls for."""
+    whatever refusal the head at commit calls for. What it owes the held writes:
+    `_held_writes`, `admitting` the `pg_held_admission.Ticket` of the held write it admits."""
     started = time.monotonic()
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
@@ -1059,8 +1111,6 @@ async def commit_versions(
                 recheck(k, head)
             if _replaces_vectors(stored[heads[k]], head):
                 per_row[heads[k]] |= OLD_VECTORS
-        if refuse_values:
-            await _forget_values(conn, stored, forget_held)
         live_change = _live_change(stored, heads, keys, current)
         seqs: list[tuple[str, str, int]] = []
         next_seq = {s: last[s] - per_scope[s] for s in scopes}
@@ -1068,6 +1118,17 @@ async def commit_versions(
             s = (r["org"], r["namespace"])
             next_seq[s] += 1
             seqs.append((s[0], s[1], next_seq[s]))
+        admitted_held = await _held_writes(
+            conn,
+            stored,
+            heads,
+            seqs,
+            refuse_values=refuse_values,
+            forget_held=forget_held,
+            carry_held=carry_held,
+            admitting=admitting,
+            supersedes=supersedes_held,
+        )
         head_rows = [stored[heads[k]] for k in keys]
         await conn.execute(
             _UPSERT_HEADS,
@@ -1104,14 +1165,14 @@ async def commit_versions(
             float(settings.pg_request_lease_seconds) if publisher_lease else -pg.insert_bound_s(),
         )
         if idempotency is not None:
-            held = await conn.fetchval(
+            claimed = await conn.fetchval(
                 "UPDATE loom.idempotency SET state = 'committed', revisions = revisions || $4 "
                 "WHERE org = $1 AND key_hash = $2 AND lease_token = $3 "
                 "AND state IN ('running', 'committed') RETURNING 1",
                 *idempotency,
                 [[q[0], q[1], q[2]] for q in seqs],
             )
-            if held is None:
+            if claimed is None:
                 raise IdempotencyFenced()
         # Last, so the counter row is the last lock taken and held only to the commit.
         for org, (delta, first) in sorted(live_change.items()):
@@ -1124,6 +1185,7 @@ async def commit_versions(
         deadline=lease_deadline(settings.pg_request_lease_seconds, started)
         if publisher_lease
         else started,
+        admitted_held=admitted_held,
     )
 
 

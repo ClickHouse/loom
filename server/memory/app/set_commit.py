@@ -49,7 +49,7 @@ from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_batch, pg_publish
+from server.memory.store import pg_batch, pg_held_admission, pg_publish
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -346,7 +346,13 @@ async def commit_set_rows(
             user_id=w.input.user_id,
         )
     try:
-        return await pg_publish.commit(rows, targets=targets, admission=admission, idempotent=True)
+        return await pg_publish.commit(
+            rows,
+            targets=targets,
+            admission=admission,
+            idempotent=True,
+            supersedes_held=[identity_key(w.memory_row)],
+        )
     except AdmissionMoved as moved:
         pg_admission.restart_on_policy(moved.generations)
         absorbed = None
@@ -945,7 +951,10 @@ async def _set_merge(
         )
     # Auto-reinforce: bump evidence_count on the existing row when the
     # namespace policy is "auto_reinforce". Fire-and-forget.
-    if merged_into_id:  # never a row outside the read scope
+    if merged_into_id and pg_held_admission.unrecorded_ticket() is not None:
+        # A held write's replay: its admission reinforces once the verdict is recorded.
+        pg_held_admission.owe_reinforcement(merged_into_id)
+    elif merged_into_id:  # never a row outside the read scope
         await _cf.auto_reinforce_peer(input, merged_into_id, ch=ch, cfg=_cfg)
     if input.relations and own_row is not None:
         # The row keeps its value, so it dropped no fact: nothing to reconcile.

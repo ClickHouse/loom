@@ -371,8 +371,9 @@ async def _over_unmoved_heads(
             on_commit(version_rows, mirrors)
 
     try:
+        # Not the writer's intent: a write held over a head the pass expires keeps its turn.
         await memory_repo.insert_versions_over_heads(
-            version_rows, reads, ch=ch, exact=True, on_commit=committed
+            version_rows, reads, ch=ch, exact=True, on_commit=committed, carry_held=True
         )
         return version_rows, mirrors
     except pg_memory.AdmissionContendedError:
@@ -389,7 +390,12 @@ async def _over_unmoved_heads(
         return [], []
     try:
         await memory_repo.insert_versions_over_heads(
-            version_rows, [row for _, row, _ in mirrors], ch=ch, exact=True, on_commit=committed
+            version_rows,
+            [row for _, row, _ in mirrors],
+            ch=ch,
+            exact=True,
+            on_commit=committed,
+            carry_held=True,
         )
     except pg_memory.AdmissionContendedError:
         _leave(res, mirrors)

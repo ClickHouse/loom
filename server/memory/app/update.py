@@ -879,6 +879,7 @@ async def _land_revision(
     *,
     searchable: bool,
     high: bool,
+    pipeline: bool = False,
     record: Callable[[], Awaitable[None]],
     op: str,
 ) -> pg_lease.PublicationPending | None:
@@ -890,7 +891,15 @@ async def _land_revision(
     failure raises."""
     if pg.enabled():
         return await _land_committed(
-            existing, memory_row, emb_rows, policy, ch, high=high, record=record, op=op
+            existing,
+            memory_row,
+            emb_rows,
+            policy,
+            ch,
+            high=high,
+            pipeline=pipeline,
+            record=record,
+            op=op,
         )
     await _land_inserted(
         existing,
@@ -962,6 +971,7 @@ async def _land_committed(
     ch: Any,
     *,
     high: bool,
+    pipeline: bool = False,
     record: Callable[[], Awaitable[None]],
     op: str,
 ) -> pg_lease.PublicationPending | None:
@@ -974,7 +984,7 @@ async def _land_committed(
         return [(identity_key(existing), int(memory_row["version"]))] if high else []
 
     async with fenced_once_committed(_fence, op=op, ch=ch) as answer:
-        committed = await _commit_revision(existing, memory_row, emb_rows, policy)
+        committed = await _commit_revision(existing, memory_row, emb_rows, policy, pipeline)
         answer.mark_committed()
         try:
             return await _publish_revision(committed, emb_rows, ch)
@@ -1020,11 +1030,15 @@ async def _commit_revision(
     memory_row: dict[str, Any],
     emb_rows: list[dict[str, Any]],
     policy: dict[tuple[str, str], int] | None,
+    pipeline: bool = False,
 ) -> pg_memory.Committed:
     """Under Postgres: the version row committed over the very head the write read
     (`heads_unchanged`, as `_insert_revision` checks it on ClickHouse) and the policy its
     guard ran at, owing its document (the commit decides the old vectors' retirement from
-    the head it replaces). Nothing reaches ClickHouse unless it commits."""
+    the head it replaces). Nothing reaches ClickHouse unless it commits. A caller's
+    revision supersedes the key's held writes; a `pipeline`'s, which nobody asked for,
+    carries their base to the new head, so they commit over it as they would have before
+    it."""
     from server.memory.app import pg_admission
     from server.memory.store import pg_publish
 
@@ -1037,6 +1051,8 @@ async def _commit_revision(
                 generations=dict(policy or {}),
                 recheck=pg_memory.heads_unchanged({identity_key(memory_row): existing}),
             ),
+            carry_held=pipeline,
+            supersedes_held=[] if pipeline else [identity_key(memory_row)],
         )
     except (pg_memory.AdmissionMoved, pg_memory.HeadMoved):
         raise AdmissionContendedError(
@@ -1225,6 +1241,7 @@ async def _write_revision(
         ch,
         searchable=searchable,
         high=sensitivity == "high",
+        pipeline=pipeline,
         record=functools.partial(
             _record_revision,
             memory_row,

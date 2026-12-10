@@ -1008,8 +1008,13 @@ async def _delete_version_locked(
     }
     try:
         await memory_repo.record_delete_check(check, done=False)
+        # The write after the named version stays: so does a write held after it.
         await _write_tombstone_row(
-            existing, version=version, trace=delete_version_trace(input.version), refuse_value=True
+            existing,
+            version=version,
+            trace=delete_version_trace(input.version),
+            refuse_value=True,
+            carry_held=True,
         )
     except AdmissionContendedError:
         # The tombstone was refused before it was sent: reconcile the newer head rather
@@ -1485,10 +1490,11 @@ async def _write_tombstone_row(
     refuse_value: bool = False,
     exact: bool = False,
     forget_held: HeldForget | None = None,
+    carry_held: bool = False,
 ) -> None:
     """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace;
     the writes held that `forget_held` names (memory.delete's) are superseded in its
-    commit."""
+    commit; with `carry_held` (memory.delete_version's), none is."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1512,6 +1518,7 @@ async def _write_tombstone_row(
             exact=exact or refuse_value,
             refuse_values=refuse_value,
             forget_held=forget_held,
+            carry_held=carry_held,
         )
 
 
@@ -1618,7 +1625,9 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     an axis; a scope-less clear is `erasure.request_namespace`'s job), and
     `confirm_subject` must match one (guard against UI-dropdown accidents).
 
-    Same tombstone semantics as `memory.delete`.
+    Same tombstone semantics as `memory.delete`. Under Postgres the writes held in the
+    scope are superseded first, in a transaction of their own: a clear whose tombstones
+    then fail answers the error and leaves them superseded, so the caller resends it.
     """
     import server.memory.store as memory_repo
 
@@ -1657,6 +1666,13 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     async def announce_page(rows: list[dict[str, Any]]) -> None:
         await webhooks.announce([("memory.tombstoned", row) for row in rows])
 
+    if pg.enabled():
+        from server.memory.store import pg_held
+
+        # The writes held in the cleared scope before it starts, a key with no head
+        # included, before its tombstones: one an admission commits before they reach its
+        # key is a head they tombstone.
+        await pg_held.clear(input.org, input.namespace, user_id, agent)
     # The tombstoned rows are read back only for a namespace with a webhook that takes them.
     subscribed = await webhooks.subscribers(input.org, input.namespace, "memory.tombstoned")
     counts = await memory_repo.bulk_tombstone_scope(

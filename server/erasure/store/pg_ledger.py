@@ -125,8 +125,11 @@ async def abandon(org: str, erasure_id: str, at: datetime) -> None:
 
 
 async def _end(org: str, erasure_id: str, column: str, at: datetime) -> None:
+    # No later than Postgres's clock: the held-write admission drops a write held before an
+    # erasure's end, and the hold is stamped by Postgres, so a replica clock running ahead
+    # must not reach writes held after the erasure ended.
     await pg.execute(
-        f"UPDATE loom.erasure_ledger SET {column} = $3 "
+        f"UPDATE loom.erasure_ledger SET {column} = least($3, clock_timestamp()) "
         "WHERE org = $1 AND id = $2 AND completed_at IS NULL AND abandoned_at IS NULL",
         org,
         UUID(erasure_id),

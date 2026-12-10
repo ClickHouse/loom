@@ -246,6 +246,8 @@ adding its row.
 | `erasure_recovery` | Erasure Saga recovery worker. | `LOOM_ERASURE_RECOVERY_ENABLED` | True | `LOOM_ERASURE_RECOVERY_INTERVAL_SECONDS` | 60 |
 | `extraction_queue` | Replays deferred `memory.set_from_messages` requests. | `LOOM_EXTRACTION_QUEUE_ENABLED` | True | `LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS` | 15 |
 | `graph_relink` | Relink worker: row links for the facts rows hold by their key's link alone. | always on |  | fixed | 60 |
+| `held_admission` | Held write admission: commits the writes the Postgres authority held, or records why not (`server.memory.app.held_admission`). | `LOOM_PG_HELD_ADMISSION_ENABLED` under the Postgres memory authority | True | `LOOM_PG_HELD_ADMISSION_INTERVAL_SECONDS` | 2 |
+| `held_erasure_sweep` | Held write erasure sweep: deletes the held writes an ended erasure covers, and the held writes' verdicts past their retention. | always on under the Postgres memory authority |  | `LOOM_PG_HELD_ERASURE_SWEEP_INTERVAL_SECONDS` | 60 |
 | `instance_transfers` | Runs the exports, uploads and imports a platform admin queues over the API, one a pass. | always on |  | `LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS` | 30 |
 | `keeper_sweep` | Delete the KeeperMap keys a process died holding (`server.core.leases.DEAD_KEYS`): leases and claims an hour past their expiry, and graph projection slots a day old. | always on |  | `LOOM_KEEPER_SWEEP_INTERVAL_SECONDS` | 3600.0 |
 | `knowledge_gaps` | Once a day, group each namespace's recent misses into the gaps `knowledge.gaps.list` serves. | `LOOM_KNOWLEDGE_GAPS_ENABLED` | False | `LOOM_KNOWLEDGE_GAPS_INTERVAL_SECONDS` | 86400 |

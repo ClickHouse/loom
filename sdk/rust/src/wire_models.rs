@@ -23674,6 +23674,8 @@ pub struct ErasureExportOutput {
     pub conversation_threads: ErasureExportSection,
     pub agent_events: ErasureExportSection,
     pub audit_log: ErasureExportSection,
+    #[serde(default = "default_erasure_export_output_held_writes")]
+    pub held_writes: Option<ErasureExportSection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80655,6 +80657,9 @@ fn default_decision_record_output_next() -> String {
 }
 fn default_erasure_export_section_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_erasure_export_output_held_writes() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_list_row_completed_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

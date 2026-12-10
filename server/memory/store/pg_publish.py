@@ -37,7 +37,7 @@ from server.memory.store.pg_memory import (
     Committed,
 )
 from server.memory.store.records import tombstone_decision_records
-from server.memory.store.rows import identity_key, next_version
+from server.memory.store.rows import IdentityKey, identity_key, next_version
 from server.memory.store.sql import _SEQUENTIAL
 from server.observability import pg_pipeline
 from server.settings import settings
@@ -128,12 +128,18 @@ async def commit(
     publisher_lease: bool = True,
     refuse_values: bool = False,
     forget_held: pg_memory.HeldForget | None = None,
+    carry_held: bool = False,
+    supersedes_held: Sequence[IdentityKey] = (),
 ) -> Committed:
     """The commit alone; `publish` sends it. `idempotent`: these are the op's own rows,
     which the request's idempotency key records as committed (another write the request
     makes is not the op's answer).
-    `publisher_lease` False: nobody publishes it here, so the delivery worker may at once."""
+    `publisher_lease` False: nobody publishes it here, so the delivery worker may at once.
+    A commit made while a held write is admitted (`pg_held_admission.admitting`) judges
+    and records it. `supersedes_held`: the keys a memory.set, memory.update_by_id or
+    memory.bulk_set writes, whose held writes its commit supersedes as a later write."""
     from server.core import idempotency
+    from server.memory.store import pg_held_admission
 
     if _writer is None:
         raise WriterNotWired("no audit writer is wired into this process")
@@ -149,7 +155,12 @@ async def commit(
         publisher_lease=publisher_lease,
         refuse_values=refuse_values,
         forget_held=forget_held,
+        carry_held=carry_held,
+        admitting=pg_held_admission.unrecorded_ticket(),
+        supersedes_held=supersedes_held,
     )
+    if done.admitted_held:
+        pg_held_admission.committed_verdict()
     watch = _watch.get()
     if watch is not None:
         watch.committed = True

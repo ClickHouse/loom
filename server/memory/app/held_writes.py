@@ -18,7 +18,7 @@ from typing import Any
 
 from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
-from server.core import pg
+from server.core import instances, pg
 from server.core.errors import EmbedderUnreachableError
 from server.core.hashing import sha256_value
 from server.core.secrets_at_rest import seal
@@ -48,13 +48,22 @@ def hold_reason(error: Exception) -> str:
     return "embedder_unreachable" if isinstance(error, EmbedderUnreachableError) else "deadline"
 
 
+# The ClickHouse migration at which a build admits the held writes and its commits supersede
+# or carry them (`185_memory_held_admission.sql`, which has no statement);
+# tests/unit/test_held_admission.py ties it to the file.
+ADMISSION_MIGRATION = 185
+
+
 def holding() -> bool:
-    """Whether this deployment holds writes: the Postgres authority, with both bounds
-    above 0."""
+    """Whether this deployment holds new writes: the Postgres authority, with both bounds
+    above 0, once every live replica runs `ADMISSION_MIGRATION` (an older one's
+    memory.clear would not supersede a write held to a key with no head; an unread fleet
+    holds nothing). The admission runs either way, so bounds at 0 drain the table."""
     return (
         pg.enabled()
         and settings.pg_held_writes_per_namespace > 0
         and settings.pg_held_writes_per_org > 0
+        and instances.every_live_replica_at(ADMISSION_MIGRATION)
     )
 
 
@@ -70,8 +79,12 @@ def _principal() -> dict[str, Any]:
     (its grants, its revocation by token, session, subject or parent, and the signing key
     it was verified with). The key's identity is sealed under the root secret: an HMAC
     key's fingerprint is a hash of the key."""
+    return claims_of(current_auth())
 
-    auth = current_auth()
+
+def claims_of(auth: Any) -> dict[str, Any]:
+    """`auth`'s claims as a hold stores them, the signing key's identity sealed; none
+    with auth off."""
     if auth is None:
         return {}
     claims = dataclasses.asdict(auth)
