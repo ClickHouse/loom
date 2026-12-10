@@ -172,17 +172,18 @@ async def _mark_unlisted(
     mark stale (`SCIP_STALE_PREFIX`, at the batch's commit) each of the tier's files that
     reads stale against it by age (`paths_written_after`), holds compiler rows and is not
     in the batch: a file of a module the producer could not build, or of one whose batch
-    has not applied yet. A delta that applies the file ends the mark (`apply_delta`), and
-    a mark in force stands. The reads see the watermark and marks the batches before
-    this one have just written: an older watermark would mark the files they applied."""
-    from server.code.domain.index.compiler_tiers import owns_path
+    has not applied yet. A batch then never makes a file it did not apply read current.
+    A delta that applies the file ends the mark (`apply_delta`), and a mark in force
+    stands. The reads see the watermark and marks the batches before this one have just
+    written: an older watermark would mark the files they applied."""
+    from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
 
     listed = {f.path for f in delta.files} | {*delta.deleted_files, *delta.skipped_files}
     with own_write_reads():
-        written = await repo.paths_written_after(org, ns, watermark_key)
-        unlisted = [p for p in written if owns_path(tier, p) and p not in listed]
+        written = await repo.paths_written_after(org, ns, watermark_key, SUFFIXES[tier])
+        unlisted = [p for p in written if p not in listed]
         to_mark = await repo.scip_covered_paths(org, ns, unlisted)
         if to_mark:
             to_mark -= await repo.scip_stale_marks(org, ns, tier)

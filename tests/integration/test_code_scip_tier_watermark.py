@@ -226,19 +226,24 @@ async def test_the_files_written_after_a_watermark_are_all_while_it_is_unset_or_
 ) -> None:
     org, ns = unique_org("scip-written-after"), "code-written-after"
     repo = await _repo()
-    _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(180))
-    _fast_tier_writes(ch_client, org, ns, [GO_B], _ago(60))
-    assert sorted(await repo.paths_written_after(org, ns, "scip_commit_go")) == [GO_A, GO_B]
+    upper = "c/Z.GO"
+
+    async def written() -> list[str]:
+        return sorted(await repo.paths_written_after(org, ns, "scip_commit_go", (".go",)))
+
+    _fast_tier_writes(ch_client, org, ns, [GO_A, TS], _ago(180))
+    _fast_tier_writes(ch_client, org, ns, [GO_B, upper], _ago(60))
+    assert await written() == [GO_A, GO_B, upper]
     await _tiers_ran(repo, org, ns, _ago(120), ["scip_commit_go"], monkeypatch)
-    assert await repo.paths_written_after(org, ns, "scip_commit_go") == [GO_B]
+    assert await written() == [GO_B, upper]
     await _tiers_ran(repo, org, ns, _ago(30), ["scip_commit_go"], monkeypatch, commit="")
-    assert sorted(await repo.paths_written_after(org, ns, "scip_commit_go")) == [GO_A, GO_B]
+    assert await written() == [GO_A, GO_B, upper]
     ch_client.insert(  # the fast tier deletes `b/y.go`
         "loom.code_files",
         [[org, ns, GO_B, _ago(20).replace(tzinfo=UTC), _ago(20).replace(tzinfo=UTC)]],
         column_names=["org", "namespace", "path", "created_at", "tombstoned_at"],
     )
-    assert await repo.paths_written_after(org, ns, "scip_commit_go") == [GO_A]
+    assert await written() == [GO_A, upper]
 
 
 async def _upload(repo: CodeRepo, org: str, ns: str, commit: str, path: str) -> None:
@@ -306,8 +311,8 @@ async def test_a_go_module_a_partial_upload_left_out_reads_stale_until_its_batch
 async def test_a_go_upload_of_every_module_leaves_no_file_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each module's batch marks the changed files of the modules whose batches have not
-    applied yet, and their batches end those marks."""
+    """The module batches of one upload apply in one pass, in either order: each marks the
+    changed file of the other while its batch has not applied, and that batch ends it."""
     org, ns = unique_org("scip-go-upload-all"), "code-go-upload-all"
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
@@ -316,8 +321,8 @@ async def test_a_go_upload_of_every_module_leaves_no_file_stale(
     await _apply_uploads(org, monkeypatch, _ago(120))
     _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(60))
     await _upload(repo, org, ns, C2, GO_B)
-    await _apply_uploads(org, monkeypatch, _ago(30))
     await _upload(repo, org, ns, C2, GO_A)
-    await _apply_uploads(org, monkeypatch, _ago(29))
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await repo.get_state(org, ns, "scip_commit_go") == C2
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
     assert await repo.scip_stale_marks(org, ns, "go") == set()

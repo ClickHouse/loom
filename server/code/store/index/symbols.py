@@ -658,22 +658,29 @@ class SymbolsMixin(CodeRepoBase):
         # the query names the FRESH paths; every other asked path is stale
         return set(asked) - fresh
 
-    async def paths_written_after(self, org: str, ns: str, watermark_key: str) -> list[str]:
-        """The live paths whose `code_files` row the fast tier wrote after `watermark_key`
-        was last set, every live path while it is unset or cleared: the files
-        `scip_stale_paths` reads stale against that watermark by their rows' age."""
+    async def paths_written_after(
+        self, org: str, ns: str, watermark_key: str, suffixes: tuple[str, ...]
+    ) -> list[str]:
+        """The live paths ending in one of `suffixes` in any case (`owns_path`'s test)
+        whose `code_files` row the fast tier wrote after `watermark_key` was last set, all
+        of them while it is unset or cleared: the files of a tier that `scip_stale_paths`
+        reads stale against its watermark by their rows' age. The fast tier writes the row
+        when the file changes, and when it indexes the file again (a heal)."""
         rows = await self._ch.query_all(
             """
             SELECT path
             FROM loom.code_files FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              -- `lower` folds ASCII only: of the other characters Python folds only the
+              -- Kelvin sign to an ASCII letter, `k`, and no suffix holds one
+              AND arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)})
               -- max() over no row is 1970, as the stale read takes a missing key
               AND created_at > (
                   SELECT max(updated_at) FROM loom.code_index_state FINAL
                   WHERE org = {org:String} AND namespace = {ns:String}
                     AND state_key = {key:String} AND state_value != '')
             """,
-            {"org": org, "ns": ns, "key": watermark_key},
+            {"org": org, "ns": ns, "key": watermark_key, "suffixes": list(suffixes)},
         )
         return [str(r["path"]) for r in rows]
 

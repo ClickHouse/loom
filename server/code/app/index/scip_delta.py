@@ -27,6 +27,7 @@ from server.code.app.index.entry_lock import check_held
 from server.code.domain.extract.treesitter import symbol_id
 from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.store.index import CodeRepo, build_row
+from server.core.ch import own_write_reads
 from server.workers import pass_context
 
 DELTA_VERSION = 1
@@ -295,8 +296,10 @@ async def apply_delta(
     try:
         # The tier's marks, read before the rounds: `_mark_stale` empties those of the files
         # this delta applied. A read that fails here aborts the apply with the rounds' file
-        # released.
-        marked = await repo.scip_stale_marks(org, ns, tier)
+        # released. The batch before this one in the pass may have just written them
+        # (`scip_apply._mark_unlisted`): a read that missed them would leave them in force.
+        with own_write_reads():
+            marked = await repo.scip_stale_marks(org, ns, tier)
         while True:
             reading = True
             batch = await asyncio.to_thread(next, rounds, None)

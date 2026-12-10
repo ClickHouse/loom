@@ -1644,10 +1644,12 @@ Deleting the marks instead would let the module's old edges read as current. A G
 producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under
 `entry-lock --tier go`) sends a batch per module it builds, and each batch moves
 `scip_commit_go`. Before it moves, `code_scip_apply` marks stale, at the batch's commit,
-each Go file that holds compiler rows, changed since the watermark's last write and is
-not in the batch: a file of a module the producer could not build, or of one whose batch
-has not applied yet. The mark ends when a delta applies the file, so a module whose
-dependency cannot be fetched keeps its changed files marked until an upload builds it.
+each Go file that holds compiler rows and is not in the batch, if the fast tier wrote
+the file's row after the watermark's last write (it changed, or the fast tier indexed it
+again): a file of a module the producer could not build, or of one whose batch has not
+applied yet. Such a file already reads stale, and the mark keeps it so after the batch
+moves the watermark. The mark ends when a delta applies the file, so a module whose
+dependency cannot be fetched keeps those files marked until an upload builds it.
 Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
