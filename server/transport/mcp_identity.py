@@ -17,14 +17,11 @@ from typing import Any
 
 from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
+from server.auth.context import caller_org
 from server.code.app.common import plane_org_for
 from server.core.naming import present, slugify
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
-from server.identity.app.caller_home import (
-    caller_org,
-    default_and_readable,
-    home_subject,
-)
+from server.identity.app.caller_home import default_and_readable, home_subject
 from server.operations.base import Operation, Role
 from server.transport import access_refusal as ar
 from server.transport import gates

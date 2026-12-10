@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -805,6 +806,60 @@ async def test_a_take_up_read_with_no_answer_at_the_cut_answers_none(
     assert any(n.startswith("memory.search: taken_up_unread") for n in degradations.current())
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_resolved_list_is_read_with_no_take_up_read_inside_its_bound(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search inside `resolved` makes a take-up read of its own, reads
+    another list than the one handed over, loses its cut at three namespaces, or holds
+    the home answer longer than the share of the budget the caller's bound gives; and
+    when a search outside it reads anything but its own take-up."""
+    for ns in ("t1", "t2", "t3", "t4"):
+        world.namespace(ns, (f"{ns}-key", 0.9))
+    handed = list(world.taken)
+    world.taken = ["elsewhere"]  # what a take-up read of the search's own would answer
+    run = _Deadline(world, monkeypatch)
+    run.stuck_namespaces = {"t2"}
+    with taken_up.resolved(handed, seconds=0.1):
+        out = await run.search()
+    assert world.take_up_reads == 0
+    assert out.namespaces_searched == [HOME, "t1", "t3"] and out.namespaces_skipped == ["t4"]
+    assert _keys(out) == [("t1", "t1-key"), ("t3", "t3-key")]
+    cut_at = (taken_up.BUDGET_S - taken_up.ROW_READ_RESERVE_S) * 0.1 / taken_up.BOUND_S
+    assert run.cancelled == pytest.approx({"t2": cut_at})
+    assert run.left - run.entered == pytest.approx(cut_at)
+
+    run.stuck_namespaces = set()
+    out = await run.search()
+    assert world.take_up_reads == 1 and out.namespaces_searched == [HOME, "elsewhere"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_due_answer_is_held_half_of_the_time_left_to_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search inside `resolved` with a `due` time holds its home answer for
+    the taken-up hits longer than the share of the budget that half of the time left to
+    `due` gives, or holds it at all once `due` has passed."""
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    world.namespace("t1", ("t1-key", 0.9))
+    run = _Deadline(world, monkeypatch)
+    run.stuck_namespaces = {"t1"}
+    share = (taken_up.BUDGET_S - taken_up.ROW_READ_RESERVE_S) / taken_up.BOUND_S
+
+    # `due` is read on the clock the search runs on, which the home read does not move.
+    with idle_time(run.loop, ManualClock(t=run.loop.time())):
+        with taken_up.resolved(["t1"], seconds=taken_up.BOUND_S, due=run.loop.time() + 0.06):
+            out = await _search()
+        assert out.taken_up_results == [] and out.namespaces_searched == [HOME]
+        assert run.cancelled == pytest.approx({"t1": share * 0.03})
+
+        with taken_up.resolved(["t1"], seconds=taken_up.BOUND_S, due=run.loop.time() - 1.0):
+            await _search()
+    assert run.waits == pytest.approx([share * 0.03, 0.0])
+
+
 # --- one taken-up read for a request whose home pool is read again -----------------
 
 
@@ -974,3 +1029,133 @@ async def test_a_failed_row_read_answers_none_and_degrades(
     out = await _search()
     assert _home(out) == _home(this) and out.taken_up_results == []
     assert any(n.startswith(noted) for n in degradations.current())
+
+
+# ---------------------------------------------------------------------------
+# What the reads cost beside the home search.
+# ---------------------------------------------------------------------------
+
+
+def _ceiling_world(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Four taken-up namespaces under a ceiling of 1000 vector rows: `t2` is kept past
+    it and `t3` at it."""
+    from server.memory.app import scan_ceiling
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "search_scope_ceiling_rows", 1000)
+    for ns in ("t1", "t2", "t3", "t4"):
+        world.namespace(ns, (f"{ns}-key", 0.9))
+    scan_ceiling._counts[("o", "t2")] = (time.monotonic(), 1001)
+    scan_ceiling._counts[("o", "t3")] = (time.monotonic(), 1000)
+
+
+async def test_a_taken_up_namespace_past_the_scope_ceiling_is_named_and_not_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search that reads its namespaces whole reads a taken-up namespace
+    whose kept count is past `search_scope_ceiling_rows`, leaves it out without its name
+    in `namespaces_skipped`, or gives its place to the fourth namespace; and when one at
+    the ceiling is left out."""
+    _ceiling_world(world, monkeypatch)
+    this = await _search("this", agent="*")
+    out = await _search(agent="*")
+    assert _home(out) == _home(this)
+    assert world.queries("t2") == [] and world.queries("t4") == []
+    assert _keys(out) == [("t1", "t1-key"), ("t3", "t3-key")]
+    assert out.namespaces_searched == [HOME, "t1", "t3"]
+    assert out.namespaces_skipped == ["t2", "t4"]
+    assert out.retrieval_work["taken_up_namespaces"] == 2
+    # A bound, as the third-namespace cut: no read failed, so `degraded` names nothing.
+    assert [n for n in degradations.current() if "taken_up" in n] == []
+
+
+@pytest.mark.parametrize(
+    "narrowed", [{"agent": "a"}, {"agent": "*", "user_id": "u"}, {"agent": "*", "session_id": "s"}]
+)
+async def test_a_narrowed_search_reads_a_taken_up_namespace_past_the_scope_ceiling(
+    world: _World, monkeypatch: pytest.MonkeyPatch, narrowed: dict[str, str]
+) -> None:
+    """Fails when a search narrowed by agent, user or session, which reads a slice of a
+    namespace by the sort key, leaves a taken-up namespace past
+    `search_scope_ceiling_rows` unread: the same search is served when it addresses that
+    namespace by name."""
+    _ceiling_world(world, monkeypatch)
+    out = await _search(**narrowed)
+    assert [q.namespace for ns in ("t1", "t2", "t3", "t4") for q in world.queries(ns)] == [
+        "t1",
+        "t2",
+        "t3",
+    ]
+    assert out.namespaces_searched == [HOME, "t1", "t2", "t3"]
+    assert out.namespaces_skipped == ["t4"]
+
+
+async def test_under_a_full_pool_no_taken_up_read_is_sent_and_each_is_named(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a taken-up read is sent while the ClickHouse pool has no free slot for
+    each of its statements, where it would wait in the pool's queue ahead of the home
+    statements, or when what was left unread is not named in `degraded`."""
+    world.namespace("t1", ("a", 0.9))
+    world.namespace("t2", ("b", 0.8))
+    this = await _search("this")
+    asked: list[int] = []
+
+    def _room_for_the_take_up_read_alone(slots: int) -> bool:
+        asked.append(slots)
+        return slots <= taken_up.TAKE_UP_READ_SLOTS
+
+    monkeypatch.setattr(taken_up, "pool_has_room", _room_for_the_take_up_read_alone)
+    out = await _search()
+    assert asked == [taken_up.TAKE_UP_READ_SLOTS, 2 * taken_up.NAMESPACE_READ_SLOTS]
+    assert _home(out) == _home(this)
+    assert world.queries("t1") == [] and world.queries("t2") == []
+    assert out.taken_up_results == [] and out.namespaces_searched == [HOME]
+    assert world.head_reads == []
+    notes = degradations.current()
+    assert "memory.search: taken_up_namespace_dropped (t1)" in notes
+    assert "memory.search: taken_up_namespace_dropped (t2)" in notes
+
+    # No room for the take-up read either: it is not sent, and the answer says so.
+    monkeypatch.setattr(taken_up, "pool_has_room", lambda slots: False)
+    reads = world.take_up_reads
+    out = await _search()
+    assert world.take_up_reads == reads
+    assert _home(out) == _home(this) and out.taken_up_results == []
+    assert any(n.startswith("memory.search: taken_up_unread") for n in degradations.current())
+
+
+async def test_a_list_handed_over_is_read_without_room_for_a_take_up_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search inside `resolved`, which sends no take-up read, asks the pool
+    for that read's slots and drops the namespaces handed over."""
+    world.namespace("t1", ("a", 0.9))
+    monkeypatch.setattr(
+        taken_up, "pool_has_room", lambda slots: slots == taken_up.NAMESPACE_READ_SLOTS
+    )
+    with taken_up.resolved(["t1"], seconds=taken_up.BOUND_S):
+        out = await _search()
+    assert _keys(out) == [("t1", "a")]
+
+
+async def test_the_dense_read_of_a_taken_up_namespace_is_sent_so_that_a_cut_stops_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the dense read of a taken-up namespace is sent without `readonly`:
+    ClickHouse then runs a read `finish` cut to the read deadline. The home read, which
+    nothing cuts, carries no such setting."""
+    import server.memory.app.retrieval as retrieval
+    from server.core import ch as ch_mod
+
+    world.namespace("t1", ("a", 0.9))
+    sent: dict[str, Any] = {}
+
+    async def _leg(q: Any, *, ch: Any = None) -> list[SearchHit]:
+        sent[q.namespace] = ch_mod.statement_settings("SELECT 1").get("readonly")
+        return list(world.env.hits_by_ns.get(q.namespace, []))
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    out = await _search()
+    assert _keys(out) == [("t1", "a")]
+    assert sent == {HOME: None, "t1": 2}

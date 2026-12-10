@@ -57,6 +57,8 @@ EXEMPT: dict[str, str] = {
     "loom.qa_test_daily": _TRACKER,
     "loom.code_backport_gaps": _CODE,
     "loom.erasure_reversals": "records an erasure; holds no content",
+    "loom.retention_restamps": "a TTL recalculation's progress per table; holds no content",
+    "loom.retention_backfills": "a retention backfill's progress per table; holds no content",
     "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
     "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
     "loom.oauth_state": "flows, clients and refresh tokens for names a registered row holds",

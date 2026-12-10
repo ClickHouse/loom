@@ -31,7 +31,8 @@ state table's migration (`verified_states`), kept as long. The beat is the
 deployment's, so one read of it serves every org. Fail closed here too: a search that
 cannot read them reads no index.
 
-`request_reset` and `request_reset_every_index` are the writers of the `reset` slot.
+`request_reset` and `request_reset_every_index` are the writers of the `reset` slot,
+`request_purge` of the `purge` slot and `write_size` of the `size` slot.
 
 With the spec's cap setting at 0 the index is turned off for the deployment: every org
 reads as having no indexed namespace (`disabled`), and no state statement is sent for
@@ -62,13 +63,16 @@ from server.core.vectors.index.domain import (
     FILL_TIME_LIMIT_SECONDS,
     HNSW,
     METHOD,
+    PURGE,
     READY,
     READY_AT,
     RESET,
     RESET_ERASURE,
+    SIZE,
     STATE_CACHE_SECONDS,
     IndexSpec,
     IndexState,
+    build_targets,
     index_state,
 )
 from server.core.vectors.index.domain import (
@@ -147,6 +151,12 @@ class StateSql(NamedTuple):
     # the room they take in ClickHouse's index cache. One sum, so no caller reads
     # another namespace.
     other_graph_bytes: str
+    # The same over every namespace, for the index of another table.
+    graph_bytes: str
+    # A `purge` or a `size` row of the namespace, newer than the one it holds: each slot
+    # has one row a namespace, so the request or the count is the newest one.
+    write_purge: str
+    write_size: str
 
 
 @functools.cache
@@ -171,12 +181,19 @@ def sql(spec: IndexSpec) -> StateSql:
         f"anyIf(detail, slot = '{BUILD}') AS build_detail, "
         f"anyIf(age_ms, slot = '{BUILD}') AS build_age_ms, "
         f"anyIf(written_at, slot = '{BUILD}') AS build_written_at, "
+        f"anyIf(JSONExtractString(detail, 'reason'), slot = '{RESET}') AS reset_reason, "
+        f"if(countIf(slot = '{PURGE}') > 0, anyIf(age_ms, slot = '{PURGE}'), NULL) "
+        "AS purge_age_ms, "
         + ", ".join(
             f"anyIf({_age_ms(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES
         )
         + " FROM (SELECT org, namespace, slot, value, detail, written_at, "
         "dateDiff('millisecond', written_at, now64(3)) AS age_ms "
         f"FROM {t} FINAL<where>) GROUP BY org, namespace ORDER BY org, namespace"
+    )
+    newest = (
+        f"FROM (SELECT max(written_at) AS newest FROM {t} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND slot = '<slot>')"
     )
     return StateSql(
         state=(
@@ -243,6 +260,23 @@ def sql(spec: IndexSpec) -> StateSql:
             "AND (org, namespace) != ({org:String}, {ns:String}) AND (org, namespace) IN ("
             f"SELECT org, namespace FROM {t} FINAL "
             f"WHERE slot = '{METHOD}' AND value = '{HNSW}')"
+        ),
+        graph_bytes=(
+            "SELECT sum(JSONExtractUInt(detail, 'graph_bytes')) AS bytes "
+            f"FROM {t} FINAL "
+            f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}')) "
+            f"AND (org, namespace) IN (SELECT org, namespace FROM {t} FINAL "
+            f"WHERE slot = '{METHOD}' AND value = '{HNSW}')"
+        ),
+        write_purge=(
+            f"INSERT INTO {t} {_STATE_COLUMNS} "
+            f"SELECT {{org:String}}, {{ns:String}}, '{PURGE}', '', {{detail:String}}, "
+            f"{{actor:String}}, {_NEXT_VERSION} " + newest.replace("<slot>", PURGE)
+        ),
+        write_size=(
+            f"INSERT INTO {t} {_STATE_COLUMNS} "
+            f"SELECT {{org:String}}, {{ns:String}}, '{SIZE}', '', {{detail:String}}, "
+            f"{{actor:String}}, {_NEXT_VERSION} " + newest.replace("<slot>", SIZE)
         ),
     )
 
@@ -405,13 +439,42 @@ async def write_method(
 
 
 async def other_graph_bytes(
-    spec: IndexSpec, org: str, namespace: str, *, ch: _CHClient | None = None
+    specs: Sequence[IndexSpec],
+    spec: IndexSpec,
+    org: str,
+    namespace: str,
+    *,
+    ch: _CHClient | None = None,
 ) -> int:
-    """The graph bytes of the deployment's ready indexes, this namespace's left out."""
-    row = await (ch or _default_client()).query_one(
-        sql(spec).other_graph_bytes, {"org": org, "ns": namespace}
+    """The graph bytes of the deployment's ready indexes, the index of `spec` for this
+    namespace left out: the graphs of every index table in `specs` share ClickHouse's
+    index cache. A spec whose index is turned off for the deployment is not read."""
+    client = ch or _default_client()
+    total = 0
+    for each in specs:
+        if disabled(each):
+            continue
+        statement = sql(each).other_graph_bytes if each == spec else sql(each).graph_bytes
+        row = await client.query_one(statement, {"org": org, "ns": namespace})
+        total += int((row or {}).get("bytes") or 0)
+    return total
+
+
+async def write_size(
+    spec: IndexSpec,
+    org: str,
+    namespace: str,
+    *,
+    detail: str,
+    actor: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """The namespace's `size` row, newer than the one it holds."""
+    await (ch or _default_client()).execute(
+        sql(spec).write_size,
+        params={"org": org, "ns": namespace, "detail": detail, "actor": actor},
+        settings=STATE_WRITE_SETTINGS,
     )
-    return int((row or {}).get("bytes") or 0)
 
 
 # --- The cached state of an org ---
@@ -519,6 +582,16 @@ async def indexed_namespaces(spec: IndexSpec, org: str) -> frozenset[str]:
     return frozenset() if state is None else state.indexed
 
 
+async def index_targets(spec: IndexSpec, org: str) -> dict[str, tuple[str, int]]:
+    """The model and width each namespace of `org` takes index rows of, from its build
+    row (`build_targets`); none when the state is unreadable or the index is turned off
+    for the deployment, and no statement at all in that last case."""
+    if disabled(spec):
+        return {}
+    state = await _state(spec, org)
+    return {} if state is None else build_targets(state.rows)
+
+
 async def index_width(spec: IndexSpec, org: str) -> int:
     """The vector width an index row of `org` must have: the width the table's index
     is declared for. 0, which no vector has, when the state is unreadable, the table
@@ -612,3 +685,27 @@ async def request_reset_every_index(
 ) -> None:
     """Ask for every index of the deployment to be built again."""
     await write_reset_every_index(spec, detail=json.dumps({"reason": reason}), actor=actor, ch=ch)
+
+
+async def request_purge(
+    spec: IndexSpec, org: str, namespace: str, *, actor: str, ch: _CHClient | None = None
+) -> None:
+    """Ask for the namespace's index to be built again at its next audit: a writer
+    deleted source rows whose vector copies the index still holds. Nothing while the
+    index is turned off for the deployment: the build then drops every partition. Nor
+    for a namespace the org's state gives no `method` row: no writer copies a row into
+    it, and a method set later comes with a reset, whose build drops the partitions
+    once every writer reads that method. An unreadable state writes the request. A
+    failed write raises, so the caller's delete is not answered as done."""
+    if disabled(spec):
+        return
+    state = await _state(spec, org)
+    if state is not None and not any(
+        r.get("namespace") == namespace and r.get("slot") == METHOD for r in state.rows
+    ):
+        return
+    await (ch or _default_client()).execute(
+        sql(spec).write_purge,
+        params={"org": org, "ns": namespace, "detail": "{}", "actor": actor},
+        settings=STATE_WRITE_SETTINGS,
+    )

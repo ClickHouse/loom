@@ -9,7 +9,8 @@ memories without vectors, memories that never get a vector (episodic, profile,
 `high`), reordered and diverging entities, graph-only and chunk-only
 namespaces, then runs both shapes against the copies and asserts
 every count is equal (and non-zero, so no count passes by reading 0 on both
-sides). Merges are stopped on the copies so the versions stay unmerged
+sides). The probe reads one slice of orgs per pass; the sums of a full rotation
+are what it compares. Merges are stopped on the copies so the versions stay unmerged
 (best-effort: a role without the grant still compares, on merged parts).
 """
 
@@ -274,11 +275,29 @@ def _row(ch: Any, sql: str, params: dict[str, Any] | None = None) -> dict[str, i
     return {k: int(v or 0) for k, v in zip(res.column_names, res.result_rows[0], strict=True)}
 
 
-@pytest.mark.parametrize("seed", [3, 17])
-def test_one_pass_census_equals_the_per_invariant_statements(ch_client, seed: int) -> None:
+class _Copies:
+    """The probe client's shape, reading the seeded copies of the census tables."""
+
+    def __init__(self, ch: Any, prefix: str) -> None:
+        self.ch = ch
+        self.prefix = prefix
+
+    def query(self, sql: str, parameters: dict[str, Any]) -> Any:
+        from server.observability.otel_probe_client import database_parameters
+
+        params = {**database_parameters(), **parameters}
+        return self.ch.query(_retarget(sql, self.prefix), parameters=params)
+
+
+# One registered org per pass: the seed registers o1 and o2, so the rotation reads
+# [start, o2) and [o2, end); o3, which holds only graph rows and chunks and no registry
+# row, is read in the last slice. 0 reads every org in one pass.
+@pytest.mark.parametrize(("seed", "per_pass", "passes"), [(3, 1, 2), (17, 1, 2), (17, 0, 1)])
+def test_one_pass_census_equals_the_per_invariant_statements(
+    ch_client, monkeypatch, seed: int, per_pass: int, passes: int
+) -> None:
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
     from server.observability import otel_probes
-    from server.observability.otel_probe_client import database_parameters
 
     prefix = f"census_eq_{uuid.uuid4().hex[:8]}_"
     created: list[str] = []
@@ -296,11 +315,15 @@ def test_one_pass_census_equals_the_per_invariant_statements(ch_client, seed: in
             _retarget(_reference_sql(), prefix),
             {"unembedded": sorted(NON_SEARCHABLE_TYPES)},
         )
-        got = _row(
-            ch_client,
-            _retarget(otel_probes._invariants_sql(), prefix),
-            {**database_parameters(), **otel_probes._invariants_parameters()},
-        )
+        copies = _Copies(ch_client, prefix)
+        monkeypatch.setattr(otel_probes, "_probe_client", lambda: copies)
+        monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
+        monkeypatch.setattr(settings, "otel_invariants_orgs_per_pass", per_pass)
+        # The per-org counts are exported once the rotation has read every org.
+        for _ in range(passes - 1):
+            assert not set(COUNTS) & set(otel_probes._probe_invariants())
+        got = otel_probes._probe_invariants()
+        assert otel_probes._ROTATION.start == ""
         assert {k: got[k] for k in COUNTS} == expected
         assert all(expected[k] != 0 for k in COUNTS), expected
     finally:

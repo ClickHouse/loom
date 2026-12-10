@@ -61,6 +61,7 @@ class _Writes(_Store):
         row: Any,
         *,
         over: int,
+        sources_added: int,
         retire_older: bool = False,
         built_from: str = "",
         chunked: bool = False,
@@ -68,6 +69,7 @@ class _Writes(_Store):
         await documents_repo.insert_many(
             [row],
             over={row["source_uri"]: over},
+            sources_added=sources_added,
             retire_older={row["source_uri"]} if retire_older else frozenset(),
             chunked=chunked,
         )

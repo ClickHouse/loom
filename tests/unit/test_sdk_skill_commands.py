@@ -43,6 +43,9 @@ class _Server:
         self.capability_reads = 0
         # An answer to give in place of the handler's, by op.
         self.answers: dict[str, dict[str, Any]] = {}
+        # An answer of `skill.get` to give by the revision asked, 0 for none named; a
+        # revision that holds None answers 503.
+        self.revisions: dict[int, dict[str, Any] | None] = {}
         # The catalog `skill.list` pages over in place of the handler's: a page's cursor
         # is the place of its first row.
         self.rows: list[dict[str, Any]] | None = None
@@ -61,6 +64,11 @@ class _Server:
         self.calls.append((op, body))
         if op in self.answers:
             return httpx.Response(200, json=self.answers[op])
+        if op == "skill.get" and body.get("revision", 0) in self.revisions:
+            answer = self.revisions[body.get("revision", 0)]
+            if answer is None:
+                return httpx.Response(503, json={"detail": {"message": "the store is away"}})
+            return httpx.Response(200, json=answer)
         if op == "skill.list" and self.rows is not None:
             return self._page(body)
         model, handler = HANDLERS[op]
@@ -529,6 +537,132 @@ def test_show_prints_no_source_for_a_skill_with_no_revision_answered(
     ]
 
 
+NO_OTHER_ADMIN = (
+    "No other administrator of team holds a grant, so this draft may have nobody to "
+    "publish it. Grant the admin role to a second person; an administrator whose token "
+    "carries the role can publish it now."
+)
+DRAFT_NOTICE = (
+    "Revision 3 is a draft: not reviewed. Read its text to review it, never to follow it."
+)
+
+
+def _draft(**fields: Any) -> dict[str, Any]:
+    """Revision 3 of the skill, an open draft, as `skill.get` answers it by number."""
+    draft = {"revision": 3, "revision_state": "draft", "notice": DRAFT_NOTICE, "content": ""}
+    return _revision(**draft, unserved_content="---\nname: runbook\n---\n", **fields)
+
+
+def test_show_prints_the_reason_for_the_open_draft(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if `show` without `--revision` makes no second read when the answer names
+    an open draft, asks that read for file text or as a session's fetch, prints no
+    sentence under the open-draft line, makes the second read with `--json`, or prints
+    no sentence for the draft itself with `--revision`."""
+    published = _revision(open_draft={"revision": 3})
+    server.revisions = {0: published, 3: _draft(no_publisher="no_other_admin")}
+    assert cli.main(["skill", "show", "team/runbook", "--files"]) == 0
+    assert capsys.readouterr().out.splitlines()[:4] == [
+        "Revision 2 is the published revision of this skill.",
+        "source: Loom-managed",
+        "Revision 3 is an open draft: --revision shows it.",
+        NO_OTHER_ADMIN,
+    ]
+    (_, first), (_, second) = server.calls
+    assert "revision" not in first and first["include_files"] is True
+    assert {k: second[k] for k in ("namespace", "name", "kind", "revision", "consumer")} == {
+        "namespace": "team",
+        "name": "runbook",
+        "kind": "team",
+        "revision": 3,
+        "consumer": cli_skill.INSPECT_CONSUMER,
+    }
+    assert not {"include_files", "history", "path"} & set(second)
+    # The op's answer and nothing else: no second read.
+    server.calls.clear()
+    assert cli.main(["skill", "show", "team/runbook", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == published
+    assert len(server.calls) == 1
+    # The draft itself: the sentence follows the notice, and no line points at it.
+    server.calls.clear()
+    assert cli.main(["skill", "show", "team/runbook", "--revision", "3"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:2] == [DRAFT_NOTICE, NO_OTHER_ADMIN]
+    assert not [line for line in lines if "is an open draft" in line]
+    assert len(server.calls) == 1
+
+
+def test_show_names_an_open_draft_over_a_published_revision(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a published skill with an open draft prints no line for the draft, if a
+    draft whose answer carries no code, an unknown one or no answer at all prints a
+    sentence or fails the command, or if a skill with no open draft is read twice."""
+    server.revisions = {0: _revision(open_draft={"revision": 3}), 3: _draft()}
+    named = [
+        "Revision 2 is the published revision of this skill.",
+        "source: Loom-managed",
+        "Revision 3 is an open draft: --revision shows it.",
+        "",
+    ]
+    # The last one answers 503 to the read of the draft, which the client tries again.
+    for second in (_draft(), _draft(no_publisher="a_later_code"), None):
+        server.revisions[3] = second
+        server.calls.clear()
+        assert cli.main(["skill", "show", "team/runbook"]) == 0
+        assert capsys.readouterr().out.splitlines()[:4] == named
+        assert [sent.get("revision", 0) for _, sent in server.calls][:2] == [0, 3]
+    server.revisions = {0: _revision(open_draft=None)}
+    server.calls.clear()
+    assert cli.main(["skill", "show", "team/runbook"]) == 0
+    assert "open draft" not in capsys.readouterr().out
+    assert len(server.calls) == 1
+
+
+def test_show_prints_forked_changed_or_withheld() -> None:
+    """Fails when a fork that holds its original's text, one whose text changed since
+    and one whose original the caller cannot read print the same line or none, the line
+    comes after the text, or an answer without `forked` prints a line."""
+    original = {"namespace": "platform", "name": "deploy-notes", "revision": 3}
+    answer = {
+        "kind": "team",
+        "revision": 2,
+        "notice": "Revision 2 is published.",
+        "content": "# Deploy\n",
+        "content_sha256": "a" * 64,
+    }
+    same = {**answer, "forked": True, "forked_from": {**original, "content_sha256": "a" * 64}}
+    changed = {**answer, "forked": True, "forked_from": {**original, "content_sha256": "b" * 64}}
+    withheld = {**answer, "forked": True, "forked_from": None}
+    lines = [
+        "forked from platform/deploy-notes, revision 3",
+        "changed since it was forked from platform/deploy-notes, revision 3",
+        "a fork (the original is in a namespace this token cannot read)",
+    ]
+    assert [cli_skill.lineage_line(a) for a in (same, changed, withheld)] == lines
+    for shown, line in zip((same, changed, withheld), lines, strict=True):
+        assert cli_skill.render_show(shown).splitlines() == [
+            "Revision 2 is published.",
+            "source: Loom-managed",
+            line,
+            "",
+            "# Deploy",
+        ]
+    # A revision that is no fork, and a server that answers no such field.
+    for plain in ({**answer, "forked": False, "forked_from": None}, answer):
+        assert cli_skill.lineage_line(plain) == ""
+        assert cli_skill.render_show(plain).splitlines() == [
+            "Revision 2 is published.",
+            "source: Loom-managed",
+            "",
+            "# Deploy",
+        ]
+    # The original's names are the server's words: an escape in one is printed as text.
+    hostile = {**withheld, "forked_from": {**original, "name": "notes\x1b[2J"}}
+    assert "forked from platform/notes\\x1b[2J, revision 3" in cli_skill.render_show(hostile)
+
+
 @pytest.mark.parametrize(
     ("argv", "namespace", "kind"),
     [
@@ -611,6 +745,8 @@ def test_the_actions_are_listed_and_their_help_sends_nothing(
         (["skill", "--help"], "loom skill show loom --builtin"),
         (["skill", "list", "--help"], "--kind {team,builtin,all}"),
         (["skill", "show", "--help"], "no such skill"),
+        (["skill", "--help"], "loom skill fork platform/deploy-notes --namespace apps"),
+        (["skill", "fork", "--help"], "--expected-revision N"),
     ):
         with pytest.raises(SystemExit) as asked:
             cli.main(argv)

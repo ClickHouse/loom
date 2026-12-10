@@ -111,6 +111,12 @@ A JSON array: `include "loom.guardedNames" . | fromJsonArray`. */}}
 ["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_JWT_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
 {{- end -}}
 
+{{- /* "true" when cache.cloneMirrors is false. A release upgraded with --reuse-values
+from a chart without the value has none, and clones as before. */}}
+{{- define "loom.webClonesNoMirror" -}}
+{{- if and (hasKey .Values.cache "cloneMirrors") (not .Values.cache.cloneMirrors) }}true{{ end }}
+{{- end }}
+
 {{- /* The compiler-tier switches, as env names: the chart sets them "false" on the web
 pods that can lead the workers (loom.container). Mirrors COMPILER_TIER_SWITCHES in
 server/observability/problems.py; scripts/gates/helm_compiler_tiers.py fails when the
@@ -206,6 +212,25 @@ and an extraEnv entry, appended after the chart's own, would win over them. */}}
 {{- if has (printf "LOOM_%s" (upper $k)) $shape }}{{ fail (printf "set %s through %s, not settingsFile, while postgres.connectionBudget is set" $k $through) }}{{ end }}
 {{- end }}
 {{- end }}
+{{- /* cache.cloneMirrors false renders the mirror switches on the web pods only
+(loom.container). env, secrets.extra, settingsFile and extraEnv all reach the workers pods
+too, and an extraEnv entry, appended last, would also win over the web pods' entries. */}}
+{{- if include "loom.webClonesNoMirror" . }}
+{{- if not .Values.workers.enabled }}
+{{- fail "cache.cloneMirrors false needs workers.enabled: without workers pods no pod clones the git mirrors" }}
+{{- end }}
+{{- $mirrorNames := list "LOOM_CODE_MIRROR_WARMUP" "LOOM_CODE_HISTORY_CLONE_ON_READ" }}
+{{- range $mirrorNames }}
+{{- if hasKey $.Values.env . }}{{ fail (printf "set %s through cache.cloneMirrors, not env" .) }}{{ end }}
+{{- if hasKey $.Values.secrets.extra . }}{{ fail (printf "set %s through cache.cloneMirrors, not secrets.extra" .) }}{{ end }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has .name $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not extraEnv" .name) }}{{ end }}
+{{- end }}
+{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- if has (printf "LOOM_%s" (upper $k)) $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not settingsFile" $k) }}{{ end }}
+{{- end }}
+{{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
 they need: set anywhere else, the probes would still use HTTP. */}}
 {{- $_ := include "loom.tls" . }}
@@ -226,10 +251,28 @@ LOOM_PUBLIC_BASE_URL: {{ required "publicBaseUrl is required" .Values.publicBase
 {{- if not (hasKey .Values.env "LOOM_OAUTH_ISSUER") }}
 LOOM_OAUTH_ISSUER: {{ .Values.publicBaseUrl | quote }}
 {{- end }}
+{{- if .Values.workers.cache }}
+{{- fail "workers.cache is replaced by workers.claim (storageClassName, size): the workers keep their cache on a claim per pod. --reuse-values keeps it: upgrade with --reset-then-reuse-values --set workers.cache=null" }}
+{{- end }}
 {{- if and .Values.ingress.enabled (eq .Values.trustedProxies "127.0.0.1") }}
 {{- fail "ingress.enabled needs trustedProxies: the ingress controller's or balancer's source range, or every client shares one sign-in limit" }}
 {{- end }}
 LOOM_TRUSTED_PROXIES: {{ .Values.trustedProxies | quote }}
+{{- with dig "suffix" "" (.Values.orgHost | default dict) }}
+{{- /* Set anywhere else too, the later value would win over the ingress's wildcard rule. */}}
+{{- $name := "LOOM_ORG_HOST_SUFFIX" }}
+{{- $elsewhere := or (hasKey $.Values.env $name) (hasKey $.Values.secrets.extra $name) }}
+{{- range $.Values.extraEnv }}
+{{- if eq .name $name }}{{ $elsewhere = true }}{{ end }}
+{{- end }}
+{{- range $k, $_ := $.Values.settingsFile | default dict }}
+{{- if eq (printf "LOOM_%s" (upper $k)) $name }}{{ $elsewhere = true }}{{ end }}
+{{- end }}
+{{- if $elsewhere }}
+{{- fail "set LOOM_ORG_HOST_SUFFIX through orgHost.suffix alone" }}
+{{- end }}
+LOOM_ORG_HOST_SUFFIX: {{ . | quote }}
+{{- end }}
 LOOM_CH_HOST: {{ include "loom.chHost" . | quote }}
 LOOM_CH_PORT: {{ ternary 8123 .Values.clickhouse.port $dev | quote }}
 LOOM_CH_SECURE: {{ ternary false .Values.clickhouse.secure $dev | quote }}
@@ -378,12 +421,10 @@ jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $web }}
 {{- end }}
 
 {{/* What the running release's pods can open: the figures its Deployments recorded
-(`old`), plus the pods outside their current ReplicaSet or terminating, which a rollout
-or a scale-down leaves running for a while (`extra`, from each pod's own figure). A pod
-that has ended (evicted, completed) holds no connection and stays listed until the
-cluster collects it, so it is skipped. `bare` names a live object a build before the
-budget made, which records no figure; `seen` is false when `lookup` reads nothing (an
-install, helm template, Argo CD). */}}
+(`old`), plus the pods outside their current ReplicaSet or terminating (`extra`); an
+ended pod holds none. The workers StatefulSet surges no pod, so its pods are never
+extra: its peak is per ordinal, over `keep` ordinals, and `leftover` sums those past
+`keep` (docs/operations/postgres.md#connection-budget). */}}
 {{- define "loom.pgLive" -}}
 {{- $ns := .Release.Namespace -}}
 {{- $full := include "loom.fullname" . -}}
@@ -408,27 +449,46 @@ install, helm template, Argo CD). */}}
 {{- end }}
 {{- end }}
 {{- end }}
+{{- $sts := include "loom.suffixed" (dict "root" . "suffix" "workers" "max" 52) -}}
+{{- $set := lookup "apps/v1" "StatefulSet" $ns $sts | default dict -}}
+{{- $stsReplicas := int (dig "spec" "replicas" 0 $set) -}}
+{{- $stsPod := 0 -}}
+{{- $leftover := 0 -}}
+{{- if $set }}
+{{- $seen = true }}
+{{- $figure := dig "spec" "template" "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" $set }}
+{{- if $figure }}{{ $stsPod = int $figure }}{{ else }}{{ $bare = printf "StatefulSet %s" $sts }}{{ end }}
+{{- end -}}
+{{- $keep := max $stsReplicas (ternary (int .Values.workers.replicaCount) 0 .Values.workers.enabled) -}}
 {{- range dig "items" (list) (lookup "v1" "Pod" $ns "" | default dict) }}
 {{- $labels := dig "metadata" "labels" dict . }}
 {{- $component := dig "app.kubernetes.io/component" "" $labels }}
 {{- $ended := has (dig "status" "phase" "" .) (list "Succeeded" "Failed") }}
 {{- if and (not $ended) (eq (dig "app.kubernetes.io/instance" "" $labels) $.Release.Name) (has $component (list "web" "workers")) }}
-{{- if or (dig "metadata" "deletionTimestamp" "" .) (ne (dig "pod-template-hash" "" $labels) (get $current $component | default "-")) }}
 {{- $figure := dig "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" . }}
+{{- $hash := dig "pod-template-hash" "" $labels }}
+{{- $ordinal := trimPrefix (printf "%s-" $sts) .metadata.name }}
+{{- if and (eq $component "workers") (not $hash) (regexMatch "^[0-9]+$" $ordinal) }}
+{{- if $figure }}{{ $stsPod = max $stsPod (int $figure) }}{{ else }}{{ $bare = printf "Pod %s" .metadata.name }}{{ end }}
+{{- if ge (atoi $ordinal) (int $keep) }}{{ $leftover = add $leftover (int $figure) }}{{ end }}
+{{- else if and $hash (or (dig "metadata" "deletionTimestamp" "" .) (ne $hash (get $current $component | default "-"))) }}
 {{- if $figure }}{{ $extra = add $extra (int $figure) }}{{ else }}{{ $bare = printf "Pod %s" .metadata.name }}{{ end }}
 {{- end }}
 {{- end }}
 {{- end }}
 old: {{ $old }}
 extra: {{ $extra }}
+leftover: {{ $leftover }}
+stsSeen: {{ not (empty $set) }}
+stsPod: {{ $stsPod }}
+keep: {{ $keep }}
 bare: {{ $bare | quote }}
 seen: {{ $seen }}
 {{- end }}
 
-{{/* With postgres.connectionBudget set, refuse values the cell's Postgres cannot hold:
-the steady state and the next rollout from it (twice the new figure: Kubernetes keeps
-the old pods until they terminate, beside the surge), and this rollout, the old pods
-beside the new. Each total adds the Job pods and the operator reserve. */}}
+{{/* With postgres.connectionBudget set, refuse values the cell's Postgres cannot hold,
+in the steady state and through this rollout. The web figure counts twice in a
+rollout, the workers' once (docs/operations/postgres.md#connection-budget). */}}
 {{- define "loom.pgBudget" -}}
 {{- $pg := .Values.postgres | default dict -}}
 {{- with $pg.connectionBudget -}}
@@ -436,18 +496,22 @@ beside the new. Each total adds the Job pods and the operator reserve. */}}
 {{- if not $pg.host }}{{ fail "postgres.connectionBudget needs postgres.host: without it the chart renders none of the sizes it counts" }}{{ end -}}
 {{- if not $.Values.webWorkers }}{{ fail "postgres.connectionBudget needs webWorkers set: the image otherwise sizes each pod's processes itself" }}{{ end -}}
 {{- $f := include "loom.pgFigures" $ | fromYaml -}}
-{{- $new := add (int $f.web) (int $f.workers) -}}
+{{- $web := int $f.web -}}
+{{- $workers := int $f.workers -}}
 {{- $reserve := int (include "loom.pgSizes" $ | fromYaml).operatorReserve -}}
 {{- $fixed := add (int $f.jobs) $reserve -}}
-{{- $pods := printf "(web %d + workers %d)" (int $f.web) (int $f.workers) -}}
 {{- $rest := printf "jobs %d + operator %d" (int $f.jobs) $reserve -}}
-{{- $steady := add (mul 2 $new) $fixed -}}
-{{- if gt $steady $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: 2 x %s + %s: docs/operations/postgres.md#connection-budget" $budget $steady $pods $rest) }}{{ end -}}
+{{- $steady := add (mul 2 $web) $workers $fixed -}}
+{{- if gt $steady $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: 2 x web %d + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $steady $web $workers $rest) }}{{ end -}}
 {{- $live := include "loom.pgLive" $ | fromYaml -}}
 {{- if $live.bare }}{{ fail (printf "%s records no Postgres connection figure: upgrade once with postgres.connectionBudget unset, then set it (docs/operations/postgres.md#connection-budget)" $live.bare) }}{{ end -}}
-{{- $old := ternary (add (int $live.old) (int $live.extra)) (int ($pg.previousConnections | default $new)) $live.seen -}}
-{{- $mixed := add $old $new $fixed -}}
-{{- if gt $mixed $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + %s + %s: docs/operations/postgres.md#connection-budget" $budget $mixed $old $pods $rest) }}{{ end -}}
+{{- $running := ternary (add (int $live.old) (int $live.extra) (int $live.leftover)) (int ($pg.previousConnections | default $web)) $live.seen -}}
+{{- $peak := $workers -}}
+{{- if $live.stsSeen }}
+{{- $peak = mul (int $live.keep) (max (int $live.stsPod) (int $f.workersPod)) }}
+{{- end -}}
+{{- $mixed := add $running $web $peak $fixed -}}
+{{- if gt $mixed $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + (web %d + workers %d) + %s: docs/operations/postgres.md#connection-budget" $budget $mixed $running $web (int $peak) $rest) }}{{ end -}}
 {{- end -}}
 {{- end }}
 
@@ -631,19 +695,37 @@ loom.yaml: |
 {{- .Values.settingsFile | toJson | sha256sum -}}
 {{- end }}
 
-{{/* The cache settings of one role: `cache`, with `workers.cache` over it
-for the workers pods. */}}
+{{/* A claim's name in its string form, "" when none is set. Helm gives
+`--set cache.existingClaim=0` an int, and `not` on that reads 0 as absent, so a name
+Kubernetes accepts is refused as missing. Read the string form instead. */}}
+{{- define "loom.claimName" -}}
+{{- if kindIs "invalid" . -}}
+{{- else -}}
+{{- toString . | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The role's cache: the web Deployment's `cache`, or the workers' own — a claim per pod
+from `workers.claim` unless `workers.claim.existingClaim` names a claim they mount. */}}
 {{- define "loom.cacheFor" -}}
 {{- if .workers -}}
-{{- mergeOverwrite (deepCopy .root.Values.cache) (deepCopy (.root.Values.workers.cache | default dict)) | toYaml -}}
+{{- $claim := include "loom.claimName" .root.Values.workers.claim.existingClaim -}}
+{{- if $claim -}}
+{{- dict "volume" "existingClaim" "existingClaim" $claim | toYaml -}}
+{{- else -}}
+{{- dict "volume" "claimTemplate" | toYaml -}}
+{{- end -}}
 {{- else -}}
 {{- .root.Values.cache | toYaml -}}
 {{- end -}}
 {{- end }}
 
-{{/* The pod's volumes; `workers` picks that role's cache. */}}
+{{/* The pod's volumes. A web pod takes its cache from `cache`. A workers pod's cache is
+its StatefulSet's claim template, so it gets no volume here, unless it mounts a claim of
+its own (`workers.claim.existingClaim`). */}}
 {{- define "loom.volumes" -}}
-{{- $cache := fromYaml (include "loom.cacheFor" .) -}}
+{{- $workers := .workers -}}
+{{- $cache := fromYaml (include "loom.cacheFor" (dict "root" .root "workers" $workers)) -}}
 {{- with .root -}}
 - name: tmp
   emptyDir:
@@ -652,6 +734,9 @@ for the workers pods. */}}
   emptyDir:
     medium: Memory
     sizeLimit: 64Mi
+{{- if and $workers (eq $cache.volume "claimTemplate") }}
+{{- /* The StatefulSet's claim template supplies the workers' cache volume. */}}
+{{- else }}
 {{- if eq $cache.volume "ephemeral" }}
 - name: cache
   ephemeral:
@@ -675,8 +760,50 @@ for the workers pods. */}}
 - name: cache
   emptyDir:
     sizeLimit: {{ $cache.sizeLimit }}
+{{- else if eq $cache.volume "existingClaim" }}
+{{- $claim := include "loom.claimName" $cache.existingClaim }}
+{{- if not $claim }}
+{{- fail "cache.volume existingClaim needs cache.existingClaim (the PersistentVolumeClaim's name)" }}
+{{- end }}
+{{- /* A ReadWriteOnce claim is held by one pod: one workload, one replica. */}}
+{{- $role := "server" }}
+{{- $replicas := int .Values.replicaCount }}
+{{- $knob := "replicaCount" }}
+{{- if $workers }}
+{{- $role = "workers" }}
+{{- $replicas = int .Values.workers.replicaCount }}
+{{- $knob = "workers.replicaCount" }}
+{{- end }}
+{{- if and (not $workers) .Values.autoscaling.enabled }}
+{{- /* No HPA targets the workers pods. The server's HPA owns its count and
+       each revision records the live replica count (at least minReplicas), so
+       neither bound caps the pods that mount the claim. */}}
+{{- fail "cache.volume existingClaim: autoscaling must stay off with an existing claim (docs/operations/kubernetes.md); set autoscaling.enabled false and replicaCount 1, or give each pod its own volume with cache.volume ephemeral" }}
+{{- end }}
+{{- if gt $replicas 1 }}
+{{- fail (printf "cache.volume existingClaim: a ReadWriteOnce claim is held by one pod, but the %s workload can run %d (%s); run one replica, or give each pod its own volume with cache.volume ephemeral" $role $replicas $knob) }}
+{{- end }}
+{{- /* Both mounts read the name through `loom.claimName`, which trims it, so compare that
+       form on both sides: the raw values can differ by surrounding whitespace while each
+       role renders the one trimmed name, and a comparison of the raw values would let that
+       pass and mount one ReadWriteOnce claim on both roles. As strings: Helm's eq refuses to
+       compare an int against a string, so `--set cache.existingClaim=123` beside
+       `--set-string workers.claim.existingClaim=123` would fail the render instead of
+       naming the two claims. */}}
+{{- $serverClaim := include "loom.claimName" .Values.cache.existingClaim }}
+{{- $workersClaim := "" }}
+{{- if $workers }}
+{{- $workersClaim = include "loom.claimName" .Values.workers.claim.existingClaim }}
+{{- end }}
+{{- if and (eq .Values.cache.volume "existingClaim") $workersClaim $serverClaim (eq $serverClaim $workersClaim) }}
+{{- fail (printf "cache.existingClaim %s: the server and the workers would mount the same claim; set workers.claim.existingClaim to a second claim, or drop it so each workers pod gets a claim of its own" $serverClaim) }}
+{{- end }}
+- name: cache
+  persistentVolumeClaim:
+    claimName: {{ $claim | quote }}
 {{- else }}
-{{- fail "cache.volume must be emptyDir or ephemeral" }}
+{{- fail "cache.volume must be emptyDir, ephemeral or existingClaim" }}
+{{- end }}
 {{- end }}
 - name: settings-file
   configMap:
@@ -718,17 +845,17 @@ readinessProbe:
 {{- end }}
 
 {{/* The container's resources, with an ephemeral-storage request for the
-pod's emptyDirs (/tmp, and the cache when it is one) unless one is set, so
-the scheduler places the pod where they fit. Sizes in Gi only. */}}
+pod's emptyDirs (/tmp, and a web pod's cache when it is one) unless one is set,
+so the scheduler places the pod where they fit. Sizes in Gi only. */}}
 {{- define "loom.resources" -}}
 {{- $v := .root.Values -}}
-{{- $cache := fromYaml (include "loom.cacheFor" (dict "root" .root "workers" .workers)) -}}
+{{- $cache := $v.cache -}}
 {{- $r := deepCopy (.resources | default dict) -}}
 {{- $req := $r.requests | default dict -}}
 {{- $lim := $r.limits | default dict -}}
 {{- if not (or (hasKey $req "ephemeral-storage") (hasKey $lim "ephemeral-storage")) -}}
 {{- $sizes := list (toString $v.tmpSizeLimit) -}}
-{{- if eq $cache.volume "emptyDir" }}{{ $sizes = append $sizes (toString $cache.sizeLimit) }}{{ end -}}
+{{- if and (not .workers) (eq $cache.volume "emptyDir") }}{{ $sizes = append $sizes (toString $cache.sizeLimit) }}{{ end -}}
 {{- $gi := 0 -}}
 {{- range $sizes }}
 {{- if not (regexMatch "^[0-9]+Gi$" .) }}{{ fail (printf "tmpSizeLimit and cache.sizeLimit are whole Gi (e.g. 20Gi), not %q: or set %s.requests.ephemeral-storage" . $.path) }}{{ end }}
@@ -740,7 +867,8 @@ the scheduler places the pod where they fit. Sizes in Gi only. */}}
 {{- toYaml $r -}}
 {{- end }}
 
-{{/* The container both Deployments run; `serves` false for the workers. */}}
+{{/* The container the web Deployment and the workers StatefulSet run; `serves` false
+for the workers. */}}
 {{- define "loom.container" -}}
 {{- $serves := .serves -}}
 {{- $ := .root -}}
@@ -813,6 +941,13 @@ the scheduler places the pod where they fit. Sizes in Gi only. */}}
       value: "false"
     {{- end }}
     {{- end }}
+    {{- end }}
+    {{- if and $serves (include "loom.webClonesNoMirror" $) }}
+    # The workers pods clone the git mirrors; a web pod clones none.
+    - name: LOOM_CODE_MIRROR_WARMUP
+      value: "false"
+    - name: LOOM_CODE_HISTORY_CLONE_ON_READ
+      value: "false"
     {{- end }}
     {{- if not (hasKey $.Values.env "LOOM_CODE_SCIP_CLANG_JOBS") }}
     # A web pod that leads the workers runs one scip-clang job inside its limits.

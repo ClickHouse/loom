@@ -18,10 +18,10 @@ STEP_MODULES = (
     "server.erasure.store.steps_memory",
     "server.erasure.store.steps_graph",
     "server.erasure.store.steps_ledgers",
-    "server.erasure.store.steps_chunk_vectors",
+    "server.erasure.store.steps_index_vectors",
 )
 # A partition drop is one statement, under a purge or not, inside a saga or not.
-ONE_FORM_MODULES = ("server.erasure.store.steps_chunk_vectors",)
+ONE_FORM_MODULES = ("server.erasure.store.steps_index_vectors",)
 CENSUS_MODULE = "server.erasure.store.census"
 EXPORTS_MODULE = "server.erasure.store.exports"
 

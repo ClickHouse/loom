@@ -35,7 +35,8 @@ from typing import Any
 
 import httpx
 
-from server.core.errors import caller_text
+from server.core import org_quota, org_registry
+from server.core.errors import QuotaExceededError, caller_text
 from server.llm.anthropic import CacheTtl, cache_ttl
 from server.llm.gateway import GatewayUnavailable
 from server.memory.app import extraction_queue as q
@@ -200,6 +201,39 @@ def _config_from_settings() -> ExtractionQueueConfig:
     )
 
 
+class _NoRoom(QuotaExceededError):
+    """QUOTA_EXCEEDED before the model call: the row is held with no attempt spent. A
+    refusal after it (the extraction found more facts than the org has room for) spends
+    an attempt like any other failure."""
+
+
+async def _replay(row: dict[str, Any]) -> int:
+    try:
+        org_quota.check(str(row.get("org") or ""), org_quota.MEMORIES, 1)
+    except QuotaExceededError as e:
+        raise _NoRoom(**e.extra) from e
+    return await q.replay_row(row)
+
+
+async def _claim(
+    cfg: ExtractionQueueConfig, ch: Any, off: frozenset[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The pass's rows, none of the switched-off orgs in `off` or of the orgs
+    `org_registry.work_refused` lists, and that list; nothing while the cell gate is shut."""
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return [], []
+    rows = await q.claim_batch(
+        limit=cfg.max_batches_per_pass,
+        lease_seconds=cfg.lease_seconds,
+        ch=ch,
+        org_filter=cfg.org_filter,
+        namespace_filter=cfg.namespace_filter,
+        exclude_orgs=off | set(refused),
+    )
+    return rows, refused
+
+
 async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueResult:
     """One pass; the supervisor calls it with no config, which reads the
     `extraction_queue_*` settings at pass time."""
@@ -210,13 +244,14 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
     result = ExtractionQueueResult()
     ch = get_client()
     # What holds a replay with no attempt spent: switched off after the claim, the
-    # switch unread, or the enqueuer's identity refused, asked to wait or unread. Not
-    # `HOLDS`: a request naming no customer never will, so it spends its attempts.
-    held: tuple[type[Exception], ...] = (customer.SwitchUnread, *customer.GROUP_HOLDS)
+    # switch unread, the enqueuer's identity refused, asked to wait or unread, or its org
+    # with no room for a memory. Not `HOLDS`: a request naming no customer never will,
+    # so it spends its attempts.
+    held: tuple[type[Exception], ...] = (customer.SwitchUnread, *customer.GROUP_HOLDS, _NoRoom)
 
     async def _replay_one(row: dict[str, Any]) -> None:
         try:
-            written = await q.replay_row(row)
+            written = await _replay(row)
         except asyncio.CancelledError:
             # A replay cancelled mid-way (the pass deadline, a shutdown) on a local model
             # server spends an attempt, so a capture too long for the machine ends
@@ -227,8 +262,9 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
                 )
             raise
         except held as e:
-            # Held until the org is back on, the switch or identity is read, or the
-            # gateway's hold is over; the other rows, and other identities', go on.
+            # Held until the org is back on, the switch or identity is read, the
+            # gateway's hold is over or a count shows room; the other rows, and other
+            # identities', go on.
             await q.mark_held(row, reason=caller_text(e), seconds=hold_seconds(e), ch=ch)
             result.skipped += 1
             return
@@ -273,10 +309,12 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
 
     sem = asyncio.Semaphore(max(1, int(cfg.namespace_concurrency)))
 
-    async def _replay_group(group: list[dict[str, Any]]) -> None:
+    async def _replay_group(group: list[dict[str, Any]], refused: list[str]) -> None:
         # Serial inside the namespace: the linking dependency runs this way.
         async with sem:
-            for row in group:
+            # A refused row stays running under its claim's lease: due again once the
+            # org is active.
+            for row in org_registry.taken(group, refused, lambda r: str(r.get("org") or "")):
                 # The next replay with the same system prompts can start more than
                 # five minutes later.
                 with _billed_to(row), cache_ttl(cfg.prompt_cache_ttl):
@@ -296,21 +334,14 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
             org_filter=cfg.org_filter,
             namespace_filter=cfg.namespace_filter,
         )
-        rows = await q.claim_batch(
-            limit=cfg.max_batches_per_pass,
-            lease_seconds=cfg.lease_seconds,
-            ch=ch,
-            org_filter=cfg.org_filter,
-            namespace_filter=cfg.namespace_filter,
-            exclude_orgs=off,
-        )
+        rows, refused = await _claim(cfg, ch, off)
         groups = order_within_namespace(rows)
         # A group can still raise (its mark_done / mark_error insert failing).
         # Wait for every group before failing the pass: a bare gather raises on
         # the first error and leaves the other namespaces replaying outside
         # the pass, into the next one, with their errors never retrieved.
         outcomes = await asyncio.gather(
-            *(_replay_group(g) for g in groups.values()), return_exceptions=True
+            *(_replay_group(g, refused) for g in groups.values()), return_exceptions=True
         )
         errors = [o for o in outcomes if isinstance(o, BaseException)]
         for (org, ns), o in zip(groups, outcomes, strict=True):

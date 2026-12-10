@@ -353,7 +353,7 @@ async def test_claim_mirrors_every_column_and_leases() -> None:
     ch = StubCH()
     ch.query_all_returns = [[_stored_row()]]
     before = datetime.now(UTC)
-    claimed = await q.claim_batch(limit=5, lease_seconds=600, ch=ch)
+    claimed = await q.claim_batch(limit=5, lease_seconds=600, ch=ch, exclude_orgs=())
     assert len(claimed) == 1
     row = claimed[0]
     assert tuple(row.keys()) == q.COLUMNS
@@ -373,7 +373,7 @@ async def test_claim_mirrors_every_column_and_leases() -> None:
 @pytest.mark.asyncio
 async def test_claim_empty_queue_writes_nothing() -> None:
     ch = StubCH()
-    assert await q.claim_batch(limit=5, lease_seconds=1, ch=ch) == []
+    assert await q.claim_batch(limit=5, lease_seconds=1, ch=ch, exclude_orgs=()) == []
     assert ch.inserts == []
 
 
@@ -1288,6 +1288,46 @@ async def test_a_held_replay_is_marked_held_with_its_reason_until_its_hold_ends(
     assert timedelta(seconds=hold - 1) < left <= timedelta(seconds=hold + 1)
 
 
+@pytest.fixture
+def at_limit(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Org `o` under the ClickHouse authority, with a memories limit of 1."""
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    org_quota.set_limit("o", org_quota.MEMORIES, 1)
+    yield org_quota
+    org_quota.reset()
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_after_the_extraction_spends_an_attempt(
+    monkeypatch: pytest.MonkeyPatch, at_limit: Any
+) -> None:
+    from server.core.errors import QuotaExceededError
+
+    # The org had room for one more: the extraction ran and its facts did not fit.
+    error = QuotaExceededError("memories", 1, 0, 3, None)
+    ch = _replaying(monkeypatch, error)
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    written = ch.inserts[-1][1][0]
+    assert (res.skipped, res.failures) == (0, ["q1: failed"])
+    assert (q.status_of(written), written["attempts"]) == (q.STATUS_FAILED, 3)
+    assert written["last_error"] == f"QUOTA_EXCEEDED: {error.message}"
+
+
+@pytest.mark.asyncio
+async def test_an_org_with_no_room_makes_no_extraction_call(
+    monkeypatch: pytest.MonkeyPatch, at_limit: Any
+) -> None:
+    ch = _replaying(monkeypatch, AssertionError("the extraction ran"))
+    at_limit.record("o", at_limit.MEMORIES, 1)
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    written = ch.inserts[-1][1][0]
+    assert (res.skipped, res.failures) == (1, [])
+    assert written["last_error"].startswith("held: QUOTA_EXCEEDED: this org holds 1 live memories")
+
+
 class _Queue:
     """loom.memory_extraction_queue as the claim reads it: each row's newest version,
     the waiting rows past their lease, less every enqueuer, namespace and user with
@@ -1354,7 +1394,7 @@ async def test_the_claim_takes_other_work_while_an_enqueuer_is_held() -> None:
             _queued("b-2", "process:sa:t:agent-b", 3),
         ]
     )
-    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=table)
+    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=table, exclude_orgs=())
     assert [r["queue_id"] for r in claimed] == ["b-1"]  # not agent-a's, which would be held
     sql = table.sql[0]
     assert "startsWith(last_error, 'held: ') AND lease_until >= now64(3)" in sql
@@ -1363,7 +1403,7 @@ async def test_the_claim_takes_other_work_while_an_enqueuer_is_held() -> None:
         == 2
     )
     table.rows["a-held"]["lease_until"] = datetime.now(UTC) - timedelta(seconds=1)
-    claimed = await q.claim_batch(limit=3, lease_seconds=600, ch=table)
+    claimed = await q.claim_batch(limit=3, lease_seconds=600, ch=table, exclude_orgs=())
     assert [r["queue_id"] for r in claimed] == ["a-held", "a-next", "b-2"]  # the hold is over
 
 
@@ -1401,7 +1441,7 @@ async def test_a_payload_only_enqueuer_waits_without_holding_another_enqueuer(
             return run(setup, sql, params)
 
     ch = NativeQueue()
-    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=ch)
+    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=ch, exclude_orgs=())
     assert [row["queue_id"] for row in claimed] == ["b-next"]
     assert [row["queue_id"] for row in ch.inserts[0][1]] == ["b-next"]
 

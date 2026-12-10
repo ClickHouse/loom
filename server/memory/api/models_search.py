@@ -200,6 +200,12 @@ class MemorySearchInput(BaseModel):
     # context.pack) set it; memory.search leaves it off for benches and SDK
     # callers.
     quality_filter: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Keep only memory rows that a person other than their writer attested at their
+    # current content. Applied before the result cut and on every page. Hits that are not
+    # memory rows (chunks, digests, summaries, derived rows) are not served. Not combinable
+    # with `as_of`, `known_as_of`, `recent_first`, `anchor_first`, `bodies` `unit` or
+    # `source`, or `legs` without `memory`.
+    reviewed_only: bool = False
     # How far this read may reach inside each namespace:
     #   "namespace"   — every row the token can access (membership is the read
     #                   boundary; the default).
@@ -638,6 +644,9 @@ class _MemorySearchHit(BaseModel):
     _code_ranked_down: bool = False
     # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
     _code_settled: bool = False
+    # Under `reviewed_only`: the review check passed this row on its current head. Never on
+    # the wire and not parked: each page checks its rows again.
+    _reviewed: bool = False
 
     memory_key: str
     memory_type: MemoryType
@@ -892,7 +901,9 @@ class MemorySearchOutput(BaseModel):
     namespaces_searched: list[str] = Field(default_factory=list)
     # Namespaces of the caller the fan-out did not read because it stops at
     # `memory_search_fanout_max_namespaces`, or under taken_up the taken-up
-    # namespaces after the third; address one by name to search it.
+    # namespaces after the third and those of the first three past
+    # `search_scope_ceiling_rows`; address one by name to search it, narrowed
+    # where it is past the ceiling.
     namespaces_skipped: list[str] = Field(default_factory=list)
     # Distinct memories in the fused pool before the top_k cut
     # ("showing 10 of 124"); the handle that serves the next slice when the

@@ -103,6 +103,11 @@ worker then applies the writer's `on_expire` as a new version:
 | `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05). |
 | `anonymize`           | The value is replaced by a marker and embeddings dropped; the row stays as proof it existed.                                 |
 
+Under the ClickHouse authority the sweep leaves out a namespace with its own
+`retention_days`: that namespace's table TTL deletes its rows at their `expires_at`.
+Under the Postgres authority no TTL deletes memory, and the sweep acts on every expired
+row.
+
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expired`
 (admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
@@ -206,10 +211,64 @@ The `retention_reconcile` worker applies the last two rows as one idempotent
 `ALTER TABLE … MODIFY TTL` per table, per `(org, namespace)` when overrides exist, and
 removes a table's TTL once no namespace and no deployment window is left on it. On
 `loom.memory` the TTL keys on `coalesce(expires_at, created_at)`, so a writer's expiry
-wins.
+wins. The ALTER is a metadata change, sent at the next pass whatever mutations the table
+is running, so a lengthened window holds within `retention_reconcile_interval_seconds`.
 
-- **A table TTL deletes physically** at the part's next merge. There is no restore
-  window, and tombstones age out with the rows they hide.
+Every row of these tables (but `audit_log`) also records the retention in force when it
+was written: its namespace's `retention_days` and `warm_days`, and its org's default.
+Writers read them per batch from a cache that follows a change within
+`LOOM_NAMESPACE_RETENTION_CACHE_TTL_S`, and a write fails rather than store a row whose
+stamps could not be read. A copy into another namespace, `knowledge.move` included, takes
+its target's.
+
+On a ClickHouse-only deployment, the default, the TTLs keep naming each namespace, so a
+change reaches existing rows at the next pass. A lowering's rows leave at the TTL merge
+that follows the recalculation below: within about a day on the event ledgers, 4 hours
+elsewhere. Each namespace with its own `retention_days` or `warm_days` adds a branch to
+every table's TTL, so their number is bounded by the server's `max_query_size` (256 KiB by
+default: a few thousand namespaces, fewer with long names or tiering).
+`namespace.register` answers 409 for a value that would render a table's TTL past it, and
+a TTL the server refuses shows on `loom.retention.ttl_unapplied`
+([monitoring](../../operations/monitoring.md#retention-restamp-behind)). Under the
+Postgres memory authority, the mode for many tenants, a table's TTL reads the stamps
+instead, once the `retention_backfill` worker has set every row's stamps from the
+directory; the clause then has the same size for any number of namespaces. There:
+
+- **An org default.** `org.set_retention` (an org admin) sets the retention of every
+  namespace of the org without its own `retention_days`; `org.retention` reads it. It
+  answers 409 on a ClickHouse-only deployment and while a process of an older build is
+  live. A table whose backfill still runs applies the default at the next reconcile pass.
+- **A lengthening holds at the next pass.** The TTL holds the rows of a lengthened
+  namespace, or of a lengthened org default's namespaces, at the new value until their
+  restamp. The hold list is bounded: past `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` namespaces
+  of one org, or past 2,000 namespaces or 2,000 org defaults on a table, a lengthening
+  answers 503 with a Retry-After until the next hold restamp. An org that lengthens many
+  namespaces at once sets its default instead. Lengthenings made while a table's backfill
+  runs are not bounded; if they pass a cap, the table keeps the TTL that names each
+  namespace until its restamps empty the list.
+- **A lowering reaches existing rows within about two days.** The `retention_restamp` worker
+  writes a change onto the rows written before it: a lightweight `UPDATE` at most once
+  per `LOOM_RETENTION_RESTAMP_INTERVAL_S` per table, taking at most
+  `LOOM_RETENTION_RESTAMP_PAIRS_PER_ORG` namespaces of one org per run, after a delay
+  that lets every row stamped from the old value land. The recalculation below follows
+  it, and the rows leave at the TTL merge it schedules: about 49 hours at the defaults
+  on `agent_events` and `agent_events_private`, and about 29 on the other tables.
+  `namespace.register` and `org.set_retention` answer the estimate as
+  `retention_applies_by`. Rows written after the change follow it within the cache TTL.
+
+After a namespace's window is shortened and its TTL is on the table, the
+`retention_recalc` worker runs
+`ALTER TABLE … MATERIALIZE TTL IN PARTITION` on each partition holding the namespace's
+rows. A part's recorded expiry otherwise stays the one from before the change, and
+automatic TTL merges would not pick those rows until the part merged for another reason.
+`warm_days` needs a managed table whose storage policy has the warm volume:
+`namespace.register` refuses it with 422 where none has, as on ClickHouse Cloud.
+
+- **A table TTL deletes physically** at the part's next TTL merge. ClickHouse runs one
+  per partition at most every `merge_with_ttl_timeout`: a day on `agent_events` and
+  `agent_events_private`, 4 hours by default on the other tables. A row may stay up to
+  that long past its expiry; erasure, not retention, is the deletion guarantee. There is
+  no restore window, and tombstones age out with the rows they hide.
 - **An Undo holds while its record does.** The conflict resolver honours a person's Undo
   of a retirement by its `memory.unsupersede` row in `audit_log`. With an `audit_log` TTL
   shorter than a pair's life, an aged-out Undo stops holding, and the resolver may judge
@@ -232,8 +291,10 @@ has no warm tier.
   `retention_window` gap.
 - **Reads apply the same expression.** A version past the window is not served from the
   moment the window passes, whether or not a merge has removed its row. Setting a window
-  is a metadata change: a row already past it leaves at its part's next merge, or when an
-  operator runs `ALTER TABLE loom.memory_versions MATERIALIZE TTL`.
+  is a metadata change: a row already past it leaves at its part's next TTL merge. An
+  operator's `ALTER TABLE loom.memory_versions MATERIALIZE TTL` recalculates each part's
+  recorded expiry (`materialize_ttl_recalculate_only`) and leaves the deletion to that
+  merge.
 - **Removing the window removes the TTL** at the next `retention_reconcile` pass.
   Versions no merge had removed are served again, and the coverage of a read at another
   time names no window. A `namespace.rollback` then plans the removal of a head whose

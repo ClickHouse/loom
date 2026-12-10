@@ -249,6 +249,18 @@ supervisor runs them. Procedures are in [deployment](../operations/deployment.md
 | Retrieval and storage      | ClickHouse compute, memory and storage                     | Rows scanned per tenant read; merge pressure under ingest                 |
 | Providers                  | Provider quota and batch sizes                             | Provider rate limits; `loom.embed.pending` shows the embedding backlog    |
 
+Those tiers hold in both deployment modes. A ClickHouse-only deployment, the default for
+smaller deployments, scales by ClickHouse compute, memory and storage and by more web
+replicas; past one ClickHouse service and one worker supervisor its next step is the move
+to the Postgres authority, which lands with `loom authority migrate --apply`, not available
+in this build ([authority migration](authority-migration.md#status)). Under the Postgres
+authority with a router, a deployment also grows by cells: each cell is a whole deployment
+with its own Postgres and ClickHouse, and a later cell places its own configured, JIT and
+end-user orgs ([cells](cells.md#a-later-cells-attach)). Created orgs go to the open cell
+with the most room among the first cell and the later cells that, like it, sign in with
+passwords, and stay on the first cell when it signs in through an IdP
+([where new orgs go](cells.md#where-new-orgs-go)).
+
 ### Web tier
 
 | Knob                             | Effect                                                                                                                                                                                                                                       |
@@ -309,9 +321,40 @@ A fresh `bench-…` namespace is classed `bench`, so a load test does not starve
 ### Rate limits
 
 `server/core/ratelimit.py` keeps token buckets per (namespace, op class) and per (org, op
-class); the org tier is three times the namespace tier. An optional per-actor tier takes a
-fraction of the namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). A call must
-pass every bucket, and a refusal decrements none.
+class); the org tier is three times the namespace tier. A subject tier per (org,
+credential, op class) takes a fraction of the org bucket (`LOOM_RATELIMIT_SUBJECT_FRACTION`,
+default 1.0, the org bucket's size). An optional per-actor tier takes a fraction of the
+namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). A call must pass every
+bucket, and a refusal decrements none.
+
+A call draws its buckets in two charges:
+
+- **Early, from the token.** Once the token is verified and the body parsed, and before
+  session protection, branch resolution, validation, authorization or the MCP screen read
+  or write anything, the call draws its org bucket and its credential's subject bucket,
+  both or neither. The class is what is known without a read (the token claim, the cached
+  registry class, the request's hint or bench prefix). An early refusal is ledgered with
+  the token's identity and no body; on MCP it is a tool result at once, with no
+  server-side wait.
+- **Late, after authorization.** The namespace and actor buckets, drawn before the
+  `namespace.restricted_access` audit row and the first-write registration, so a call the
+  namespace tier refuses leaves neither. An op that names no namespace draws nothing late,
+  except the org bucket of a wildcard-org token (below).
+
+A call refused before its handler starts gets its org token back; the subject token stays
+spent, paying for the gate work the call caused. A token that earns only refusals
+therefore empties its own subject bucket and leaves its org's full, and a client retrying
+into one empty namespace spends no org budget the org's other namespaces draw.
+
+The credential is the bearer's own subject: an end-user issuer for its users' tokens, so an
+issuer rotating user ids shares one bucket. A trusted caller (`LOOM_TRUSTED_CALLERS`) acting
+for its users draws no subject bucket, and its refused calls keep their org token, so its
+org bucket bounds every call it relays, admitted or not. A wildcard-org service account
+draws only its subject bucket early, and its org bucket in the late charge against the
+target org, whether or not the op names a namespace. With auth off there is no subject tier.
+
+`knowledge.upload`, `knowledge.download` (as `knowledge.get`), `task.watch` (as
+`task.updates`, once per stream) and the assistant's chat route take the same two charges.
 
 | Op class                    | Covers                                                                                                                                                                                                                                                                                                                                                       | Capacity | Refill / s |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- | ---------- |
@@ -339,6 +382,10 @@ These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
   memory-mapped file (`LOOM_RATELIMIT_SHARED=auto`, `LOOM_RATELIMIT_SHARED_PATH`,
   `LOOM_RATELIMIT_SHARED_SLOTS`). `/v1/health` reports `ratelimit.backend`.
 - **Fail open.** A limiter error admits the call and is counted.
+- **Bounded.** A process on its own buckets keeps at most 10,000 per tier and evicts the
+  least recently used; the shared table evicts the least recently used slot in its probe
+  window and keeps a per-process memo of at most 10,000 keys. Past the live capacity the
+  org and subject tiers are approximate for keys active within their refill time.
 
 **Why local buckets:** a ClickHouse round trip per admission would put the database on
 every request's path to protect the database.
@@ -421,18 +468,98 @@ a batch or time budget per pass (for example `embedding_worker` embeds up to 100
 and the deadline above. A pass that routinely hits its deadline means the workers
 container needs more CPU or the provider more quota.
 
+### Process admission
+
+Each server process caps what it takes at once (`server/core/admission.py`, applied to
+every request by `server/transport/body_limit.py`). A request over a cap gets 429
+`SERVER_BUSY` with a jittered `Retry-After` of 1 to 3 s and runs nothing. The Python,
+TypeScript, Go, Rust and Ruby SDKs resend it for any op, as any 429; the Java and .NET SDKs
+raise it with `retry_after`. Health checks take nothing.
+
+| Pool         | Setting (default)                                                                             | Counts                                                                                                                                                                                                                               |
+| ------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Requests     | `LOOM_MAX_IN_FLIGHT_REQUESTS` (512)                                                           | Every request that is not held, an upload or a `POST /mcp`, until its last byte is sent; on `/mcp`, each JSON-RPC entry of a batch for its own run                                                                                   |
+| Held calls   | `LOOM_MAX_IN_FLIGHT_HELD` (1024)                                                              | `task.watch`, assistant answers and `knowledge.download` for as long as they stream; `task.pull` and `task.updates` with `wait_seconds` above 0, once their input validates; an MCP call while it waits out its namespace rate limit |
+| Body bytes   | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` (192 MiB)                                                     | A JSON body's bytes as they arrive (a chunked one in 1 MiB steps until its last chunk, then its size), then its parsed size before it is parsed                                                                                      |
+| Upload bytes | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` (0: one `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` file at its peak) | `knowledge.upload` bodies at 5x their size, their measured peak with headroom                                                                                                                                                        |
+| Uploads      | `LOOM_MAX_IN_FLIGHT_UPLOADS` (4; 1 on Loom Lite)                                              | `knowledge.upload` calls reading or storing a body                                                                                                                                                                                   |
+
+- **Held calls have their own pool** because they last: a long-poll waits up to 30 s and
+  a stream up to 10 minutes, re-reading ClickHouse every few seconds. In the request pool,
+  agents waiting on their inboxes would refuse every other op. When the held pool is full
+  a long-poll keeps its request slot and waits there; it is never refused or cut to an
+  immediate answer, which would turn each client's inbox loop into back-to-back calls. A
+  stream past the pool gets 429.
+- **A JSON body reserves its parsed size.** The parsed objects and the validated model
+  outweigh the wire for small values (over 100x for a list of empty items), so before
+  parsing the transport tops the reservation up to 3x the wire plus 320 bytes per JSON
+  value, counted from the body's `,`, `[`, `{` and `:` bytes. Both constants are measured
+  by `tests/unit/test_admission.py`. A body whose reservation exceeds the whole pool gets
+  413 `PAYLOAD_TOO_LARGE`: at the defaults, a body with more than about 600,000 values.
+  The op transports, the assistant route, OAuth client registration and SCIM reserve it;
+  the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
+- **Uploads have their own byte pool**, so concurrent uploads can refuse only other uploads.
+  The peak factor is measured on the process's resident high-water mark against a ClickHouse
+  server by `tests/integration/test_upload_peak_memory.py`, which holds chDB to the same
+  factor where chdb is installed. A file larger than the pool allows gets 413; at the
+  default the pool admits one full-size file per process, or several smaller.
+- **Bytes are reserved when the route first reads the body**, which an op route and an
+  upload do after verifying the bearer; `POST /mcp` reads its body first, to know whether
+  its methods need a token. A body that stalls keeps its reservation; the bundled proxy
+  buffers request bodies, and Loom Lite listens on loopback.
+- **A request made inside an admitted one** (an assistant's tool call through the
+  in-process transport) takes no slot, reserves no bytes and takes no tenant slot, so an
+  answer admitted once is not refused at a later tool call. Its rate limits still apply.
+- **Memory.** At startup the server warns, and still starts, when the two byte pools exceed
+  half of a process's share of memory: the cgroup limit (else MemTotal) over the web
+  workers, or on chDB half of it, the other half being the engine's. The defaults, 192 MiB
+  and 5x 64 MiB, take half of the 1 GiB the image sizes each web process by, so a stock
+  image does not warn. The pools bound request bodies, not what a handler builds from them.
+- **Telemetry.** `loom.admission.in_use` (by pool) and `loom.admission.refused_total` (by
+  reason: the pool, or `too_large` for a 413).
+
+### Tenant slots
+
+Each process also counts every org's calls (`server/core/tenant_slots.py`), so one org
+cannot take a process's pools. A call over its org's share gets 429 `RATE_LIMITED`.
+
+| Count      | Per process                                                                                                                    | Counts                                                                                                                    |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| Requests   | `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` (256) over replicas × web workers, at least `LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS` (16) | Every call that is not held, from its early rate charge until it ends (on MCP, each `tools/call` entry), uploads included |
+| Held calls | `LOOM_TENANT_MAX_CONCURRENT_HELD` (256) over replicas × web workers, at least 1                                                | `task.watch` and `knowledge.download` until their last byte, assistant answers, and long-polls moved to the held pool     |
+
+- **Held calls do not take request slots.** An org whose agents wait on their inboxes keeps
+  its whole request share for its other ops. A long-poll moves only when both its
+  process's held pool and its org's held share have room; otherwise it waits as a
+  request and is never refused. A stream past its org's held share gets 429.
+- **The held share's floor is one, not 16,** because each held call re-reads ClickHouse
+  every 2 s while it waits and is charged once: one org's held re-reads come to at most
+  the larger of `LOOM_TENANT_MAX_CONCURRENT_HELD` and the process count, over 2, reads per
+  second across the deployment. Across
+  all orgs the bound is `LOOM_MAX_IN_FLIGHT_HELD` × processes / 2; a watch of a busy
+  inbox reads again at once only after a read that returned events.
+- **The request share has a floor** because the org and subject rate tiers bound an org's
+  request rate across the deployment; the floor only bounds how many run at once. An
+  org's deployment-wide in-flight bound is the larger of
+  `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` and 16 × processes (5,120 across 320 processes),
+  while on each process it holds at most 16 of the 512 request slots. A strict
+  deployment-wide count would put a store round trip before every op.
+- At one replica the shares are 256, 64 and 32 per org at 1, 4 and 8 web workers. On a
+  single process four orgs at their held share fill the 1024 held slots; past that a
+  long-poll waits as a request and a stream gets 429 `SERVER_BUSY`.
+
 ### Batch sizes and queues
 
-| Path                              | Bound                                                                                                      |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it                                                            |
-| `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200) |
-| `memory.bulk_get`                 | Up to 1000 keys                                                                                            |
-| `memory.set_from_messages`        | Up to 400 messages                                                                                         |
-| Embedding requests                | Up to 100 inputs per provider request (OpenAI, Gemini)                                                     |
-| `agent_events` emitter            | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                      |
-| Events stream (budget violations) | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                |
-| Worker status rows                | Flushed every 15 s or 200 rows                                                                             |
+| Path                              | Bound                                                                                                                         |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it, or above the body pool once parsed ([process admission](#process-admission)) |
+| `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                    |
+| `memory.bulk_get`                 | Up to 1000 keys                                                                                                               |
+| `memory.set_from_messages`        | Up to 400 messages                                                                                                            |
+| Embedding requests                | Up to 100 inputs per provider request (OpenAI, Gemini)                                                                        |
+| `agent_events` emitter            | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                                         |
+| Events stream (budget violations) | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                                   |
+| Worker status rows                | Flushed every 15 s or 200 rows                                                                                                |
 
 ### Vector cost
 
@@ -497,7 +624,9 @@ the vector scans every other org waits on. Three bounds keep that cost per tenan
   the refused search. It is judged on the flag's count, so a process's first such search,
   or one after a failed count, serves. Deletes keep tombstone rows and do not bring a
   namespace back under the line; an org admin's `erasure.request` over a `namespace_list`
-  with `purge: true` does, and a narrowed read serves either way. Ops that search inside,
+  with `purge: true` does, and a narrowed read serves either way. A search with
+  `namespace_scope: taken_up` that reads its namespaces whole does not read a taken-up
+  namespace past the ceiling, on the same count, and names it in `namespaces_skipped`. Ops that search inside,
   such as `memory.ask` and `context.pack`, are not refused. The dashboard's header search
   and a Memories search with no agent filter read the whole namespace, so past the line
   the header search says to filter the Memories list by agent and the Memories list shows
@@ -521,14 +650,15 @@ server:
 
 ### What to scale
 
-| Signal                                                          | Scale                                                     |
-| --------------------------------------------------------------- | --------------------------------------------------------- |
-| Web CPU high, request p99 rising, ClickHouse answering fast     | Web replicas or `LOOM_WEB_WORKERS`                        |
-| `loom.ch.pool.waiters` and `OVERLOADED` rising, ClickHouse fast | `LOOM_CH_POOL_MAXSIZE`, or more replicas                  |
-| `BACKEND_TIMEOUT` and slow `system.query_log` entries           | ClickHouse compute, or smaller namespaces per read        |
-| `loom.embed.pending` rising                                     | Embedder throughput (provider quota)                      |
-| `loom.worker.consecutive_failures` or pass durations growing    | The workers container's CPU and memory                    |
-| Merge pressure, memory errors under ingest                      | ClickHouse compute and memory, or lower write concurrency |
+| Signal                                                                                      | Scale                                                                                                                               |
+| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Web CPU high, request p99 rising, ClickHouse answering fast                                 | Web replicas or `LOOM_WEB_WORKERS`                                                                                                  |
+| `loom.ch.pool.waiters` and `OVERLOADED` rising, ClickHouse fast                             | `LOOM_CH_POOL_MAXSIZE`, or more replicas                                                                                            |
+| `BACKEND_TIMEOUT` and slow `system.query_log` entries                                       | ClickHouse compute, or smaller namespaces per read                                                                                  |
+| `loom.embed.pending` rising                                                                 | Embedder throughput (provider quota)                                                                                                |
+| `loom.worker.consecutive_failures` or pass durations growing                                | The workers container's CPU and memory                                                                                              |
+| Merge pressure, memory errors under ingest                                                  | ClickHouse compute and memory, or lower write concurrency                                                                           |
+| A cell's Postgres connections or storage near its budget (Postgres authority with a router) | Limit or close the cell as [the connection budget](../operations/postgres.md#when-a-cell-nears-its-budget) says, then attach a cell |
 
 The metrics are described in [monitoring](../operations/monitoring.md).
 
@@ -548,6 +678,14 @@ The metrics are described in [monitoring](../operations/monitoring.md).
 - **Namespace size drives read latency**, because vector reads scan the namespace's rows
   with no vector index.
 - **Single-node ClickHouse OSS** has no replication and no failover.
+- **A ClickHouse-only deployment** has one ClickHouse service and no cells; the move to the
+  Postgres authority, after which cells apply, needs `loom authority migrate --apply`,
+  which this build does not have ([authority migration](authority-migration.md#status)).
+- **The first cell takes every created org** (`org.create`, self-service sign-up) under the
+  Postgres authority with a router when it signs in through an IdP, or every later cell
+  does, so there it is limited with headroom, never closed. Otherwise created orgs go to
+  the open password cells by room. No org moves between cells once placed
+  ([connection budget](../operations/postgres.md#when-a-cell-nears-its-budget)).
 
 ## Knowledge restore
 

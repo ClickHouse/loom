@@ -77,7 +77,7 @@ def test_observe_extract_selects_no_session_of_a_switched_off_org() -> None:
     )
     switch_off("acme")
     sessions = asyncio.run(
-        w.find_ready_sessions(w.ObserveExtractConfig(max_sessions_per_pass=1), ch=ch)
+        w.find_ready_sessions(w.ObserveExtractConfig(max_sessions_per_pass=1), ch=ch, refused=())
     )
     assert _excludes(ch, "acme") and [s["org"] for s in sessions] == ["beta"]
 
@@ -139,8 +139,8 @@ def test_reflection_distillation_judges_and_contrasts_no_switched_off_org() -> N
     cfg = so.DistillConfig()
     result = so.DistillResult()
     switch_off("acme")
-    asyncio.run(so.label_sessions(ch, object(), cfg, result))
-    asyncio.run(so.distil_contrasts(ch, object(), cfg, result))
+    asyncio.run(so.label_sessions(ch, object(), cfg, result, refused=()))
+    asyncio.run(so.distil_contrasts(ch, object(), cfg, result, refused=()))
     assert len(ch.sent) == 2 and _excludes(ch, "acme")
 
 
@@ -222,6 +222,7 @@ def test_an_org_switched_off_mid_code_recovery_pass_keeps_its_stubs_and_attempts
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            refused=[],
         )
     )
     assert embedded == 1 and result.failed == 0 and result.poisoned == 0
@@ -507,6 +508,7 @@ def test_a_switch_gone_stale_mid_code_recovery_pass_writes_nothing() -> None:
                 text_of=lambda r: r["text"],
                 max_attempts=5,
                 result=result,
+                refused=[],
             )
         )
     assert repo.rows == [] and result.failed == 0 and result.poisoned == 0
@@ -691,6 +693,7 @@ def test_a_switch_gone_stale_mid_reembed_stops_the_page_before_its_write() -> No
         model_name, dim = "m", 2
 
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            await customer.require()  # as every sender does first
             raise AssertionError("no model call on a stale switch")
 
     class _CH:
@@ -720,7 +723,7 @@ def test_the_period_digest_selects_no_identity_of_a_switched_off_org() -> None:
     switch_off("acme")
     rows = asyncio.run(pd._fetch_namespaces(ch, pd.PeriodDigestConfig()))
     assert [r["org"] for r in rows] == ["beta"] and _excludes(ch, "acme")
-    assert "NOT has({off:Array(String)}, s.org)" in ch.sent[0][0]
+    assert "s.org NOT IN {off:Array(String)}" in ch.sent[0][0]
 
 
 def test_code_ingest_runs_no_repository_of_a_switched_off_org(monkeypatch) -> None:

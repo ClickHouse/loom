@@ -1,6 +1,6 @@
 # Copy rules
 
-A copy rule is a namespace's saved criteria for copying memories into it from another namespace of the same org. It names the source namespace, typed conditions, the person who owns it and whether it is enabled. This page describes what a rule stores, who may save, list, delete, preview and run one, the schedule its owner consents to and the worker that runs it, how a rule is evaluated, what a run writes, who reads a run's record, the record of a rule's last unattended run, the tables, erasure and the rolling-upgrade gates.
+A copy rule is a namespace's saved criteria for copying memories into it from another namespace of the same org. It names the source namespace, typed conditions, the person who owns it and whether it is enabled. This page describes what a rule stores, who may save, list, delete, preview and run one, the schedule its owner consents to and the worker that runs it, how a rule is evaluated, what a run writes, who reads a run's record, the record of a rule's last unattended run, a statement that counts the copies a person removed, the tables, erasure and the rolling-upgrade gates.
 
 A stored rule copies nothing: it is configuration. One operation evaluates a rule, `memory.copy_rule.run`. By default it answers what the rule would propose without writing a memory. With `dry_run: false` the rule's owner runs it, or a service account runs it once its owner consented to a schedule, and each new match becomes a proposal in the destination that another administrator decides. A worker makes that same run of each scheduled rule when it is due.
 
@@ -16,18 +16,28 @@ Neither end is a collection, a personal collection, or the namespace of a docume
 
 Every condition a rule states must hold for a memory to be selected.
 
-| Condition             | Selects                                                                                               |
-| --------------------- | ----------------------------------------------------------------------------------------------------- |
-| `memory_type`         | Memories of that type. `profile` and `definition` are refused.                                        |
-| `key_prefix`          | Memories whose key starts with the prefix, at most 256 characters.                                    |
-| `tags_all`            | Memories carrying every tag listed, at most 50.                                                       |
-| `tags_any`            | Memories carrying at least one tag listed, at most 50.                                                |
-| `pinned`              | Pinned memories. Only `true` is accepted.                                                             |
-| `verified`            | Verified memories. Only `true` is accepted.                                                           |
-| `updated_within_days` | Memories updated within that many days, 1 to 3650. It narrows a rule and does not make one by itself. |
-| `agent`               | Memories one agent label of the source wrote. It narrows a rule and does not make one by itself.      |
+| Condition             | Selects                                                                                                                                                                     |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory_type`         | Memories of that type. `profile` and `definition` are refused.                                                                                                              |
+| `key_prefix`          | Memories whose key starts with the prefix, at most 256 characters.                                                                                                          |
+| `tags_all`            | Memories carrying every tag listed, at most 50.                                                                                                                             |
+| `tags_any`            | Memories carrying at least one tag listed, at most 50.                                                                                                                      |
+| `pinned`              | Pinned memories. Only `true` is accepted.                                                                                                                                   |
+| `verified`            | Verified memories. Only `true` is accepted.                                                                                                                                 |
+| `updated_within_days` | Memories updated within that many days, 1 to 3650. It narrows a rule and does not make one by itself.                                                                       |
+| `agent`               | Memories one agent label of the source wrote. It narrows a rule and does not make one by itself.                                                                            |
+| `served_to`           | Memories whose current content was served to at least `readers` readers other than the writer within `within_days` days. It narrows a rule and does not make one by itself. |
 
-A rule states at least one of the first six, so it never selects a whole namespace or everything one agent wrote. `memory_type`, `key_prefix`, `tags_all` and `tags_any` have the meaning of the same fields of a `memory.apply` filter.
+A rule states at least one of the first six, so it never selects a whole namespace, everything one agent wrote or everything that was read.
+
+`served_to` is an object with two required numbers, `readers` (1 to 20) and `within_days` (1 to 90), and no other key. It reads the source namespace's [read receipts](read-receipts.md) of kind `memory`:
+
+- A reader is the user a read ran as, else the token's subject, in lower case. One reader who read ten times is one reader, and every receipt counts, whichever client made the read.
+- The memory's writer is left out. The writer is the subject of the memory's `actor`, compared in lower case and without its kind (`human:alice` wrote, `alice` read). A memory a pipeline wrote has no writer to leave out.
+- Only receipts of the memory's current content count: a receipt carries the content hash that was served, so a read of an earlier content of the key does not count, and neither does a receipt that recorded no hash.
+- The window ends at the evaluation and is measured to the second. Receipts are kept longer than the longest window.
+
+Being served is a signal of use. It accepts nothing and verifies nothing: a run still only proposes. A user erasure that removes a reader's receipts lowers the count, so a memory may stop matching; a copy already accepted is then listed among the copies whose source stopped matching. `memory_type`, `key_prefix`, `tags_all` and `tags_any` have the meaning of the same fields of a `memory.apply` filter.
 
 An unknown condition is refused. The conditions are stored as JSON with only the stated fields, the tags sorted and without repeats, and the keys in order, so two bodies that select the same memories store the same text.
 
@@ -42,7 +52,7 @@ A rule whose stored conditions this build cannot parse, such as one that a later
 | `memory.copy_rule.delete` | writer | Deletes a rule. No memory is deleted.                                                                                                                                                                                                                                                       |
 | `memory.copy_rule.run`    | writer | Previews what a rule would propose, memory by memory (see [evaluation](#evaluation)), and writes no memory. With `dry_run: false`, [runs](#run) the rule for its owner, or for a service account when its schedule is live and due ([runs with nobody present](#runs-with-nobody-present)). |
 
-All four are experimental. Over MCP, `memory.copy_rule.list` and `memory.copy_rule.run` are called by name through `loom_op`; `set` and `delete` answer `OP_NOT_ON_MCP`, because a person saves and deletes a rule. The dashboard's Copy rules tab calls all four: a writer previews a rule there and its owner runs the previewed revision ([Copy rules](../features/dashboard.md#copy-rules)). A token whose read scope is narrowed below the namespace is refused all four.
+All four are experimental. Over MCP, `memory.copy_rule.list` and `memory.copy_rule.run` are called by name through `loom_op`; `set` and `delete` answer `OP_NOT_ON_MCP`, because a person saves and deletes a rule. The dashboard's Copy rules tab calls all four: a writer previews a rule there and its owner runs the previewed revision ([Copy rules](../features/dashboard.md#copy-rules)). A token whose read scope is narrowed below the namespace is refused all four. [Every action on every surface](../features/namespaces-and-sharing.md#every-action-on-every-surface) lists what MCP, the SDKs, the CLI and the dashboard offer for each action.
 
 ### Who may save
 
@@ -146,6 +156,7 @@ The call checks, in this order:
 1. The rule exists and is not deleted. Otherwise 404 `RESOURCE_NOT_FOUND`.
 2. This build can parse the stored conditions. Otherwise 422 `VALIDATION_FAILED`, and no memory is read.
 3. The caller can read the source namespace. This is checked on every call: the grant that let the owner save the rule may be gone, and the caller need not be the owner. Otherwise 403 `AUTH_INSUFFICIENT`, with no count. A call admitted to a restricted source leaves the restricted-access audit row.
+4. Read receipts are on (`read_receipts_enabled`), for a rule that holds `served_to`. Otherwise 422 `VALIDATION_FAILED` with `reason: usage_unavailable`, and no memory is read: with no receipt recorded the rule would read as one nothing matches.
 
 Then it reads memory three times: the candidates, the destination's rows at their keys, and the copies the rule's runs wrote. Under the Postgres memory authority the reads start once ClickHouse holds every write committed in the two namespaces, or the call answers 503. A read that fails fails the call: no answer is built from a part of them.
 
@@ -167,6 +178,15 @@ Each condition has one definition, evaluated in ClickHouse for the read and in P
 | `verified`            | Its attestation binds its current content hash, the attesting actor is a person (`human:`), and that actor is not the actor who wrote the memory. |
 | `updated_within_days` | Its `updated_at` is at most that many days before the call.                                                                                       |
 | `agent`               | Its agent label equals the value.                                                                                                                 |
+
+`served_to` is not in that table: it is judged from receipts, never from the memory's own columns, in two reads of `loom.read_receipts` that only a rule holding the condition makes.
+
+1. The candidates statement gains one predicate: the memory's key and current content hash are among the pairs that at least `readers` readers were served in the window. The count there includes the writer and is kept to 20 names a pair, so it selects a superset. The bound of 1,000 candidates applies after it. So a rule is `truncated`, and its run refused as `rule_too_wide`, when more than 1,000 memories have enough readers with their writer counted, even when fewer meet the condition. The read covers the source namespace's memory receipts in the monthly parts of the window, and only those under the rule's `key_prefix` when it states one: the prefix is a range of the receipts' sort key.
+2. One keyed read then names the readers of each candidate's key and content hash, at most 21 a pair, which decides 20 readers other than the writer. The read names each candidate's pair, so it answers at most one row a candidate, however many earlier contents of a key were served. The pairs are bound a form field a statement, 64 KiB of them at most, half of what ClickHouse accepts in one parameter by default (`http_max_field_value_size`, 128 KiB): 1,000 candidates with 100-byte keys are read in three statements, and a pair is in one of them. A candidate whose readers without its writer are too few is dropped before any exclusion or outcome is computed: it is not counted in `matched`, not listed and not counted under a reason.
+
+Every statement of both reads runs under the caller-shaped read ceilings, and a statement past a ceiling answers how to ask for less: a shorter window or a narrower rule. Of the rule's other conditions, only a `key_prefix` narrows the receipts the first read covers; any of them narrows the second, which reads by candidate. No reader's name and no reader count is in an answer.
+
+The Python form of the conditions ignores `served_to`. A head the authority returns is judged by its own columns and then by the receipts of its own content hash, and a row whose content changed between the evaluation and its write is refused as `changed`, as for any rule: the content hash is what binds a memory to its receipts.
 
 A match selects a memory for a proposal. It approves nothing and grants nothing.
 
@@ -286,6 +306,15 @@ One row's refusal never fails the run. The row's `status` and `reason` say what 
 
 A `failed` row wrote nothing, and the next run tries it again. The server log names the key, the code and the request id.
 
+A rule that holds `served_to` cannot be evaluated without its receipts, and nothing then reads as "no match":
+
+| What happened                           | A preview or the owner's run                                                    | A scheduled or requested run                                                 |
+| --------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Read receipts are off                   | 422 `VALIDATION_FAILED` with `reason: usage_unavailable`.                       | Recorded `refused`, `usage_unavailable`. It is due again one interval later. |
+| The evaluation's read of receipts fails | The backend's error as it is; a statement past a ceiling names what narrows it. | Recorded `failed`, `usage_unavailable`. It is due again in an hour.          |
+
+Neither reads a memory past the failure or proposes anything, and neither falls back to the rule's other conditions. `memory.copy_rule.set` refuses to store conditions that hold `served_to` while receipts are off, with the same 422. A save that leaves a stored rule's conditions as they are stores none and is not refused, so the rule's owner can pause it, resume it or change its schedule: a paused rule, or one with no schedule, records no run. The receipts predicate is part of the candidates statement, so any failed evaluation of a rule that holds `served_to` is recorded `usage_unavailable`; for a rule without it the code is `error`.
+
 ### Who decides
 
 A proposal a run wrote is decided with `memory.proposal_decide`, by the content hash the reviewer read. The independence check compares the reviewer with the row's stored `actor`, which is the rule's owner, so the owner cannot accept what their rule proposed, and neither can a service account. Another administrator of the destination accepts or rejects it. Until then the copy is a proposal like any other: search and recall do not serve it, a viewer of the destination reads it by key or in the proposals listing with `status: proposed`, and `memory.set`, `memory.update` and `memory.promote` at its key do not change it.
@@ -304,6 +333,8 @@ The marker says that a rule's run wrote the row's text. A request cannot write i
 | The copy, rejected, source unchanged      | `refused`, `rejected`                                                    |
 | A deleted or rejected copy, source edited | Proposes the new text, unless that text was deleted from the destination |
 | The accepted copy, source edited          | `noop`, `diverged`: the copy is kept                                     |
+
+One statement counts the copies people removed ([counting copies a person removed](#counting-copies-a-person-removed)).
 
 Removing a copy does not undo what was read while it was served. An erasure of the source namespace deletes the rule and does not reach the copies in the destination: a copy is the destination's row, and the destination's own erasure covers it.
 
@@ -483,6 +514,81 @@ Every other caller reads `reason: null`. There is no stand-in code, so a code a 
 
 A rule deleted and saved again under the same id gets a new `created_at`. A run that started before it belongs to the deleted rule: the list answers `last_run: null`, and a schedule on the new rule is due at its consent time. Deleting a rule deletes no run row; the row leaves with the erasure of either namespace the rule names. The list reads the rows of the live rules' ids only, so the rows of deleted rules never crowd out a live rule's row.
 
+## Counting copies a person removed
+
+A run [does not propose again](#what-a-run-does-not-propose-again) a text a person deleted from the destination. How often that rule applies on a deployment depends on how often people remove copies. No operation, command or dashboard figure answers that: a list hides deleted rows, and a deleted copy no longer says which rule proposed it. An operator reads it from the database with one statement, for one organization:
+
+```sql
+SELECT namespace,
+       countIf(NOT tombstoned) AS live_copies,
+       countIf(deleted) AS removed_copies,
+       countIf(deleted AND startsWith(last_live_trace, 'copy_rule:')) AS removed_rule_copies
+FROM
+(
+    SELECT toString(namespace) AS namespace,
+           argMax(tombstoned_at IS NOT NULL, version) AS tombstoned,
+           argMax(updated_at, version) AS head_updated_at,
+           argMaxIf(updated_at, version, tombstoned_at IS NULL) AS last_live_updated_at,
+           argMaxIf(source_trace, version, tombstoned_at IS NULL) AS last_live_trace,
+           tombstoned AND head_updated_at > last_live_updated_at AS deleted
+    FROM loom.memory_versions
+    WHERE org = {org:String} AND cross_promoted_from_memory_id IS NOT NULL
+    GROUP BY namespace, agent, user_id, session_id, memory_key
+)
+GROUP BY namespace WITH TOTALS
+ORDER BY namespace
+SETTINGS max_execution_time = 60
+```
+
+Save it in a file and run it with the ClickHouse client as a read-only user, binding `org` every time:
+
+```console
+$ clickhouse-client --param_org=<org> --queries-file removed-copies.sql
+```
+
+The statement is outside Loom's API, so no token scopes it: the `org` parameter is its tenant bound. It reads keys, versions, times, the lineage column and `source_trace`, and nothing of a memory's value. It writes nothing. It carries its own `SETTINGS` clause, which a session at `readonly = 2` allows and a session at `readonly = 1` refuses. It reads one organization's range of the history, since `org` leads the table's sort key, and ends after 60 seconds at most.
+
+| Column                | Counts                                                                                         |
+| --------------------- | ---------------------------------------------------------------------------------------------- |
+| `namespace`           | The namespace that holds the copies. The totals row (`WITH TOTALS`) is the organization's.     |
+| `live_copies`         | Copies whose newest version is not a tombstone.                                                |
+| `removed_copies`      | Copies a person removed.                                                                       |
+| `removed_rule_copies` | Removed copies whose last live version carries a rule's origin, `copy_rule:<rule>@<revision>`. |
+
+An organization with no copy answers no namespace row and a totals row of zeros.
+
+How the statement reads:
+
+- **A copy** is a key whose history holds a version with copy lineage, `cross_promoted_from_memory_id`: what `memory.copy_to`, `memory.cross_promote` and a rule's run write. A key's state is its newest version that carries the lineage.
+- **It reads the version history**, `loom.memory_versions`, not the current rows. A delete blanks the tombstone's `source_trace`, so which rule proposed a deleted copy is only on its last live version. An erasure deletes the history of the namespace it erases, so an erased namespace is in no column.
+- **No `FINAL`**: `version` is in the table's sort key and each aggregate takes the newest version of a key, so a version stored twice counts once.
+- **`tombstoned_at IS NOT NULL` is what is aggregated**, never the nullable column: an aggregate skips a `NULL` argument, so `argMax(tombstoned_at, version)` would answer the time of an earlier delete for a key that is live again.
+- **Removed by a person** (`deleted`): the key's newest version is a tombstone whose `updated_at` is later than that of its last live version. A version a caller meant to write stamps `updated_at`, and maintenance carries it forward (`written_now`, `server/memory/store/rows.py`).
+
+| A copy that                                                                                                                             | Counts as                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| is served, waits as a proposal, or was rejected as one                                                                                  | `live_copies`                                                                               |
+| was deleted with `memory.delete`, from the dashboard, or by `memory.apply` with the `delete` action                                     | `removed_copies`, and `removed_rule_copies` when its last live version's trace names a rule |
+| was removed by `memory.delete_version` of its current version, or by `memory.move` with `keep_redirect: false`                          | `removed_copies`, likewise                                                                  |
+| was removed by a namespace rollback                                                                                                     | `removed_copies`, likewise                                                                  |
+| was removed and is live again: a run proposed its edited source after a delete, or `memory.restore` brought back a copy a sweep removed | `live_copies`                                                                               |
+| expired and was swept                                                                                                                   | None                                                                                        |
+| was merged into another row by `memory.consolidate`                                                                                     | None                                                                                        |
+| was removed by `memory.clear`, or as the losing row of a duplicate's resolution                                                         | None                                                                                        |
+| was erased with its namespace                                                                                                           | None: its history is gone                                                                   |
+
+Any other removal is classified by the same test: a tombstone that stamps `updated_at` counts, and one that carries it does not.
+
+What the figure says and leaves out:
+
+- `removed_copies / (live_copies + removed_copies)` is the share of copies a person removed. `removed_rule_copies` is the number of removed copies that a rule's run proposed and that still held the run's text. A run refuses each with `removed` while its rule selects the unchanged source. A run refuses the same way every deleted copy of a source at the namespace's own row, one made with `memory.copy_to` or removed by a sweep or a merge included, so the column is not the number of `removed` refusals.
+- It counts keys, not deletes: a copy deleted, proposed again and deleted again counts once.
+- A `memory.clear` is a person's act and is not counted: its tombstone carries `updated_at`.
+- A copy deleted within the second of its last write is not counted: `updated_at` holds whole seconds.
+- A copy whose history was erased is not counted.
+- With a retention window on the history (`LOOM_RETENTION_MEMORY_DAYS`, or a namespace's `retention_days`), every version of a key leaves the history N days after the key's first write, so a copy older than the window is counted only until a merge removes its versions ([configured retention](../features/memory/retention-and-erasure.md#configured-retention)).
+- Under the Postgres memory authority the history in ClickHouse trails the authority by the writes not yet delivered ([storage authority](storage-authority.md)), and so does the figure.
+
 ## Storage
 
 `loom.memory_copy_rules` is a `ReplacingMergeTree(version)` keyed by `(org, namespace, rule_id)`, with no partition and no TTL. It is in ClickHouse today under both storage authorities; the [storage layout](storage-layout.md#the-clickhouse-tables) names the store it is planned for. A row holds the revision, the owner, `enabled`, the source namespace, the conditions, when the rule was saved first and when it last changed, and a tombstone time for a deleted rule. Three columns hold the [schedule](#schedule): `schedule_hours` (0 for none), `schedule_revision` and `schedule_consented_at`. Every save writes a whole row, so a row written without them stores no schedule.
@@ -512,6 +618,8 @@ The migration that adds the three schedule columns is additive. A replica of a b
 The migration that creates `loom.memory_copy_rule_runs` is additive. A replica of a build without it never reads or writes the table, serves a listed rule without `last_run` and `next_due`, and has no erasure step for the table. So a writer of the table first checks that every live replica, in every deployment on the store, runs that migration, and writes no row otherwise: no run row exists while an older build can run an erasure. The list is not gated: it writes nothing.
 
 A service account's run is that writer: it answers 503 `OVERLOADED` with `retry_after_s: 30` until every live replica has the table. The worker is the other: its pass reads no rule until then. A replica of a build without the worker runs no schedule, and nothing it reads changes. A replica of a build without runs with nobody present refuses a service account's run with 403 and writes nothing. In the answer of `memory.copy_rule.run`, `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons` can be `null`, and `source_counts`, `outcome` and `reason` are added. A preview and the owner's run still answer every count, so a client of the previous build reads them as before; only a service account that does not read the source, or whose reach of it cannot be checked, gets a `null`.
+
+`served_to` is one more key of the stored conditions, with no schema change. The conditions model refuses unknown keys, so a replica of a build that does not know the condition refuses a save that names it (422) and reads a stored rule that holds it as unreadable: `list` serves it with `readable: false`, its preview and its owner's run answer 422, and that build's worker records `refused`, `conditions_unreadable` and proposes nothing. The next run by a build that knows the condition replaces that record. Nothing is gated: no build evaluates such a rule as the conditions that remain. A rule stored without the condition keeps its text, its hash and its revision.
 
 A rollback leaves the stored rules and the proposals in place, and the schedule columns and the run rows unread. A run row holds counts and codes only, and stays until its namespace is erased on the newer build. A proposal is an ordinary `proposed` row, which the previous build's `memory.proposal_decide` decides. See the copy rules rule, the copy rule schedule rule and the copy rule run record rule in [rolling upgrades](rolling-upgrades.md#the-rules).
 

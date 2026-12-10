@@ -54,7 +54,7 @@ class _World:
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     w = _World()
 
-    async def due(now: datetime, limit: int) -> list[tuple[str, str, str]]:
+    async def due(now: datetime, limit: int, **_: Any) -> list[tuple[str, str, str]]:
         w.limits.append(limit)
         return [(ORG, TEAM, rule_id) for rule_id in w.due[:limit]]
 

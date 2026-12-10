@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 
 import httpx
 
@@ -300,6 +300,8 @@ def _report(gen: Any, model: str, call: Call, reply: Reply) -> None:
 
 
 class OpenAILLMClient:
+    # The module that reports this client's usage (usage meter).
+    usage_reporter: ClassVar[str] = "server.llm.openai"
     provider = "openai"
     # What /v1/health and an error's detail call this client's calls.
     _source = "openai:responses"

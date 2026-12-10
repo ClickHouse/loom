@@ -8,9 +8,9 @@ ClickHouse connection, server profile, or root signing secret.
 Every cell must be serving and enforced. A cell closed to placements remains a target. An
 attaching cell, unsupported server, changed deployment, missing key or incomplete automation
 registration refuses the run, and the command names a cell that is not serving or has no
-automation bot. A first cell serves once its attach finishes; a later cell stays `attaching`
-and blocks every run until `loom cell remove`, run with that cell's own settings, takes it
-out of the directory ([cell
+automation bot. A cell serves once its attach finishes ([attaching a cell](cell-attach.md));
+a cell that never attaches blocks every run until `loom cell remove`, run with that cell's
+own settings, takes it out of the directory ([cell
 control](cell-control.md#clear-a-registered-unattached-cells-state)).
 
 ## Prepare credentials
@@ -30,13 +30,13 @@ arguments, the cell's public origin, both private key files and any `--ca-file` 
 then does it claim the cell's current directory registration, which rotates the control
 generation, and prove both keys through the cell's public authentication and
 bot-registration endpoints before writing the public pair. Neither private key is sent to
-the router. A later cell, which stays `attaching`, can provision while it holds no
+the router. A prepared later cell can provision before its attach begins, while it holds no
 placements. Its local first row and both accepted fingerprints must match the registration,
 and its local mode row must hold `recording` or `enforced` (a later cell reads as enforced
 with either), with distinct published main and probe origins and a serving, enforced first
 cell. Incomplete preparation refuses; provisioning changes nothing but the control
 generation, the public pair and their audit rows. The fleet administration command still
-requires every cell serving and enforced. While the cell stays `attaching`, every read of
+requires every cell serving and enforced. Until the cell's attach finishes, every read of
 the recorded pair refuses: the cell's own administration read answers 503 and the operator
 point read 409 `CELL_NOT_READY`, so the pair shows only in the command's answer and the
 directory's `administration` audit row.
@@ -202,3 +202,36 @@ Keep outcome files private. They contain public target identities, command argum
 completion hashes and result digests, with no access token or private key. Command arguments
 can still contain sensitive setting values or blacklist text. Preserve the file and its
 sibling lock location for the lifetime of the run.
+
+## Size a hosted cell's admission
+
+A cell serving thousands of orgs on many processes needs other admission figures than the
+single-org default. Set the live ones on every cell with `loom cell each ... -- settings
+set`; the others go in each cell's deployment configuration.
+
+| Setting                           | Hosted value | Why                                                                                                                                                                                                                         |
+| --------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_RATELIMIT_SUBJECT_FRACTION` | `0.5`        | Live. One credential never spends more than half its org's rate budget. The default 1.0 keeps a single-tenant deployment's one busy token uncapped.                                                                         |
+| `LOOM_RATELIMIT_SHARED`           | `on`         | Every process, a single-worker pod included, keeps its buckets in the shared table, so the in-process 10,000-bucket bound never applies.                                                                                    |
+| `LOOM_RATELIMIT_SHARED_SLOTS`     | `1048576`    | Thousands of orgs × op classes × credentials exceed the default 16,384 slots. 32 MiB per host; the per-process memo stays at 10,000 keys. Every process of a host must agree, so change it with a full restart of the host. |
+| `LOOM_TENANT_MAX_CONCURRENT_HELD` | sized below  | Live. One org's held calls across the cell.                                                                                                                                                                                 |
+| `LOOM_MAX_IN_FLIGHT_HELD`         | sized below  | Live. Every org's held calls in one process.                                                                                                                                                                                |
+
+Each held call (a `task.pull` or `task.updates` long-poll, a `task.watch` stream) re-reads
+ClickHouse every 2 s while it waits. Size the two held figures against the reads per second
+the cell's ClickHouse service absorbs:
+
+- one org's held re-reads are at most the larger of `LOOM_TENANT_MAX_CONCURRENT_HELD` and
+  the process count, over 2, per second, since each process lets an org hold at least one
+  call; set it to the reads per second one org may cause, times 2 (a value below the process
+  count still allows processes / 2);
+- every org's are at most `LOOM_MAX_IN_FLIGHT_HELD` × processes / 2 per second; at 320
+  processes the default 1024 allows about 164,000, so lower it, or the process count, to
+  what the service absorbs.
+
+A long-poll past either figure waits as an ordinary request and is never refused, so
+lowering them moves waiting agents into the request pools rather than failing them.
+
+An org's request share per process is never below `LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS`
+(16), so across a large cell one org can have up to 16 × processes requests in flight;
+its org and credential rate buckets bound how fast it sends them.

@@ -34,11 +34,13 @@ A namespace's turn, by its `build` row:
   the build again once it is gone. A stamp older than ten minutes goes back to the
   catch-up walk before the row says `ready` again. Otherwise the pass reads the
   parts, runs one candidate read, which keeps the graph loaded, and writes the row
-  again. Hourly it also audits: rows the index lacks are copied and counted, and
-  dead rows past the store's bound start the build again.
+  again. Hourly it also audits: a purge request newer than the build's start begins
+  the build again, rows the index lacks are copied and counted, and dead rows past
+  the plane's bound start the build again.
 - `failed`: for the recall check, nothing, until a newer reset. For the cache, the
   build takes its checks again in a pass that has budget for them: the room other
-  indexes take can come back.
+  indexes take can come back. Either way a purge request newer than the build's
+  start begins the build again once the build is an audit period old.
 
 A reset whose partition drop is still to come belongs to an erasure: the build waits
 for the erasure's second reset.
@@ -59,7 +61,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from server.core import instances
+from server.core import instances, org_registry
 from server.core.ch import get_client, own_write_reads, write_limit_s
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -125,7 +127,7 @@ class IndexStore(Protocol):
         self, org: str, namespace: str, *, model: str, after: str, upto: str | None
     ) -> dict[str, int]: ...
 
-    async def parts(self, org: str, namespace: str, *, model: str) -> dict[str, int]: ...
+    async def parts(self, org: str, namespace: str, *, model: str) -> dict[str, Any]: ...
 
     async def sample(self, org: str, namespace: str, *, model: str, vectors: int) -> list[Key]: ...
 
@@ -199,6 +201,9 @@ class Plane:
     # of the last walk (`COUNT_NAMES`): a key held twice, or dead rows past the
     # plane's bound.
     worn: Callable[[dict[str, int], IndexState], bool]
+    # Every index of the deployment: their graphs share ClickHouse's index cache, so
+    # the cache check sums them all.
+    indexes: tuple[IndexSpec, ...]
 
 
 @dataclass
@@ -250,17 +255,23 @@ def _ready_graphs(spec: IndexSpec, states: Sequence[IndexState]) -> dict[tuple[s
 
 
 async def read_pass(plane: Plane, states: Sequence[IndexState]) -> Pass:
-    """The pass's own reads: the fleet, the serving model and the declared width.
-    Raises when one cannot be read, so the pass writes no stamp."""
+    """The pass's own reads: the fleet, the serving model, the declared width, and the
+    graphs of every other index of the deployment that is turned on. Raises when one
+    cannot be read, so the pass writes no stamp."""
     spec = plane.spec
     below_age_ms, below_live = await instances.read_below(get_client(), spec.migration)
+    graphs = _ready_graphs(spec, states)
+    for other in plane.indexes:
+        if other != spec and not index_state.disabled(other):
+            with own_write_reads():
+                graphs |= _ready_graphs(other, await index_state.build_states(other))
     return Pass(
         plane=plane,
         model=plane.hooks.model(),
         width=await index_state.declared_width(spec),
         below_age_ms=below_age_ms,
         below_live=below_live,
-        ready_graphs=_ready_graphs(spec, states),
+        ready_graphs=graphs,
     )
 
 
@@ -268,6 +279,36 @@ async def index_cache_bytes(*, ch: _CHClient | None = None) -> int:
     """ClickHouse's `vector_similarity_index_cache_size`; 0 when it reports none."""
     row = await (ch or _default_client()).query_one(INDEX_CACHE)
     return int((row or {}).get("bytes") or 0)
+
+
+def _record_parts(d: dict[str, Any], parts: dict[str, Any]) -> None:
+    """The parts' counts into a `build` row's detail: the rows, the rescoring estimate,
+    the graph bytes, and the rows of each partition where the store counts them."""
+    d.update(rows=parts["n"], estimate=parts["estimate"], graph_bytes=parts["graph_bytes"])
+    if "partition_rows" in parts:
+        d["partition_rows"] = parts["partition_rows"]
+
+
+def _count_build(spec: IndexSpec, reason: str) -> None:
+    """One `loom.vector_index.builds` count: an index began again, and why. Never
+    raises."""
+    global _BUILDS
+    try:
+        from opentelemetry import metrics as _metrics
+
+        if _BUILDS is None:
+            _BUILDS = _metrics.get_meter("loom.vector_index").create_counter(
+                name="loom.vector_index.builds",
+                description="Vector index builds begun again from an empty partition, by "
+                "index table and reason",
+                unit="1",
+            )
+        _BUILDS.add(1, attributes={"index": spec.index_name, "reason": reason[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail a build
+        pass
+
+
+_BUILDS: Any = None
 
 
 async def _drop(plane: Plane, org: str, namespace: str) -> None:
@@ -326,12 +367,12 @@ class _Turn:
         self.stamps, self.keep = [], _TIMES
         return value
 
-    async def begin(self) -> str:
+    async def begin(self, reason: str) -> str:
         """Start the build again from an empty partition: write `building`, and leave
         the drop to a later turn. A search that read the row this one replaces may
         still read the index, so the drop waits `unread_after_ms()` from this write.
         Of the held row's times only the last fill start is kept: the drop waits it
-        out too."""
+        out too. `reason` is counted (`_count_build`)."""
         self.detail = {
             "reset": self.state.reset,
             "model": self.env.model,
@@ -339,7 +380,9 @@ class _Turn:
             "phase": vi.PHASE_DROP,
         }
         self.keep, self.fresh = (vi.FILL_STARTED_AT,), True
-        return await self.write(vi.BUILDING, vi.STARTED_AT)
+        written = await self.write(vi.BUILDING, vi.STARTED_AT)
+        _count_build(self.plane.spec, reason)
+        return written
 
     def restart_walk(self) -> None:
         """Send the walk back to the first row, with nothing counted, and record the
@@ -377,8 +420,15 @@ async def advance(state: IndexState, env: Pass) -> str:
     if state.build not in (vi.BUILDING, vi.READY, vi.FAILED) or (
         state.detail.get("reset") != state.reset
     ):
-        return await turn.begin()
+        return await turn.begin(state.reset_reason or vi.RESET_SET)
     if state.build == vi.FAILED:
+        started_ms = state.ages_ms.get(vi.STARTED_AT)
+        if state.purged_since_start() and (
+            started_ms is None or started_ms >= vi.AUDIT_SECONDS * 1000
+        ):
+            # A failed index is never audited, but writers still copy rows into it:
+            # a purge request is answered within an audit period, as a ready one's is.
+            return await turn.begin(vi.BEGAN_PURGE)
         if state.detail.get("reason") != vi.CACHE_TOO_SMALL or env.spent():
             # The index failed its own check and a reset builds it again, or the pass
             # has no budget for the cache check: the row stays as it is.
@@ -391,7 +441,7 @@ async def advance(state: IndexState, env: Pass) -> str:
     if not state.names(model=env.model, width=env.width) or env.below_age_ms < begun_ms:
         # Another model or width serves, or a process below the migration beat since:
         # it may have written rows with no index row and erased without the drop.
-        return await turn.begin()
+        return await turn.begin(vi.BEGAN_STALE)
     if ready and state.fresh():
         return await _verify(turn)
     if ready:
@@ -512,12 +562,12 @@ async def _settle(turn: _Turn) -> str:
     env, d = turn.env, turn.detail
     org, namespace = turn.scope
     parts = await turn.plane.store.parts(org, namespace, model=env.model)
-    d.update(rows=parts["n"], estimate=parts["estimate"], graph_bytes=parts["graph_bytes"])
+    _record_parts(d, parts)
     if parts["estimate"] >= vi.RESCORING_BOUND_ROWS or env.spent():
         return await turn.write(vi.BUILDING)
     counts = _counted(d)
     if turn.plane.worn(counts, turn.state):
-        return await turn.begin()
+        return await turn.begin(vi.BEGAN_WORN)
     graphs = parts["graph_bytes"] + sum(
         size for graph, size in env.ready_graphs.items() if graph != turn.graph
     )
@@ -599,7 +649,7 @@ async def _look(turn: _Turn) -> None:
     env, d, store = turn.env, turn.detail, turn.plane.store
     org, namespace = turn.scope
     parts = await store.parts(org, namespace, model=env.model)
-    d.update(rows=parts["n"], estimate=parts["estimate"], graph_bytes=parts["graph_bytes"])
+    _record_parts(d, parts)
     env.ready_graphs[turn.graph] = parts["graph_bytes"]
     for own in await store.sample(org, namespace, model=env.model, vectors=1):
         await store.candidates_of_stored(
@@ -620,7 +670,7 @@ async def _audited(turn: _Turn) -> str:
     d = turn.detail
     counts = _counted(d)
     if turn.plane.worn(counts, turn.state):
-        return await turn.begin()
+        return await turn.begin(vi.BEGAN_WORN)
     d.update(missing=turn.copied, dead=counts["dead"])
     for key in _PROGRESS_KEYS:
         d.pop(key, None)
@@ -630,11 +680,17 @@ async def _audited(turn: _Turn) -> str:
 async def _verify(turn: _Turn) -> str:
     """Vouch for a ready index again: read its parts, run one candidate read with a
     stored vector, audit it when an hour has passed, and write the row. That write is
-    the stamp a search checks."""
+    the stamp a search checks. An audit that finds a purge request newer than the
+    build's start begins the build again, which answers every request before its own
+    start, so a namespace rebuilds for purges at most once an audit period. The start
+    and not the drop: a write may copy a vector between the drop and its stamp."""
     d = turn.detail
-    await _look(turn)
     audited_ms = turn.state.ages_ms.get(vi.AUDITED_AT)
-    if _CURSOR in d or audited_ms is None or audited_ms >= vi.AUDIT_SECONDS * 1000:
+    due = _CURSOR in d or audited_ms is None or audited_ms >= vi.AUDIT_SECONDS * 1000
+    if due and turn.state.purged_since_start():
+        return await turn.begin(vi.BEGAN_PURGE)
+    await _look(turn)
+    if due:
         done = await _walk(turn, vi.READY, count=True)
         if done is None:
             return "waiting"
@@ -729,7 +785,14 @@ async def run_once(plane: Plane) -> dict[str, int]:
         states = await index_state.build_states(plane.spec)
     outcome: Counter[str] = Counter()
     disabled = index_state.disabled(plane.spec)
-    indexed = [s for s in states if s.method == vi.HNSW and not disabled]
+    # An org that is not active on this cell gets no build or stamp; turning an index off
+    # below only drops it.
+    refused = await org_registry.work_refused()
+    indexed = [
+        s
+        for s in states
+        if s.method == vi.HNSW and not disabled and org_registry.takes_work(s.org, refused)
+    ]
     if indexed:
         env = await read_pass(plane, states)
         # The indexes a search trusts first: a build's or a stale index's walk may use

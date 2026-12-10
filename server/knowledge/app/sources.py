@@ -707,8 +707,9 @@ async def _worker_registration(
     """What list and inspect show of a source worker's registration: how it reads and
     whether it is paused to every reader of the namespace; the worker and profile it runs
     on and its turn's state (from `state`, the source's namespace sync state) to its
-    owner and a namespace administrator; and the owner's account on them, with the
-    selected resource ids when `resources` asks (inspect), to its owner alone."""
+    owner and a namespace administrator; and the registration's id, its team access and
+    the owner's account on them, with the selected resource ids when `resources` asks
+    (inspect), to its owner alone."""
     try:
         config, items = decode_worker_source(src)
     except WorkerSourceRefused:
@@ -728,6 +729,10 @@ async def _worker_registration(
     shown.last_synced_at = sync.get("last_synced_at", "")
     shown.requested_at = sync.get("requested_at", "")
     if owner:
+        # What a replacement of the selection sends back (`replaces` and the fields that
+        # must be the source's own).
+        shown.source_id = uuid.UUID(src.source_id)
+        shown.team_access = config.reader_policy == "current_team_access"
         shown.connection_id = config.owner_connection_id
         shown.connection_generation = str(config.owner_connection_generation)
         if resources:
@@ -1726,7 +1731,7 @@ def _require_registrant_or_operator(src: KnowledgeSource) -> None:
         return
     refused = f"source {src.name!r} is managed where it was turned on; remove it there"
     raise AuthInsufficientError(
-        authz.unwielded_note(refused, authz.wielding_admits(auth)),
+        authz.unwielded_note(refused, authz.wielding_admits(auth), auth),
         code="SOURCE_MANAGED_BY_REGISTRANT",
     )
 

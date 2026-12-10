@@ -29,11 +29,13 @@ from clickhouse_connect.driver.binding import format_bind_value
 from server.auth.authz import UNWIELDED_NOTE
 from server.cli import instance_jobs
 from server.cli.instance_bundle import SECTIONS, BundleWriter, TransferRefused, pack
+from server.core import org_registry
 from server.core.ch_params import FIELD_BYTES
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
+    OrgSuspendedError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -97,12 +99,18 @@ class _Store:
         listed = [r for r in self.rows.values() if r["status"] != "deleted"][:limit]
         return [{**r, "map_yaml": "", "result": ""} for r in listed]
 
-    async def open_transfers(self, limit: int, idle_before: Any) -> list[dict[str, Any]]:
+    async def open_transfers(
+        self, limit: int, idle_before: Any, *, refused: list[str]
+    ) -> list[dict[str, Any]]:
+        waiting = {t for o, t in self.orgs if o in refused}  # the org index's
         rows = [
             r
             for r in self.rows.values()
-            if r["status"] in ("queued", "running")
-            or (r["status"] == "receiving" and r["updated_at"] < idle_before)
+            if (
+                r["status"] in ("queued", "running")
+                or (r["status"] == "receiving" and r["updated_at"] < idle_before)
+            )
+            and (r["kind"] == "upload" or r["id"] not in waiting)
         ]
         return sorted(rows, key=lambda r: r["created_at"])[:limit]
 
@@ -722,10 +730,12 @@ async def _imported(
     *,
     erase: bool = False,
     erase_org: str = "t",
+    suspend_at_hold: bool = False,
     **inp: Any,
 ) -> dict[str, Any]:
     """The import transfer of an uploaded bundle once the worker ran it; with `erase`, an
-    erasure of `erase_org` (by default the target org) is requested while the run plans."""
+    erasure of `erase_org` (by default the target org) is requested while the run plans;
+    with `suspend_at_hold`, the target org is suspended as the run holds it."""
     from server.auth import tenancy
     from server.cli import instance_import
 
@@ -742,6 +752,8 @@ async def _imported(
         return {"namespaces": 1}
 
     async def ensure_held(org: str, auth: Any) -> None:
+        if suspend_at_hold:
+            raise OrgSuspendedError(org, "suspended")
         held.append(org)
 
     monkeypatch.setattr(instance_import, "plan_import", plan_import)
@@ -1816,3 +1828,84 @@ async def test_the_worker_holds_a_bundle_while_a_replica_predates_the_erasure_st
     ledger.fleet = h.TRANSFERS_MIGRATION
     await _pass()
     assert (ledger.rows[tid]["status"], ledger.rows[tid]["attempts"]) == ("ready", 1)
+
+
+def _suspend(monkeypatch: pytest.MonkeyPatch, *orgs: str) -> set[str]:
+    """`orgs` suspended on this cell, as `org_registry.work_refused` lists them."""
+    suspended = set(orgs)
+
+    async def work_refused() -> list[str]:
+        return sorted(suspended)
+
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    return suspended
+
+
+async def test_an_import_into_a_suspended_org_waits_queued_until_it_is_active(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    suspended = _suspend(monkeypatch, "t")
+    row = await _imported(
+        ledger, monkeypatch, tmp_path, _planned([]), apply=True, expect_plan="d1" * 8
+    )
+    assert (row["status"], row["attempts"], row["result"]) == ("queued", 0, "")
+    # Taken by id, as one whose queue-time index write failed: the run's check holds it.
+    with acting_as(None):
+        assert not await instance_jobs._run(row["id"])
+    assert (ledger.rows[row["id"]]["status"], ledger.rows[row["id"]]["attempts"]) == ("queued", 0)
+    suspended.clear()
+    await _pass()
+    row = ledger.rows[row["id"]]
+    assert row["status"] == "done" and json.loads(row["result"])["receipt"] == {"namespaces": 1}
+
+
+async def test_an_import_whose_target_is_suspended_after_the_check_goes_back_to_the_queue(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Suspended between the run's check and its hold: nothing of the bundle is written yet,
+    and the run's attempt is undone."""
+    _suspend(monkeypatch)
+    row = await _imported(
+        ledger,
+        monkeypatch,
+        tmp_path,
+        _planned([]),
+        suspend_at_hold=True,
+        apply=True,
+        expect_plan="d1" * 8,
+    )
+    assert (row["status"], row["attempts"], row["error"]) == ("queued", 0, "")
+
+
+async def test_an_export_of_a_suspended_org_waits_and_an_upload_naming_one_does_not(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from server.cli import instance_export
+
+    async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
+        return _bundle(out, orgs)
+
+    monkeypatch.setattr(instance_export, "export", export)
+    suspended = _suspend(monkeypatch, "acme")
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    await _pass()
+    assert (ledger.rows[t.id]["status"], ledger.rows[t.id]["attempts"]) == ("queued", 0)
+    # An upload writes no org's rows: it stores the bundle, whose import is checked.
+    tid = await _upload(_tar(tmp_path, ["acme"]), 700)
+    await _pass()
+    assert ledger.rows[tid]["status"] == "ready"
+    suspended.clear()
+    await _pass()
+    assert ledger.rows[t.id]["status"] == "ready"
+
+
+async def test_a_pass_with_its_cell_gate_shut_takes_no_transfer(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def shut() -> None:
+        return None
+
+    monkeypatch.setattr(org_registry, "work_refused", shut)
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    assert await _pass() == 0
+    assert ledger.rows[t.id]["status"] == "queued"

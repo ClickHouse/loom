@@ -1,6 +1,8 @@
 """Pause, resume and refresh of a worker source, against a real ClickHouse and a running
 server: who may pause each kind, what each answer says of the stored copies, the refusal
-a paused source gives a refresh, and what list and inspect show to which caller.
+a paused source gives a refresh, and what list and inspect show to which caller. Then a
+registration's replaced selection: what the preview and the registration answer and
+refuse, which copies the turn that follows keeps, reads and retires, and two races.
 
 A source worker's registration is written with the registry's own writer
 (`insert_worker_registration`); a source assigned to a worker subject through its op."""
@@ -8,6 +10,7 @@ A source worker's registration is written with the registry's own writer
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import time
 import uuid
@@ -924,3 +927,818 @@ def _registration_of(held: Any, config: Any, selection: Any) -> Any:
         selection=selection,
     )
     return dataclasses.replace(row, created_at=held.created_at, created_by=held.created_by)
+
+
+# A replaced selection. The preview and the registration run in this process against
+# the real registry, sources lease, mirror and documents. What a deployment keeps under
+# its sign-in and its Postgres authority is a stand-in: the caller's verified subject,
+# the routes file, the collection's approval, the caller's worker account and the
+# authority transaction. The selection proof is answered by a recording worker channel.
+
+_REALM = "c" * 64
+
+
+class _Proof:
+    """A worker that confirms every identity of a selection, after the authority check
+    each proof makes before it."""
+
+    def __init__(self) -> None:
+        self.checked: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def selection_proof(self) -> Any:
+        from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+
+        async def check(scope: Any, *, require_current: Any) -> None:
+            if await require_current() != scope:
+                raise WorkerReadRefused("denied")
+            self.checked.append(scope)
+
+        yield check
+
+
+class _Setup:
+    """Who calls the two setup operations, and the proof channel that answers them."""
+
+    def __init__(self) -> None:
+        self.caller = OWNER
+        self.proof = _Proof()
+
+    async def preview(self, body: dict[str, Any]) -> Any:
+        from server.knowledge.api.models_worker_setup import WorkerPreviewInput
+        from server.knowledge.app.mcp_worker_setup_preview import handle_worker_preview
+
+        return await handle_worker_preview(WorkerPreviewInput(**body))
+
+    async def register(self, body: dict[str, Any], previewed: Any) -> Any:
+        from server.knowledge.api.models_worker_setup import WorkerRegisterInput
+        from server.knowledge.app.mcp_worker_setup_register import handle_worker_register
+
+        sent = {**body, "fingerprint": previewed.fingerprint, "evidence": previewed.evidence}
+        return await handle_worker_register(WorkerRegisterInput(**sent))
+
+    async def replace(self, body: dict[str, Any]) -> tuple[Any, Any]:
+        """A preview and its registration, both answers."""
+        previewed = await self.preview(body)
+        assert previewed.status == "ok", previewed
+        return previewed, await self.register(body, previewed)
+
+
+@pytest.fixture
+def setup(monkeypatch: pytest.MonkeyPatch, channel: _Channel) -> _Setup:
+    """The stand-ins installed where the two handlers read them: every collection
+    approves every mode and team reads at generation 7, and every caller's account is
+    active at generation 9 in one resource realm, as `_registration` writes them."""
+    from server.auth.jwt import AuthInfo
+    from server.knowledge.app import mcp_worker_setup_preview as preview
+    from server.knowledge.app import mcp_worker_setup_register as register
+    from server.knowledge.app import mcp_worker_setup_source as source
+    from server.knowledge.store.pg_mcp_worker_approvals import (
+        LIVE,
+        REFRESH,
+        SNAPSHOT,
+        WorkerApproval,
+    )
+    from server.knowledge.store.pg_mcp_worker_enrollment import AccountState
+    from server.operations.base import Role
+    from server.settings import settings
+
+    held = _Setup()
+    routes = SimpleNamespace(get=lambda _worker: held.proof, permits=lambda *_: True)
+
+    def auth() -> Any:
+        return AuthInfo(
+            subject=held.caller,
+            org="-",
+            namespaces=(TEAM,),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+            session_id="session",
+            agent_principal="agent:assistant",
+        )
+
+    async def writer(_auth: Any, _org: str, _namespace: str) -> str:
+        return held.caller
+
+    async def approval(*_key: Any, **_lock: Any) -> Any:
+        return WorkerApproval(7, LIVE | SNAPSHOT | REFRESH, True, True)
+
+    async def account(*_key: Any, **_lock: Any) -> Any:
+        return "b" * 64, AccountState(9, True, _REALM)
+
+    @contextlib.asynccontextmanager
+    async def transaction(org: str, namespace: str) -> Any:
+        yield SimpleNamespace(org=org, namespace=namespace)
+
+    for module in (preview, register, source):
+        monkeypatch.setattr(module, "require_worker_writer", writer, raising=False)
+        monkeypatch.setattr(module, "current_routes", lambda: routes, raising=False)
+    for module in (preview, register):
+        monkeypatch.setattr(module, "current_auth", auth)
+    monkeypatch.setattr(source.approvals, "current", approval)
+    monkeypatch.setattr(source.approvals, "current_on", approval)
+    monkeypatch.setattr(source.accounts, "current_reader_account", account)
+    monkeypatch.setattr(source.accounts, "reader_account_on", account)
+    monkeypatch.setattr(source.row_lock, "scope_transaction", transaction)
+    monkeypatch.setattr(source.row_lock, "allow_idle", AsyncMock())
+    monkeypatch.setattr(source, "namespace_erasing", AsyncMock(return_value=False))
+    monkeypatch.setattr(settings, "knowledge_source_worker_team_reads_enabled", True)
+    return held
+
+
+def _body(org: str, ids: tuple[str, ...], row: Any, **fields: Any) -> dict[str, Any]:
+    """A setup request that replaces the selection of the registration `row` with `ids`,
+    every other field the registration's own unless `fields` says otherwise."""
+    from server.knowledge.domain.mcp_worker_source import decode_worker_source
+
+    config, _ = decode_worker_source(row)
+    body: dict[str, Any] = {
+        "org": org,
+        "namespace": TEAM,
+        "name": row.name,
+        "worker_id": str(config.worker_id),
+        "profile_digest": config.profile_digest,
+        "connection_id": str(config.owner_connection_id),
+        "mode": config.mode,
+        "team_access": config.reader_policy == "current_team_access",
+        "selection": [{"type": "resource", "id": i} for i in ids],
+        "replaces": row.source_id,
+    }
+    if config.interval_seconds is not None:
+        body["interval_seconds"] = config.interval_seconds
+    return body | fields
+
+
+async def _held(org: str, name: str = "handbook") -> Any:
+    """The registry's active row of the source, its registration and its selected ids."""
+    from server.knowledge.domain.mcp_worker_source import decode_worker_source
+    from server.knowledge.store import sources
+
+    row = await sources.get_source(org, TEAM, name)
+    assert row is not None
+    config, selection = decode_worker_source(row)
+    return row, config, tuple(item.id for item in selection)
+
+
+def _uri(row: Any, resource: str) -> str:
+    from server.knowledge.domain.mcp_identity import resource_uri
+
+    return resource_uri(row.source_id, resource)
+
+
+def _copied(ch_client: Any, org: str, base: str, mint_test_token: Any) -> Any:
+    """A fresh org whose registration `handbook` holds a copy of each of its three
+    resources: the row, and the administrator's token."""
+    row = _registration(org)
+    _store(row)
+    _owner_writes(ch_client, org)
+    asyncio.run(_connected(lambda: _pass(org)))
+    assert len(_copies(ch_client, org, row.source_id)) == len(RESOURCES)
+    return row, mint_test_token(org=org, namespaces=[TEAM], roles=["admin"], subject="ada")
+
+
+def test_a_replaced_selection_keeps_the_source_id_and_the_kept_copies(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when a replacement mints a new source id, moves the registration's creation
+    time, leaves the selection generation where it was, proves the selection for another
+    id or generation, or when the turn that follows reads a kept resource again or
+    writes its copy anew."""
+    org = worker_source_org(unique_org("wsc-replace"))
+    row, _admin = _copied(ch_client, org, control_plane_url, mint_test_token)
+    before = {c[0]: c for c in _copies(ch_client, org, row.source_id)}
+    kept = ("doc:two", "doc:three", "doc:four")
+
+    async def replaced() -> Any:
+        was, _, _ = await _held(org)
+        previewed, registered = await setup.replace(_body(org, kept, row))
+        now, config, selected = await _held(org)
+        channel.calls.clear()
+        await _pass(org)
+        return was, previewed, registered, now, config, selected
+
+    was, previewed, registered, now, config, selected = asyncio.run(_connected(replaced))
+    assert (previewed.adds, previewed.removes, previewed.keeps) == (1, 1, 2)
+    assert (previewed.retiring, previewed.team_links_end) == (1, False)
+    assert {(s.source_id, s.selection_generation) for s in setup.proof.checked} == {
+        (UUID(row.source_id), 2)
+    }
+    assert registered.status == "ok", registered
+    assert (str(registered.source_id), registered.name) == (row.source_id, "handbook")
+    assert (registered.copies, registered.retiring) == ("retiring", 1)
+    assert (now.source_id, now.created_at, now.created_by) == (
+        was.source_id,
+        was.created_at,
+        was.created_by,
+    )
+    assert now.version > was.version and selected == kept
+    assert (config.selection_generation, config.paused) == (2, False)
+    # The turn after it asks the worker for the added resource alone, and the copies of
+    # the two kept resources are the rows they were.
+    assert channel.calls == [("copy", "doc:four")]
+    after = {c[0]: c for c in _copies(ch_client, org, row.source_id)}
+    assert set(after) == {_uri(row, i) for i in kept}
+    for resource in ("doc:two", "doc:three"):
+        assert after[_uri(row, resource)] == before[_uri(row, resource)]
+
+
+def test_removed_resources_are_retired_by_the_next_turn_and_nothing_else(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when the turn after a replacement leaves the copy of a removed resource
+    stored, or retires a kept copy or a copy another source of the same mirror holds of
+    the same resource ids."""
+    org = worker_source_org(unique_org("wsc-retire"))
+    other = _registration(org, name="manual")
+    _store(other)
+    row, _admin = _copied(ch_client, org, control_plane_url, mint_test_token)
+    before = _copies(ch_client, org, row.source_id)
+    theirs = _copies(ch_client, org, other.source_id)
+    assert len(theirs) == len(RESOURCES)
+
+    async def replaced() -> Any:
+        _, registered = await setup.replace(_body(org, ("doc:two",), row))
+        await _pass(org)
+        await _pass(org)
+        return registered
+
+    registered = asyncio.run(_connected(replaced))
+    assert (registered.status, registered.copies, registered.retiring) == ("ok", "retiring", 2)
+    kept = [c for c in before if c[0] == _uri(row, "doc:two")]
+    assert _copies(ch_client, org, row.source_id) == kept
+    assert _copies(ch_client, org, other.source_id) == theirs
+
+
+def test_a_copy_outside_the_selection_is_not_served_after_the_next_turn(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when, after the turn that follows a replacement, a removed resource's
+    document still has live chunks a search can find, or a kept one lost them."""
+    from server.knowledge.app import mirrors
+    from server.knowledge.domain.sources import source_id_tag
+    from server.knowledge.store import sources
+
+    org = worker_source_org(unique_org("wsc-served"))
+    row, _admin = _copied(ch_client, org, control_plane_url, mint_test_token)
+
+    async def searchable() -> set[str]:
+        mirror = await mirrors.live_mirror(org, TEAM)
+        found = await sources.source_revisions(org, mirror, source_id_tag(row.source_id))
+        return {copy["source_uri"] for copy in found}
+
+    async def replaced() -> tuple[set[str], set[str]]:
+        was = await searchable()
+        _, registered = await setup.replace(_body(org, ("doc:one", "doc:three"), row))
+        assert registered.status == "ok", registered
+        await _pass(org)
+        return was, await searchable()
+
+    was, now = asyncio.run(_connected(replaced))
+    assert was == {_uri(row, i) for i in RESOURCES}
+    assert now == {_uri(row, "doc:one"), _uri(row, "doc:three")}
+
+
+def test_added_resources_are_read_on_the_next_turn(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when the turn after a replacement leaves an added resource without a copy,
+    or reads it again on the turn after."""
+    org = worker_source_org(unique_org("wsc-added"))
+    row, _admin = _copied(ch_client, org, control_plane_url, mint_test_token)
+    wider = (*RESOURCES, "doc:four", "doc:five")
+
+    async def replaced() -> Any:
+        previewed, registered = await setup.replace(_body(org, wider, row))
+        channel.calls.clear()
+        await _pass(org)
+        await _pass(org)
+        return previewed, registered
+
+    previewed, registered = asyncio.run(_connected(replaced))
+    assert (previewed.adds, previewed.removes, previewed.keeps) == (2, 0, 3)
+    assert (registered.status, registered.copies, registered.retiring) == ("ok", "kept", 0)
+    assert channel.calls == [("copy", "doc:four"), ("copy", "doc:five")]
+    stored = {c[0] for c in _copies(ch_client, org, row.source_id)}
+    assert stored == {_uri(row, i) for i in wider}
+
+
+def test_a_registration_changed_since_the_preview_is_stale(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when a replacement previewed before the source was paused, or before
+    another replacement landed, is written: the row would lose the pause, or the
+    selection of the replacement that landed."""
+    base = control_plane_url
+    org = worker_source_org(unique_org("wsc-stale"))
+    row = _registration(org)
+    _store(row)
+    admin = mint_test_token(org=org, namespaces=[TEAM], roles=["admin"], subject="ada")
+    at = {"org": org, "namespace": TEAM, "name": "handbook"}
+    first, second = _body(org, ("doc:one",), row), _body(org, ("doc:two",), row)
+
+    async def paused_between() -> Any:
+        previewed = await setup.preview(first)
+        assert previewed.status == "ok", previewed
+        paused = await asyncio.to_thread(
+            _post, base, admin, "knowledge.source.update", {**at, "paused": True}
+        )
+        assert paused.status_code == 200, paused.text[:300]
+        version = (await _held(org))[0].version
+        refused = await setup.register(first, previewed)
+        return refused, version, await _held(org)
+
+    refused, version, (now, config, selected) = asyncio.run(_connected(paused_between))
+    assert refused.model_dump(exclude_none=True) == {"status": "stale"}
+    assert now.version == version and selected == RESOURCES
+    assert (config.selection_generation, config.paused) == (1, True)
+
+    async def replaced_between() -> Any:
+        one, other = await setup.preview(first), await setup.preview(second)
+        assert (one.status, other.status) == ("ok", "ok")
+        landed = await setup.register(second, other)
+        version = (await _held(org))[0].version
+        refused = await setup.register(first, one)
+        return landed, refused, version, await _held(org)
+
+    landed, refused, version, (now, config, selected) = asyncio.run(_connected(replaced_between))
+    assert landed.status == "ok", landed
+    assert refused.model_dump(exclude_none=True) == {"status": "stale"}
+    assert now.version == version and selected == ("doc:two",)
+    assert (config.selection_generation, config.paused) == (2, True)
+
+
+def test_a_replacement_registered_twice_writes_one_version(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when the same registration sent again writes a second version, advances the
+    generation again, or answers anything but what the first answered."""
+    org = worker_source_org(unique_org("wsc-twice"))
+    row, _admin = _copied(ch_client, org, control_plane_url, mint_test_token)
+    body = _body(org, ("doc:one", "doc:two"), row)
+
+    async def twice() -> Any:
+        previewed, first = await setup.replace(body)
+        version = (await _held(org))[0].version
+        second = await setup.register(body, previewed)
+        return first, second, version, await _held(org)
+
+    first, second, version, (now, config, selected) = asyncio.run(_connected(twice))
+    assert first.status == "ok" and (first.copies, first.retiring) == ("retiring", 1)
+    assert second == first
+    assert now.version == version and config.selection_generation == 2
+    assert selected == ("doc:one", "doc:two")
+
+
+def test_a_preview_for_another_owners_source_reads_as_missing(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when a caller who does not own the registration, an administrator of the
+    namespace included, is answered anything but what an id that names no source gets,
+    when the proof asks the worker anything for such a request, or when a registration
+    for it writes a version."""
+    org = worker_source_org(unique_org("wsc-missing"))
+    row = _registration(org)
+    _store(row)
+    seed_source(ch_client, org, TEAM)
+    body = _body(org, ("doc:one",), row)
+
+    async def previews() -> Any:
+        owned = await setup.preview(body)
+        version = (await _held(org))[0].version
+        setup.proof.checked.clear()
+        missing = await setup.preview({**body, "replaces": str(uuid.uuid4())})
+        unnamed = await setup.preview({**body, "name": "absent"})
+        native = await setup.preview({**body, "name": NATIVE})
+        setup.caller = "ada"
+        theirs = await setup.preview(body)
+        written = await setup.register(body, owned)
+        return owned, missing, unnamed, native, theirs, written, version, await _held(org)
+
+    owned, missing, unnamed, native, theirs, written, version, held = asyncio.run(
+        _connected(previews)
+    )
+    assert owned.status == "ok", owned
+    assert missing.model_dump(exclude_none=True) == {"status": "denied"}
+    assert theirs == missing and unnamed == missing and native == missing
+    assert setup.proof.checked == []
+    assert written.model_dump(exclude_none=True) == {"status": "denied"}
+    assert held[0].version == version and held[2] == RESOURCES
+
+
+def test_a_grant_of_the_old_generation_is_refused_after_the_change(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when a stored copy's read grant bound to the selection generation before a
+    replacement is confirmed after it: the grant names a selection that no longer
+    exists. A grant of the current generation is confirmed."""
+    from server.knowledge.app import source_sync_worker
+    from server.knowledge.app.mcp_worker_authority import (
+        CurrentRead,
+        ReaderStanding,
+        RequestedResource,
+    )
+    from server.knowledge.app.mcp_worker_proof import confirm_stored_read
+    from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+    from server.knowledge.domain.mcp_identity import resource_digest
+    from server.knowledge.domain.mcp_worker_permissions import StoredCopyRevision
+
+    org = worker_source_org(unique_org("wsc-grant"))
+    row = _registration(org)
+    _store(row)
+    _owner_writes(ch_client, org)
+    directory = source_sync_worker.current_directory()
+    assert directory is not None
+
+    async def standing(_request: Any) -> Any:
+        return ReaderStanding(OWNER)
+
+    read = CurrentRead(
+        RequestedResource(org, TEAM, "handbook", "doc:two"),
+        standing,
+        directory.source,
+        directory.connection,
+        directory.enrollment,
+        directory.worker_approval,
+        directory.owner_standing,
+        purpose="stored",
+    )
+    text = hashlib.sha256(b"text of doc:two").hexdigest()
+
+    async def confirmed(generation: int) -> Any:
+        revision = StoredCopyRevision(
+            org, TEAM, UUID(row.source_id), generation, resource_digest("doc:two"),
+            uuid.uuid4(), text,
+        )  # fmt: skip
+
+        async def current() -> Any:
+            return revision
+
+        return await confirm_stored_read(
+            channel=channel, current=read, revision=current, max_age_seconds=60
+        )
+
+    async def grants() -> tuple[Any, str, Any]:
+        before = await confirmed(1)
+        _, registered = await setup.replace(_body(org, ("doc:two", "doc:three"), row))
+        assert registered.status == "ok", registered
+        channel.calls.clear()
+        try:
+            await confirmed(1)
+            refused = ""
+        except WorkerReadRefused as refusal:
+            refused = refusal.reason
+        return before, refused, await confirmed(2)
+
+    before, refused, after = asyncio.run(_connected(grants))
+    assert before.confirmed_revision.selection_generation == 1
+    assert refused == "denied"
+    assert after.confirmed_revision.selection_generation == 2
+    # The refused grant reached no worker: only the current one's check did.
+    assert channel.calls == [("check", "doc:two")]
+
+
+def test_a_team_sources_members_link_again_after_a_replacement(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when a member's link made for the selection before a replacement still
+    reads after it, when the preview does not say the links end, or when a link made
+    for the new selection does not read."""
+    from server.knowledge.app.mcp_worker_authority import (
+        CurrentConnection,
+        CurrentRead,
+        ReaderEnrollment,
+        ReaderStanding,
+        RequestedResource,
+    )
+    from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+    from server.knowledge.domain.mcp_worker_source import ReaderConnection
+    from server.knowledge.store import sources
+
+    org = worker_source_org(unique_org("wsc-team"))
+    row = _registration(org, mode="live", reader_policy="current_team_access")
+    _store(row)
+    member, account = "mia", UUID(int=8)
+    link = {"generation": 1}
+
+    async def standing(_request: Any) -> Any:
+        return ReaderStanding(member)
+
+    async def connection(_org: str, _ns: str, owner: str, wid: UUID, cid: UUID) -> Any:
+        return CurrentConnection(ReaderConnection(owner, wid, cid, 9, "b" * 64), True, _REALM)
+
+    async def enrollment(*_key: Any) -> Any:
+        return ReaderEnrollment(link["generation"], account, 9, 1)
+
+    async def approval(*_key: Any) -> int:
+        return 7
+
+    read = CurrentRead(
+        RequestedResource(org, TEAM, "handbook", "doc:two"),
+        standing,
+        sources.get_source,
+        connection,
+        enrollment,
+        approval,
+        AsyncMock(return_value=True),
+    )
+
+    async def linked() -> str:
+        try:
+            scope = await read.resolve()
+        except WorkerReadRefused as refusal:
+            return refusal.reason
+        assert (scope.requester, scope.connection_id) == (member, account)
+        return f"reads at {scope.selection_generation}"
+
+    async def replaced() -> Any:
+        before = await linked()
+        previewed, registered = await setup.replace(_body(org, ("doc:two", "doc:four"), row))
+        old = await linked()
+        link["generation"] = 2
+        return before, previewed, registered, old, await linked()
+
+    before, previewed, registered, old, again = asyncio.run(_connected(replaced))
+    assert before == "reads at 1"
+    assert previewed.team_links_end is True and previewed.retiring == 0
+    assert (registered.status, registered.copies) == ("ok", "none")
+    assert old == "denied"
+    assert again == "reads at 2"
+
+
+@pytest.mark.parametrize(
+    ("registered", "sent"),
+    [
+        ({}, {"mode": "live"}),
+        (
+            {"mode": "selected_refresh", "interval_seconds": 600},
+            {"interval_seconds": 900},
+        ),
+        ({}, {"connection_id": str(UUID(int=44))}),
+        ({"mode": "live"}, {"team_access": True}),
+    ],
+    ids=["mode", "interval", "connection", "team-access"],
+)
+def test_a_change_of_mode_is_refused(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+    registered: dict[str, Any],
+    sent: dict[str, Any],
+) -> None:
+    """Fails when a replacement that also changes the mode, the interval, the account or
+    team access is previewed: only the selection changes, and anything else is a
+    removal and a new registration. The same request without the change is previewed."""
+    org = worker_source_org(unique_org("wsc-shape"))
+    row = _registration(org, **registered)
+    _store(row)
+    body = _body(org, ("doc:one",), row)
+
+    async def previews() -> tuple[Any, Any]:
+        refused = await setup.preview(body | sent)
+        return refused, await setup.preview(body)
+
+    refused, allowed = asyncio.run(_connected(previews))
+    assert refused.model_dump(exclude_none=True) == {"status": "denied"}
+    assert allowed.status == "ok", allowed
+    assert {scope.selection_generation for scope in setup.proof.checked} == {2}
+
+
+def test_a_replacement_of_a_paused_source_stays_paused_and_sweeps_after_resume(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when a replacement resumes a paused source, when a paused source takes a
+    turn that retires the removed copies, or when the first turn after it is resumed
+    leaves them stored."""
+    base = control_plane_url
+    org = worker_source_org(unique_org("wsc-paused"))
+    row, admin = _copied(ch_client, org, base, mint_test_token)
+    at = {"org": org, "namespace": TEAM, "name": "handbook"}
+    paused = _post(base, admin, "knowledge.source.update", {**at, "paused": True})
+    assert paused.status_code == 200, paused.text[:300]
+    stored = _copies(ch_client, org, row.source_id)
+
+    async def replaced() -> Any:
+        _, registered = await setup.replace(_body(org, ("doc:three",), row))
+        channel.calls.clear()
+        await _pass(org)
+        return registered, await _held(org)
+
+    registered, (_, config, selected) = asyncio.run(_connected(replaced))
+    assert (registered.status, registered.copies, registered.retiring) == ("ok", "retiring", 2)
+    assert (config.selection_generation, config.paused) == (2, True)
+    assert selected == ("doc:three",)
+    # Paused, it takes no turn: nothing is asked and the removed copies stay stored.
+    assert channel.calls == [] and _copies(ch_client, org, row.source_id) == stored
+    resumed = _post(base, admin, "knowledge.source.update", {**at, "paused": False})
+    assert resumed.status_code == 200, resumed.text[:300]
+    asyncio.run(_connected(lambda: _pass(org)))
+    kept = [c for c in stored if c[0] == _uri(row, "doc:three")]
+    assert _copies(ch_client, org, row.source_id) == kept
+
+
+def test_the_owner_alone_reads_the_source_id(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when list or inspect answers a registration's id or its team access to an
+    administrator or a reader of the namespace, or does not answer them to its owner:
+    the id is what a replacement sends, and only the owner replaces."""
+    from server.core import request_work
+    from server.knowledge.app import sources as source_ops
+
+    base = control_plane_url
+    org = worker_source_org(unique_org("wsc-source-id"))
+    row = _registration(org)
+    _store(row)
+    at = {"org": org, "namespace": TEAM, "name": "handbook"}
+    admin = mint_test_token(org=org, namespaces=[TEAM], roles=["admin"], subject="ada")
+    reader = mint_test_token(org=org, namespaces=[TEAM], roles=["viewer"], subject="rita")
+    for token in (admin, reader):
+        inspected = _post(base, token, "knowledge.source.inspect", at)
+        assert inspected.status_code == 200, inspected.text[:300]
+        for worker in (
+            _entry(base, token, org, TEAM, "handbook")["worker"],
+            inspected.json()["worker"],
+        ):
+            assert (worker["source_id"], worker["team_access"]) == (None, None)
+        assert row.source_id not in inspected.text
+
+    # The owner's view, as the handler builds it for a caller it verified as the owner.
+    async def shown(owner: bool) -> Any:
+        from server.knowledge.store import sources
+
+        viewer = SimpleNamespace(
+            owner=AsyncMock(return_value=owner), admin=AsyncMock(return_value=True)
+        )
+        request_work.begin()
+        held = await sources.get_source(org, TEAM, "handbook")
+        return (await source_ops._worker_registration(held, viewer, None)).worker
+
+    theirs = asyncio.run(_connected(lambda: shown(True)))
+    assert (str(theirs.source_id), theirs.team_access) == (row.source_id, False)
+    others = asyncio.run(_connected(lambda: shown(False)))
+    assert (others.source_id, others.team_access) == (None, None)
+    assert others.worker_id == theirs.worker_id
+
+
+def test_two_replacements_race_a_running_turn(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+) -> None:
+    """Fails when two replacements previewed from the same registration both land, when
+    the turn that held the registration before them writes a document or retires a copy
+    after one landed, when the pass that follows retires the copy of a resource both
+    selections hold, or leaves the copy of a resource the landed selection dropped."""
+    base = control_plane_url
+    org = worker_source_org(unique_org("wsc-race"))
+    row, admin = _copied(ch_client, org, base, mint_test_token)
+    at = {"org": org, "namespace": TEAM, "name": "handbook"}
+    asked = _post(base, admin, "knowledge.source.sync_now", at)
+    assert asked.status_code == 200, asked.text[:300]
+    stamp = _requested(ch_client, org, TEAM, "handbook")
+    stored = _copies(ch_client, org, row.source_id)
+    selections = (("doc:one", "doc:two"), ("doc:two", "doc:three"))
+    bodies = [_body(org, ids, row) for ids in selections]
+
+    async def raced() -> Any:
+        # The refresh makes every resource due: the turn waits inside its first read.
+        channel.calls.clear()
+        channel.entered, channel.release = asyncio.Event(), asyncio.Event()
+        turn = asyncio.create_task(_pass(org))
+        await asyncio.wait_for(channel.entered.wait(), 60)
+        previews = [await setup.preview(body) for body in bodies]
+        assert [p.status for p in previews] == ["ok", "ok"]
+        answers = await asyncio.gather(
+            *(setup.register(body, p) for body, p in zip(bodies, previews, strict=True))
+        )
+        channel.release.set()
+        await asyncio.wait_for(turn, 120)
+        channel.entered = channel.release = None
+        return answers, await _held(org)
+
+    answers, (_, config, selected) = asyncio.run(_connected(raced))
+    assert sorted(a.status for a in answers) == ["ok", "stale"]
+    landed = selections[[a.status for a in answers].index("ok")]
+    assert selected == landed and config.selection_generation == 2
+    # The turn that read the registration before the change wrote nothing after it, no
+    # document, no retirement and no state: every copy is the row it was, and the
+    # request it served still waits.
+    assert _copies(ch_client, org, row.source_id) == stored
+    assert _requested(ch_client, org, TEAM, "handbook") == stamp
+    # The pass that follows sweeps: the dropped resource's copy goes, and the copies of
+    # the resources the landed selection holds are the rows they were, never retired
+    # and written again.
+    asyncio.run(_connected(lambda: _pass(org)))
+    after = _copies(ch_client, org, row.source_id)
+    assert after == [c for c in stored if c[0] in {_uri(row, i) for i in landed}]
+
+
+def test_a_crash_between_the_registration_and_its_first_turn(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    channel: _Channel,
+    setup: _Setup,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a turn that stops inside the sweep records the generation as swept, so
+    the copies it did not reach stay stored, or when the next turn does not retire them
+    and record it."""
+    from server.knowledge.app import mirrors, source_sync, source_sync_worker
+
+    org = worker_source_org(unique_org("wsc-crash"))
+    row, _admin = _copied(ch_client, org, control_plane_url, mint_test_token)
+    retire = source_sync.retire
+    retired: list[str] = []
+
+    async def crashing(src: Any, uri: str) -> bool:
+        if retired:
+            raise RuntimeError("the process stopped inside the sweep")
+        retired.append(uri)
+        return await retire(src, uri)
+
+    async def swept() -> Any:
+        held, _, _ = await _held(org)
+        mirror = await mirrors.live_mirror(org, TEAM)
+        state = await source_sync.mirror_state(held, mirror)
+        return state.get("detail", "")
+
+    async def crashed() -> tuple[Any, str]:
+        _, registered = await setup.replace(_body(org, ("doc:three",), row))
+        monkeypatch.setattr(source_sync_worker.sync, "retire", crashing)
+        await _pass(org)
+        return registered, await swept()
+
+    registered, detail = asyncio.run(_connected(crashed))
+    assert (registered.status, registered.retiring) == ("ok", 2)
+    # One removed copy went before the stop; the other is still stored, and the state
+    # records no swept generation.
+    assert len(retired) == 1
+    assert len(_copies(ch_client, org, row.source_id)) == 2
+    assert source_sync_worker._SWEPT not in detail
+    monkeypatch.setattr(source_sync_worker.sync, "retire", retire)
+
+    async def next_turn() -> str:
+        await _pass(org)
+        return await swept()
+
+    detail = asyncio.run(_connected(next_turn))
+    assert {c[0] for c in _copies(ch_client, org, row.source_id)} == {_uri(row, "doc:three")}
+    assert f'"{source_sync_worker._SWEPT}": 2' in detail

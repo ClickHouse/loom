@@ -1815,13 +1815,15 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys, cut by `limit` like any listing; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals with enough passes for a person to review (`accept`) or at the fail limit (`reject`); "" lists every proposal. |
 | `limit` | `int` | `50` | At most this many proposals returned, from the end `order` names. |
-| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first: `newest` (the default) or `oldest`, the proposals that waited longest; both go by first write, to the second, then by last write in the same direction, then by id in one order for both. |
+| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first: `newest` (the default) or `oldest`, the proposals that waited longest; both go by first write, to the second, then by id in the same direction. |
+| `cursor` | `str` | `''` | The `next_cursor` of the answer before, to read the page after it. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `proposals` | `list[MemoryProposal]` | The proposals in scope, in the asked `order` (newest first by default), with graded counts and `ready`. |
-| `total` | `int` | Proposals in scope before `only` and `limit`, up to the scan cap; exact with `count_only`. |
+| `total` | `int` | Proposals in scope from the cursor's position on, before `only` and `limit`, up to the scan cap; exact with `count_only`. |
+| `next_cursor` | `str` | Send as `cursor` to read the next page. |
 | `policy` | `ProposalPolicy` | The namespace's proposal policy: `mode` (manual / auto) and thresholds. |
 
 ## `memory.provenance`
@@ -2159,6 +2161,7 @@ Semantic search over the agent's own memory.
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
 | `kinds_first` | `list[str]` | *(computed)* | The first page's rows whose `kind:<name>` tag names one of these come first, around the rows that keep their places (rows placed by something other than rank, rows the stale-code move placed), each group in rank order; empty = rank order. |
 | `quality_filter` | `bool` | `False` | Drop stored rows that are not facts (trajectory steps, session narration, tool tips, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked fact from the pool before the… |
+| `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far this read may reach inside each namespace: "namespace" — every row the token can access (membership is the read boundary; the default). "own_user" — only rows written under `user_id`, which must be set. "own_session" — only rows… |
 | `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. |
 | `category` | `str` | `''` | If set, restrict the search to memories assigned to this category (one registered in the namespace). |
@@ -2223,7 +2226,7 @@ Semantic search over the agent's own memory.
 | `bodies_elided` | `int` | Hits the unit step of bodies "unit" and "source" marked body_truncated, past `body_budget_tokens` or with no body read and a clip as long as the write-time clip, where under "source" a hit counted here can still be served a passage whole. |
 | `tokens_returned` | `int` | Estimated tokens (chars / 4) added by the whole values the unit step of bodies "unit" and "source" served, where under "source" a value counted here can then be replaced by its passage. |
 | `namespaces_searched` | `list[str]` | The namespaces in this search's scope: the addressed one first, then the fan-out under namespace_scope=all_mine, or under taken_up each taken-up namespace whose read completed. |
-| `namespaces_skipped` | `list[str]` | Namespaces of the caller the fan-out did not read because it stops at `memory_search_fanout_max_namespaces`, or under taken_up the taken-up namespaces after the third; address one by name to search it. |
+| `namespaces_skipped` | `list[str]` | Namespaces of the caller the fan-out did not read because it stops at `memory_search_fanout_max_namespaces`, or under taken_up the taken-up namespaces after the third and those of the first three past `search_scope_ceiling_rows`; address… |
 | `candidates_total` | `int` | Distinct memories in the fused pool before the top_k cut ("showing 10 of 124"); the handle that serves the next slice when the caller asked for paging and there was more; and this page's offset into the parked list (0 for a fresh search). |
 | `stale_dropped` | `int` | Memory hits left out because the Postgres authority no longer serves what they show (always 0 under the ClickHouse authority); a short or empty page may have more behind `next_page`, so keep paging while it is set. |
 | `next_page` | `str` | Handle to pass as `page` for the next slice; empty when `paging` was off or no more candidates remained. |
@@ -2296,6 +2299,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
 | `kinds_first` | `list[str]` | *(computed)* | The first page's rows whose `kind:<name>` tag names one of these come first, around the rows that keep their places (rows placed by something other than rank, rows the stale-code move placed), each group in rank order; empty = rank order. |
 | `quality_filter` | `bool` | `False` | Drop stored rows that are not facts (trajectory steps, session narration, tool tips, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked fact from the pool before the… |
+| `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far this read may reach inside each namespace: "namespace" — every row the token can access (membership is the read boundary; the default). "own_user" — only rows written under `user_id`, which must be set. "own_session" — only rows… |
 | `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. |
 | `category` | `str` | `''` | If set, restrict the search to memories assigned to this category (one registered in the namespace). |

@@ -108,15 +108,28 @@ class CuratorFinding(BaseModel):
     # The fact's key.
     memory_key: str
     # Why the fact is listed: `harm_reported`, `graded_fails`, `stale_link`,
-    # `source_changed`, `served_often`, `unused_pin` or `over_budget_pin`.
+    # `source_changed`, `source_gone`, `served_often`, `unused_pin` or `over_budget_pin`.
     code: str
     # The code in words, the same on every surface.
     title: str
-    # How many reports or failed runs the fact has, the days it was served on
-    # (`served_often`) or its `used` labels of the last 30 days (`over_budget_pin`); 0
-    # for a code that counts nothing.
+    # How many reports or failed runs the fact has, the days of the last 7 the
+    # served-read log holds for it (`served_often`: below 3 for a fact listed for its
+    # readers alone, and 0 when every read of it was one the log leaves out) or its
+    # `used` labels of the last 30 days (`over_budget_pin`); 0 for a code that counts
+    # nothing.
     count: int = 0
-    # What the finding points at: for `stale_link` the linked file and definition.
+    # For `served_often`, from the read record of the last 7 days: the distinct readers
+    # the fact's key was served to, a reader being the user a read named, else the
+    # token's subject. Null when they were not counted: the section carries `partial`,
+    # several live rows hold the key, or the record holds too few reads of it. Null for
+    # every other code.
+    readers: int | None = None
+    # For `served_often`: the distinct pairs of reader and session among those reads
+    # that named a session; 0 when none did. Null whenever `readers` is.
+    sessions: int | None = None
+    # What the finding points at: for `stale_link` the linked file and definition; for
+    # a fact whose cited document changed (`source_changed`) or has no live head
+    # (`source_gone`), `document:` and the document's address.
     ref: str = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
     # candidate it carries the content hash memory.get serves for the fact, and leaves
@@ -124,6 +137,13 @@ class CuratorFinding(BaseModel):
     # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
     # carries no hash and is complete.
     apply: TuneApply | None = None
+
+
+class CuratorCode(BaseModel):
+    """A code of a closed set and the words for it, the same on every surface."""
+
+    code: str
+    title: str
 
 
 class CuratorFindings(BaseModel):
@@ -135,13 +155,16 @@ class CuratorFindings(BaseModel):
     # section of a namespace where no fact has a `used` label: a pin without one is not
     # known to be unused there. "" when the section was computed.
     unavailable: str = ""
-
-
-class CuratorCode(BaseModel):
-    """A code of a closed set and the words for it, the same on every surface."""
-
-    code: str
-    title: str
+    # What a listed section leaves out, on `pin` alone: `breadth_unread` when the read
+    # record could not be counted, so `items` holds the facts served on 3 of the last 7
+    # days, each with null `readers`, and none listed for its readers alone. Null when
+    # nothing is left out, and whenever `unavailable` is set.
+    partial: CuratorCode | None = None
+    # On `stale` alone, why no fact is listed for its cited document: `too_large` when
+    # more facts cite a document than the section reads, `unavailable` when the cited
+    # documents could not be read. `items` then holds the other stale facts. "" when
+    # those facts were judged.
+    citing_unavailable: str = ""
 
 
 class CuratorOpinion(BaseModel):
@@ -179,6 +202,34 @@ class CuratorWithheldOpinion(BaseModel):
     title: str
 
 
+class CuratorRequest(BaseModel):
+    """The namespace's newest request for the model's opinion on chosen proposals, from
+    its row of the run ledger. The curator's worker serves a request at its next tick."""
+
+    # The request row's id. `run.get` and `run.list` do not serve the row.
+    request_id: str
+    # `queued` until a worker takes the request, then `running`; `done` once its row
+    # holds the opinions; `mode_changed` when the namespace left `assist` mode before a
+    # call; `expired` when no worker took it in 20 minutes; `abandoned` when its worker
+    # stopped or its model work failed. Only `queued` and `running` are open.
+    state: str
+    # When the request was filed, as the run ledger serves a time.
+    filed_at: str
+    # The proposals the request names.
+    asked: int = 0
+    # The opinions its row stores.
+    answered: int = 0
+    # The model calls it made.
+    calls: int = 0
+    # What those calls cost, in USD; null when a call's model has no price.
+    usd: float | None = 0.0
+    # Why the model work stopped before the last proposal: `no_provider`, `off`,
+    # `over_cap` or `unavailable`, as `last_pass.model` states them. "" otherwise.
+    model: str = ""
+    # The words for `model`, the same on every surface. "" with "".
+    model_title: str = ""
+
+
 class CuratorOpinions(BaseModel):
     """The opinions on the namespace's pending proposals, the newest proposal first."""
 
@@ -193,6 +244,9 @@ class CuratorOpinions(BaseModel):
     # (`memory_proposals_scan_cap`): both lists are empty because a cut list would read
     # as complete. "" when the section was computed.
     unavailable: str = ""
+    # The namespace's newest request for opinions on chosen proposals, in every mode
+    # and whatever `unavailable` says; null for a namespace with none.
+    request: CuratorRequest | None = None
 
 
 class CuratorSetup(BaseModel):
@@ -428,19 +482,22 @@ class CuratorStatusOutput(BaseModel):
     # conflicts list.
     flagged: CuratorFindings | None = None
     # Served facts with a stale code link, newest check first, then those tagged
-    # `source-changed`, newest write first.
+    # `source-changed`, newest write first, then those whose cited document changed or
+    # is gone, newest write first.
     stale: CuratorFindings | None = None
     # The tokens the guide and the pinned facts spend of the startup context's budgets.
     primer: CuratorPrimer | None = None
     # Served facts that are not pinned and were served on at least 3 of the last 7 days,
-    # most days first.
+    # or to at least 3 readers in them: most days first, then most readers. Each carries
+    # its days as `count` and its `readers` and `sessions`; `partial` says when the
+    # readers could not be counted.
     pin: CuratorFindings | None = None
     # Pinned facts with no `used` label in 30 days, then, while the other pins are over
     # the budget, the least used of them first.
     unpin: CuratorFindings | None = None
-    # What the deployment's model answered about each pending proposal, from the passes
-    # of a namespace in `assist` mode; empty in any other mode, without a guide and
-    # with no pending proposal.
+    # What the model answered about each pending proposal of a namespace in `assist`
+    # mode, from its passes and requests for opinions, and its newest request; both
+    # lists are empty in any other mode, without a guide and with no pending proposal.
     opinions: CuratorOpinions | None = None
     # The namespace's daily cost cap and its spend over the current hour and the 24 before
     # it, with the curator's share of each.

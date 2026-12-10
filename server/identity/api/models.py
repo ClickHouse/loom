@@ -245,6 +245,11 @@ class NamespaceRegisterOutput(BaseModel):
     updated_at: datetime
     # The visibility stored by this write (`private` for a restricted namespace).
     visibility: VisibilityStr = "private"
+    # When a change of `retention_days` reaches the rows written before it, as an
+    # estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering
+    # deletes them after their restamp and the TTL merge it schedules. Null when the
+    # call changes no retention or the estimate could not be read.
+    retention_applies_by: datetime | None = None
 
 
 class NamespaceListInput(BaseModel):
@@ -407,7 +412,8 @@ class NamespaceBrowseInput(BaseModel):
     # At most this many rows, most members first.
     limit: int = Field(default=50, ge=1, le=500)
     # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
-    # where the caller holds a grant or request, or to a flat admin.
+    # where the caller, or a delegated token's creator, holds a grant or request, or to a
+    # flat admin.
     include_closed: bool = False
     # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
     # lists every kind.
@@ -422,9 +428,10 @@ class _BrowseEntry(BaseModel):
     member_count: int
     requires_approval: bool = False
     created_at: datetime
-    # The resolved join policy (open | approval | closed), the
-    # caller's standing on the row (none | pending | member), and for a code
-    # namespace the repository and branch it indexes.
+    # The resolved join policy (open | approval | closed), the caller's standing on the row
+    # (none | pending | member) and its active role there, and for a code namespace the
+    # repository and branch it indexes. A delegated token's standing is its own grant or
+    # request, and its role the one its gate admits it at.
     join_policy: str = "approval"
     visibility: str = "public"
     my_status: Literal["none", "pending", "member"] = "none"
@@ -432,8 +439,8 @@ class _BrowseEntry(BaseModel):
     repo: str = ""
     branch: str = ""
     # The current revision of the namespace's guide (the `expected_revision` of its next
-    # `namespace.guide_set`) and its one-line summary, for a public row or one the caller
-    # belongs to; 0 and "" when it never had a guide, and "" when the guide was cleared.
+    # `namespace.guide_set`) and its one-line summary, for a public row or one listed with
+    # a `my_role`; 0 and "" when it never had a guide, and "" when the guide was cleared.
     guide_revision: int = 0
     guide_summary: str = ""
 

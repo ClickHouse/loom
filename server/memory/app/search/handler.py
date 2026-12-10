@@ -14,7 +14,7 @@ from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import scan_ceiling
-from server.memory.app.search import past_time, pg_validation, taken_up, term_leg
+from server.memory.app.search import past_time, pg_validation, review_filter, taken_up, term_leg
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.assemble import _assemble_final_hits
 from server.memory.app.search.budget import SearchBudget
@@ -196,6 +196,7 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
+    review_filter.refuse_combinations(input)
     # A time field reads the version history by its own short path: nothing below
     # serves a request that carries one.
     instants = past_time.asked("memory.search", input)
@@ -212,6 +213,8 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
 
 async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
     input, caller_hyde_explicit, _top_k_ceiling, search_budget = await _resolve_search_input(input)
+    # A namespace default may have set `bodies`: the settled request is refused as the sent one is.
+    review_filter.refuse_combinations(input)
     # The org's scan share is checked before the model calls below.
     tenant_slots.check_vector_scan(input.org)
 
@@ -397,7 +400,10 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             final_hits,
             _namespaces_searched,
             _unit_bodies,
-            derived_aggregate,
+            # No computed leg runs under the filter (`_floor_and_computed_evidence`). The
+            # last guard for the aggregate, as `keep_stamped` is for the hits: one a stage
+            # returns anyway is computed over rows the review check did not read.
+            None if input.reviewed_only else derived_aggregate,
             calibration,
             abstain_verdict,
         )
@@ -419,6 +425,12 @@ async def _verdict(
     # again; the tiers, guidance, tags and bodies read after this are each page's own.
     ctx.pool_degraded = degradations.current()
     final_hits, guidance_dropped = await _select_served_hits(ctx, final_hits)
+    if ctx.input.reviewed_only:
+        # Last of the steps that settle the served rows: a row a stage added after the
+        # review check is not served or parked.
+        served = len(final_hits)
+        final_hits = review_filter.keep_stamped(ctx, final_hits)
+        guidance_dropped = guidance_dropped or len(final_hits) < served
     if guidance_dropped:
         calibration, abstain_verdict = await _verdict_after_guidance(
             ctx, run, verdict_hits, final_hits, evidence_support_count

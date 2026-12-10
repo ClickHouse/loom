@@ -539,7 +539,36 @@ cut at its bound (see above). `loom knowledge source list`, `add` and `update` c
 these ops on a running server as the token's principal, with repeatable `--link` and
 `--item-json` (and `--remove-link`, `--remove-item-json` for `update`); `add` reads the
 credential from a file (`--credential-file`). The `worker-*` commands call the source
-worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#command-line)).
+worker setup ops, and `loom knowledge source live --name <source> --resource <id>` reads
+one selected resource of a worker source through the caller's linked account and prints
+it, storing nothing. The server answers them only to a call that declares session
+protection, which a command does when its output is a terminal
+([command line](../architecture/mcp-source-worker-boundary.md#command-line)).
+
+On a source worker profile whose operator allows it, a member of the collection connects
+their own account in a browser. `knowledge.source.worker_accounts` marks such a profile
+`authorization: person` and gives its `connect_url`; every other profile is `operator`,
+where an operator provisions the connection the member enrolls. The browser opens the
+authorization server's page and returns with one of four results: `connected` (the
+account is linked and serves the person's own reads in the collection), `declined` (the
+person refused the consent), `expired` (the attempt is older than ten minutes, was
+already used, or was started in another browser or by another person; start again) and
+`unavailable` (the person's access or the collection's approval changed meanwhile, or
+the worker could not finish; start again). Loom passes the code to the worker and never
+holds the token
+([a person's own authorization](../architecture/mcp-source-worker-boundary.md#a-persons-own-authorization)).
+
+A member disconnects their own account on a profile with
+`knowledge.source.worker_disconnect`, or `loom knowledge source worker-disconnect
+--namespace <ns> --worker-id <id> --profile-digest <digest>`. Loom stops reading through
+the account at once, then asks the worker to delete the stored token, and answers what
+became of the credential: `deleted`; `kept`, for a credential an operator wrote, which
+the operator removes; `pending`, when the worker has not confirmed the deletion yet, so
+run it again; or `none`, when you have no account there. Sources that read through the
+account stop. Their stored copies are kept, stop being served at once, and are removed
+when the source is retired, so a disconnect deletes no document. Connecting again
+creates a new connection
+([worker account stores](../architecture/mcp-source-worker-boundary.md#worker-account-stores)).
 
 | Code                     | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -570,6 +599,57 @@ worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#c
 | `CONFIRM_REQUIRED`       | `remove`'s `confirm` is not the source's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
+
+### Changing a source worker's selection
+
+The owner of a source worker's registration changes which resources it holds and keeps
+the source: its id, its name and the stored copies of the resources that stay. Only the
+selection changes. Another worker, profile, account, mode, interval or team access is a
+removal and a new registration.
+
+The owner reads the source's id from `loom knowledge source list` (`worker.source_id`,
+answered to the owner alone), then previews and registers the new selection with it:
+
+```bash
+loom knowledge source worker-preview --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode snapshot --selection-file selection.json --replaces <source id> \
+  --save preview.json
+loom knowledge source worker-register --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode snapshot --selection-file selection.json --replaces <source id> \
+  --preview-file preview.json
+```
+
+The preview saves its answer to the new file `--save` names and prints a summary; the
+registration prints its answer as JSON on standard output. Each adds one or two sentences
+on standard error. The preview checks the new selection through the owner's account,
+writes nothing on the server and says what the change does:
+
+```text
+Adds 2, removes 1, keeps 3; 1 stored copies will be removed.
+Members who linked this source must link it again.
+```
+
+The second line is printed for a source shared with the team: a member's link is made
+for one selection, so each member links again (`loom knowledge source worker-link`). The
+registration prints what becomes of the stored copies: "1 stored copies will be
+removed; the rest are kept.", "Stored copies are kept." or "Nothing is stored for this
+source." The source's next sync turn removes the copies of the resources taken out and
+reads the added ones; a kept resource's copy is not read again. A paused source stays
+paused, and its removed copies go on the first turn after it is resumed.
+
+A refused replacement says why. `denied` adds "Only the selection changes: the worker,
+profile, connection, mode, interval and team access must be the source's own."; it is
+also what a source the caller does not own answers. `stale` means the source changed
+since the preview (it was paused, resumed or replaced again), so preview again.
+`name_taken` adds "The server that answered does not replace selections yet. Try
+again." Both commands declare session protection at a terminal, so the preview's answer
+is saved with `--save` and never through a redirect, which does not declare and is
+answered `denied`. A caller in a declared session sends the same fields to
+`knowledge.source.worker_preview` and `knowledge.source.worker_register`. The operations
+and their checks are in
+[replacing a selection](../architecture/mcp-source-worker-boundary.md#replacing-a-selection).
 
 ### A source assigned to a worker subject
 
@@ -726,7 +806,9 @@ An assigned source's `sync.status` says who acts next:
 
 `sync.verified_at` is when the worker subject last read the source without an error, and
 `sync.next_due_at` when its next turn is due, empty while the source waits for a person
-or is paused.
+or is paused. `sync.cut_reason` is `reader_bound` after a listing that stopped part-way,
+`rate_limited` after a turn that failed on a rate limit, and empty otherwise
+([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)).
 
 #### Searching one source and reading a copy by its id
 
@@ -1396,22 +1478,23 @@ since, is not mined.
 
 A source's `sync` in `list` and `inspect` shows what its last turn did:
 
-| Field                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `requested_at`           | A `sync_now` request no turn has finished yet; empty again once a turn finished it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `last_synced_at`         | When the last turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `status`                 | `ok`, `rate_limited` (the next pass retries), `credential_invalid` (the stored key no longer opens or is refused: rotate it) or `failed`; a source assigned to a worker subject has [its own statuses](#a-source-assigned-to-a-worker-subject).                                                                                                                                                                                                                                                                                                      |
-| `documents_seen`         | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `changed`, `removed`     | Documents it wrote and retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `unconverted`, `skipped` | Files it did not write: the store gave no https link, no extractor, refused or too large, a recording with no transcript yet, or given up after three passes on the same revision; another writer's document at the address.                                                                                                                                                                                                                                                                                                                         |
-| `unconverted_reasons`    | Why, by count: `no_address` (the store gave no https link), `no_extractor`, `too_large`, `http_<status>`, `unreachable`, `no_text`, `child_http_403`, `extraction_failed:<code>`, `extractor_unavailable`, `fetch_failed:<error>`, `write_refused:<code>`, `write_failed:<error>`, `no_transcript` (a recording with no finished transcript), `transcript_off_host`; for a project's documents also `not_found`, `graphql_<type>` and `no_document` or `no_data` (the answer lacked the document, or any data).                                      |
-| `error`                  | What failed and its HTTP status (`listing: http_500`), never the store's response text; for a turn that did not fail, what it noted: why it is incomplete (`pass bound reached`, `listing: incomplete search`, `listing: an item listed nothing`), an item or file it could not read (`item 2: http_404`), or the new files it held back at the bound (`too_many_documents: 3 new files past 50000`). The dashboard reads a turn cut short (`pass bound reached`, `listing: …`) as "Incomplete" and one with any other note as "Synced with a note". |
-| `pending_extract`        | Documents whose stored revision is not yet mined for decisions, as of the last pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `last_extracted_at`      | When the last mining turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `extracted`              | Documents that turn mined, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `flagged_pinned`         | Decision rows it tagged `source-changed` rather than rewriting them: pinned, attested, or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `unextracted`            | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `extract_error`          | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                                                |
+| Field                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `requested_at`           | A `sync_now` request no turn has finished yet; empty again once a turn finished it.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `last_synced_at`         | When the last turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `status`                 | `ok`, `rate_limited` (the next pass retries), `credential_invalid` (the stored key no longer opens or is refused: rotate it) or `failed`; a source assigned to a worker subject has [its own statuses](#a-source-assigned-to-a-worker-subject).                                                                                                                                                                                                                                                                                |
+| `documents_seen`         | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `changed`, `removed`     | Documents it wrote and retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `unconverted`, `skipped` | Files it did not write: the store gave no https link, no extractor, refused or too large, a recording with no transcript yet, or given up after three passes on the same revision; another writer's document at the address.                                                                                                                                                                                                                                                                                                   |
+| `unconverted_reasons`    | Why, by count: `no_address` (the store gave no https link), `no_extractor`, `too_large`, `http_<status>`, `unreachable`, `no_text`, `child_http_403`, `extraction_failed:<code>`, `extractor_unavailable`, `fetch_failed:<error>`, `write_refused:<code>`, `write_failed:<error>`, `no_transcript` (a recording with no finished transcript), `transcript_off_host`; for a project's documents also `not_found`, `graphql_<type>` and `no_document` or `no_data` (the answer lacked the document, or any data).                |
+| `error`                  | What failed and its HTTP status (`listing: http_500`), never the store's response text; for a turn that did not fail, what it noted: why it is incomplete (`pass bound reached`, `listing: incomplete search`, `listing: an item listed nothing`), an item or file it could not read (`item 2: http_404`), or the new files it held back at the bound (`too_many_documents: 3 new files past 50000`). The dashboard reads a turn that ended `ok` with a note here and no `cut_reason` as "Synced with a note".                 |
+| `cut_reason`             | Which bound cut the last turn short: `documents` (the pass's document bound), `time` (the pass's time bound), `rate_limited` (the store's rate limit) or `reader_bound` (a listing its reader ended at a cap); empty when the turn ran to its end, and for a source whose copies are in a mirror. The dashboard reads a turn that ended `ok` with a reason as "Incomplete", and its tip says what stopped the turn and when it goes on ([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)). |
+| `pending_extract`        | Documents whose stored revision is not yet mined for decisions, as of the last pass.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `last_extracted_at`      | When the last mining turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `extracted`              | Documents that turn mined, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `flagged_pinned`         | Decision rows it tagged `source-changed` rather than rewriting them: pinned, attested, or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `unextracted`            | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `extract_error`          | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                          |
 
 ### Source failures and the worker's health
 
@@ -1447,6 +1530,9 @@ the worker's failure streak only as part of an outage of most orgs:
   so dormant orgs never hide an outage of the active ones. A refusal every org's
   credentials share, such as a provider refusing every token exchange of a host whose
   clock is off, is not counted either.
+- A copied source whose owner disconnected the worker account it reads through fails
+  each turn `owner_unavailable` until it is removed. The disconnect is the owner's own
+  act, so that turn is left out the same way.
 - A folder or shared drive the account no longer sees ends its turn `failed`, as a
   provider's error does, and counts: Loom asking for an item by a wrong id gets the same
   answer. The cost: a lost folder fails every turn of its source until it is shared

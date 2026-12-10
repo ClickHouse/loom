@@ -44,7 +44,8 @@ def _add_reconcile_parser(sub: Any) -> None:
         "--allow-live",
         action="store_true",
         help="run although a worker reported a pass within two workers-lease terms "
-        "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default)",
+        "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), "
+        "where the org stop wait does not cover this command's publishes",
     )
     add_apply_flags(p, writes="run the erasures and redactions again and publish")
     p.set_defaults(func=_cmd_reconcile)
@@ -108,6 +109,12 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
             f"the restore point {point.isoformat()} is older than the erasure ledger keeps "
             f"(LOOM_ERASURE_LEDGER_DAYS, back to {oldest.isoformat()}): erasures before then "
             "cannot be run again"
+        )
+    if live and settings.cell:
+        return (
+            "--allow-live on a cell: the org stop wait does not cover this command's "
+            "publishes, so stop every worker and wait two workers-lease terms "
+            "(LOOM_SUPERVISOR_LEASE_TTL_S) instead"
         )
     if not live:
         from server.knowledge.app.connected_restore import offline_refusal

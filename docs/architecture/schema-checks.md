@@ -16,7 +16,9 @@ what it saw. The group has four experimental operations, and the dashboard calls
 The run and the two reads are on every SDK and print whole through `loom call`, as in
 `loom call knowledge.schema_checks.run target_kind=document target_key=<source_uri>`,
 `loom call knowledge.schema_checks.get target_kind=document target_key=<source_uri>`
-and `loom call knowledge.schema_checks.list`.
+and `loom call knowledge.schema_checks.list`. `loom knowledge schema-checks list` prints
+the list one line a check, and `loom knowledge schema-checks run` runs one check or
+every check of a namespace ([scheduling](#scheduling)).
 
 A check is evidence about a source, kept beside the content it was written for. It
 changes no content and no review: no read, rank, expiry, pin, stewardship or
@@ -75,7 +77,9 @@ A writer of the namespace runs an attached check with `knowledge.schema_checks.r
 addressed as `get` addresses the target. The run reads the source once, judges each
 declared object and appends one result row. The answer carries the check (`item`) and
 the result, and is given only after the row is stored. A run that answers `drift` is a
-successful call: the outcome is in `result.outcome`, not in the status.
+successful call: the outcome is in `result.outcome`, not in the status. On the command
+line, `loom knowledge schema-checks run <target_key> --kind <kind> --namespace <namespace>`
+runs one target and exits with the code of its outcome ([scheduling](#scheduling)).
 
 A run refuses, in this order, and a refusal writes nothing and contacts no source:
 
@@ -180,10 +184,65 @@ same id used the same registration, and it is empty when none was live.
 
 ## Scheduling
 
-Loom runs no schedule. A scheduler calls `knowledge.schema_checks.list`, runs each
-target with `knowledge.schema_checks.run` and reads `result.outcome`. A 503 names the
-seconds to wait in `retry_after_s`. A 409 means the item changed or is gone: a
-namespace admin attaches the check again or detaches it.
+Loom runs no schedule. A scheduler runs one command, with a writer token of the
+namespace in `LOOM_API_KEY` and the server's URL in `LOOM_BASE_URL`:
+
+```bash
+loom knowledge schema-checks run --all --namespace <namespace>
+```
+
+The command is in the server package's `loom`, as `loom knowledge source` is. It reads
+`knowledge.schema_checks.list` once and calls `knowledge.schema_checks.run` for each
+listed target, one call at a time in the list's order. It sends every listed target, a
+`missing` or `out_of_date` one included: the server decides what can run. It exits with
+the highest code any target gave:
+
+| Code | Meaning                                                                                                                            |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Every check answered `passed`, or the namespace has none attached.                                                                 |
+| 1    | The command stopped before the end, or the list could not be read.                                                                 |
+| 2    | The command line is wrong, the token names no org and `--org` is not given, or an agent identity has no token. No request is sent. |
+| 3    | A check answered `unable`.                                                                                                         |
+| 4    | A check was not run, or its answer carried no outcome the command knows.                                                           |
+| 5    | A check answered `drift`.                                                                                                          |
+
+What the loop does with the answer of a run:
+
+| Answer                                | The loop                                                                                                                                                                                                                                                                         |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 200                                   | Prints the outcome and goes on.                                                                                                                                                                                                                                                  |
+| 409                                   | Reports the target as not run and goes on. A namespace admin attaches the check again or detaches it.                                                                                                                                                                            |
+| 422                                   | Reports the target as not run and goes on: the check was detached after the list was read, or an erasure reached the namespace.                                                                                                                                                  |
+| 503 or 429 that names `retry_after_s` | Waits the seconds named, at least one, and sends the call once more. The second answer stands: a second refusal is reported as not run, and the loop goes on.                                                                                                                    |
+| Any other answer                      | Stops. No Loom answer, 401, 403, 404 from a build without the operation and a 503 or 429 that names no wait are about the caller or the deployment, not about one target. The target the loop stopped at and every target after it are not called and are counted as unanswered. |
+
+One command sleeps at most 120 seconds in total. A wait that does not fit in what is
+left is not taken and the refusal stands, so a fleet that refuses every run with a
+30-second retry costs four waits, not one for each target.
+
+`run` is not idempotent, and its 503 carries `retryable: false`. The command sends the
+call again after the wait all the same: a run appends one result row and changes nothing
+else, and a target stores at most one result in 10 seconds.
+
+The loop runs one check at a time, so a source receives one check at a time from one
+command. A check lasts as long as its source read: at 2 seconds a check, 500 checks
+take about 17 minutes. While a source accepts connections and does not answer, each
+check ends at `knowledge_query_history_read_timeout_s`, 30 seconds by default, which is
+about 4 hours for 500 checks. Two commands running at once are safe: the claim on a
+target and the 10-second interval refuse the second caller with a 503, which it waits
+out once and then reports as not run.
+
+The command prints one tab-separated line for each target as its answer arrives: the
+word `passed`, `unable`, `drift` or `not_run`, the target's kind, key and agent, and a
+detail, which is the count of objects as declared, the reason, the number of findings or
+the refusal. Under a `drift` or an `unable` line it prints one line for each finding:
+the finding, the column as `database.table.column`, the declared type and the live
+type. The last line counts the targets listed, passed, unable, not run, drifted and
+unanswered. An answer that stops the loop is printed on the error stream with the
+target it stopped at and the number of targets never called. A character that is not
+printable is shown escaped, so a key stays on one line. The output holds what a viewer
+of the namespace reads through the operations, and no token. The command writes no
+file and keeps nothing between two runs.
 
 ## Limits
 
@@ -695,6 +754,8 @@ report; nothing is gated (rule 145).
   models.
 - `server/knowledge/app/report_refs.py` — the read of a `schema_check:` reference a
   report cites.
+- `server/cli/knowledge_schema_checks.py` — `loom knowledge schema-checks`: the list,
+  the loop over its targets, the waits and the exit code.
 - `server/knowledge/app/query_history_sources.py` — the registration and its two forms.
 - `server/memory/app/stewardship.py`, `server/knowledge/app/document_reads.py` — the
   head readers.

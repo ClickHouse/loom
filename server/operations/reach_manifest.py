@@ -687,6 +687,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.worker_accounts": ("sdk_method",),
     "knowledge.source.worker_approve": ("sdk_method",),
     "knowledge.source.worker_assign": ("sdk_method",),
+    "knowledge.source.worker_disconnect": ("sdk_method",),
     "knowledge.source.worker_enroll": ("sdk_method",),
     "knowledge.source.worker_link": ("sdk_method",),
     "knowledge.source.worker_preview": ("sdk_method",),
@@ -1175,6 +1176,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.tune_apply": (
+        "sdk_method",
+        "dashboard",
+    ),
     "namespace.validate": (
         "sdk_method",
         "plugin_hook",
@@ -1216,10 +1221,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.retention": ("sdk_method",),
     "org.set_model_calls": (
         "sdk_method",
         "dashboard",
     ),
+    "org.set_retention": ("sdk_method",),
     "org.update": ("sdk_method",),
     "policy.check": (
         "sdk_method",

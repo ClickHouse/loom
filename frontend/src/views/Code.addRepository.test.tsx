@@ -119,7 +119,7 @@ describe("Add repository — fetching versus reading are two questions", () => {
 
   it("keeps the reading rule independent of the token, and other refusals stay errors", async () => {
     vi.mocked(addCodeRepo).mockRejectedValueOnce(
-      new ApiError({ status: 422, code: "REPO_QUOTA", message: "this org already holds 20 repository indexes" }),
+      new ApiError({ status: 409, code: "REPO_QUOTA", message: "this org already holds 20 repository indexes" }),
     );
     mount();
     await fillRepo();

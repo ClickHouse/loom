@@ -155,3 +155,28 @@ class RevisionCounts(NamedTuple):
     readers: int
     first_served: datetime
     last_served: datetime
+
+
+class RunTally(NamedTuple):
+    """The runs that were served one group of an item's pairs, counted by what the run
+    rows of the namespaces read hold for each run label. `rev` is the group's number as
+    the read was given it and `runs` its distinct labels, an MCP session's own run left
+    out. A label is `readable` when one row holds it, `elsewhere` when none does and
+    `ambiguous` when rows of two or more namespaces do. The grades and the reliance
+    count the readable labels: `reported` and `retrieved_only` are the rows of the
+    item's namespace that name the key in `memories_used` and that do not, and
+    `reliance_unknown` the rows of another namespace. `listed` holds the readable labels
+    served most recently, newest first."""
+
+    rev: int
+    runs: int
+    readable: int
+    elsewhere: int
+    ambiguous: int
+    passed: int
+    failed: int
+    ungraded: int
+    reported: int
+    retrieved_only: int
+    reliance_unknown: int
+    listed: tuple[str, ...]

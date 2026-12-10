@@ -121,6 +121,7 @@ server/code/app/spans.py::span_attrs::1                                         
 server/code/app/symbol/symbol.py::_read_edit_targets::1                                answer  # the batch fails with the read's own error, raised once the example-read group has closed, so the group neither wraps it nor raises it in place of a cancel
 server/code/app/unit_risk.py::read_rows::1                                             cache_fallback
 server/code/app/watches.py::notify_once::1                                             logged_only_nonanswer
+server/core/vectors/index/build.py::_count_build::1                                    telemetry  # the restart counter; a failed count never fails a build
 server/core/vectors/index/build.py::run_once::1                                        logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
 server/core/vectors/index/state.py::_state::1                                          write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
 server/core/vectors/index/state.py::verified_states::1                                 noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
@@ -137,6 +138,9 @@ server/knowledge/app/gaps.py::erasure_since::1                                  
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/lexical_leg.py::_count::1                                         telemetry  # the tie-group counter of a ranked lexical page; the page is whole
+server/knowledge/app/mcp_worker_authorize.py::finish::1                                fail_closed  # a refusing worker or a store that cannot be read links no account: `unavailable`, as a refused standing answers
+server/knowledge/app/mcp_worker_authorize.py::start::1                                 fail_closed  # a store that cannot be read starts no authorization: `unavailable`, as a refused caller answers
+server/knowledge/app/mcp_worker_credentials.py::revoke_at_worker::timeout::1           answer  # a worker that has not confirmed in time is `pending`, the word the disconnect answers
 server/knowledge/app/mcp_worker_enrollment_flow.py::_spend::1                          write  # spending a failed enrollment's challenge; the enrollment's own error is raised either way
 server/knowledge/app/move.py::_forget_tables::1                                        write  # the moved document's tables left behind; a later delete of the source settles them
 server/knowledge/app/move.py::handle_knowledge_move.one::1                             write  # knowledge.move raises the first failure once every source has answered
@@ -483,6 +487,7 @@ server/memory/app/triple_projections.py::_write_stated_relations::2             
 server/memory/app/triple_projections.py::reconcile_row_facts::1                        write
 server/memory/app/value_updates.py::link_value_updates._one::1                         write
 server/memory/app/value_updates.py::link_value_updates::1                              write
+server/memory/app/vector_index_build.py::run_once::1                                   logged_only_nonanswer  # the memory vector index worker's selection: the failure is noted on the pass and counted, and the build of the indexes chosen before still runs
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error

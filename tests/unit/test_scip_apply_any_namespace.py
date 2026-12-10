@@ -69,7 +69,7 @@ async def test_an_unregistered_namespaces_batch_is_applied_from_one_poll(monkeyp
     _patch(monkeypatch, repo)
     result = w.CodeScipApplyResult()
     await w._run(result)
-    assert repo.polls == [{"per_namespace": 3}], "one statement for every namespace"
+    assert repo.polls == [{"per_namespace": 3, "refused": []}], "one statement for every namespace"
     assert repo.upserts == [("code-oss-fastapi", "b1", "applied")]
     assert repo.states and repo.states[0][:2] == ("code-oss-fastapi", "scip_commit_py")
     assert result.batches_applied == 1 and result.files == 3

@@ -1467,7 +1467,7 @@ def test_the_probe_and_the_cli_read_the_same_orphan_residue() -> None:
     from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
     from server.observability import otel_probes
 
-    sql = otel_probes._invariants_sql()
+    sql = otel_probes._invariants_sql(bounded=False)
     assert "FROM loom.entity_vectors FINAL" in sql and "FROM loom.entity_edges" in sql
     # knowledge-only namespaces are not orphans, in either statement
     assert (

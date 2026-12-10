@@ -326,36 +326,42 @@ def _namespace_view(
         "registered": registered,
         "member_role": (grant or {}).get("role", ""),
         "pending_role": (grant or {}).get("pending_role", ""),
-        "inherited_role": _inherited(org, entry.namespace, classification, grant, creator_grants),
+        "held_role": _held(org, entry.namespace, classification, grant, creator_grants),
     }
 
 
-def _inherited(
+def _held(
     org: str,
     namespace: str,
     classification: str,
     grant: dict[str, str] | None,
     creator_grants: GrantMap | None,
 ) -> str:
-    """`_namespace_view`'s `inherited_role`: "" without a creator, beside an active grant
-    of the caller's own, or on a restricted namespace. A delegated token's own claim caps
-    it as its gate does (`authz._check_delegated`): a read at the claim's read ceiling,
-    writer and admin also at its write ceiling (`delegation.ceiling_role`)."""
-    from server.auth.delegation import ceiling_role
+    """`_namespace_view`'s `held_role`: the role the caller holds the namespace with. A
+    delegated token's is the role its gate admits it at (`authz.delegated_role`): its
+    creator's live grant within the token's own claim, and on a restricted namespace also at
+    most the token's own grant. Any other caller's is its own active grant, else, off a
+    restricted namespace, an inheriting service account's creator's (`authz._lookup_grant`);
+    a restricted namespace's gate also needs the token to name it. "" for none."""
     from server.identity.app.namespace_classification import is_restricted_cached
 
-    if creator_grants is None or (grant or {}).get("role"):
-        return ""
-    if classification == "restricted" or is_restricted_cached(org, namespace):
-        return ""
-    role = rank_role(creator_grants.rank(namespace) or 0)
+    own = (grant or {}).get("role", "")
+    restricted = classification == "restricted" or is_restricted_cached(org, namespace)
+    creator = None if creator_grants is None else rank_role(creator_grants.rank(namespace) or 0)
     auth = current_auth()
-    if role is not None and auth is not None and auth.creator:
-        read = ceiling_role(auth, org, namespace)
-        write = ceiling_role(auth, org, namespace, write=True)
-        role = None if read is None else min(role, read)
-        if role is not None and role > Role.VIEWER:
-            role = Role.VIEWER if write is None else min(role, write)
+    if auth is not None and auth.creator:
+        role = authz.delegated_role(
+            auth,
+            org,
+            namespace,
+            creator=creator,
+            own=authz.grant_role(own),
+            restricted=restricted,
+        )
+    elif own:
+        return own
+    else:
+        role = None if restricted else creator
     return "" if role is None else role.name.lower()
 
 
@@ -921,7 +927,7 @@ async def _authority(org: str, name: str, need: Need) -> Any:
             for a, ns in zip(admitted, sorted(src.namespaces), strict=True)
         ]
         noted = _decides(need, wielded)
-        raise AuthInsufficientError(authz.unwielded_note(refusal, noted))
+        raise AuthInsufficientError(authz.unwielded_note(refusal, noted, auth))
     return src
 
 

@@ -87,6 +87,9 @@ class RequestWork:
     # resolved (a code op naming none runs in the code namespace): the ledger
     # row's tenant where the request named none.
     admitted: tuple[str, str] | None = None
+    # The call was answered from a stored idempotent result: no handler ran, so the usage
+    # meter does not bill it again (`server.observability.usage_meter`).
+    replayed: bool = False
     # Mutable with the bag: a child leg marks its parent request even when it admits
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
@@ -171,6 +174,18 @@ def admitted_scope() -> tuple[str, str] | None:
     """Keep verified ledger attribution available when diagnostics hide the bag."""
     bag = _current.get()
     return bag.admitted if bag is not None else None
+
+
+def mark_replayed() -> None:
+    """Note that the call is answered from a stored idempotent result."""
+    bag = _current.get()
+    if bag is not None:
+        bag.replayed = True
+
+
+def replayed() -> bool:
+    bag = _current.get()
+    return bag is not None and bag.replayed
 
 
 def bound() -> bool:

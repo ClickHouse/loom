@@ -213,6 +213,48 @@ def test_claim_commit_and_list_agree(
         assert secret not in text
 
 
+def test_a_partial_listing_reads_reader_bound(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the list shows no cut reason for a turn whose listing goes on, keeps
+    one after the listing completed, or shows another word than the rate limit for a
+    turn the upstream limited."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-cut"
+    )
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME, "name": "notes"}
+    commit = "knowledge.source.worker.commit"
+    assert _shown(control_plane_url, viewer, org)["cut_reason"] == ""
+
+    def end(claim: str, **outcome: Any) -> dict[str, Any]:
+        """The sync block a viewer is shown once the turn's last commit landed."""
+        body = {**at, "claim": claim, "seq": 1, "done": True, **outcome}
+        ended = _post(control_plane_url, worker, commit, body)
+        assert ended.status_code == 200, ended.text[:300]
+        return _shown(control_plane_url, viewer, org)
+
+    first = _claimed(control_plane_url, worker, org)
+    sync = end(first["claim"], listing="partial")
+    assert (sync["status"], sync["reason"], sync["cut_reason"]) == ("importing", "", "reader_bound")
+
+    # A listing that goes on is due at once, and the turn that completes it clears the word.
+    second = _claimed(control_plane_url, worker, org)
+    sync = end(second["claim"], listing="complete")
+    assert (sync["status"], sync["cut_reason"]) == ("ok", "")
+
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    asked = _post(control_plane_url, writer, "knowledge.source.sync_now", at)
+    assert asked.status_code == 200, asked.text[:300]
+    third = _claimed(control_plane_url, worker, org)
+    sync = end(third["claim"], listing="partial", error="rate_limited")
+    assert (sync["status"], sync["reason"], sync["cut_reason"]) == (
+        "failed",
+        "rate_limited",
+        "rate_limited",
+    )
+
+
 def test_two_concurrent_claims_give_one_turn(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:

@@ -336,15 +336,20 @@ answers without the session's reads while a rolling upgrade lasts
 ## What an item's revisions were served to
 
 `run.revision_runs` lists the revisions of one item that Loom served, with the reads of
-each, from the [read receipts](../architecture/read-receipts.md) alone. It answers how
-widely each revision of a memory, a document or a skill was read, and under how many
-runs. It is experimental, takes the viewer role, writes nothing, and is refused to a
-narrowed token: an item's receipts count reads other users made.
+each, from the [read receipts](../architecture/read-receipts.md), and the runs that read
+each, from the run rows of the namespaces the call reads. It answers how widely each
+revision of a memory, a document or a skill was read, under how many runs, how those
+runs were graded and whether they reported relying on the item. It is experimental,
+takes the viewer role, writes nothing, and is refused to a narrowed token: an item's
+receipts count reads other users made.
 
 ```bash
 loom call run.revision_runs key=<key> --namespace <namespace>
 loom call run.revision_runs kind=document key=<source uri> since=<ISO time> limit:=20 \
   --namespace <namespace>
+loom call run.revision_runs namespace=team-metrics key=metric/active-users \
+  run_namespaces:='["alice-home"]'
+loom call run.revision_runs namespace=team-kb report_id=<report id>
 ```
 
 ```python
@@ -356,14 +361,16 @@ for revision in answer["revisions"]:
 
 The input:
 
-| Field       | Meaning                                                                                                  |
-| ----------- | -------------------------------------------------------------------------------------------------------- |
-| `namespace` | The namespace that holds the item.                                                                       |
-| `kind`      | `memory` (the default), `document` or `skill`.                                                           |
-| `key`       | The memory key, the document's source URI or the skill's name: 1 to 4,096 characters.                    |
-| `since`     | The start of the window, at its whole second. Unset: 30 days before `until`.                             |
-| `until`     | The end of the window. Unset, or later than now: now. An `until` inside a second ends after that second. |
-| `limit`     | The revisions listed, 1 to 50, 10 by default.                                                            |
+| Field            | Meaning                                                                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `namespace`      | The namespace that holds the item.                                                                                                                                                                     |
+| `kind`           | `memory` (the default), `document` or `skill`.                                                                                                                                                         |
+| `key`            | The memory key, the document's source URI or the skill's name: 1 to 4,096 characters.                                                                                                                  |
+| `report_id`      | The id of a problem report, sent instead of `kind` and `key` ([problem reports on a revision](#problem-reports-on-a-revision)).                                                                        |
+| `since`          | The start of the window, at its whole second. Unset: 30 days before `until`.                                                                                                                           |
+| `until`          | The end of the window. Unset, or later than now: now. An `until` inside a second ends after that second.                                                                                               |
+| `limit`          | The revisions listed, 1 to 50, 10 by default.                                                                                                                                                          |
+| `run_namespaces` | Other namespaces whose run rows are read, at most 100 (`@me` is the end user's personal collection). Each needs the viewer role, else the call is refused with 403. Empty: the item's namespace alone. |
 
 `since` must be before `until` and before now, and the window spans at most 190 days,
 as long as a receipt is kept; a call outside either rule is refused with 422. The
@@ -375,24 +382,60 @@ the item's latest value. For a document a revision is the revision number the re
 stored. A key that several users' rows hold is one item, whose revisions are told apart
 by content. Each element of `revisions` carries:
 
-| Field                               | Meaning                                                                                                                                                                   |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `versions`                          | The stored versions of the content, ascending, as decimal text. Empty for a revision the record holds by its content alone.                                               |
-| `written_at`                        | For a memory, the time its lowest version encodes. Null when that version is no write time, and for a document and a skill, whose versions are revision numbers.          |
-| `comparable`                        | True when the revision has a version. False for one held by content alone and for the unrecorded entry: it cannot be named in a comparison.                               |
-| `revision_recorded`                 | False for the one entry that holds the reads whose revision was not recorded: a passage hit, a read whose notes disagreed, or a version that two or more revisions list.  |
-| `first_served_at`, `last_served_at` | The first and the last read of the revision in the window.                                                                                                                |
-| `receipts`                          | The reads of the revision.                                                                                                                                                |
-| `unlabelled_receipts`               | The reads that named no run.                                                                                                                                              |
-| `runs`                              | The distinct run labels on the reads, an MCP session's own run apart.                                                                                                     |
-| `session_runs`                      | The distinct MCP sessions that read the revision under the session's own run ([MCP sessions](#mcp-sessions)). Such a run holds no grade.                                  |
-| `readers`                           | How many readers the reads ran as. A reader is the user a read ran as, else the token's subject, in lower case. Reads that ran as no user under one token are one reader. |
-| `statement`                         | The same facts in sentences.                                                                                                                                              |
+| Field                               | Meaning                                                                                                                                                                              |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `versions`                          | The stored versions of the content, ascending, as decimal text. Empty for a revision the record holds by its content alone.                                                          |
+| `written_at`                        | For a memory, the time its lowest version encodes. Null when that version is no write time, and for a document and a skill, whose versions are revision numbers.                     |
+| `comparable`                        | True when the revision has a version. False for one held by content alone and for the unrecorded entry: it cannot be named in a comparison.                                          |
+| `revision_recorded`                 | False for the one entry that holds the reads whose revision was not recorded: a passage hit, a read whose notes disagreed, or a version that two or more revisions list.             |
+| `first_served_at`, `last_served_at` | The first and the last read of the revision in the window.                                                                                                                           |
+| `receipts`                          | The reads of the revision.                                                                                                                                                           |
+| `unlabelled_receipts`               | The reads that named no run.                                                                                                                                                         |
+| `runs`                              | The distinct run labels on the reads, an MCP session's own run apart.                                                                                                                |
+| `runs_readable`                     | The runs whose row exactly one of the namespaces read holds.                                                                                                                         |
+| `grades`                            | The readable runs by grade, under the keys `pass`, `fail` and `ungraded`. A run with no grade, or with a stored grade that is neither `pass` nor `fail`, is `ungraded`.              |
+| `reported`, `retrieved_only`        | For a memory, the readable runs stored in the item's namespace whose report (`memories_used`) names the key, and those whose report does not. Null for a document and a skill.       |
+| `reliance_unknown`                  | For a memory, the readable runs stored in another namespace: a report names keys of its run's own namespace, so such a run cannot report the item. Null for a document and a skill.  |
+| `runs_elsewhere`                    | The runs with no row in the namespaces read: stored in a namespace the call did not name, erased, or never opened. The answer holds this count of them and nothing else.             |
+| `runs_ambiguous`                    | The run labels that rows of two or more of the namespaces read hold. Such a label takes no grade and is not listed.                                                                  |
+| `flags`                             | A list of `{code, title}`. `repeated_failures`: two or more readable runs of the revision were graded `fail`. `problem_reported`: a problem report names it (admins only).           |
+| `reports`, `resolved_reports`       | For a namespace admin, the reports that name the revision and those it resolved ([problem reports](#problem-reports-on-a-revision)); else null.                                      |
+| `runs_listed`                       | The 50 readable runs served the revision most recently, newest first, each with `namespace`, `run_id`, `status`, `grade`, `grade_source`, `graded_at`, `duration_ms` and `reported`. |
+| `session_runs`                      | The distinct MCP sessions that read the revision under the session's own run ([MCP sessions](#mcp-sessions)). Such a run holds no grade.                                             |
+| `readers`                           | How many readers the reads ran as. A reader is the user a read ran as, else the token's subject, in lower case. Reads that ran as no user under one token are one reader.            |
+| `statement`                         | The same facts in sentences.                                                                                                                                                         |
 
 The revisions are ordered by their last read, newest first, and the first `limit` are
 listed. `revisions_total` counts every entry, the unrecorded one included. The answer's
 own `statement` says the window, how many revisions the record holds and what was left
 out.
+
+Every run count of a revision is exact, and three sums hold:
+
+- `runs_readable + runs_elsewhere + runs_ambiguous = runs`;
+- `grades.pass + grades.fail + grades.ungraded = runs_readable`;
+- for a memory, `reported + retrieved_only + reliance_unknown = runs_readable`.
+
+A run that was served two listed revisions counts under each. A read under no run and a
+read under an MCP session's own run are in none of these counts. A grade is read when
+the call is made: a run graded later, or graded again, moves between the counts on the
+next call. A listed run's `grade` and `graded_at` are empty while it is not graded, and
+its `reported` says whether its report names the key, for a memory and a run stored in
+the item's namespace, and is null otherwise. A revision's `statement` says each count
+that is not zero and each flag.
+
+### Runs stored where the call did not read
+
+A run row is stored in the namespace its `run.begin` named, which need not be the
+namespace of the items the run read: an agent that works in a personal namespace and
+reads a team's definitions stores its runs at home. Such a run is counted under
+`runs_elsewhere` and takes no grade, and the count is the same whether the run's row
+exists or not. A coding-agent plugin's hook labels the reads of a session and grades
+nothing, so the runs it opens read `ungraded` until something grades them. To see the
+runs, name the namespaces that hold them in `run_namespaces`, each of which the caller
+must be able to read as a viewer, and grade them with `run.grade`. A named namespace
+the caller may not read refuses the whole call: a name is never skipped. A run read
+from another namespace is graded like any other and counts under `reliance_unknown`.
 
 What the counts hold and leave out:
 
@@ -421,11 +464,108 @@ What the answer leaves unknown:
 - **Reads older than the receipts' lifetime** and reads that wrote no receipt
   ([what gets none](../architecture/read-receipts.md#what-gets-none)) are not counted.
 
-The read takes the item's range of the table's sort key inside the window, so its cost
-grows with the item's own receipts and not with the namespace's. It runs under the
+The reads of the record take the item's range of the table's sort key inside the window,
+so their cost grows with the item's own receipts and not with the namespace's. The read
+of the run rows grows with the run rows of the namespaces read. Each runs under the
 caller-shaped caps, as `run.reliance` does: an item read too often for one call answers
-422 and says to send a shorter window. A failed read fails the call; no answer carries a
-zero for a count that was not read.
+422 and says to send a shorter window, and run rows past a cap answer 422 and say to name
+fewer run namespaces or send a shorter window. A failed read fails the call; no answer
+carries a zero for a count that was not read.
+
+### Problem reports on a revision
+
+A [problem report](../architecture/knowledge-reports.md) stores the version and the
+content hash its reporter read, so it names one revision of a memory key or of the
+namespace's own document. For a namespace admin, the role that reads the reports queue,
+the answer counts the reports on the item under the revision each one names:
+
+| Field                        | Meaning                                                                                                                                                         |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reports` on a revision      | `open` (reports in state `open`, `taken` or `needs_evidence`), `closed` (`resolved` or `dismissed`) and `ids`, the ids of up to 20 of them, newest filed first. |
+| `resolved_reports`           | The ids of up to 20 reports this revision resolved, newest filed first: the revision is the one listed revision that holds the report's `resolution_revision`.  |
+| `reports_on_other_revisions` | The reports on the item that name no listed revision.                                                                                                           |
+| `reports_truncated`          | True when the item has more than 500 reports: the counts cover the 500 filed most recently.                                                                     |
+
+A report is tied to a revision by what it states, against the revisions the answer
+lists:
+
+1. the report's content hash equals a listed revision's: that revision;
+2. else exactly one listed revision holds the report's version: that revision;
+3. else the report counts under `reports_on_other_revisions`.
+
+A report counts apart when it names a revision outside the window or past `limit`, a
+version two listed revisions hold, or no version at all. A report's hash is the hash of
+the value its reporter was served, which for some values (an object with a null member,
+an empty nested object, a float with no fraction) differs from the stored hash the read
+record holds; such a report is tied by its version or counts apart. A report is never
+tied through the run it cites: that run may have read other items. A report on a
+mirrored copy of a document at the same address is in no count, since a mirrored copy
+has no read record in the namespace. `open` plus `closed` over the listed revisions,
+plus `reports_on_other_revisions`, equals the reports read. A revision that a report in
+any state names carries the flag `problem_reported`, and the statements say the counts.
+A revision's statement counts every report it resolved among the reports read;
+`resolved_reports` lists the newest 20 of them, and no field carries that count.
+
+For a caller who is not an admin of the namespace `reports` and `resolved_reports` are
+null on every revision, `reports_on_other_revisions` is null, `reports_truncated` is
+false and no flag or sentence mentions a report, so the answer does not say whether a
+report exists. The fields are null for every caller on a skill, which no report names,
+and on the entry whose revision was not recorded. The answer holds a report's id, state
+and version numbers, never its words. A harm label (`memory.outcome`) is counted
+against a memory key with no version: it is in none of these counts and sets no flag.
+
+A call can name a report in place of the item: send `report_id` with no `key` and no
+`kind` (both together are refused with 422). The report is read under the rule of
+`knowledge.reports.get`, so its reporter and the namespace's admins open it. The answer
+is the one for the memory key or document the report is about, with `report`: its
+`report_id`, its `state`, `target_version` (the version it named, empty when it named
+none) and `resolution_revision` (the version that resolved it, empty while unresolved).
+A reporter who is not an admin reads `report` and the revisions, with null report
+counts. `found` is false when the record holds no read of the item in the window. A
+report that opens no item answers `found: false` with no revision, empty `kind` and
+`key`, and a `reason`:
+
+| `reason`                       | Meaning                                                                                                                                                                                          |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `report_not_found`             | No report with this id is in the namespace, or the caller may not read it or the address of what it is about. `report` is null, and the answer is the same in each case.                         |
+| `report_names_no_item`         | The report says knowledge is missing and names no item. `report` holds its id and state.                                                                                                         |
+| `report_names_a_mirrored_copy` | The report is about a mirrored copy of a document, which has no read record in the namespace. The namespace's own document at the same address never stands in. `report` holds its id and state. |
+
+The named run namespaces are checked before the report is read, so a refusal does not
+depend on the report.
+
+## What each client records
+
+What a run holds depends on the client that opened it: how the run is opened, which
+reads carry it, what it reports as relied on, and who grades it. The third column is a
+summary; [what is listed](#what-is-listed) is the reference for which reads carry a run.
+
+| Client                                              | How a run is opened                                                                                                                                                                                                                                                  | Which reads carry the run                                                                                                                                                                                                                    | What the run reports as relied on                                                                                                                                                                                                                                     | Who grades                                                                                                               |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| The Python SDK's run scope (`agent.run.scope(...)`) | The scope begins the run on entry and completes it on exit.                                                                                                                                                                                                          | Every call made inside the scope.                                                                                                                                                                                                            | The keys its `memory.ask` answers cited, and the keys the application names with `used(...)`.                                                                                                                                                                         | Nobody on its own: the application or a pipeline calls `run.grade`.                                                      |
+| The TypeScript, Rust, Go and Ruby SDKs              | The application calls `run.begin` and `run.complete`.                                                                                                                                                                                                                | The calls of a client, or a single call, bound to the run id.                                                                                                                                                                                | What the application sends as `memories_used`.                                                                                                                                                                                                                        | The application or a pipeline.                                                                                           |
+| The Java and .NET SDKs                              | The application opens and closes the run over HTTP; these clients hold no run method.                                                                                                                                                                                | The calls of a client bound to the run id.                                                                                                                                                                                                   | What the HTTP call to `run.complete` sends as `memories_used`.                                                                                                                                                                                                        | The application or a pipeline.                                                                                           |
+| A coding-agent plugin                               | A hook opens one run for a session over HTTP at the first prompt, under an id built from the session id (or the id `run.begin` answers instead), with the session id as the run's `session_id` and the prompt as its goal. A hook completes it at the session's end. | The two `context.pack` requests of the hooks, which name the run id and the session id in their body: the primer at the session's start and the prompt recall. The reads the model makes over MCP are filed under the MCP session's own run. | Nothing: the hook completes the run with `outcome: "none"` and no `memories_used`, and sends the keys the session's Loom tools served as `recalled_keys`.                                                                                                             | Nobody: no hook grades. A pipeline that started the session can ([grade runs from CI](../guides/grade-runs-from-ci.md)). |
+| A bare MCP client                                   | The session's own run opens at its first run-scoped call ([MCP sessions](#mcp-sessions)). A run the agent opens with `run.begin` is another row.                                                                                                                     | The session's reads, under the session's run.                                                                                                                                                                                                | The session's run reports nothing. A run the agent opened reports what the agent sends to `run.complete`; `run.reliance` on it lists the session's reads inside its window, and an item's served revisions count those reads under `session_runs`, not under the run. | Whoever calls `run.grade`.                                                                                               |
+
+Whether a key a run reports has a read record under the run's own id follows from the
+row:
+
+- **A run of the Python run scope.** Every call inside the scope carries the run, so a
+  reported key the scope read is recorded under the run's id wherever the read writes a
+  receipt, and reads `reported`.
+- **A run opened in an MCP session.** The session's reads are recorded under the
+  session's run, which the run's row names. `run.reliance` reads both ids, so a reported
+  key the session read while the run was open reads `reported`
+  ([a run opened in an MCP session](#a-run-opened-in-an-mcp-session)).
+- **A run opened over HTTP by a client that reads over MCP**, as a coding-agent plugin
+  does. The reads the model makes are recorded under the session's run, which the run's
+  row does not name, so a reported key reads `not_recorded` unless a hook's
+  `context.pack` served it.
+
+`not_recorded` is therefore the ordinary state of a key the model read over MCP under a
+run a hook opened. A report that compares what a run reported with what it was served
+must not count that state as a mismatch.
 
 ## Taking back a run's credit
 
@@ -598,7 +738,9 @@ passes or a reviewer rejects the pull request. `run.grade` takes `grade` (`pass`
 `ci`, `reviewer`, … free text), a `reason` and a `ref` (a URL, a finding key, a check run
 id), addressed to one `run_id` or to every closed run of a `session_id` (for example
 `pr_1234`). A regrade replaces the verdict; the same verdict from the same source changes
-nothing. Active runs are skipped.
+nothing. Active runs are skipped. A pipeline that starts a session grades the session's
+runs by `session_id` once its own check has run:
+[grade runs from CI](../guides/grade-runs-from-ci.md).
 
 Every memory in a graded run's `memories_used` is counted against the grade. Those
 counts are what `memory.proposals` shows beside each fact on trial (a
@@ -610,7 +752,7 @@ sets `proposal_policy.mode` to `auto`, failed counts can reject a proposal. Acce
 requires an independent human administrator using `memory.proposal_decide` with the hash
 of the reviewed content. See [writing memory](memory/writing.md).
 
-`run.list(grade="ungraded")` lists the closed runs still owed a verdict.
+`run.list(grade="ungraded")` lists the runs that hold no grade, the open ones included.
 
 ## A run its client never completes
 
@@ -731,23 +873,24 @@ so no run dated before the erasure comes back.
 
 ## Ids the server reserves
 
-Two shapes of `run_id` are the server's, and `run.begin` hands out neither:
+Three shapes of `run_id` are the server's, and `run.begin` hands out none of them:
 
-| Shape                        | The row under it                                                                                |
-| ---------------------------- | ----------------------------------------------------------------------------------------------- |
-| `mcp-` and 40 hex digits     | An MCP session's run, which the transport opens and closes ([MCP sessions](#mcp-sessions)).     |
-| `cur-` and 10 decimal digits | A curator pass, which only the server writes. The digits are the pass's start in epoch seconds. |
+| Shape                         | The row under it                                                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `mcp-` and 40 hex digits      | An MCP session's run, which the transport opens and closes ([MCP sessions](#mcp-sessions)).                                   |
+| `cur-` and 10 decimal digits  | A curator pass, which only the server writes. The digits are the pass's start in epoch seconds.                               |
+| `curq-` and 10 decimal digits | A request for the curator's opinions, which only the server writes. The digits are the second it was filed, in epoch seconds. |
 
-A `run.begin` that supplies an id of either shape opens a run under an id the server
-makes for that caller, as it does for an id another user holds. The answer carries the
-id to use, and the same begin sent again lands on the same run.
+A `run.begin` that supplies an id of one of these shapes opens a run under an id the
+server makes for that caller, as it does for an id another user holds. The answer carries
+the id to use, and the same begin sent again lands on the same run.
 
-A curator pass's id is refused whether or not a row holds it. `run.complete` and
-`run.grade` on one answer as for a run that does not exist, and a grade addressed by
-`session_id` leaves a pass's row out. `run.get` and `run.list` serve the row to whoever
-may read the namespace's runs. The row is no agent's work, so three reads leave it out:
-`run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
-manifest of a context pack.
+The id of a curator pass or of a request is refused whether or not a row holds it.
+`run.complete` and `run.grade` on one answer as for a run that does not exist, and a
+grade addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a
+pass's row to whoever may read the namespace's runs. Neither row is an agent's work, so
+three reads leave both out: `run.list(grade="ungraded")`, the run count of
+`namespace.inventory`, and the runs manifest of a context pack.
 
 ### Curator passes
 
@@ -772,6 +915,16 @@ passes: the Runs page starts its agent filter from `agent`, and then shows runs 
 memory activity as well, since a pass has none. The page's default list hides such runs,
 so it leaves passes out. A pass is drawn with its run id where another run with no memory
 activity says so, and its replay has no note about memory activity and no grade.
+
+The worker also writes one row for each
+[request for opinions](../architecture/curator.md#a-request-for-opinions) on chosen
+proposals, under a `curq-` id. That row is the worker's own record of the request and no
+run a caller reads: `run.list` leaves it out of every page and count, and `run.get` and
+`run.reliance` answer `found: false` for its id. `run.retract_credit` reads the id as
+one with no row, and a reference to a run under it, in a report, a suite's origin or a
+skill's evidence, reads as a reference to no run. The request's state is the `request`
+field of the `opinions` section of `curator.status`, which a namespace's administrators
+read.
 
 ## A link to a run
 
@@ -802,7 +955,7 @@ for [every address](dashboard.md#a-pages-address-and-its-namespace).
 | `run.get`                                                              | viewer | One run with its live derivations.                                                                                                                                                                                                                                                                                                                                                     |
 | `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                                                                                                                       |
 | [`run.reliance`](../reference/operations/run.md#runreliance)           | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item, in the run's namespace and in the `namespaces` the call names ([what a run read](#what-a-run-read)).                                                                                                                                                                      |
-| [`run.revision_runs`](../reference/operations/run.md#runrevision_runs) | viewer | The revisions of one item that were served in a window, with the reads, runs, MCP sessions and readers of each ([what an item's revisions were served to](#what-an-items-revisions-were-served-to)). Experimental.                                                                                                                                                                     |
+| [`run.revision_runs`](../reference/operations/run.md#runrevision_runs) | viewer | The revisions of one item that were served in a window, with the reads, MCP sessions and readers of each and the runs that read it, by grade and by reliance ([what an item's revisions were served to](#what-an-items-revisions-were-served-to)). Experimental.                                                                                                                       |
 | `run.grade`                                                            | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                                                                                                                                |
 | `run.retract_credit`                                                   | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                                                                                                                             |
 
@@ -897,7 +1050,10 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   an item cover every named namespace together.
 - `run.revision_runs` lists at most 50 revisions a call, reads a window of at most 190
   days (30 by default), and reads at most 512 served pairs of version and content of
-  the item, the newest first.
+  the item, the newest first. It takes at most 100 names in `run_namespaces` and lists
+  at most 50 runs a revision. Its read of the run rows grows with the run rows of the
+  namespaces read; past the ceiling of a caller-shaped read it is refused with 422 and
+  asks for fewer run namespaces or a shorter window.
 
 ## Related
 

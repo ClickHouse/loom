@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
+from server.core import org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
@@ -188,6 +189,8 @@ async def _write_back(
         dropped = {**dropped, "artifact_sha256": ""}  # the sweep took it too
     if caller_gone.is_set():
         return _answer(doc, restored=False, reason="not_restorable")
+    # A restored source is live again: refused at the org's limit before any write.
+    org_quota.check(org, org_quota.DOCUMENTS, documents_repo.new_source(doc))
     restored_version = documents_repo.version_past(doc.version)
     await _record(doc, at, restored_version)
     call.recorded = True
@@ -201,6 +204,7 @@ async def _write_back(
                 doc, version=restored_version, superseded_at=None, **dropped
             ),
             over=doc.version,
+            sources_added=documents_repo.new_source(doc),
         )
         live = await chunks_repo.count_active_for_doc(org, ns, uri)
         # An erasure registered while this ran may have passed the rows already.
@@ -250,10 +254,19 @@ async def _undo(
     its row deleted under a purge, else the newest row written back retired."""
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
     if purge:
+        # A restored head that landed counted as a live source against the org's limit.
+        landed = org_quota.headroom(org, org_quota.DOCUMENTS) is not None and (
+            documents_repo.version_of(
+                await documents_repo.get_one(org, ns, uri, include_superseded=True)
+            )
+            == restored
+        )
         # Under the Postgres authority the restored head and any delivery of it go first,
         # so no publication brings the row back.
         await documents_repo.drop_committed(org, ns, uri, restored)
         await restore_repo.delete_row(org, ns, uri, restored)
+        if landed:
+            org_quota.record(org, org_quota.DOCUMENTS, -1)
     else:
         newest = await documents_repo.get_one(org, ns, uri, include_superseded=True)
         if newest is not None and newest.revision == doc.revision:
@@ -265,6 +278,8 @@ async def _undo(
                         superseded_at=newest.superseded_at or at,
                     ),
                     over=newest.version,
+                    # Live only when the restored row landed.
+                    sources_added=-documents_repo.live_source(newest),
                 )
             except PublicationPending:
                 pass  # the retired row is committed: the delivery worker publishes it

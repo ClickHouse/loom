@@ -528,6 +528,11 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         "RatelimitSetInput",
         {"org": "beta", "op_class": "read", "capacity": 1, "rate": 1},
     ),
+    "admin_tenant_quota_set": (
+        _INSIGHTS,
+        "TenantQuotaSetInput",
+        {"org": "beta", "unit": "memories", "limit": 10},
+    ),
 }
 
 
@@ -1238,6 +1243,11 @@ ROUTES: dict[str, str] = {
     "/oauth/device_authorization POST": "starts a device flow: no data",
     "/oauth/link POST": "links this cell's account by its ticket and cookie",
     "/oauth/revoke POST": "revokes this cell's own refresh token or JWT",
+    "/org/claim GET": "the claim form: no data",
+    "/org/claim POST": "named",
+    "/org/claim/redeem POST": "named",
+    "/org/signup/verify GET": "the confirmation page: no data",
+    "/org/signup/verify POST": "creates a new org at the router, which places it: no cell row",
     "/oauth/set-password GET": "the page: no data",
     "/oauth/set-password POST": "a set-password link of this cell's account",
     "/oauth/sso GET": "starts sign-in: no data",
@@ -1288,6 +1298,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/settings.history POST": "the cell's settings",
     "/v1/admin/settings.list POST": "the cell's settings",
     "/v1/admin/settings.set POST": "the cell's settings",
+    "/v1/admin/tenant_quota.set POST": "named",
     "/v1/admin/sso.adopt POST": "named",
     "/v1/admin/sso.link POST": "named",
     "/v1/admin/sso.password_link POST": "named",
@@ -1298,9 +1309,12 @@ ROUTES: dict[str, str] = {
     "/v1/assistant/chat/completions POST": "token",
     "/v1/auth/agent-signup POST": "named",
     "/v1/auth/login POST": "password sign-in: the account is this cell's",
+    "/v1/auth/org-signup POST": "mails a sign-up link for an org that does not exist yet",
     "/v1/auth/self-signup POST": "named",
     "/v1/connect/{kind}/start POST": "token",
     "/v1/connect/{kind}/callback GET": "named",
+    "/v1/worker-connect/start POST": "token",
+    "/v1/worker-connect/finish POST": "token",
     "/v1/health GET": "health probe; selected capacity scope is explicitly authorized",
     "/v1/health/live GET": "health probe",
     "/v1/health/ready GET": "health probe",
@@ -1327,6 +1341,8 @@ _CELL_CHECKS = {"ensure_held", "is_held"}
 _NO_PRINCIPAL = {
     "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "a push signed by the source's secret",
     "/oauth/agent-claim POST": "an agent claim proven by its one-time code",
+    "/org/claim POST": "an owner claim, checked against the org's row: writes nothing",
+    "/org/claim/redeem POST": "an owner claim: the account does not exist yet",
     "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",
     "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
     "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
@@ -1657,6 +1673,7 @@ ORG_FIELDS = {
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
+    "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
 }
 
 
@@ -1799,7 +1816,7 @@ def test_the_gate_provisions_a_personal_namespace_only_in_a_held_org(
         "server.auth.personal_namespace.ensure_personal_namespace_cached", _provision
     )
     monkeypatch.setattr("server.code.app.member_writes.authorize_op", _nothing)
-    monkeypatch.setattr(gates, "_admitted", _nothing)
+    monkeypatch.setattr(gates, "admitted", _nothing)
     op = OPERATIONS_BY_NAME["memory.set"]
     target = gates.Target(org="acme", namespace="ns", named_namespace="ns", register_namespace="ns")
     asyncio.run(gates.authorize(op, _auth(*principal), target, transport="http"))

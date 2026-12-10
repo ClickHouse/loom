@@ -89,10 +89,11 @@ Retrieve task context by passing the task as `query`.
 | `query` | `str` | `''` | Optional task/question used to select relevant memories and docs. |
 | `situation` | `str` | `''` | Optional situation description used to match procedures. |
 | `procedure_explore_rate` | `float \| None` | `None` | Exploration rate for the procedures section; None = 0 (never). |
-| `token_budget` | `int` | `2000` | Size cap of the rendered pack in tokens (about 4 characters each), not counting the `skills` section, which adds at most 200 tokens, and the `other_namespaces` section, which adds at most 400; a longer pack is cut and `truncated` is set. |
+| `token_budget` | `int` | `2000` | Size cap of the rendered pack in tokens (about 4 characters each), not counting the `skills` section, which adds at most 200 tokens, the `other_namespaces` section, which adds at most 400, and the `taken_up_memories` section, which adds at… |
 | `top_k` | `int` | `5` | How many hits each search-backed section asks for (procedures and the stack's knowledge layer cap it at 5). |
 | `exclude_keys` | `list[str]` | *(computed)* | Memory keys the caller already holds, for a pack with a `query`: the search behind the memories and decisions sections drops them before it cuts its `top_k` hits, so the next hits take their places. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | Same semantics as memory.search.read_scope; binds to this op's user_id / session_id. |
+| `namespace_scope` | `Literal['taken_up'] \| None` | `None` | 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller took up; at most 300 tokens on top of token_budget. |
 | `mode` | `Literal['startup', 'task', 'debug', 'handoff']` | `'task'` | Section budgets and search recipe, with no LLM call in any mode: `startup` (fast recall; with no query it serves pins and recent memories), `task` and `handoff` (balanced), `debug` (quality). |
 | `include_knowledge` | `bool` | `False` | Add a `knowledge` section of matching document chunks; needs a `query`. |
 | `include_conversations` | `bool` | `False` | Add a `conversations` section of matching past messages; needs a `query`. |
@@ -108,7 +109,7 @@ Retrieve task context by passing the task as `query`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills` and `other_namespaces` sections. |
+| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories` sections (at most 200, 400 and 300 tokens). |
 | `sections` | `dict[str, str]` | Each section's body by name, in block order; sections that rendered nothing are absent. |
 | `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body, token estimate, citations, source count, and `priority` (its position in block order). |
 | `use_guidance` | `list[ContextUseGuidance]` | Guidance for the cited items retained in the rendered pack. |
@@ -118,7 +119,7 @@ Retrieve task context by passing the task as `query`.
 | `token_budget` | `int` | Echo of the input `token_budget`. |
 | `mode` | `str` | Echo of the input `mode`. |
 | `tokens_estimate` | `int` | Budget pressure. |
-| `fill_ratio` | `float` | The pack's tokens without the `skills` and `other_namespaces` sections over `token_budget`, to three places: the same figure with and without them. |
+| `fill_ratio` | `float` | The pack's tokens without the `skills`, `other_namespaces` and `taken_up_memories` sections (the third at most 300 tokens) over `token_budget`, to three places: the same figure with and without them. |
 | `stable_sections` | `list[str]` | The leading run of `rendered` that does not depend on `query` or `situation` — the same bytes for every question this identity asks until its working memory, profile or pins change. |
 | `stable_prefix_chars` | `int` | Length in characters of that prefix of `rendered`; 0 when the first section depends on the query. |
 | `stable_hash` | `str` | SHA-256 of the stable prefix; empty when `stable_prefix_chars` is 0. |

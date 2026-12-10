@@ -33,8 +33,13 @@ export interface CuratorFinding {
   memory_key: string;
   code: string;
   title: string;
-  /** What the code counts for the fact; 0 for a code that counts nothing. */
+  /** What the code counts for the fact; 0 for a code that counts nothing. For a pin
+   *  candidate, the days of the last 7 it was served on. */
   count: number;
+  /** A pin candidate's distinct readers in those days and their sessions; null when they
+   *  were not counted, and absent from a server one release behind. */
+  readers?: number | null;
+  sessions?: number | null;
   /** What the finding points at: a stale link's file and definition, or "". */
   ref?: string;
 }
@@ -43,6 +48,12 @@ export interface CuratorFindings {
   items: CuratorFinding[];
   /** Why the section lists nothing, or "". */
   unavailable?: string;
+  /** What a listed section leaves out, with the server's words for it; null or absent when
+   *  it leaves nothing out. */
+  partial?: CuratorCode | null;
+  /** On the stale section, why no fact is listed for its cited document: `too_large`,
+   *  `unavailable`, or "" when those facts were judged. */
+  citing_unavailable?: string;
 }
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */

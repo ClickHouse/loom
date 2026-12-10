@@ -53,7 +53,7 @@ org), and `loom doctor` names a session that lost it. Scripts and bulk loaders n
 No role is granted `SET` or `ALTER SYSTEM` on `session_replication_role`, `ALTER SYSTEM`
 on `loom.tenancy_checked`, or membership in `pg_write_server_files` or
 `pg_execute_server_program` on a cell: `loom cell attach` refuses such a role, and
-`loom doctor` warns on one ([attaching the first cell](cell-attach.md)).
+`loom doctor` warns on one ([attaching a cell](cell-attach.md)).
 
 Every replica of the deployment, and its worker process, sets the same values. The full
 list, with the admission and delivery settings, is in the
@@ -142,11 +142,11 @@ The chart sets every size and counts what the release can open:
 | `postgres.previousConnections`                                                  | unset   | the running release's figure, for a render that cannot read the cluster |
 
 A web pod runs `webWorkers` processes (the chart counts 8, the image's most, while it is
-unset, and a set budget requires it). With `workers.enabled` false the web pod that
-leads the workers also runs their child process at the workers sizes. With
-`postgres.host` set, each Deployment records what its pods can open in the
-`loom.clickhouse.com/pg-connections` annotation, and each pod its own processes' figure
-(the workers child, which one pod at a time runs, counts once, in the Deployment's):
+unset, and a set budget requires it). With `workers.enabled` false the web pod that leads
+the workers also runs their child process at the workers sizes. With `postgres.host` set,
+the web Deployment and the workers StatefulSet record what their pods can open in the
+`loom.clickhouse.com/pg-connections` annotation, and each pod its own processes' figure (the
+workers child, which one pod at a time runs, counts once, in the Deployment's):
 
 ```text
 web     = pods x webWorkers x web process  (+ one workers process with workers.enabled false)
@@ -159,21 +159,27 @@ jobs    = (1 + 1 with analyticsExport.enabled) x web process
 each term:
 
 ```text
-2 x (web + workers) + jobs + operator reserve <= budget
-running pods + (web + workers) + jobs + operator reserve <= budget
+2 x web + workers + jobs + operator reserve <= budget
+running pods + (web + workers peak) + jobs + operator reserve <= budget
 ```
 
-The first covers the next rollout from these values: Kubernetes keeps the old pods
-until they terminate, beside the new ones. The second covers this rollout. The running
-pods are the figures the live Deployments recorded, plus each pod outside a
-Deployment's current ReplicaSet or terminating (an earlier rollout's, a scale-down's),
-at its own figure. A pod that has ended (evicted, completed) holds no connection and is
-not counted. The chart reads them with `lookup`, which needs the right to list
-the namespace's Deployments, ReplicaSets and Pods.
+The first covers the next rollout from these values: the web Deployment keeps its old pods
+until they terminate, beside the new ones, while the workers StatefulSet runs at most one
+pod an ordinal and deletes the old pod before it creates the new one. The second covers this
+rollout. The running pods are the figures the live Deployments recorded, plus each pod
+outside a Deployment's current ReplicaSet or terminating (an earlier rollout's, a
+scale-down's), at its own figure, plus the StatefulSet's pods at or past both its size and
+the new one (an earlier, larger size's, still terminating). The workers peak is per ordinal
+while the StatefulSet is live: the larger of its size and the new one, times the larger of
+the pod figure its template or any of its live pods records and the new one. Before it is
+live (an install, the upgrade that replaces a workers Deployment, a render without the
+cluster) it is the new `workers` figure. A pod that has ended (evicted, completed) holds no
+connection and is not counted. The chart reads them with `lookup`, which needs the right to
+list the namespace's Deployments, ReplicaSets, StatefulSets and Pods.
 
 With `webWorkers: 8` and the other defaults (3 pods, the workers child, one hook Job and
 the reserve) the release opens 3 x 8 x 8 + 13 = 205, and needs 2 x 205 + 8 + 16 = 434. A
-budget of 900 holds 6 such pods.
+budget of 900 holds 6 such pods. With nothing changed, the two totals are equal.
 
 With a set budget the chart also refuses `LOOM_WEB_WORKERS`, `LOOM_BACKGROUND_WORKERS`
 and `LOOM_WORKERS_PROCESS` in `env`, `extraEnv`, `secrets.extra` and `settingsFile`,
@@ -194,13 +200,59 @@ Limits of the check:
 - `helm template`, `--dry-run=client` and Argo CD render without the cluster, and
   `lookup` reads nothing. Set `postgres.previousConnections` to the sum of the running
   Deployments' `loom.clickhouse.com/pg-connections` before an upgrade that lowers a
-  size, or the check counts the old pods at the new values.
+  size, or the check counts the old pods at the new values: the web Deployment's, plus a
+  workers Deployment's in the upgrade that replaces it with the StatefulSet. Before an
+  upgrade that lowers `workers.replicaCount` or a workers size, add the running
+  StatefulSet's figure too, an upper bound on its per-ordinal peak.
 - `helm rollback` and `kubectl rollout restart` apply manifests without rendering them,
   and a render without the cluster cannot see an earlier rollout's pods. For those, run
   one rollout at a time: the next upgrade, rollback or publish only after
   `kubectl rollout status` returns and no pod of the release is terminating.
 - A cell whose workers alone exceed the budget needs a larger Postgres or another cell
   ([attaching a cell](cell-attach.md)).
+
+### When a cell nears its budget
+
+A cell's web Deployment fits at most
+
+```text
+pods = (budget - workers - jobs - operator reserve - 2 x workers child)
+       / (2 x webWorkers x web process)
+```
+
+where `workers child` is one workers process with `workers.enabled` false, else 0: the web
+term counts it, and the render's check doubles it.
+
+Past that, or with the cell's Postgres near its storage or write rate, the cell takes no
+more load, and what to do depends on which cell it is:
+
+- **A later cell** places only its own configured, JIT and end-user orgs. Close it with
+  `loom cell limit --cell <cell> --closed`, or bound it with `--placements-max` at its
+  placed count: its issuers' new orgs then answer 503, the intended stop, and the next
+  later cell takes new issuers ([attaching a cell](cell-attach.md#a-later-cell)).
+- **The first cell, signing in with passwords, with later cells that do too or none yet**:
+  created orgs (`org.create`, self-service sign-up) go to the open cell with the most room
+  ([where new orgs go](../architecture/cells.md#where-new-orgs-go)). Attach a later cell
+  that signs in with passwords if none is open, then close the first cell or bound it with
+  `--placements-max`: created orgs go to the open later cells, and the first cell's own JIT
+  and end-user new orgs answer 503.
+- **The first cell, signing in through an IdP (`oauth_login_provider='oidc'`), or beside
+  later cells that all do**: created orgs have no later cell to go to, since a later
+  cell's IdP application admits only the people assigned to it. Closing the first
+  cell makes every `org.create` and every verified sign-up answer 409 `CELL_FULL`, and its
+  own JIT and end-user new orgs 503. So never close it: limit it with headroom,
+  `--placements-max` above its placed count by the created and JIT orgs it must still take,
+  and attach later cells for the orgs they place themselves. This deployment has no close
+  step for the first cell.
+
+Attaching a cell does not move load: the orgs a cell holds, and their growth, stay on it,
+since a placement never changes and this release has no move of an org between cells. An
+open cell below its `placements_max` also keeps its share of created orgs by room: a cell
+at 30,000 of 50,000 beside a new one at 0 of 50,000 takes them again once the ratios meet.
+
+This applies under the Postgres authority with a router. A ClickHouse-only deployment
+has no cells and no Postgres budget; its limits are in
+[failure and recovery](../architecture/failure-and-recovery.md#capacity).
 
 ## ClickHouse Managed Postgres
 
@@ -270,12 +322,15 @@ only behind a session that holds or is waiting for its table's ACCESS EXCLUSIVE 
 as an `ALTER TABLE` queued behind a long transaction). A boot that logs
 `... waited too long for a lock` four times for one of them (the line names the file, or the
 index with `key and predicate check`) and then fails with `LockNotAvailableError` found a
-long transaction: end it (`pg_stat_activity` names it) and start again. A concurrent index
-build waits without a limit, blocking no reader or writer, for every transaction that writes
-its table or is older than the build, whatever table that transaction reads; a boot that
-stays in a build waits for one of them, which `pg_stat_activity` names. A boot that finds
-another boot migrating waits for it, without a limit, and starts once its migrations are
-done.
+long transaction, a running `pg_dump` (`pg_stat_activity` names either) or a vacuum or
+manual `ANALYZE` of the table: start again once it has ended. A concurrent index build
+waits without a limit, blocking no reader or writer, for a vacuum or analyze of its table
+and for every transaction that writes its table or is older than the build, whatever table
+that transaction reads; a boot that stays in a build waits for one of them. An
+anti-wraparound or manual vacuum and a manual `ANALYZE` yield to neither wait, so step 3 of
+the [upgrade procedure](upgrades.md#upgrade-procedure) checks for them, and for a
+`pg_dump`, before the deploy. A boot that finds another boot migrating waits for it,
+without a limit, and starts once its migrations are done.
 
 Every Loom connection sets `synchronous_commit = on` itself, whatever the server's
 default. The boot warns when fewer standbys are attached than a commit waits for, and
@@ -439,4 +494,6 @@ Back up Postgres with the provider's or the manager's tooling, and ClickHouse wi
 own. A restore is of one store, followed by `loom reconcile`, which runs again in it
 what the other records past the restore point ([restoring one
 store](backup-and-recovery.md#restoring-one-store)). A Postgres from another deployment
-refuses to start.
+refuses to start. `scripts/ops/backup_drill.sh --postgres` times a dump and restore of a
+restored copy of a cell's Postgres
+([the backup drill](backup-and-recovery.md#the-portable-dump)).

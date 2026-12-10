@@ -231,8 +231,11 @@ Each op declares `required_role`.
 
 - Grants, a scoped token's `ns_roles` and `loom mint-token --roles` hold only `viewer`,
   `writer` or `admin`. An `ns_roles` entry naming anything else confers nothing.
-- A flat `roles` claim may name any role, so a gateway can sign `org_admin`. Loom itself
-  never assigns it.
+- A flat `roles` claim may name any role, so a gateway can sign `org_admin`. Loom assigns
+  it only to a subject whose org's owner claim it redeemed, at sign-in and while its
+  `loom.org_admins` row is live, on a cell and with no router alike
+  ([owner claims](cells.md#owner-claims)). Removing it ends that org's `org_admin` tokens of
+  the subject, never the same name's tokens in another org.
 - Self-signup and agent sign-up make the name the account's subject, so they refuse a
   trusted caller's subject, a platform-admin handle and any subject holding an unrevoked
   grant (a pending join request included), a namespace, an unrevoked token, a task inbox's
@@ -345,7 +348,16 @@ namespace from such a caller as it keeps a restricted one, unless the token's cl
 it, which the gate's refusal answers (`namespace_resolve.kept_from`): a near name or a
 branch spelling resolves past it. A missing name's suggestions leave a closed or
 restricted namespace out unless the claim names it, for its members too, who find it in
-`code.repos` (`namespace_resolve.suggestable`).
+`code.repos` (`namespace_resolve.suggestable`). A code call that names no namespace,
+where the deployment sets no default one, is refused naming the code namespaces the
+caller reads in the org the call acts in: the entries `code.repos` lists to it as
+readable (`repos.readable_namespaces`), never one it lists request-only or leaves out.
+The directory is read for that org's entries alone: no statement of the lookup names
+another org's. A call that names no namespace draws no rate-limit bucket, so the lookup
+draws `code.repos`' buckets itself before it reads anything, from a slot of its own per
+token subject and in that org (`gates.code_names_rate_limit`). With those empty, or the
+limiter failing, nothing is read: the refusal points to `code.repos` and carries no
+`namespaces`, where an empty list says the caller reads none.
 
 So no refusal offers a remedy that would not admit the call, with two windows. The note
 and the join hint read a namespace's kind from this process's snapshot
@@ -1430,9 +1442,11 @@ downloads everything else, PDF and SVG included.
 
 ## Rate limiting
 
-`server/core/ratelimit.py` keeps token buckets per (namespace, op class) and per (org, op
-class), plus an optional per-actor tier (`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket
-refuses, none is decremented.
+`server/core/ratelimit.py` keeps token buckets per (namespace, op class), per (org, op
+class) and per (org, credential, op class), plus an optional per-actor tier
+(`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket refuses, none is decremented. The org and
+credential buckets are drawn from the verified token before authorization reads anything,
+so a caller that earns only refusals still spends its own credential's budget.
 
 | Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1507,6 +1521,27 @@ revision of the document, and it becomes a fact only when a person who administe
 namespace accepts the hash of the text they were served. The quote check does not prove
 that the answer follows from the quotes: a document written to mislead can get a false
 statement drafted beside true quotes, and the review is the control for that.
+
+`namespace.tune` drafts changes to a namespace's guide and categories from fixed
+templates, and
+[`namespace.tune_apply`](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)
+applies the drafts a person selected. What the apply can reach is fixed:
+
+- **No value from the caller.** A proposal names a draft by its target, its id and the
+  revision it was read at, and has no field for a value or an argument; an unknown key is
+  a 422. The server applies only a draft it computes itself, so a caller, or a model
+  acting for one, cannot send a plan wider than the one a person reviewed.
+- **Two writes.** `namespace.guide_set` and `namespace.register_category`, run as the
+  caller on the one namespace the call is authorized on, at the writer role both need,
+  each with its own guard (the guide's expected revision, the category's `absent`
+  precondition). No stored memory or document changes.
+- **No deployment setting.** Extraction instructions, the chunking settings and the
+  extractor routes keep their own route and are answered `not_applicable` without a read.
+
+It fails closed: an id that is no longer proposed, a guide at another revision, a section
+that could not be read and, under the Postgres memory authority, a projection that is
+behind write nothing. The op is on no MCP toolset and no assistant roster, and a token
+narrowed to one user or session is refused at admission.
 
 ### Extraction policy
 

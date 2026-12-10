@@ -221,10 +221,10 @@ def test_a_concurrent_burst_reaches_the_password_check_at_most_limit_times(
     checked = 0
     real_check = login._check_credentials
 
-    async def counting_check(ident: str, password: str) -> Any:
+    async def counting_check(ident: str, password: str, org: str = "") -> Any:
         nonlocal checked
         checked += 1
-        return await real_check(ident, password)
+        return await real_check(ident, password, org)
 
     monkeypatch.setattr(login, "_check_credentials", counting_check)
 
@@ -269,7 +269,7 @@ def test_a_burst_from_one_address_reaches_the_check_at_most_its_limit(
     monkeypatch.setattr(auth_attempts, "query_all", slow_query_all)
     checked = 0
 
-    async def no_account(ident: str, password: str) -> None:
+    async def no_account(ident: str, password: str, org: str = "") -> None:
         nonlocal checked
         checked += 1
 
@@ -373,9 +373,9 @@ def test_a_full_process_answers_busy_and_records_nothing(
     gate = asyncio.Event()
     real_check = login._check_credentials
 
-    async def slow_check(ident: str, password: str) -> Any:
+    async def slow_check(ident: str, password: str, org: str = "") -> Any:
         await gate.wait()
-        return await real_check(ident, password)
+        return await real_check(ident, password, org)
 
     monkeypatch.setattr(login, "_check_credentials", slow_check)
 
@@ -404,7 +404,7 @@ def test_a_check_that_crashes_releases_its_attempt(
     must not lock the account."""
     real_check = login._check_credentials
 
-    async def crash(ident: str, password: str) -> Any:
+    async def crash(ident: str, password: str, org: str = "") -> Any:
         raise TimeoutError("clickhouse")
 
     monkeypatch.setattr(login, "_check_credentials", crash)
@@ -422,9 +422,9 @@ def test_a_release_leaves_the_window_with_its_attempt(
     cancelled a newer failure: one extra guess at the window's edge."""
     real_check = login._check_credentials
 
-    async def slow_success(ident: str, password: str) -> Any:
+    async def slow_success(ident: str, password: str, org: str = "") -> Any:
         auth_attempts.now += 800  # the check took a long time
-        return await real_check(ident, password)
+        return await real_check(ident, password, org)
 
     monkeypatch.setattr(login, "_check_credentials", slow_success)
     assert _resolve("alice@acme.io", "correct horse battery staple") is not None

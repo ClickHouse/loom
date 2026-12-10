@@ -52,6 +52,9 @@ _search_plane_hits: Any = None
 _search_assist: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
+_meter_lost: Any = None
+_meter_unattributed: Any = None
+_meter_unmetered: Any = None
 _process_refusals: Any = None
 _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
@@ -72,6 +75,7 @@ _worker_passes: Any = None
 _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _agents_provisioned: Any = None
+_orgs_signed_up: Any = None
 
 _initialized = False
 
@@ -126,6 +130,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_cost_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
+        _init_usage_meter_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -362,7 +367,7 @@ def _init_worker_instruments(meter: Any) -> None:
 
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
-    global _auth_refusals, _agents_provisioned, _process_refusals
+    global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -408,6 +413,13 @@ def _init_auth_instruments(meter: Any) -> None:
             " outcome: made (its namespace was made) or at_cap (refused, the trust had"
             " made --max-agents)"
         ),
+        unit="1",
+    )
+    # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
+    # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
+    _orgs_signed_up = meter.create_counter(
+        name="loom.signup.orgs_created",
+        description="Orgs a verified self-service sign-up created",
         unit="1",
     )
 
@@ -485,6 +497,17 @@ def record_agent_provisioned(org: str, trust: str, *, outcome: str) -> None:
         _agents_provisioned.add(
             1, attributes={"loom.org": org, "loom.trust": trust, "outcome": outcome}
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_org_signup() -> None:
+    """One tick of `loom.signup.orgs_created`. Never raises."""
+    if _orgs_signed_up is None:
+        return
+    try:
+        _orgs_signed_up.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -739,9 +762,10 @@ def record_cost(
 ) -> None:
     """Emit spend and token counters for one operation.
 
-    Cost already lands in `loom.agent_events.upstream_cost_usd`, which is the
-    billing-grade record and stays authoritative. This exists so cost sits in the
-    SAME store as latency and retrieval quality: answering "the p99 doubled and
+    Cost already lands in `loom.agent_events.upstream_cost_usd`, which cost.summary
+    reads. It is not the billing record: its queue drops rows when full or when a flush
+    fails, and billing reads `loom.usage_meter` (`usage_meter`). This exists so cost sits
+    in the SAME store as latency and retrieval quality: answering "the p99 doubled and
     spend tripled — same cause?" should not require joining a CH table against a
     metrics backend. Counters here are for trend and alerting, not invoicing.
 
@@ -1059,6 +1083,62 @@ def record_extraction_build(
             )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+# The usage meter's gaps (server/observability/usage_meter.py), by the closed reasons it
+# declares. Not public_only: they carry no tenant, and a private request's gap is still a gap.
+def _init_usage_meter_instruments(meter: Any) -> None:
+    global _meter_lost, _meter_unattributed, _meter_unmetered
+    from server.observability import usage_meter
+
+    _meter_lost = meter.create_counter(
+        name="loom.meter.lost_total",
+        description=(
+            "Usage-meter increments this process could not land: its final flush failed"
+            " (final_flush), or the clock went back to a day it had already dropped"
+            " (dropped_day); by reason"
+        ),
+        unit="1",
+    )
+    _meter_unattributed = meter.create_counter(
+        name="loom.meter.unattributed_cost_nano_usd",
+        description=(
+            "Model spend, nano-USD, the usage meter bills to no org: the deployment's own"
+            " calls (system), calls made for no org (no_org) and calls by a token acting"
+            " outside its own org (other_org); by reason"
+        ),
+        unit="1",
+    )
+    _meter_unmetered = meter.create_counter(
+        name="loom.meter.unmetered_requests",
+        description=(
+            "Requests answered ok that the usage meter does not bill, by reason:"
+            " no_admission, org_mismatch, other_org, answer_token, replay"
+        ),
+        unit="1",
+    )
+    # A zero for every reason, so the first increase after a start moves increase().
+    for reason in usage_meter.LOST_REASONS:
+        _meter_lost.add(0, attributes={"reason": reason})
+    for reason in usage_meter.UNATTRIBUTED_REASONS:
+        _meter_unattributed.add(0, attributes={"reason": reason})
+    for reason in usage_meter.UNMETERED_REASONS:
+        _meter_unmetered.add(0, attributes={"reason": reason})
+
+
+def record_meter_lost(reason: str, increments: int) -> None:
+    if _meter_lost is not None:
+        _meter_lost.add(int(increments), attributes={"reason": reason})
+
+
+def record_meter_unattributed(reason: str, nano_usd: int) -> None:
+    if _meter_unattributed is not None:
+        _meter_unattributed.add(int(nano_usd), attributes={"reason": reason})
+
+
+def record_meter_unmetered(reason: str) -> None:
+    if _meter_unmetered is not None:
+        _meter_unmetered.add(1, attributes={"reason": reason})
 
 
 @public_only

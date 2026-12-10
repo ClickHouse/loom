@@ -210,6 +210,17 @@ def test_the_hidden_plane_searches_open_on_the_assistant_toolset_only(
     assert len(bound) == 1
 
 
+def test_tune_apply_is_on_no_assistant_roster() -> None:
+    """Fails when the op that applies drafts joins the assistant's roster or a curated
+    one: the assistant drafts and a person approves, so the write is reached only by
+    name, and never on the read-only listing."""
+    op = OPERATIONS_BY_NAME["namespace.tune_apply"]
+    assert op.name not in MCP_ASSISTANT_OPS
+    assert op.name not in {o.name for o in assistant_ops()}
+    assert op_toolsets(op.name) == []
+    assert mcp_op.reachable(op, "core") and not mcp_op.reachable(op, "readonly")
+
+
 def test_findings_history_is_on_no_assistant_roster() -> None:
     """Fails when the stored counts join the assistant's roster or a curated one, or
     stop being callable by name: the assistant reads the live reports, and a table of 90

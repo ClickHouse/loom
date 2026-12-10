@@ -263,6 +263,13 @@ returns the stored preview, so a preview takes a new key each time, or none.
 text it replaced answers only reads of the past. Use it when the fact changed or was
 wrong all along.
 
+A save of the text drops a fact's citation. On a fact that
+[cites a document](#citing-a-document-on-a-proposal), `memory.update` or
+`memory.update_by_id` with a `value`, changed or not, writes the new version without the
+stored references and without `source_resource_id`: the person who saves the text stands
+behind it without the old source. An edit that names only tags, concepts or relations
+keeps the citation.
+
 `memory.amend` corrects a period that is over and leaves the current text alone. "The
 on-call owner from 5 to 15 January was B, not A" is an amend: `value` is recorded for
 the half-open span `[valid_from, valid_to)`, the head stays the key's newest version,
@@ -507,12 +514,24 @@ The listing starts from the newest proposal. `order="oldest"`
 (`loom call memory.proposals order=oldest`) starts it from the proposal that waited longest,
 so `limit` and the scan cap (`memory_proposals_scan_cap`) keep the oldest rows in place of
 the newest. Both orders go by when each proposal was first written, to the second. Within
-one second they go by each row's last write, in the direction of the order, then by id, in
-one id order for both, so the same rows list in the same order every time. A later write
-moves a row among those of its second, and it can be Loom's own: entity extraction rewrites
-a batch of rows at one version, and those rows then go by id. `total` and `count_only`
+one second they go by id, in the direction of the order, so the same rows list in the same
+order every time and a later write to a row does not move it. `total` and `count_only`
 answer the same number in either order. A server a release behind lists the newest first,
-with no set order within one second, and names `order` in `ignored_args`.
+with another order within one second, and names `order` in `ignored_args`.
+
+An answer that leaves proposals carries `next_cursor`. Sent back as `cursor`, it reads the
+page after the last proposal of that answer, so a queue of any length is read a page at a
+time (`loom proposals list --all` does it). A cursor stands at a proposal, not at a count:
+a proposal decided or filed between two pages repeats no row and skips none. It is bound
+to the request it was issued for: the namespace, `order`, `only`, `prefix`, `tags`,
+`memory_keys` and the caller's read scope. Sent with another of these, edited, or issued
+by another deployment, it is refused with a 422; `limit` may change from page to page.
+With a cursor, `total` counts the proposals from the cursor's position on, up to the scan
+cap. Each call reads up to the scan cap from its position, so an answer under `only` can
+hold no proposal and still carry a cursor: the ready ones lie further on, and the client
+pages on until an answer carries none. `count_only` takes no cursor. A server a release
+behind names `cursor` in `ignored_args`, answers its first page again and carries no
+`next_cursor`: a client that sent a cursor appends nothing of that answer and stops.
 
 Each listed proposal carries `advice` and `advice_reasons`. `advice` is `ready` with
 `accept` emptied by a blocker; `reject` comes only from the policy's fail limit, and no
@@ -838,7 +857,15 @@ accept: 1 of 1 decided
 
 `list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
 `verdict_counts` of its `citation_check`, the `state` of its `checks`, a source column and
-the listed hash, and takes `--key` (repeatable), `--order`, `--limit` and `--json`. The
+the listed hash, and takes `--key` (repeatable), `--order`, `--limit`, `--cursor`, `--all`
+and `--json`. A listing that leaves proposals ends, after its count, with the line
+`More: --cursor <value> lists the next page, --all lists every page.`; `--cursor <value>`
+lists that page, with the same `--key` and `--order`. `--all` reads page after page until
+the queue ends and prints one listing that ends `<n> pending`; `--limit` is then the size
+of a page, 500 without it, and `--all --json` prints each page's answer on one line as it
+arrives. When a server a release behind ignores the cursor, the command prints nothing of
+that answer, writes `the list is cut after <n> proposals` to standard error and exits 1.
+The
 advice column is `-` for an empty `advice`, and the checks column is `-` where `checks`
 is null. The source column is `unavailable` where `source.state` is, and `-` otherwise.
 The
@@ -900,8 +927,9 @@ takes `--reason`.
 A decision prints one line per key, the status of a decided key or the `code` and
 `reason` of one left pending, and `--json` prints `decided` and `results`. The command
 exits 0 when every key named was decided, 1 when a key stays undecided, when no pending
-proposal holds the key `show` names or when the server refuses the call, and 2 when a
-key has no hash or the batch file cannot be read.
+proposal holds the key `show` names, when a server ignored the cursor `list` sent or when
+the server refuses the call, and 2 when a key has no hash or the batch file cannot be
+read.
 
 ```python
 from loom import Agent
@@ -1029,6 +1057,10 @@ does not run under the Postgres memory authority; the run prints it as not run.
 pending and how long the oldest has waited, the accepted facts with a harm report or a
 failed graded run (`flagged`), the served facts whose linked code or source document
 changed (`stale`), and [what to pin and what to unpin](#what-to-pin-and-what-to-unpin).
+The `stale` list includes a fact whose
+[cited document](../../architecture/curator.md#a-cited-document) holds another title or
+text (`source_changed`) or was deleted (`source_gone`); saving the fact's text takes it
+off the list.
 It answers with counts, ids and keys, never a value, and changes nothing.
 
 Each `flagged` or `stale` finding names `memory.update_by_id` with the fact's id and, as `if_match_sha256`,
@@ -1045,7 +1077,7 @@ flagged: 1
 stale: 0
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
 pin: 1
-  Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it (5): deploy-checklist  fix with memory.pin
+  Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it (served on 5 of 7 days to 4 readers in 9 sessions): deploy-checklist  fix with memory.pin
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
 stewardship: nothing waits
@@ -1061,7 +1093,9 @@ all pins share. The same report lists the candidates:
 - `primer` gives the tokens the namespace's guide and its pinned facts spend against
   their startup budgets, and says when either is over.
 - `pin` lists the served facts that are not pinned and were served on at least 3 of the
-  last 7 days. Its finding names `memory.pin` with the fact's key, the identity that
+  last 7 days, or to at least 3 readers in them, each with its days, readers and
+  sessions as counts ([the `pin` section](../../architecture/curator.md#pin)). Its
+  finding names `memory.pin` with the fact's key, the identity that
   holds it and `if_match_sha256`. `memory.pin` writes a whole new version, so read the
   fact and send its `value` and the fields it should keep back with those arguments. The
   new version records you as its writer.

@@ -30,7 +30,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from typing import Any
 
-from server.code.app.index import gitrepo, pass_fetch, repo_registry
+from server.code.app.index import gitrepo, pass_fetch, repo_registry, sandbox
 from server.code.app.index.bootstrap import (
     clone_and_pin,
     history_enabled,
@@ -472,9 +472,10 @@ async def gc_if_due(git_dir: str) -> None:
 
 
 async def _low_priority_git(git_dir: str, *args: str) -> int:
-    """A housekeeping git command at the lowest CPU priority, bounded by
-    `code_mirror_gc_timeout_s`; its exit code, -1 when it timed out."""
-    argv = ["nice", "-n", "19", "git", "--git-dir", git_dir, *args]
+    """A housekeeping git command at the lowest CPU priority and, like a repository
+    job, OOM score 1000, bounded by `code_mirror_gc_timeout_s`; its exit code, -1 when
+    it timed out."""
+    argv = [*sandbox.oom_argv(), "nice", "-n", "19", "git", "--git-dir", git_dir, *args]
     proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.DEVNULL)
     rc = -1
     try:
@@ -623,17 +624,24 @@ def doctor_checks() -> list[tuple[str, str, str]]:
     that is missing (the worker would clone the remote there, gigabytes for a large
     repository: a mistyped path is caught here) and ledger merges a mirror could not
     pin. A host that keeps no mirrors (`LOOM_GIT_HISTORY=none`) has none to miss: one
-    line says so. (name, PASS | WARN, detail)."""
+    line says so. A host that clones none is not warned about a missing one.
+    (name, PASS | WARN, detail)."""
     if not settings.code_intel_enabled:
         return []
     if not history_enabled():
         return [("code_mirrors", "PASS", NO_GIT_HISTORY)]
     missing, gone, ready = [], 0, 0
+    # At boot, on a read, or in the ingest pass of the workers this host runs.
+    clones = (
+        settings.code_mirror_warmup
+        or settings.code_history_clone_on_read
+        or settings.workers_mode() != "off"
+    )
     for git_dir, cfgs in _groups(repos.configured_repos()).items():
         if os.path.isdir(git_dir):
             ready += 1
             gone += len(pass_fetch.unpinned(git_dir))
-        elif cfgs[0].source != "registry":
+        elif clones and cfgs[0].source != "registry":
             missing.append(f"{cfgs[0].label}: {os.path.abspath(git_dir)}")
     out = [
         (

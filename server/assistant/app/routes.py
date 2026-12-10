@@ -6,8 +6,9 @@ when absent), with the earlier turns in `messages`; Loom stores no conversation.
 answer streams as chat-completion chunks (`stream: true`) or comes back whole, and
 leaves one ledger row (`operation = assistant.ask`) carrying its model spend and the
 answer's id as `run_id`, the id its tool calls are ledgered under. The route is admitted
-as an op is: once the caller is authorized, `assistant.ask`'s rate-limit buckets and one
-of the org's in-flight slots, held until the response ends.
+as an op is: `assistant.ask`'s org and credential buckets once the token is verified and
+the body parsed, its namespace bucket once the caller is authorized, then one of the
+org's held slots, held until the response ends.
 """
 
 from __future__ import annotations
@@ -30,7 +31,15 @@ from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthInfo
-from server.core import fail_open, request_tail, request_work, shielded, tenant_slots
+from server.core import (
+    admission,
+    fail_open,
+    ratelimit,
+    request_tail,
+    request_work,
+    shielded,
+    tenant_slots,
+)
 from server.core.errors import (
     AuthInsufficientError,
     LoomServerError,
@@ -39,7 +48,7 @@ from server.core.errors import (
 from server.core.ratelimit import admit_route
 from server.identity.app.caller_home import default_namespace
 from server.identity.app.restricted_access import note_restricted_access
-from server.identity.app.traffic_class_registry import classify
+from server.identity.app.traffic_class_registry import classify, classify_cached
 from server.observability import cost_accumulator, genai, sli
 from server.observability.budgets import effective_budget_ms
 from server.observability.ledger import emit_agent_event
@@ -103,6 +112,12 @@ class _Row:
             operation=runtime.ASSISTANT_OP,
             capture_level="off",
         )
+
+    async def authorize(self, auth: AuthInfo, org: str, namespace: str) -> None:
+        await runtime.authorize(auth, org, namespace)
+        # Admitted as an op's gate admits (`gates.authorize`): the usage meter bills an
+        # answer that ends, once, under this org.
+        self.work.admitted = (org, namespace)
 
     def _write(self, error: BaseException | None) -> None:
         if self.written:
@@ -235,6 +250,30 @@ class _AnswerStream(StreamingResponse):
                     raise
 
 
+async def _body(request: Request) -> dict[str, Any]:
+    try:
+        payload = await admission.json_body(request)
+    except ValueError as e:
+        raise ValidationError("the body must be JSON") from e
+    if not isinstance(payload, dict):
+        raise ValidationError("the body must be a JSON object")
+    return payload
+
+
+def _charge(
+    auth: AuthInfo, namespace: str, payload: dict[str, Any], slots: contextlib.ExitStack
+) -> ratelimit.CallerCharge:
+    """The org's and the credential's buckets, before anything is read for the answer (its
+    default namespace, its authorization), given back when `slots` closes before the
+    answer opens (a refusal). Not `ratelimit.charged`: `slots` may close in another
+    context than this one, and the answer's tool calls must not read this charge as
+    theirs (`ratelimit.org_charged`)."""
+    early_class, _source = classify_cached(auth, auth.org, namespace or None, payload)
+    charge = ratelimit.charge_route(runtime.ASSISTANT_OP, auth, traffic_class=early_class)
+    slots.callback(charge.settle)
+    return charge
+
+
 @router.post("/v1/assistant/chat/completions")
 async def chat_completions(request: Request) -> Any:
     """One answer from the Loom assistant. Body: OpenAI's chat request (`messages`,
@@ -254,32 +293,30 @@ async def chat_completions(request: Request) -> Any:
         bind_claimed_class(auth)  # a refusal's row carries the token's class claim
         row.auth = auth
         runtime.refuse_org_wide(auth)  # before anything reads under the org
-        try:
-            payload = await request.json()
-        except ValueError as e:
-            raise ValidationError("the body must be JSON") from e
-        if not isinstance(payload, dict):
-            raise ValidationError("the body must be a JSON object")
+        payload = await _body(request)
         org = auth.org
+        charge = _charge(auth, row.namespace, payload, slots)
         namespace = row.namespace or await default_namespace(auth, org)
         if not namespace:
             raise ValidationError("name a namespace (X-Loom-Namespace)")
         row.bind_identity(auth, org, namespace)
         messages = runtime.admitted_messages(payload.get("messages"))
         await check_acted_for(auth, org)
-        await runtime.authorize(auth, org, namespace)
+        await row.authorize(auth, org, namespace)
         await _classify(auth, org, namespace, payload)
-        # Drawn once the caller is authorized and before any cost check, as the op
-        # transport draws them; the org's in-flight slot too, before a token is minted.
+        # The namespace's bucket once the caller is authorized and before any cost check,
+        # as the op transport draws it; the org's held slot too, before a token is minted.
         admit_route(
             runtime.ASSISTANT_OP,
             namespace,
             org=org,
             actor=auth.subject,
             traffic_class=current_traffic_class(),
+            org_tier=not charge.drew_org,
         )
         slots.enter_context(tenant_slots.hold(org))
         ticket = await runtime.open_answer(auth, org, namespace)
+        charge.kept = True  # the answer opened: the early charge is spent
     except (LoomServerError, HTTPException, PermissionError) as e:
         slots.close()
         refused = _refusal(e)

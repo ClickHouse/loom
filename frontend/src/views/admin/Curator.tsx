@@ -39,6 +39,31 @@ const reasonOf = (code: string) => UNAVAILABLE[code] ?? "Not available";
 /** The startup budget lists no row: its `too_large` names what was not measured. */
 const primerReasonOf = (code: string) => (code === "too_large" ? "Too many pinned facts to measure" : reasonOf(code));
 
+/** Why the "Out of date" card shows no fact for its cited document, by the server's code. */
+const CITING_UNAVAILABLE: Record<string, string> = {
+  too_large:
+    "More facts cite a document than this list reads, so facts whose cited document changed or was deleted are not shown.",
+  unavailable:
+    "The cited documents could not be read, so facts whose cited document changed or was deleted are not shown.",
+};
+/** A code this build has no words for still says those facts are not shown. */
+const citingReasonOf = (code: string) =>
+  CITING_UNAVAILABLE[code] ?? "Facts whose cited document changed or was deleted are not shown.";
+/** What lists a fact for its cited document, and what takes it off the list. */
+const CITING_RULE =
+  "A fact that cites a document is listed when the document's title or text changes or the document is deleted. Saving the fact's text takes it off the list.";
+
+/** Under the "Out of date" table: why the facts that cite a document are not shown, when
+ *  they are not, then the rule that lists such a fact. */
+function CitingNote({ code }: { code: string }) {
+  return (
+    <div className="mt-2 space-y-1">
+      {code && <Line>{citingReasonOf(code)}</Line>}
+      <p className="text-xs text-text-muted">{CITING_RULE}</p>
+    </div>
+  );
+}
+
 /** The findings the tab asks each section for. The answer carries no total, so a list
  *  this long says it holds the first of them. */
 const LISTED = 20;
@@ -56,6 +81,20 @@ const UNOPENED =
 const HEADERS = [{ label: "Fact" }, { label: "Why it is listed" }, { label: "Count", width: "90px" }];
 
 const days = (n: number) => (n === 0 ? "Under a day" : n === 1 ? "1 day" : `${fmtInt(n)} days`);
+
+/** The days a pin candidate's days and readers are counted over: the server's window. */
+const PIN_WINDOW_DAYS = 7;
+
+/** What a pin candidate was served on and to: its days of the window, then its readers and
+ *  their sessions. Days alone when the answer counts no readers for it, as one from a
+ *  server that sends none does; no sessions when no read named one. */
+function servedLine(f: CuratorFinding): string {
+  const said = `Served on ${fmtInt(f.count)} of ${PIN_WINDOW_DAYS} days`;
+  if (typeof f.readers !== "number") return said;
+  const readers = `${fmtInt(f.readers)} ${f.readers === 1 ? "reader" : "readers"}`;
+  if (!f.sessions) return `${said} to ${readers}`;
+  return `${said} to ${readers} in ${fmtInt(f.sessions)} ${f.sessions === 1 ? "session" : "sessions"}`;
+}
 
 /** One section of the report: a titled card, named by its heading. */
 function Card({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
@@ -429,22 +468,32 @@ function PrimerCard({ primer }: { primer: CuratorPrimer }) {
 }
 
 /** One list of findings: each fact's key, which opens it, why it is listed in the server's
- *  words, and what the reason counts. A key that did not open its fact says why under it.
- *  A section the answer does not hold draws nothing. */
+ *  words, and what the reason counts. A pin candidate says under its reason the days it was
+ *  served on and the readers and sessions it was served to, and a section that leaves
+ *  findings out says which above its table. A key that did not open its fact says why under it.
+ *  `note` is drawn under the list. A section the answer does not hold draws nothing. */
 function FindingsCard({
   title,
   section,
   onOpen,
   unopened,
+  note,
 }: {
   title: string;
   section: CuratorFindings | null | undefined;
   onOpen: (finding: CuratorFinding) => void;
   unopened: Unopened | null;
+  note?: ReactNode;
 }) {
   if (!section) return null;
   return (
     <Card title={title}>
+      {/* What a listed section leaves out, in the server's words. */}
+      {section.partial && !section.unavailable && (
+        <div className="mb-2">
+          <Line>{section.partial.title}</Line>
+        </div>
+      )}
       {section.unavailable ? (
         <Line>{reasonOf(section.unavailable)}</Line>
       ) : section.items.length === 0 ? (
@@ -485,6 +534,7 @@ function FindingsCard({
                 label: (
                   <div className="min-w-0">
                     <div>{f.title}</div>
+                    {f.code === "served_often" && <div className="text-xs text-text-muted">{servedLine(f)}</div>}
                     {f.ref && <div className="break-all font-mono text-xs text-text-muted">{f.ref}</div>}
                   </div>
                 ),
@@ -505,6 +555,7 @@ function FindingsCard({
       {section.items.length >= LISTED && (
         <p className="mt-2 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>
       )}
+      {note}
     </Card>
   );
 }
@@ -632,7 +683,12 @@ export function CuratorPanel() {
       {status.drafts && <DraftedAnswersCard drafts={status.drafts} />}
       {status.stewardship && <StewardshipCard section={status.stewardship} />}
       <FindingsCard title="Needs a second look" section={status.flagged} {...list} />
-      <FindingsCard title="Out of date" section={status.stale} {...list} />
+      <FindingsCard
+        title="Out of date"
+        section={status.stale}
+        note={<CitingNote code={status.stale?.citing_unavailable ?? ""} />}
+        {...list}
+      />
       {status.primer && <PrimerCard primer={status.primer} />}
       <FindingsCard title="Worth pinning" section={status.pin} {...list} />
       <FindingsCard title="Pins to remove" section={status.unpin} {...list} />

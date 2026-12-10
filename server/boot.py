@@ -338,8 +338,10 @@ async def require_keeper(ch: Any) -> None:
 
 
 def require_identity_settings() -> None:
-    """Refuse to start with SCIM that could not deactivate anyone, or as a cell without
-    what a cell needs. Settings only: run before anything touches a store."""
+    """Refuse to start with SCIM that could not deactivate anyone, as a cell without what
+    a cell needs, or with org hosts this configuration cannot serve. Settings only: run
+    before anything touches a store."""
+    from server.auth import org_host
     from server.auth.scim_routes import require_scim_settings
     from server.core import cell
 
@@ -347,6 +349,33 @@ def require_identity_settings() -> None:
         settings.scim_token, settings.oauth_login_provider, settings.auth_actually_required()
     )
     cell.require_settings()
+    org_host.require_settings()
+
+
+def warn_body_pools(memory: float | None = None) -> bool:
+    """Warn, and still start, when the request-body pools could take more than half of
+    this process's memory: the limit over the web workers on a server, half of it on chDB,
+    whose engine shares the process. Both pools count peak bytes (`server.core.admission`);
+    what a handler builds from a body is not counted. True when it warned."""
+    from server.core import admission, web_workers
+
+    if memory is None:
+        memory = web_workers.memory_limit()
+    if settings.storage == "chdb":
+        share = memory / 2
+    else:
+        share = memory / max(1, settings.web_workers)
+    pools = admission.limit(admission.BODY_BYTES) + admission.limit(admission.UPLOAD_BYTES)
+    if pools <= share / 2:
+        return False
+    logging.getLogger(__name__).warning(
+        "request bodies may hold %d MiB (LOOM_MAX_IN_FLIGHT_BODY_BYTES + "
+        "LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES), over half of this process's %d MiB of memory; "
+        "lower them or give the process more memory",
+        pools // admission.MIB,
+        share // admission.MIB,
+    )
+    return True
 
 
 async def require_session_protection(ch: Any) -> None:
@@ -743,9 +772,9 @@ _OVERRIDES_ADOPTED = False
 
 
 async def adopt_runtime_overrides() -> None:
-    """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget
-    and setting overrides."""
-    from server.core import runtime_overrides, settings_overrides
+    """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget,
+    setting and org-limit overrides."""
+    from server.core import org_quota, runtime_overrides, settings_overrides
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
 
@@ -753,6 +782,7 @@ async def adopt_runtime_overrides() -> None:
     get_limiter().adopt(snapshot)
     get_overrides().adopt(snapshot)
     settings_overrides.adopt(snapshot)
+    org_quota.adopt(snapshot)
 
 
 def start_transfer_scratch_sweep() -> asyncio.Task[None]:

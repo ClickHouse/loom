@@ -913,7 +913,7 @@ async def test_a_scoped_token_gets_the_default_namespace_refusal(monkeypatch) ->
 
     monkeypatch.setattr("server.auth.authz.check_acted_for", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
-    monkeypatch.setattr(gates, "_admitted", _noop)
+    monkeypatch.setattr(gates, "admitted", _noop)
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", "code-weave")

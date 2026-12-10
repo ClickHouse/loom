@@ -2299,10 +2299,13 @@ async def test_a_delivery_pass_releases_an_erased_namespaces_claims_and_publishe
         audits = [audit_row_for(row, request_id="", writer="")]
         await pg_memory.commit_versions([row], audits, publisher_lease=False)
     await refusals.lock_postgres(pg_conn, [], erasure=("namespace", org, erased))
-    held_back = await pg_memory.claim_due(10, scope=(org, erased))
-    published = await pg_memory.claim_due(10, scope=(org, kept))
+    held_back = await pg_memory.claim_due(10, scope=(org, erased), refused=[])
+    published = await pg_memory.claim_due(10, scope=(org, kept), refused=[])
     assert (len(held_back), len(published)) == (2, 1)
-    assert await pg_delivery.publish_claims(held_back + published, worker=False) == (1, 0)
+    assert await pg_delivery.publish_claims(held_back + published, worker=False, refused=[]) == (
+        1,
+        0,
+    )
     deliveries = await holding.watcher.fetch(
         "SELECT namespace, settled, held, attempts FROM loom.memory_deliveries "
         "WHERE org = $1 AND namespace = ANY($2::text[]) ORDER BY namespace",
@@ -2887,7 +2890,7 @@ async def test_a_relabel_whose_publication_is_pending_owes_its_facts_until_publi
             org,
             ns,
         )
-        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns), refused=[]))
         (closed,) = await projection_failures.retry_failures([owed], ch=ch)
         assert closed.resolved
     finally:
@@ -2952,6 +2955,112 @@ async def test_search_never_serves_a_hit_the_authority_moved_past(
     after = (await call("memory.search", query)).json()
     assert "deploy" not in [h["memory_key"] for h in after["results"]], after
     assert after["stale_dropped"] == 1
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_served(
+    call: Any,
+    pg_conn: Any,
+    org: str,
+    ch_client: Any,
+    mint_test_token: Any,
+    control_plane_url: str,
+) -> None:
+    """A person's review is withdrawn in the authority and its revision is not published,
+    so ClickHouse still holds the row as attested. While the revision's writer holds its
+    lease, a `reviewed_only` search waits for it and answers 503 PROJECTION_BEHIND. Once
+    the delivery is parked, which no search waits for, the search is served, and the
+    review check judges the head in Postgres: the row is dropped before the cut and the
+    other reviewed row is served."""
+    from server.core import pg
+    from server.memory.store import inserts, pg_memory, rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    reviewer = mint_test_token(
+        org=org, namespaces=[ns], subject="ada@loom.test", is_service_account=False
+    )
+    facts = {
+        "deploy": "deploys run on tuesday mornings",
+        "freeze": "deploys stop during the release freeze",
+    }
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as person:
+        for key, value in facts.items():
+            wrote = await call("memory.set", _set(ns, key, value))
+            assert wrote.status_code == 200, wrote.text
+            attested = await person.post(
+                "/v1/memory.verify",
+                json={"org": org, "memory_id": wrote.json()["memory_id"]},
+                headers={"Authorization": f"Bearer {reviewer}"},
+            )
+            assert attested.status_code == 200 and attested.json()["changed"], attested.text
+    await _published(pg_conn, org)
+    query = {
+        "namespace": ns,
+        "agent": "a",
+        "query": "when do deploys run",
+        "top_k": 5,
+        "reviewed_only": True,
+    }
+
+    async def both_served() -> bool:
+        out = (await call("memory.search", query)).json()
+        return {h["memory_key"] for h in out["results"]} == set(facts)
+
+    await eventually(both_served, description="the search copies carry the attestation")
+
+    # The revoke as memory.verify commits it, left unpublished.
+    stored = await pg_conn.fetchval(
+        "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+        "AND memory_key = 'deploy'",
+        org,
+        ns,
+    )
+    head = rows._hydrate(pg_memory.decode_row(stored))
+    assert head.verified_by.startswith("human:"), head.verified_by
+    revoked = rows.build_memory_version_row(
+        head,
+        version=rows.version_over(head),
+        verified_by="",
+        verified_at=None,
+        verified_sha256="",
+    )
+    try:
+        await inserts.insert_memory_versions([revoked], publish_now=False)
+    finally:
+        await pg.close_pool()
+    lease = (
+        "UPDATE loom.memory_deliveries SET {} WHERE org = $1 AND namespace = $2 "
+        "AND NOT settled AND seq = (SELECT max(seq) FROM loom.memory_revisions "
+        "WHERE org = $1 AND namespace = $2) RETURNING seq"
+    )
+    # A writer still publishing: the search waits for it, no longer than its bound.
+    held = await pg_conn.fetchval(
+        lease.format("lease_until = now() + interval '60 seconds'"), org, ns
+    )
+    assert held is not None, "the revoke's delivery was published before its lease was held"
+    behind = await call("memory.search", query)
+    assert behind.status_code == 503, behind.text
+    assert behind.json()["detail"]["code"] == "PROJECTION_BEHIND", behind.text
+
+    # Parked: no search waits for it, and ClickHouse keeps the attested row.
+    parked = await pg_conn.fetchval(
+        lease.format("lease_until = 'infinity', fenced_until = now()"), org, ns
+    )
+    assert parked == held
+    projected = ch_client.query(
+        "SELECT verified_by FROM loom.memory FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key = 'deploy'",
+        parameters={"org": org, "ns": ns},
+        settings=_SEQUENTIAL,
+    ).result_rows
+    assert [row[0] for row in projected] == [head.verified_by], projected
+    served = await call("memory.search", query)
+    assert served.status_code == 200, served.text
+    out = served.json()
+    assert [h["memory_key"] for h in out["results"]] == ["freeze"], out
+    # The review check dropped it on the head it read, before the stale check saw the page.
+    assert out["retrieval_work"]["review_filter_dropped"] == 1, out["retrieval_work"]
+    assert out["stale_dropped"] == 0, out
 
 
 async def test_a_search_sees_through_its_barrier(call: Any, pg_conn: Any, org: str) -> None:
@@ -3170,7 +3279,7 @@ async def test_only_a_claim_taken_over_mid_publish_counts_an_attempt(
             org,
             ns,
         )
-        return await pg_memory.claim_due(10, scope=(org, ns))
+        return await pg_memory.claim_due(10, scope=(org, ns), refused=[])
 
     async def _state() -> tuple[int, bool]:
         r = await pg_conn.fetchrow(
@@ -4370,7 +4479,7 @@ async def test_scoped_claims_come_back_in_journal_order(call: Any, pg_conn: Any,
             seq,
         )
     try:
-        claimed = await pg_memory.claim_due(10, scope=(org, ns))
+        claimed = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         assert [c.seq for c in claimed] == sorted(seqs)
     finally:
         await pg_conn.execute(
@@ -4419,9 +4528,11 @@ async def test_a_delivery_past_its_attempts_is_parked_or_gets_its_stub_at_its_cl
             held,
         )
     try:
-        claimed = await pg_memory.claim_due(10, scope=(org, ns))
+        claimed = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         assert sorted(c.targets for c in claimed) == [2, 6]
-        assert await pg_memory.claim_due(10, scope=(org, ns)) == []  # the rest are leased
+        assert (
+            await pg_memory.claim_due(10, scope=(org, ns), refused=[]) == []
+        )  # the rest are leased
     finally:
         await pg.close_pool()
     parked = await pg_conn.fetch(
@@ -4801,7 +4912,7 @@ async def test_a_claim_measures_the_lease_it_replaced_by_its_fence(
         pg_memory.AUDIT_ROW,
     )
     try:
-        (claim,) = await pg_memory.claim_due(10, scope=(org, ns))
+        (claim,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
     finally:
         await pg.close_pool()
     assert 15 < claim.replaced_lease_s <= 20
@@ -5175,7 +5286,7 @@ async def test_the_worker_retires_the_old_vectors_a_revision_owes_in_clickhouse(
     ch = get_client()
     await ch.connect()
     try:
-        claims = await pg_memory.claim_due(10, scope=(org, ns))
+        claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         await pg_delivery._publish(claims)
         assert live_vectors() == 0
         retired = ch_client.query(
@@ -5268,7 +5379,7 @@ async def test_a_restores_failed_search_document_is_left_to_the_worker(
             seq,
         )
         assert owed & pg_memory.SEARCH_DOC
-        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns), refused=[]))
         served = ch_client.query(
             "SELECT version FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
             "AND namespace = {n:String} AND memory_key = 'k' AND tombstoned_at IS NULL",
@@ -5324,13 +5435,13 @@ def _served_documents(ch_client: Any, org: str, ns: str) -> list[tuple[int, int,
 
 
 def _scan_everything_at_any_age(monkeypatch: Any) -> None:
-    """This process's embedding worker judges a head of any age, on a full scan: the
+    """This process's embedding worker judges a head of any age, on a new walk: the
     late revision reads as one whose writer drew its version longer ago than the grace."""
-    from server.memory.workers import embedding
+    from server.memory.workers import embedding, repair_walk
     from server.settings import settings
 
     monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 0)
-    monkeypatch.setattr(embedding, "_last_full_orphan_scan", 0.0)
+    monkeypatch.setattr(embedding, "_walk", repair_walk.Walk("embedding_worker"))
 
 
 @pytest.mark.parametrize("head", ["the revision", "a pin of it"])
@@ -5376,7 +5487,7 @@ async def test_the_orphan_scan_leaves_a_late_revision_to_the_delivery_that_owes_
                 [served], [audit_row_for(served, request_id="", writer="")], publisher_lease=False
             )
             owes.append(0)
-        claims = await pg_memory.claim_due(10, scope=(org, ns))
+        claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         assert [c.targets & pg_memory.SEARCH_DOC for c in claims] == owes
         assert await pg_delivery._publish(claims) == len(claims)
     finally:
@@ -5423,7 +5534,7 @@ async def test_the_orphan_scan_queues_a_memory_no_delivery_will_send_a_document_
     try:
         late = await _late_revision(call, pg_conn, org, ns)
         with pytest.raises(RuntimeError, match="provider is unavailable"):
-            await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+            await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns), refused=[]))
         left = {
             "settled": "targets = 0",
             "parked": "lease_until = 'infinity', fenced_until = now()",
@@ -5530,7 +5641,7 @@ async def test_a_summarys_failed_vector_is_left_to_the_worker(
             seq,
         )
         assert owed & pg_memory.SEARCH_DOC
-        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns), refused=[]))
         served = ch_client.query(
             "SELECT version, session_id FROM loom.memory_embeddings FINAL "
             "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = 'summary' "
@@ -5593,7 +5704,7 @@ async def test_an_undos_failed_search_rows_are_left_to_the_worker(
             seq,
         )
         assert owed & pg_memory.SEARCH_DOC
-        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns), refused=[]))
         served = ch_client.query(
             "SELECT version, status FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
             "AND namespace = {n:String} AND memory_key = 'k' AND tombstoned_at IS NULL "
@@ -6276,7 +6387,7 @@ async def test_a_fenced_holder_is_waited_out_after_its_delivery_moves_on(
     try:
         assert 25 < await _redact() <= 30
         # The fence ended the lease: the next claim takes the delivery at once.
-        (claim,) = await pg_memory.claim_due(10, scope=(org, ns))
+        (claim,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         if then == "parked":
             await pg_memory.record_failure([claim], RuntimeError("refused"), park=True)
             # The park keeps the failed claim's lease: its send may still land.
@@ -6332,7 +6443,7 @@ async def test_a_failed_publish_parks_its_delivery_with_the_time_it_failed(
         pg_memory.MEMORY_ROW,
     )
     try:
-        (claim,) = await pg_memory.claim_due(10, scope=(org, ns))  # leased for 30 s
+        (claim,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])  # leased for 30 s
         if lease == "ran_out":
             await pg_conn.execute(
                 "UPDATE loom.memory_deliveries SET lease_until = now() - interval '10 seconds' "
@@ -8066,7 +8177,7 @@ async def test_a_cleared_head_is_sent_from_its_head_row_and_a_cleared_older_vers
             org,
             ns,
         )
-        (claimed,) = await pg_memory.claim_due(10, scope=(org, ns))
+        (claimed,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         head_row = await pg_conn.fetchval(
             "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
         )
@@ -8951,13 +9062,13 @@ async def test_a_parked_delivery_leaves_the_stamp_and_a_stubs_publication_raises
 
     try:
         await owe(seqs[0], pg_memory.MEMORY_ROW)
-        assert await pg_memory.claim_due(10, scope=(org, ns)) == []  # parked
+        assert await pg_memory.claim_due(10, scope=(org, ns), refused=[]) == []  # parked
         assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == old
         await owe(seqs[1], pg_memory.SEARCH_DOC)
-        claims = await pg_memory.claim_due(10, scope=(org, ns))
+        claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         assert [c.seq for c in claims] == [seqs[1]]
         before = await pg_conn.fetchval("SELECT statement_timestamp()")
-        landed, _ = await pg_delivery.publish_claims(claims, worker=False)
+        landed, _ = await pg_delivery.publish_claims(claims, worker=False, refused=[])
         assert landed == 1
     finally:
         await pg.close_pool()

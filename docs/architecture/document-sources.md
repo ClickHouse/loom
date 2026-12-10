@@ -134,6 +134,71 @@ the markers with the table's other rows.
 On the dashboard, the Library's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
+### Which bound cut a turn
+
+A turn that stopped before its end says which bound stopped it, in one word:
+`sync.cut_reason` of `knowledge.source.list` and `inspect`. The word is one of four, and
+it is empty when the turn ran to its end.
+
+| Word           | Set when                                                                                                                                                               | What to change                                                                      |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `documents`    | The pass had handled the documents `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` allows.                                                                             | That setting, or nothing: the next pass goes on where the turn stopped.             |
+| `time`         | The pass's time ran out (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).                                                                                               | That setting, or nothing: the next pass goes on.                                    |
+| `rate_limited` | The store refused a request for its rate limit, and the turn ended `rate_limited`.                                                                                     | Nothing: the source is tried again by itself.                                       |
+| `reader_bound` | A listing ended at a cap of its reader: a search the store answered in part, an item that listed nothing, or an assigned source's listing its worker stopped part-way. | The store's listing, or for an assigned source the turn bound its worker runs with. |
+
+The pass's bound leads: a turn the pass stopped answers `documents` or `time`, the first
+of the two it met, whatever else the turn noted; a turn the pass did not stop answers
+`rate_limited` when it ended so, and `reader_bound` when a listing was cut. The reason
+is decided by the code that stops the turn, never read back from the text in
+`sync.error`, and the dashboard's sync badge and its tip are built from it.
+
+A source shown to every reader of its namespace answers the reason from its state row:
+a turn writes `cut_reason` and the time it ended, `cut_at`, with its other counts, and
+the list shows the reason only while `cut_at` equals `last_synced_at`, so the word is
+always the last turn's. A source assigned to a worker subject answers it from its ended
+turn: `reader_bound` after a listing that stopped part-way, `rate_limited` after a turn
+that failed on a rate limit ([a worker subject's turn](#a-worker-subjects-turn)). A
+mirrored source and a registered worker source answer none: neither shows a `sync`
+block that could hold one, and a mirrored source's state row stores neither key.
+
+The pass says the same of itself: `cut_reason` beside `cut` in its outcome is the first
+bound that stopped it, stored in the `detail` of its `loom.worker_status` row and
+printed by `loom knowledge sync` as the limit the pass stopped at. A pass that touched
+private work records a code and no outcome, and a worker row read by anyone but a
+platform administrator keeps the outcome's numbers and flags only, so the source's
+reason is the one to act on.
+
+### What a quiet turn asks of the upstream
+
+A quiet turn is a turn of a source that already completed one, with no request waiting,
+no full listing due and nothing changed upstream; it writes and retires nothing. For a
+registered worker source, whose copies are asked for only when due, it is the turn at
+which every stored copy is due and unchanged. Every source is listed on every pass, so
+the requests of a quiet turn decide how many sources one pass reaches.
+
+The sources one pass polls are derived from that count and the defaults. A pass starts
+no source after three quarters of `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`;
+mirrored sources have the first third of that time and the others the rest, 150 and 300
+seconds. Each request is allowed one second to answer plus the pause its client keeps
+between requests. The result is a floor for sources of one credential in one process,
+counted on scripted upstreams: it measures no store's latency.
+
+| Source                                                         | Requests in a quiet turn | Sources one pass polls | Against a namespace's quota                                     |
+| -------------------------------------------------------------- | ------------------------ | ---------------------- | --------------------------------------------------------------- |
+| `gdrive`, one folder holding one document                      | 1                        | 176                    | covers the 8 shared and crawl sources a namespace may hold      |
+| `notion`, one page and one database of two pages               | 3                        | 74                     | covers the 8 shared and crawl sources a namespace may hold      |
+| `linear`, two projects with one document each                  | 2                        | 100                    | covers the 8 shared and crawl sources a namespace may hold      |
+| `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
+| `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
+| `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
+| `selected_refresh`, a registered worker source with two copies | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
+| `assigned`, one listed document its worker does not upload     | 3, and 5 Loom operations | 8 turns in one run     | covers the 8 sources one claim reads                            |
+
+A crawl source's count holds its directory and delegation calls as well as the store's.
+No pass polls an assigned source: its worker subject runs its turns, and one run of the
+worker starts at most 8.
+
 ## A source a worker syncs for an agent
 
 An agent that runs beside an account host has no person to own a source and no
@@ -440,7 +505,7 @@ never ran, when its last listing stopped part-way, when its registration changed
 its last turn, or when `sync_now` set a request; otherwise one interval after its last
 turn ended. A `failed` source's back-off still holds when its registration changes;
 `sync_now` does not wait for it. The interval is `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, or
-`LOOM_KNOWLEDGE_SOURCE_FULL_SYNC_INTERVAL_SECONDS` for a listed container whose reader
+`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` for a listed container whose reader
 cannot ask for changes since a time. A turn is `full` when a request asked for it, the
 registration changed, or no full listing completed within the full interval; a full
 listing that stops part-way stays owed. The source that waited longest is claimed
@@ -1431,7 +1496,7 @@ the public fallback. No reranking provider receives the provisional pools.
   - every session whose request runs a mirror leg is flagged, and a prompt-recall
     `context.pack` runs one, so while a namespace lists an active mirrored source every
     Loom hook of a session over it stops after its first recall, reads included, and a
-    dashboard view of a flagged answer sends no `ui.vitals`
+    browser that has shown a flagged answer in the dashboard sends no `ui.vitals`
     ([the session rule](#the-session-rule)).
 
   The assistant front end's token record of a marked answer is a spend row under
@@ -1447,11 +1512,24 @@ the public fallback. No reranking provider receives the provisional pools.
   its stream's first event or its response's first field) is marked and flagged, since
   its answer is model text written from tool results and need not carry the field the
   tools answered. A mirror leg answers nothing to a client that does not declare it
-  honours the flag. Loom's plugins and CLI declare it, and so do the dashboard, which
-  shows the document, and the assistant, whose answer token declares the flag only when
-  its caller's request did: a caller that does not declare gets no mirrored text through
-  the assistant, and the assistant writes nothing from that turn into anything it
-  shares. An SDK declares it only when the app built on it opts in.
+  honours the flag. The declaration is a promise that text of a private source reaches
+  nothing the client sends later on its own, so each client declares only where that
+  holds:
+  - The `loom` commands of the server package declare when standard output is a terminal
+    and the command does not run as a workload agent (`LOOM_CLIENT_ID` with a workload
+    token): a person reads the output and the process ends with nothing left to send. A
+    host that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output
+    piped too, and any other non-empty value does not, at a terminal too. Without the
+    variable, piped or redirected output does not declare, whatever standard error and
+    standard input are. `ingest-transcript`, `memory-search`, `import-recall` and `okf`
+    send no declaration.
+  - The dashboard declares on every request. A browser profile that has shown a flagged
+    answer sends no `ui.vitals`, in any tab and for anyone who signs in, until its site
+    data is cleared.
+  - The SDKs and the plugins' hooks send no declaration.
+  - The assistant's answer token declares the flag only when its caller's request did: a
+    caller that does not declare gets no mirrored text through the assistant, and the
+    assistant writes nothing from that turn into anything it shares.
 - **The session rule** keeps a session that saw a mirrored answer from sending it on
   ([the session rule](#the-session-rule)).
 - **The sync and the workers write nothing outside the mirror.** The mirrored sync's
@@ -1464,7 +1542,10 @@ the public fallback. No reranking provider receives the provisional pools.
   Worker pass summaries exclude mirrored turns' completed-source counts, document
   figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED` and
   counts as failed in the pass's per-org tally of turns, for every cause, a refused
-  credential included; returned turn details remain private. `ops.incidents`'
+  credential included, but one: a worker copy's turn whose owner disconnected the worker
+  account is left out of the tally and of the errors
+  ([stored copies and refresh](mcp-source-worker-boundary.md#stored-copies-and-refresh));
+  returned turn details remain private. `ops.incidents`'
   `sources` counts no mirrored source. Mirrored per-file failures emit no log record,
   since the number of records would disclose a document figure.
   A sync turn enters its private diagnostic scope before taking its source lease or
@@ -1641,8 +1722,9 @@ inherited marker in the environment and read it, and keep the flag in the sessio
 state beside what they keep for resume and fork. A worker an orchestrator starts outside
 that process tree (through `tmux`, `ssh` or a job queue) inherits nothing; what its own
 session records is the orchestrating agent's choice, out of scope ([threat
-model](#threat-model)). The CLI's `ingest-transcript` refuses a transcript that carries
-the flag, or whose session's state records it.
+model](#threat-model)). The CLI's `ingest-transcript` posts stored session text and
+sends no declaration, at a terminal too, so it is refused wherever mirrored sources are
+on.
 
 The refusal: from the first time `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until
 it is off again and the mirror-erase command has run, every session-content op refuses a
@@ -2431,6 +2513,10 @@ statements and census keys against these, and its tests pin each one:
 - **Lists.** N-1 never meets a list: the build that adds the column writes none and
   carries none forward, and the first build that writes one runs beside it (rule 53).
 - **`meet`.** N-1 still syncs a stored `meet` source on its turns; N skips it.
+- **`cut_reason`.** A turn written by a build without the field shows no reason: that
+  build moves `last_synced_at` and leaves `cut_at`, so the two differ
+  ([which bound cut a turn](#which-bound-cut-a-turn)). Its list ignores both keys, and
+  its pass writes `cut` alone.
 - **Erasure.** N-1's erasure misses the mirror and the new tables (rule 14): run again
   with N every erasure completed while an N-1 replica served.
 
@@ -2722,7 +2808,8 @@ Each implementing pull request lists its own; these pin the model:
       not captured into the parent session.
     - A `loom` CLI run through a shell and a prompt-recall injection carrying
       `mirrored: true` stopping every hook of the session.
-    - The CLI's `ingest-transcript` refusing a transcript that carries the flag.
+    - The CLI's `ingest-transcript` sending no declaration, at a terminal too, and refused
+      with nothing stored.
     - A dashboard view of an answer carrying `mirrored: true`, with or without an
       admitted item, sending no `ui.vitals`.
     - A forked or resumed session not captured after its parent saw the flag.
