@@ -20306,6 +20306,8 @@ class MemoryProposal(TypedDict, total=False):
     copy_rule: NotRequired[str]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
     source: NotRequired[Optional["ProposalSource"]]
+    same_text_keys: NotRequired[list[str]]
+    same_text_total: NotRequired[int]
 
 
 class ProposalAdviceReason(TypedDict, total=False):

@@ -9649,6 +9649,8 @@ export interface MemoryProposal {
   copy_rule?: string;
   citation_check?: ProposalCitationCheck | null;
   source?: ProposalSource | null;
+  same_text_keys?: string[];
+  same_text_total?: number;
 }
 
 export interface ProposalAdviceReason {

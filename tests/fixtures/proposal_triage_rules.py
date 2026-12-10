@@ -72,6 +72,7 @@ RULES: dict[str, Rule] = {
     "untested": lambda proposal, _, __: _graded(proposal) == 0,
     "stale": _stale,
     "source_unavailable": _source_unavailable,
+    "same_text_pending": lambda proposal, _, __: int(proposal.get("same_text_total") or 0) > 0,
 }
 
 

@@ -10126,6 +10126,8 @@ type MemoryProposal struct {
 	CopyRule      *string                         `json:"copy_rule,omitempty"`
 	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
 	Source        Optional[ProposalSource]        `json:"source,omitempty"`
+	SameTextKeys  *[]string                       `json:"same_text_keys,omitempty"`
+	SameTextTotal *int64                          `json:"same_text_total,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.

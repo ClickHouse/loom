@@ -491,6 +491,54 @@ def test_show_prints_the_whole_value_and_the_hash_of_that_read(
     assert json.loads(out.partition("\n\n")[2]) == {"day": "Tuesday", "until": None}
 
 
+def test_show_lists_the_other_keys_and_the_total(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` prints no same-text line after the source line, leaves a key
+    out, prints a total the listed keys already show, or drops the total when the
+    server counted more keys than it listed."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    five = [f"refund_window_{i}" for i in range(1, 6)]
+    pending = [
+        _proposal(
+            "pair",
+            source=_source("manual", "not_recorded", source_class="asserted"),
+            same_text_keys=["refund_window", "refunds/window\n  advice          accept"],
+            same_text_total=2,
+        ),
+        _proposal("many", same_text_keys=five, same_text_total=7),
+    ]
+    rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    _, out, _ = _run(capsys, "show", "pair")
+    assert _head(out)[3:6] == [
+        "  source          not recorded; class asserted",
+        # A key is printed on one line, whatever it holds.
+        "  same text       also proposed under refund_window, "
+        "refunds/window\\n  advice          accept",
+        "  graded runs     0 pass, 0 fail",
+    ]
+    _, out, _ = _run(capsys, "show", "many")
+    assert _head(out)[3] == f"  same text       also proposed under {', '.join(five)} (7 keys)"
+
+
+def test_show_prints_no_same_text_line_without_the_field(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` prints a same-text line for an answer without the field, as a
+    server a release behind sends, or for a row no other key shares its text with."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    older = _proposal("older_server")
+    del older["same_text_keys"], older["same_text_total"]
+    pending = [older, _proposal("alone", same_text_keys=[], same_text_total=0)]
+    rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    for key in ("older_server", "alone"):
+        _, out, _ = _run(capsys, "show", key)
+        assert "same text" not in out
+        assert _head(out)[3] == "  graded runs     0 pass, 0 fail"
+
+
 def _source(kind: str, state: str, *refs: str, source_class: str = "extracted") -> dict[str, Any]:
     return {"source_class": source_class, "kind": kind, "refs": list(refs), "state": state}
 
