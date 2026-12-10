@@ -685,7 +685,8 @@ def test_reads_registration_and_immutable_placement_are_explicit_exceptions():
     assert "place_one(conn, org, cell_name, candidate, refusal)" in calls(found.functions["place"])
     assert "cell_of(locked)" in calls(found.functions["place"])
     assert "verify(candidate)" in calls(found.functions["place"])
-    assert "refusal(candidate)" in calls(found.functions["place_one"])
+    assert "placement_reason(candidate, refusal)" in calls(found.functions["place_one"])
+    assert "refusal(candidate)" in calls(found.functions["placement_reason"])
     for name in ("set_limit", "rotate_credential"):
         assert not any(call.startswith("claim(") for call in calls(found.functions[name]))
 

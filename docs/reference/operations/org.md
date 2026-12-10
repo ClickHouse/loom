@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `org.create`
 
-Create an active org, on the first cell under a router, with a one-time owner claim.
+Create an active org with a one-time owner claim, under a router on the open cell with the most room.
 
 `POST /v1/org.create` · not served over MCP · role `platform_admin` · idempotent · audited
 

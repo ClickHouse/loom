@@ -50,7 +50,10 @@ class _Directory:
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
         self.calls: list[str] = []
+        self.bodies: list[dict[str, Any]] = []
         self.now = datetime.now(UTC)
+        # Where the router places a create, and that cell's host (a router answers one).
+        self.place_on = ("eu-1", "")
 
     def _answer(self, row: dict[str, Any]) -> dict[str, Any]:
         out = dict(row)
@@ -64,6 +67,7 @@ class _Directory:
         route = path.rsplit("/orgs", 1)[1]
         self.calls.append(route)
         body = kw.get("json") or {}
+        self.bodies.append(body)
         if route == "/create":
             return self._create(body)
         if route == "/get":
@@ -95,7 +99,8 @@ class _Directory:
             "legacy_name": False,
             "origin": body["origin"],
             "version": 1,
-            "cell": "eu-1",
+            "cell": self.place_on[0],
+            **({"host": self.place_on[1]} if self.place_on[1] else {}),
             "created_at": self.now.isoformat(),
             "updated_at": self.now.isoformat(),
             "request_hash": digest,
@@ -742,27 +747,106 @@ async def test_a_reissued_claim_on_a_claimed_org_adds_a_second_org_admin(
     assert cell_writes.admins == {("acme", "ann"): True, ("acme", "bob"): True}
 
 
-async def test_a_reissue_for_an_org_on_another_cell_is_refused(directory: _Directory) -> None:
-    with acting_as(ADMIN):
-        await handlers.handle_create(OrgCreateInput(name="acme"))
-        directory.rows["acme"]["cell"] = "eu-2"
-        with pytest.raises(PreconditionFailedError, match="eu-2"):
-            await handlers.handle_update(
-                OrgUpdateInput(name="acme", version=1, reissue_owner_claim=True)
-            )
-    assert directory.rows["acme"]["owner_claim_version"] == 1
+CELL_2 = ("eu-2", "eu-2.loom.example")
+CELL_2_CLAIM_URL = "https://eu-2.loom.example/org/claim"
 
 
-async def test_remove_org_admin_for_an_org_on_another_cell_names_that_cell(
-    directory: _Directory, cell_writes: _Cell
+async def test_a_create_placed_on_a_later_cell_answers_that_cells_claim_url(
+    directory: _Directory,
 ) -> None:
+    directory.place_on = CELL_2
+    with acting_as(ADMIN):
+        made = await handlers.handle_create(OrgCreateInput(name="acme"))
+        again = await handlers.handle_create(OrgCreateInput(name="acme"))
+    assert made.cell == "eu-2" and made.claim_url == CELL_2_CLAIM_URL
+    assert again.owner_claim == made.owner_claim and again.claim_url == CELL_2_CLAIM_URL
+    # Every create of this build lets the router place it on any cell.
+    assert [b["any_cell"] for b in directory.bodies if "display_name" in b] == [True, True]
+
+
+async def test_the_first_cell_reissues_the_claim_of_an_org_on_a_later_cell(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory.place_on = CELL_2
+    with acting_as(ADMIN):
+        made = await handlers.handle_create(OrgCreateInput(name="acme"))
+        reissued = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=1, reissue_owner_claim=True)
+        )
+        renamed = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=2, display_name="Acme")
+        )
+    assert reissued.owner_claim_version == 2 and reissued.claim_url == CELL_2_CLAIM_URL
+    assert renamed.claim_url == CELL_2_CLAIM_URL
+    # Cell 2's landing compares the hash of its synced copy: the first cell's claim passes.
+    found = await directory.claimable("acme")
+    assert found is not None and found.admits(reissued.owner_claim)
+    assert not found.admits(made.owner_claim)
+    # A replay after a rotation of the first cell's root secret reissues it too.
+    directory.rows["acme"].update(owner_claim_version=1, claimed_at=None)
+    directory.rows["acme"]["owner_claim_sha256"] = org_admins.stored_hash(made.owner_claim, "acme")
+    monkeypatch.setattr(settings, "jwt_secret", "t" * 40)
+    with acting_as(ADMIN):
+        replayed = await handlers.handle_create(OrgCreateInput(name="acme"))
+    assert replayed.owner_claim_version == 2 and replayed.claim_url == CELL_2_CLAIM_URL
+    found = await directory.claimable("acme")
+    assert found is not None and found.admits(replayed.owner_claim)
+
+
+async def test_remove_org_admin_of_an_org_on_a_later_cell_names_that_cell_and_its_host(
+    directory: _Directory,
+    cell_writes: _Cell,
+    revocations: _Revocations,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    directory.place_on = CELL_2
+    await cell_writes.grant("acme", "ann")
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme"))
-        directory.rows["acme"]["cell"] = "eu-2"
-        with pytest.raises(PreconditionFailedError, match="eu-2"):
+        with pytest.raises(PreconditionFailedError, match="'eu-2'.* at eu-2.loom.example"):
             await handlers.handle_update(
                 OrgUpdateInput(name="acme", version=1, remove_org_admin="ann")
             )
+    assert cell_writes.admins == {("acme", "ann"): True}
+    # Cell 2 serves it to its own platform admin, at the org's version.
+    monkeypatch.setattr(settings, "cell", "eu-2")
+    monkeypatch.setattr(cell, "is_first", lambda: False)
+    monkeypatch.setattr(cell, "gate_reason", lambda: "")
+    with acting_as(ADMIN):
+        removed = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=1, remove_org_admin="ann")
+        )
+        # Every other org op stays the first cell's.
+        with pytest.raises(OrgRegistryUnavailableError):
+            await handlers.handle_update(
+                OrgUpdateInput(name="acme", version=1, reissue_owner_claim=True)
+            )
+    assert removed.cell == "eu-2" and cell_writes.admins == {("acme", "ann"): False}
+
+
+def test_a_cell_of_the_build_before_reads_a_row_carrying_host_unchanged() -> None:
+    from server.identity.store import org_replica
+
+    at = datetime.now(UTC).isoformat()
+    row = {
+        "org": "acme",
+        "state": "active",
+        "display_name": "Acme",
+        "legacy_name": False,
+        "origin": "admin",
+        "version": 1,
+        "owner_claim_version": 0,
+        "cell": "eu-2",
+        "created_at": at,
+        "updated_at": at,
+        "owner_claim_expires_at": None,
+        "claimed_at": None,
+        "request_hash": None,
+        "owner_claim_sha256": None,
+    }
+    with_host = {**row, "host": "eu-2.loom.example"}
+    assert handlers._org(with_host) == handlers._org(row)
+    assert org_replica.stored(with_host) == org_replica.stored(row)
 
 
 # -- self-service sign-up ---------------------------------------------------------------------
@@ -924,6 +1008,21 @@ def test_a_verified_link_creates_the_org_once_and_its_replay_counts_nothing(
     assert directory.rows["acme"]["owner_claim_version"] == 2
 
 
+def test_a_sign_up_placed_on_a_later_cell_links_to_that_cells_claim_form(
+    directory: _Directory, signup: Any
+) -> None:
+    directory.place_on = CELL_2
+    token = org_signup.link_token("acme", "Acme", "ann@x.com")
+    page = _client().post("/org/signup/verify", data={"token": token})
+    claim = page.text.split("<code>")[1].split("</code>")[0]
+    # A form posting across sites is refused there: the page links to cell 2's form, which
+    # takes the claim and posts to its own host, and carries no claim in the link.
+    assert page.status_code == 200 and f'href="{CELL_2_CLAIM_URL}"' in page.text
+    assert "<form" not in page.text and "ann@x.com" in page.text
+    found = asyncio.run(directory.claimable("acme"))
+    assert found is not None and found.admits(claim, "ann@x.com")
+
+
 def test_a_second_link_for_one_name_answers_org_exists(directory: _Directory, signup: Any) -> None:
     _counted, sent, _created = signup
     client = _client()
@@ -1024,6 +1123,41 @@ def test_the_router_refuses_a_bad_nonce_and_names_a_bad_display_names_reason() -
     assert r.status_code == 400 and "display_name is text" in r.json()["error"]
 
 
+def test_the_router_takes_every_create_a_first_cell_sends_and_any_cell_beside_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    from server.router import orgs
+    from server.router.org_routes import OrgRoutes
+
+    class _Router:
+        async def authenticated(self, request: Any, name: str) -> str:
+            return "presented"
+
+    seen: list[bool] = []
+
+    async def _create(cell: str, presented: str, **kw: Any) -> dict[str, Any]:
+        seen.append(kw["any_cell"])
+        return {"org": kw["name"]}
+
+    monkeypatch.setattr(orgs, "create", _create)
+    routes = OrgRoutes(_Router(), lambda _cell: "")  # type: ignore[arg-type]
+    at = "/cells/v1/cells/{cell}/orgs/create"
+    client = TestClient(Starlette(routes=[Route(at, routes.create, methods=["POST"])]))
+    url = "/cells/v1/cells/eu-1/orgs/create"
+    before = {"name": "acme", "display_name": "Acme", "origin": "admin", "actor": "a"}
+    claimed = {**before, "nonce": "", "owner_claim_sha256": "00" * 32, "owner_claim_ttl_s": 60}
+    for body in (before, claimed, {**claimed, "any_cell": True}, {**claimed, "any_cell": False}):
+        assert client.post(url, json=body).status_code == 200, body
+    # A first cell of the build before sends no any_cell: its creates stay on the first cell.
+    assert seen == [False, False, True, False]
+    assert client.post(url, json={**claimed, "any_cell": "yes"}).status_code == 400
+    assert client.post(url, json={**claimed, "host": "eu-2.example"}).status_code == 400
+    assert len(seen) == 4
+
+
 def test_the_router_takes_a_carry_with_or_without_the_claim_columns() -> None:
     from server.router import org_routes
 
@@ -1089,9 +1223,12 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
         )
 
     monkeypatch.setattr(local_orgs, "create", _create)
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example/")
     with acting_as(ADMIN):
         made = await handlers.handle_create(OrgCreateInput(name="acme"))
     assert created == [("acme", "admin")] and made.owner_claim and made.cell == ""
+    # A local row carries no host: the claim URL is the deployment's own.
+    assert made.claim_url == "https://loom.example/org/claim"
 
     async def _claimable(org: str) -> None:
         return None
@@ -1119,3 +1256,60 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
     assert signup.json()["detail"]["code"] == "ORG_SIGNUP_DISABLED"
     with acting_as(ADMIN), pytest.raises(OrgRegistryUnavailableError):
         await handlers.handle_create(OrgCreateInput(name="acme"))
+
+
+async def test_with_no_router_under_clickhouse_a_cross_site_claim_post_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The landing's form posts to its own host on every process; the web gate refuses a
+    cross-site post to it before the route runs, so no directory is read."""
+    from server.auth import local_orgs
+    from server.main import attach_browser_middleware
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
+    monkeypatch.setattr(settings, "cors_origins", "")
+
+    async def _no_directory(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no directory read")
+
+    monkeypatch.setattr(local_orgs, "claimable", _no_directory)
+    monkeypatch.setattr(tenancy, "ask_router", _no_directory)
+    app = FastAPI()
+    attach_browser_middleware(app)
+    org_claims.attach(app)
+    client = TestClient(app, base_url="https://loom.example")
+    form = {"org": "acme", "claim": "c"}
+    for headers in (
+        {"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+        {"Origin": "https://evil.example"},
+        {"Sec-Fetch-Site": "same-site"},
+    ):
+        r = client.post("/org/claim", data=form, headers=headers)
+        assert r.status_code == 403, headers
+        assert r.json()["detail"]["code"] == "CROSS_SITE_REQUEST"
+
+
+@pytest.mark.parametrize("first", [True, False, None])
+def test_a_cell_refuses_a_cross_site_claim_post_whichever_cell_it_is(
+    monkeypatch: pytest.MonkeyPatch, first: bool | None
+) -> None:
+    from starlette.requests import Request
+
+    from server.main import web_refusal
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "cell", "eu-2")
+    monkeypatch.setattr(settings, "public_base_url", "https://eu-2.loom.example")
+    monkeypatch.setattr(settings, "cors_origins", "")
+    monkeypatch.setattr(cell, "is_first", lambda: first)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/org/claim",
+        "headers": [(b"origin", b"null"), (b"sec-fetch-site", b"cross-site")],
+    }
+    refused = web_refusal(Request(scope))
+    assert refused is not None and refused.status_code == 403
