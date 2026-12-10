@@ -996,8 +996,9 @@ namespace, an assigned source's copies are queued the same way.
 source worker, under the caller's own connection, and answers the text, the source link
 and the fetch time, or one closed status. It stores no copy: a live read writes no
 document, chunk or memory, so a later search does not find the text. The read does leave
-records: one event row with its status and no argument or result, the worker's and the
-upstream server's own records of the read, and the text in the client that received it
+records: one event row with its status and no argument or result, what the worker's
+credential backend and the upstream server keep of the read, and the text in the client
+that received it
 ([what a live read leaves](../architecture/mcp-source-worker-boundary.md#what-a-live-read-leaves)).
 This is not a guarantee that nothing is retained anywhere: the worker's credential
 backend, the upstream server and the client that receives the answer each keep what they

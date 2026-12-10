@@ -601,14 +601,7 @@ async def _delivered_live_read(monkeypatch):
     """`knowledge.source.live` to a delivered document: the owner reads their own `live`
     registration through a scripted directory and a worker that answers `_TEXT`, inside
     the request tail a served response has. The answer, and the body frame sent."""
-    import hashlib
-    import ssl
-    import time
     from uuid import uuid4
-
-    import httpx
-    import jwt
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
@@ -618,7 +611,6 @@ async def _delivered_live_read(monkeypatch):
     from server.knowledge.app import mcp_worker_protected as protected
     from server.knowledge.app.mcp_worker_authority import CurrentConnection
     from server.knowledge.app.mcp_worker_live_op import read_source_live
-    from server.knowledge.app.mcp_worker_read import WorkerReadChannel
     from server.knowledge.domain.mcp_worker_source import WORKER_REGISTRATION, ReaderConnection
     from server.knowledge.domain.sources import (
         MIRRORED_ACCESS,
@@ -626,6 +618,7 @@ async def _delivered_live_read(monkeypatch):
         WorkerSourceHistory,
     )
     from server.operations.base import Role
+    from tests.unit.live_worker_fake import scripted_live_worker
 
     owner = ReaderConnection("alice", uuid4(), uuid4(), 2, "a" * 64)
     config = {
@@ -657,45 +650,8 @@ async def _delivered_live_read(monkeypatch):
             "",
         ),
     )
-    signing_key = Ed25519PrivateKey.generate()
-
-    async def answer(request: httpx.Request) -> httpx.Response:
-        claims = jwt.decode(
-            request.headers["Authorization"].removeprefix("Bearer "),
-            signing_key.public_key(),
-            algorithms=["EdDSA"],
-            audience=f"urn:loom:source-worker:{owner.worker_id}",
-            issuer="loom",
-        )
-        payload = {
-            "status": "ok",
-            "request_id": claims["grant"]["request_id"],
-            "fetched_at": int(time.time()),
-            "content_sha256": hashlib.sha256(_TEXT.encode()).hexdigest(),
-            "document": {
-                "resource_id": _RESOURCE,
-                "title": "Document",
-                "text": _TEXT,
-                "revision": "fixture-1",
-                "source_link": "https://source.example/document",
-                "mime_type": "text/plain",
-            },
-        }
-        return httpx.Response(
-            200,
-            stream=httpx.ByteStream(json.dumps(payload).encode()),
-            headers={"Content-Type": "application/json"},
-        )
-
-    channel = WorkerReadChannel(
-        worker_id=owner.worker_id,
-        origin="https://worker.example.test",
-        issuer="loom",
-        signing_key=signing_key,
-        grant_seconds=5,
-        max_response_bytes=4096,
-        tls=ssl.create_default_context(),
-        _transport=httpx.MockTransport(answer),
+    channel, _grants = scripted_live_worker(
+        worker_id=owner.worker_id, resource_id=_RESOURCE, text=_TEXT
     )
 
     async def fence_delivery(scope, deliver, deadline, recheck_source) -> None:

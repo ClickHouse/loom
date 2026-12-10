@@ -4,9 +4,8 @@ namespace's mirror, written by the sync pass) and a source assigned to a worker 
 (copies that are documents of the namespace, uploaded by the subject's own turn).
 
 Server code runs in this process against the stores the server under test uses. The
-registered source's worker is scripted: a channel that answers each resource's text or
-refusal, and a directory that answers the registration's approval and worker account as
-current. The registry, the sync states, the leases, the mirror, the documents, the heads
+registered source's worker is scripted: a channel that answers each resource's text, and
+a directory that answers the registration's approval and worker account as current. The registry, the sync states, the leases, the mirror, the documents, the heads
 and the deliveries are the real ones. An assigned source's turn is driven op by op through
 the handlers, as its worker subject. A fault is one function replaced for one call.
 
@@ -110,20 +109,15 @@ async def authority(control_plane_url: str) -> str:
 
 
 class _Worker:
-    """A worker channel: each resource's text, or the refusal it answers."""
+    """A worker channel that answers each resource's text."""
 
     def __init__(self) -> None:
         self.texts = {i: _text(i) for i in RESOURCES}
-        self.refusals: dict[str, str] = {}
         self.calls: list[tuple[str, str]] = []
 
     async def _answer(self, op: str, scope: Any, require_current: Any) -> str:
-        from server.knowledge.app.mcp_worker_read import WorkerReadRefused
-
         self.calls.append((op, scope.resource_id))
         await require_current()
-        if scope.resource_id in self.refusals:
-            raise WorkerReadRefused(self.refusals[scope.resource_id])
         return self.texts[scope.resource_id]
 
     async def copy(self, scope: Any, *, require_current: Any) -> Any:
@@ -732,9 +726,12 @@ async def test_a_registered_source_is_not_refreshed_without_the_postgres_authori
     ch_client: Any,
     worker_source_org: Any,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
 ) -> None:
-    """Fails when a pass on a ClickHouse-only deployment calls the worker or writes a
-    worker copy, or when ingestion is refused there."""
+    """Fails when the runtime a ClickHouse-only server starts opens a worker directory,
+    when a pass there calls the worker or writes a worker copy, or when ingestion is
+    refused there."""
+    from server.knowledge.app import mcp_worker_runtime
     from server.knowledge.app.mcp_worker_read import WorkerReadChannel
     from server.knowledge.store import sources
 
@@ -757,8 +754,12 @@ async def test_a_registered_source_is_not_refreshed_without_the_postgres_authori
     )
     await sources.insert_worker_registration(world.src)
 
-    assert await world.attempt() == "unavailable"
-    assert not called and world.worker.calls == []
+    # The runtime a server starts: without the Postgres authority it opens no directory
+    # and does not read the routes file.
+    async with mcp_worker_runtime.source_worker_runtime(str(tmp_path / "routes.json")):
+        assert mcp_worker_runtime.current_directory() is None
+        assert await world.attempt() == "unavailable"
+    assert not called
     home = await world.home()
     for uri in world.uris:
         assert _document(ch_client, world.org, home, uri) is None
@@ -824,11 +825,12 @@ async def test_an_assigned_source_syncs_under_either_authority(
 
 
 async def _queue_jobs(org: str, namespace: str) -> None:
-    """QUEUED ingestion jobs of the namespace, each due hours ahead so no worker runs it."""
+    """QUEUED ingestion jobs of the namespace, each due after a job's 30 days have ended,
+    so no worker runs one in this run or in a later one."""
     from server.core import pg
     from server.knowledge.store import ingestions, pg_jobs
 
-    later = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=6)
+    later = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=31)
     rows = [
         ingestions.ingestion_row(
             org=org,
@@ -880,19 +882,24 @@ async def test_a_refresh_takes_no_ingestion_job_and_a_full_ingestion_queue_does_
     if isinstance(world, _Registered) and authority != "postgres":
         pytest.skip("a registered source is refreshed only under the Postgres authority")
     namespace = TEAM if isinstance(world, _Registered) else HOME
-    await _queue_jobs(world.org, namespace)
-    assert await _jobs(ch_client, world.org, world.uris) == (QUEUED, QUEUED, 0)
+    try:
+        await _queue_jobs(world.org, namespace)
+        assert await _jobs(ch_client, world.org, world.uris) == (QUEUED, QUEUED, 0)
 
-    assert await world.attempt() == "ok"
-    await world.finish()
-    home = await world.home()
-    for uri in world.uris:
-        assert _document(ch_client, world.org, home, uri) is not None
-        assert _chunks(ch_client, world.org, home, uri)[0] > 0
-    assert await _jobs(ch_client, world.org, world.uris) == (QUEUED, QUEUED, 0)
-    if authority == "postgres":
-        # The test's own queue, so no later pass of this store finds its jobs due.
-        await pg.execute("DELETE FROM loom.knowledge_jobs WHERE org = $1", world.org)
+        assert await world.attempt() == "ok"
+        await world.finish()
+        home = await world.home()
+        for uri in world.uris:
+            assert _document(ch_client, world.org, home, uri) is not None
+            assert _chunks(ch_client, world.org, home, uri)[0] > 0
+        assert await _jobs(ch_client, world.org, world.uris) == (QUEUED, QUEUED, 0)
+    finally:
+        if authority == "postgres":
+            # The test's own queue, passed or failed. The ClickHouse rows are never due.
+            await pg.execute("DELETE FROM loom.knowledge_jobs WHERE org = $1", world.org)
+            assert not await pg.fetchval(
+                "SELECT count(*) FROM loom.knowledge_jobs WHERE org = $1", world.org
+            )
 
 
 @_BOTH

@@ -380,17 +380,24 @@ document is beyond the live size limits or the source cannot serve it.
 
 ## What a live read leaves
 
-`knowledge.source.live` stores no copy. What exists after one read, on every surface that
-serves it, from Loom's own stores outwards to the client; a refused read leaves the same
-records with its status and no document:
+`knowledge.source.live` stores no copy. The list is what exists after one read, on every
+surface that serves it, from Loom's own stores outwards to the client. A read refused
+after its source checks began leaves the same records with its status and no document.
+One refused before them (`unavailable` where no worker directory runs, `denied` where
+the session is not protected or the deployment serves no mirrored sources) is an ordinary
+request: its event row has the same fields, and its span and request metrics are recorded
+by operation and status.
 
 1. **The operation's event row.** One row in the operation ledger: the caller's identity
-   tuple, the operation's name, the request id, how long it took, whether it succeeded
-   and the closed status (`ok`, `denied`, `reconnect`, `overloaded`, `timeout`,
-   `unavailable`, `unsupported`). It holds no argument, so no source name and no resource
-   id, no result and no error text, even when the caller's namespace opted into capture
-   (`Operation.retains_no_payload`). The read writes no audit row, and the replay cache
-   holds nothing for a read-only operation.
+   tuple and token subject, the operation's name, the request id, the transport, how long
+   it took, whether it succeeded and its error code, the closed status (`ok`, `denied`,
+   `reconnect`, `overloaded`, `timeout`, `unavailable`, `unsupported`) and the request's
+   work counters (statement, row and byte counts and times, numbers only). It holds no
+   argument, so no source name and no resource id, no result and no error text, even when
+   the caller's namespace opted into capture (`Operation.retains_no_payload`). The read
+   writes no audit row, and the replay cache holds nothing for a read-only operation. A
+   read that is answered, whatever its status, also adds one to the org's request count
+   for the day in the usage meter (`loom.usage_meter`), which names no caller or source.
 2. **The deployment's session-protection latch.** One row for the whole deployment
    (`loom.knowledge_mirror_latch`): the time mirrored sources were first served. It is
    written once, by whichever request or process first needs it, and names no caller,
@@ -405,14 +412,15 @@ records with its status and no document:
    rate limiter's token counts per namespace, org and operation class and the worker
    channel's in-flight slot counts hold numbers only and are lost at a restart.
 5. **Logs, metrics and traces.** Loom's server writes no access-log line per request at
-   its default log level. While a live read runs, the log handlers drop every record the
-   request emits, its spans are kept out of the trace exporter and the request-duration
-   histograms record nothing for it (`server/core/diagnostics.py`,
-   `server/observability/otel_privacy.py`). A load balancer or proxy in front of Loom
-   keeps the lines it is configured to keep: the path `/v1/knowledge.source.live` or the
-   MCP path, a status and a time, never the request body, where the arguments travel.
-6. **The response itself.** It is sent with `Cache-Control: no-store` and marked
-   `mirrored: true`.
+   its default log level. From the point a live read is admitted to its source checks,
+   the log handlers drop every record the request emits, its spans are kept out of the
+   trace exporter and the request-duration histograms record nothing for it
+   (`server/core/diagnostics.py`, `server/observability/otel_privacy.py`). A load
+   balancer or proxy in front of Loom keeps the lines it is configured to keep: the path
+   `/v1/knowledge.source.live` or the MCP path, a status and a time, never the request
+   body, where the arguments travel.
+6. **The response itself.** It is sent with `Cache-Control: no-store` and, once admitted
+   to its source checks, marked `mirrored: true`.
 7. **The source worker.** The bundled worker turns its logging off, its TLS proxy writes
    no access log, and it stores, indexes and caches nothing: the document is in its
    memory until it has replied
@@ -1279,9 +1287,10 @@ For a source read through the operator's source worker, the receipt is its copy'
 confirmation time, written after the head and its delivery obligation are committed, and
 a copy is served only while that confirmation is current. The gate reads the source's
 listing, not a confirmation per copy, so a resource's first copy that lands beside
-confirmed copies of the same source is served to its owner on the strength of the read
-that wrote it, which the worker made as the owner. The next turn checks that copy before
-any confirmed one and records its confirmation.
+confirmed copies of the same source is served to its owner under that listing, even when
+the turn stopped before it recorded the copy's own confirmation: the worker read the
+resource as the owner in that turn. The next turn checks a copy that has no confirmation
+before any confirmed one and records it.
 
 A source assigned to a worker subject differs in three ways
 ([what differs](document-sources.md#what-differs-from-a-source-read-through-the-operators-worker)).
