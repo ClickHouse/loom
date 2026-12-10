@@ -179,6 +179,11 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "WRONG_CELL": WrongCell,
     "ORG_SUSPENDED": AuthInsufficient,  # a 403 with no SDK class: mapped by status
     "ORG_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
+    # The org directory's refusals, with no SDK class of their own: mapped by status.
+    "ORG_EXISTS": PreconditionFailed,
+    "CELL_FULL": PreconditionFailed,
+    "DIRECTORY_RECONCILING": PreconditionFailed,  # its Retry-After says when to ask again
+    "ORG_REGISTRY_UNAVAILABLE": BackendUnavailable,  # no directory here: never retried
     "TENANCY_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
     "MODEL_CALL_UNATTRIBUTED": BackendUnavailable,  # a 500 with no SDK class: mapped by status
     "MODEL_CALLS_DISABLED": AuthInsufficient,  # a 403 with no SDK class: mapped by status

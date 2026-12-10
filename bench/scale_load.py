@@ -12,9 +12,10 @@ read's bytes against its part count, table and index sizes. `erase` times a user
 an org erasure; `pg` times a vacuum and a `COPY` of one org's rows; `optimize` merges the
 memory tables and reads the vector leg before and after; `fleet` sends `memory.set` open
 loop at a fixed rate over several servers; `parts` inserts a flush's rows into the memory
-tables from several loops at a flush's pace, with no server; `authority` rewrites the
-recorded storage authority (`loom.storage_authority`, `loom.authority`), so it is only for
-stores of the harness's own.
+tables from several loops at a flush's pace, with no server; `drain` times the delivery
+worker's passes over a staged backlog in this process (`bench/scale_drain.py`); `authority`
+rewrites the recorded storage authority (`loom.storage_authority`, `loom.authority`), so it
+is only for stores of the harness's own.
 
 Two shapes:
 
@@ -1590,6 +1591,9 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--out", required=True)
     a = sub.add_parser("authority", help="switch this private deployment's recorded authority")
     a.add_argument("--to", choices=("clickhouse", "postgres"), required=True)
+    from bench import scale_drain
+
+    scale_drain.add_parser(sub, _number)
     args = p.parse_args(argv)
     {
         "load-ch": load_ch,
@@ -1601,6 +1605,7 @@ def main(argv: list[str] | None = None) -> int:
         "authority": set_authority,
         "fleet": fleet,
         "parts": publish_parts,
+        "drain": scale_drain.drain,
     }[args.cmd](args)
     return 0
 

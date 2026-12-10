@@ -215,8 +215,18 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "Ledger rows the cost rollup will never count: rows of the last two days its "
         "month's mark passed before their insert committed, and rows taken in the last "
         "day dated before the two months it folds (storage probe, every five minutes). "
-        "Affects cost.summary and dashboards, not budgets, which read the ledger",
+        "Affects cost.summary and dashboards, not budgets, which read "
+        "loom.agent_spend_hourly",
         "1",
+    ),
+    (
+        "loom.budget.rollup_missed_usd",
+        "budget_rollup_missed_usd",
+        "Paid ledger spend (USD) of the three hours before loom.agent_spend_hourly's "
+        "mark whose insert committed after the mark had passed it, so the cost-cap "
+        "reads never count it (storage probe, every five minutes); above 0 the caps "
+        "undercount",
+        "USD",
     ),
 )
 

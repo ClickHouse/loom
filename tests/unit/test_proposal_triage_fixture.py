@@ -72,6 +72,10 @@ _BACKED: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
             }
         },
     ),
+    "same_text_pending": (
+        {"same_text_keys": ["refund_window_copy"], "same_text_total": 1},
+        {"same_text_keys": [], "same_text_total": 0},
+    ),
 }
 # Four cases whose table is worked out by hand below: two keys one reviewer accepts, one
 # decided and one answering `changed`; one key a second person rejects; one key whose
@@ -189,6 +193,8 @@ def _listed(**served: Any) -> dict[str, Any]:
         "sensitivity": "",
         "checks": None,
         "source": None,
+        "same_text_keys": [],
+        "same_text_total": 0,
         "created_at": str(_NOW - timedelta(days=1)),
         **served,
     }
@@ -210,6 +216,7 @@ def _advised(proposal: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]
         now=_NOW,
         checks_held=bool(checks) and checks["required"] and checks["state"] != "satisfied",
         source_unavailable=bool(source) and source["state"] == "unavailable",
+        same_text=proposal["same_text_total"] > 0,
     )
     return {**proposal, "advice_reasons": [reason._asdict() for reason in reasons]}
 

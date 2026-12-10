@@ -117,6 +117,12 @@ def test_the_table_lists_the_ops_whose_answer_carries_the_block() -> None:
         "skill.get": (("known_as_of",), "coverage"),
         "knowledge.get": (("known_as_of", "revision"), "history_coverage"),
         "knowledge.search": (("known_as_of",), "coverage"),
+        "memory.record.query": (("known_as_of", "as_of"), "coverage"),
+        "memory.definitions.list": (("known_as_of",), "coverage"),
+        "facts.list": (("as_of",), "coverage"),
+        "facts.related": (("as_of",), "coverage"),
+        "facts.traverse": (("as_of",), "coverage"),
+        "facts.path": (("as_of",), "coverage"),
     }
 
 

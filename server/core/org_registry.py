@@ -19,12 +19,16 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The ClickHouse migration whose build runs this gate: a writer of `loom.orgs` and the
-# switch that sets `required_at` wait for every live replica at it or later
+# The ClickHouse migration whose build runs this gate: the switch that sets `required_at`,
+# and any writer of a state other than `active`, wait for every live replica at it or later
 # (`instances.every_live_replica_at`). Tied to the file by tests/unit/test_org_registry.py.
 GATE_MIGRATION = 166
 
 PAGE = 5_000  # not a setting: rows per load page and per delta page
+# The lock every writer of loom.orgs takes before it takes a change_seq from
+# loom.orgs_change_seq and holds to its commit, so seqs commit in order and the delta skips
+# none (`pg_advisory_xact_lock(bigint)`).
+ORGS_SEQ_LOCK = 0x6C6F6F6D_6F726773  # "loomorgs"
 READER_ROW_DAYS = 1  # not a setting: far past a fence's window (`fence_window`)
 SWEEP_EVERY_S = 600.0  # not a setting: the rows it deletes are a day old
 

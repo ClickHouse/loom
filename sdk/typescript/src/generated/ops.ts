@@ -496,7 +496,7 @@ export interface GuidanceLifecycle {
 }
 
 export interface GuidanceFreshness {
-  source: "unchanged" | "changed" | "missing" | "not_applicable" | "unknown";
+  source: "unchanged" | "changed" | "missing" | "not_syncing" | "not_applicable" | "unknown";
   code: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "not_applicable" | "unknown";
 }
 
@@ -2161,9 +2161,9 @@ export interface CodeVerifyCitationsOutput {
 export interface CollectionBudgetSetInput {
   org: string;
   namespace: string;
-  /** Collection cap in USD per rolling 24 hours, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. */
+  /** Collection cap in USD over the current hour and the 24 before it, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. */
   daily_cost_cap_usd?: number | null;
-  /** Named-user cap in USD per rolling 24 hours, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. */
+  /** Named-user cap in USD over the current hour and the 24 before it, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. */
   daily_user_cost_cap_usd?: number | null;
   /** An existing task inbox owned by this collection; '' disables warnings, omit keeps it, null is refused. */
   budget_alert_inbox?: string | null;
@@ -3494,9 +3494,53 @@ export interface SourceRef {
   status: string;
 }
 
+export interface Coverage {
+  clock: "record" | "world" | "both";
+  known_as_of: string; // date-time
+  record_defaulted: boolean;
+  as_of: string | null;
+  namespace: string;
+  complete: boolean;
+  kinds: KindCoverage[];
+  gaps: Gap[];
+  todays: string[];
+  precision: Precision;
+  retention_days: number | null;
+  valid_basis?: ValidBasis | null;
+  summary: string;
+}
+
+export interface KindCoverage {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  level: "exact" | "identified" | "today_only" | "none";
+  retained_from?: string | null;
+  reason?: string | null;
+}
+
+export interface Gap {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
+  count?: number | null;
+}
+
+export interface Precision {
+  record_clock?: "server_stamp_ns";
+  tolerance_s?: number;
+  settle_s: number;
+  documents_s?: number;
+  settled: boolean;
+}
+
+export interface ValidBasis {
+  stated?: number;
+  anchor?: number;
+  first_write?: number;
+}
+
 export interface FactsListOutput {
   rows: FactRow[];
   truncated?: boolean;
+  coverage?: Coverage | null;
 }
 
 export interface FactsPathInput {
@@ -3530,6 +3574,7 @@ export interface FactsPathOutput {
   edges: PathEdge[];
   hops: number;
   truncated: boolean;
+  coverage?: Coverage | null;
 }
 
 export interface FactsRelatedInput {
@@ -3549,6 +3594,7 @@ export interface RelatedEntity {
 export interface FactsRelatedOutput {
   entity: string;
   related: RelatedEntity[];
+  coverage?: Coverage | null;
 }
 
 export interface FactsTraverseInput {
@@ -3589,6 +3635,7 @@ export interface FactsTraverseOutput {
   nodes: TraversalNode[];
   truncated?: boolean;
   hubs?: string[];
+  coverage?: Coverage | null;
 }
 
 export interface GrantsAcceptInviteInput {
@@ -4852,49 +4899,6 @@ export interface DocumentPassage {
   section_path?: string[];
   doc_version: number;
   revision?: number;
-}
-
-export interface Coverage {
-  clock: "record" | "world" | "both";
-  known_as_of: string; // date-time
-  record_defaulted: boolean;
-  as_of: string | null;
-  namespace: string;
-  complete: boolean;
-  kinds: KindCoverage[];
-  gaps: Gap[];
-  todays: string[];
-  precision: Precision;
-  retention_days: number | null;
-  valid_basis?: ValidBasis | null;
-  summary: string;
-}
-
-export interface KindCoverage {
-  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  level: "exact" | "identified" | "today_only" | "none";
-  retained_from?: string | null;
-  reason?: string | null;
-}
-
-export interface Gap {
-  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
-  count?: number | null;
-}
-
-export interface Precision {
-  record_clock?: "server_stamp_ns";
-  tolerance_s?: number;
-  settle_s: number;
-  documents_s?: number;
-  settled: boolean;
-}
-
-export interface ValidBasis {
-  stated?: number;
-  anchor?: number;
-  first_write?: number;
 }
 
 export interface KnowledgeGetOutput {
@@ -8384,6 +8388,7 @@ export interface MemoryDefinitionsDisputesOutput {
 export interface MemoryDefinitionsListInput {
   org: string;
   namespace: string;
+  known_as_of?: string | null;
 }
 
 export interface DefinitionEntry {
@@ -8406,6 +8411,7 @@ export interface MemoryDefinitionsListOutput {
   count: number;
   ceiling: number;
   definitions: DefinitionEntry[];
+  coverage?: Coverage | null;
 }
 
 export interface MemoryDeleteInput {
@@ -9643,6 +9649,8 @@ export interface MemoryProposal {
   copy_rule?: string;
   citation_check?: ProposalCitationCheck | null;
   source?: ProposalSource | null;
+  same_text_keys?: string[];
+  same_text_total?: number;
 }
 
 export interface ProposalAdviceReason {
@@ -9809,6 +9817,11 @@ export interface MemoryRecordRow {
   status?: "active" | "superseded" | "rejected" | "tombstoned";
   valid_at?: string | null;
   valid_to?: string | null;
+  version?: string | null;
+  recorded_at?: string | null;
+  valid_basis?: "stated" | "first_write" | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
 }
 
 export interface MemoryRecordHistoryOutput {
@@ -9831,12 +9844,14 @@ export interface MemoryRecordQueryInput {
   filters?: Record<string, string>;
   predicates?: RecordPredicate[];
   as_of?: string | null;
+  known_as_of?: string | null;
   limit?: number;
 }
 
 export interface MemoryRecordQueryOutput {
   rows: MemoryRecordRow[];
   truncated?: boolean;
+  coverage?: Coverage | null;
 }
 
 export interface RecordFieldInput {
@@ -11927,6 +11942,59 @@ export interface OpsProjectionFailuresRetryOutput {
   abandoned?: number;
 }
 
+export interface OrgCreateInput {
+  /** The new org's name: a DNS label, 1 to 63 of a-z, 0-9 and '-', starting and ending with a letter or digit, not starting with 'xn--'. */
+  name: string;
+  /** The name shown for the org; empty shows `name`. */
+  display_name?: string;
+}
+
+export interface Org {
+  /** The org's name. */
+  name: string;
+  /** `active`. A state a later build writes is refused by the org's cell like a suspended org (403 `ORG_SUSPENDED`). */
+  state: string;
+  /** The name shown for the org. */
+  display_name: string;
+  /** A name from before the name rule, or a reserved one: it serves, and gets no org host. */
+  legacy_name: boolean;
+  /** What made the row: `admin` (org.create), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). */
+  origin: string;
+  /** The cell the org is placed on. */
+  cell: string;
+  /** The row's version, which org.update names. */
+  version: number;
+  /** When the row was written (ISO 8601). */
+  created_at: string;
+  /** When the row last changed (ISO 8601). */
+  updated_at: string;
+}
+
+export interface OrgGetInput {
+  /** The org's name. */
+  name: string;
+}
+
+export interface OrgListInput {
+  /** `next_cursor` of the previous page. */
+  cursor?: string;
+  /** Rows per page. */
+  limit?: number;
+  /** Only orgs in this state. */
+  state?: string | null;
+  /** Only orgs on this cell. */
+  cell?: string | null;
+  /** Only orgs of this origin. */
+  origin?: "admin" | "backfill" | "config" | null;
+}
+
+export interface OrgListOutput {
+  /** The page, in name order. */
+  orgs: Org[];
+  /** Pass as `cursor` for the next page; empty at the end. */
+  next_cursor: string;
+}
+
 export interface OrgModelCallsInput {
   org: string;
 }
@@ -11946,6 +12014,15 @@ export interface OrgSetModelCallsInput {
   enabled: boolean;
   reason?: string;
   locked?: boolean | null;
+}
+
+export interface OrgUpdateInput {
+  /** The org's name. */
+  name: string;
+  /** The version org.get or org.list answered: a row changed since answers 409 `PRECONDITION_FAILED`. */
+  version: number;
+  /** The new display name. */
+  display_name: string;
 }
 
 export interface PolicyCheckInput {
@@ -13751,6 +13828,7 @@ export interface TrackerDuplicateCheckOutput {
   rerank?: Record<string, unknown>;
   answer?: string;
   related_prs?: Array<Record<string, unknown>>;
+  coverage?: Coverage | null;
 }
 
 export interface TrackerFlakyInput {
@@ -14597,8 +14675,12 @@ export type OpName =
   | "ops.projection_failures.list"
   | "ops.projection_failures.resolve"
   | "ops.projection_failures.retry"
+  | "org.create"
+  | "org.get"
+  | "org.list"
   | "org.model_calls"
   | "org.set_model_calls"
+  | "org.update"
   | "policy.check"
   | "policy.decisions"
   | "policy.delete"
@@ -15059,8 +15141,12 @@ export interface OpMap {
   "ops.projection_failures.list": { input: OpsProjectionFailuresListInput; output: OpsProjectionFailuresListOutput };
   "ops.projection_failures.resolve": { input: OpsProjectionFailuresResolveInput; output: OpsProjectionFailuresResolveOutput };
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
+  "org.create": { input: OrgCreateInput; output: Org };
+  "org.get": { input: OrgGetInput; output: Org };
+  "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
+  "org.update": { input: OrgUpdateInput; output: Org };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };
   "policy.delete": { input: PolicyDeleteInput; output: PolicyDeleteOutput };
@@ -15274,10 +15360,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "extraction_policy.get", group: "extraction_policy", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "extraction_policy.set", group: "extraction_policy", method: "set", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "facts.expire_by_adapter", group: "facts", method: "expireByAdapter", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "facts.list", group: "facts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
-  { name: "facts.path", group: "facts", method: "path", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
-  { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
-  { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "facts.list", group: "facts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
+  { name: "facts.path", group: "facts", method: "path", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
+  { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
+  { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
   { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -15415,7 +15501,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.dedup_list", group: "memory", method: "dedupList", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "memory.dedup_resolve", group: "memory", method: "dedupResolve", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.definitions.disputes", group: "memory", method: "definitionsDisputes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "memory.definitions.list", group: "memory", method: "definitionsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "memory.definitions.list", group: "memory", method: "definitionsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, timeFields: ["known_as_of"], coverageField: "coverage" },
   { name: "memory.delete", group: "memory", method: "delete", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false },
   { name: "memory.delete_version", group: "memory", method: "deleteVersion", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "memory.demonstrate", group: "memory", method: "demonstrate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
@@ -15454,7 +15540,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.recall", group: "memory", method: "recall", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "memory.record.conflicts", group: "memory", method: "recordConflicts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "memory.record.history", group: "memory", method: "recordHistory", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
-  { name: "memory.record.query", group: "memory", method: "recordQuery", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "memory.record.query", group: "memory", method: "recordQuery", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.record.write", group: "memory", method: "recordWrite", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "memory.redact", group: "memory", method: "redact", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "memory.reindex", group: "memory", method: "reindex", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -15521,8 +15607,12 @@ export const OPS: readonly OpSpec[] = [
   { name: "ops.projection_failures.list", group: "ops", method: "projectionFailuresList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "ops.projection_failures.resolve", group: "ops", method: "projectionFailuresResolve", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
+  { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "org.update", group: "org", method: "update", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "policy.check", group: "policy", method: "check", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "policy.decisions", group: "policy", method: "decisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "policy.delete", group: "policy", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
@@ -15627,4 +15717,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 459;
+export const GENERATED_OP_COUNT = 463;

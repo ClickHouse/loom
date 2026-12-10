@@ -25,7 +25,7 @@ def wire() -> None:
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app.directory import IdentityDirectory
     from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
-    from server.memory.app import blacklist_guard, provenance, recent_writes, suite_holds
+    from server.memory.app import blacklist_guard, graph_write_marks, provenance, suite_holds
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
     from server.memory.store import blacklist_policy, pg_publish, refusals, suite_gate
     from server.memory.store.usage import AGENT_LABEL_EVENT_TYPES
@@ -33,7 +33,7 @@ def wire() -> None:
     from server.observability.state_inputs import StateInputs, use_state_inputs
     from server.tasks.app.budget_notifications import schedule
 
-    add_insert_observer(recent_writes.observe_insert)
+    add_insert_observer(graph_write_marks.observe_insert)
     use_directory(IdentityDirectory())
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)

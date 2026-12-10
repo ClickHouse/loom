@@ -19,15 +19,18 @@ from typing import Any
 
 import pytest
 
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_chunk_vectors as steps
 from server.erasure.store.predicates import UID
 from server.erasure.workers.recovery import RecoveryConfig
-from server.knowledge.domain import vector_index
-from server.knowledge.store import vector_index as vector_index_repo
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.workers import registry
+
+S = index_state.sql(DOCUMENT_INDEX)
 
 
 class _StubCH:
@@ -192,7 +195,7 @@ class _SagaCH:
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         if sql == steps.USER_NAMESPACES:
             return [{"namespace": ns} for ns in self.user]
-        if sql == vector_index_repo.PENDING_DROPS:
+        if sql == S.pending_drops:
             return [{"namespace": ns} for ns in self.pending]
         assert sql.startswith("SELECT _partition_id AS partition_id"), sql
         self.events.append(("partitions", dict(params or {})))
@@ -200,17 +203,17 @@ class _SagaCH:
         return [{"partition_id": f"{i:032x}", "n": 2} for i, _ in enumerate(scope)]
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
-        if sql == vector_index_repo.FILL_WAIT:
+        if sql == S.fill_wait:
             self.events.append(("wait_read", dict(params or {})))
             return {"wait_ms": self.wait_ms}
-        if sql == vector_index_repo.FILL_WAIT_ORG:
+        if sql == S.fill_wait_org:
             self.org_waits.append(dict(params or {}))
             return {"wait_ms": self.org_wait_ms}
         assert sql.startswith("SELECT count() AS n FROM loom.chunk_vector_state WHERE "), sql
         return {"n": self.state}
 
     async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
-        kind = {vector_index_repo.WRITE_RESET: "reset", steps.DROP_PARTITION: "drop"}[sql]
+        kind = {S.write_reset: "reset", steps.DROP_PARTITION: "drop"}[sql]
         self.events.append((kind, dict(params or {})))
 
     def order(self) -> list[str]:
@@ -247,7 +250,7 @@ async def test_the_user_scope_writes_a_reset_before_and_after_the_drop(saga: Any
 
     assert dropped == 4
     assert ch.order() == ["reset", "sleep", "partitions", "drop", "drop", "reset"]
-    assert ch.events.pop(1)[1] == {"seconds": vector_index.SEARCH_HOLD_SECONDS}
+    assert ch.events.pop(1)[1] == {"seconds": vi.SEARCH_HOLD_SECONDS}
     first, last = ch.events[0][1], ch.events[-1][1]
     assert first == {
         "org": "o",
@@ -281,12 +284,10 @@ async def test_the_user_scope_waits_out_every_fill_of_the_org_before_it_reads_th
 
     assert await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep) == 2
 
-    assert slept == [90.0, vector_index.SEARCH_HOLD_SECONDS] and ch.org_waits == [{"org": "o"}]
+    assert slept == [90.0, vi.SEARCH_HOLD_SECONDS] and ch.org_waits == [{"org": "o"}]
     assert ch.order() == ["reset", "partitions", "drop", "reset"]
     assert ch.events[0][1]["ns"] == ["filling"]
-    assert vector_index_repo.FILL_WAIT_ORG == vector_index_repo.FILL_WAIT.replace(
-        " AND namespace IN {ns:Array(String)}", ""
-    )
+    assert S.fill_wait_org == S.fill_wait.replace(" AND namespace IN {ns:Array(String)}", "")
 
 
 async def test_a_resumed_user_step_writes_the_second_reset(saga: Any) -> None:
@@ -310,7 +311,7 @@ async def test_the_step_waits_out_a_recent_fill(saga: Any) -> None:
     starts."""
     ch, slept, sleep = saga(_SagaCH(user=["shared"], org_wait_ms=37_250, wait_ms=120_000))
     await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep)
-    assert slept == [37.25, vector_index.SEARCH_HOLD_SECONDS]
+    assert slept == [37.25, vi.SEARCH_HOLD_SECONDS]
     assert ch.order() == ["reset", "partitions", "drop", "reset"]
 
     ch, slept, sleep = saga(_SagaCH(wait_ms=120_000))
@@ -332,13 +333,13 @@ async def test_the_steps_longest_sleep_is_inside_the_recovery_pass(saga: Any) ->
     copy of a saga whose step is older than its stale threshold. The step sleeps one
     fill time limit at most, and in the user scope the time a search may still read
     the index, which together are inside both."""
-    limit_ms = vector_index.FILL_TIME_LIMIT_SECONDS * 1000
+    limit_ms = vi.FILL_TIME_LIMIT_SECONDS * 1000
     ch, slept, sleep = saga(_SagaCH(user=["shared"], org_wait_ms=limit_ms, wait_ms=limit_ms))
     await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep)
-    of_user = [vector_index.FILL_TIME_LIMIT_SECONDS, vector_index.SEARCH_HOLD_SECONDS]
+    of_user = [vi.FILL_TIME_LIMIT_SECONDS, vi.SEARCH_HOLD_SECONDS]
     assert slept == of_user
     await saga_steps._step_drop_chunk_vectors_by_ns("o", "team", sleep=sleep)
-    assert slept[2:] == [vector_index.FILL_TIME_LIMIT_SECONDS]  # one sleep
+    assert slept[2:] == [vi.FILL_TIME_LIMIT_SECONDS]  # one sleep
     assert sum(of_user) < registry.pass_deadline_seconds("erasure_recovery")
     assert sum(of_user) < RecoveryConfig().stale_threshold_seconds
 

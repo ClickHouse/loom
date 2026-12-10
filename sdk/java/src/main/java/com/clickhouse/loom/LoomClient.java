@@ -69,7 +69,13 @@ public final class LoomClient {
           Map.entry("namespace.guide_get", List.of("known_as_of")),
           Map.entry("skill.get", List.of("known_as_of")),
           Map.entry("knowledge.get", List.of("known_as_of", "revision")),
-          Map.entry("knowledge.search", List.of("known_as_of")));
+          Map.entry("knowledge.search", List.of("known_as_of")),
+          Map.entry("memory.record.query", List.of("known_as_of", "as_of")),
+          Map.entry("memory.definitions.list", List.of("known_as_of")),
+          Map.entry("facts.list", List.of("as_of")),
+          Map.entry("facts.related", List.of("as_of")),
+          Map.entry("facts.traverse", List.of("as_of")),
+          Map.entry("facts.path", List.of("as_of")));
 
   private final URI baseUrl;
   private final String token;

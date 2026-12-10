@@ -259,7 +259,7 @@ def test_a_search_after_another_replicas_write_reads_sequentially(
     monkeypatch.setattr(namespace_write_marks, "_default_client", _Marks)
     namespace_write_marks._reset_for_tests()
     got = asyncio.run(
-        consistency._written_elsewhere(
+        consistency._written_within_window(
             "o", "n", already_sequential=False, enabled=True, window_s=20
         )
     )

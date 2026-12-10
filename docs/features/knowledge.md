@@ -1959,6 +1959,14 @@ state per namespace (an MCP worker source's is under the mirror and the source's
 none when the page holds no such hit; when that state cannot be read, `synced_at` is `""`
 and the response's `degraded` lists `knowledge: synced_at_unread`.
 
+A copy's hit also says whether its source is syncing: `use_guidance.freshness.source`
+reads `unchanged`, `not_syncing` or `unknown`, from the same sync state and with no
+further read ([the value per kind of document](memory/history-and-provenance.md#using-retrieved-guidance)).
+`not_syncing` means the source waits for a person, its last turn failed, or nothing
+verified the copy for more than a day; the hit's `next_step` is `recheck_source`. Before
+relying on such a copy, open the hit's `source_link` or pass `document_id` to the host's
+own read tool.
+
 `loom_search` prints a knowledge hit as
 `- [<source_uri>] <title> (<source_link>, <date>) <passage>`, the date as the source's
 UTC day and each part left out when the hit has none, and under a hit of an imported copy
@@ -1969,7 +1977,8 @@ be read as data. In the Library, a passage is headed by its document's title and
 the source's date as **Source date**; one whose document has a link has **Source link**
 beside the button that opens the document in Loom, in a new tab, and only for a link that
 passes the same check again in the browser. A passage of an imported copy also says which
-source it is from and when its text was last checked.
+source it is from and when its text was last checked, and ends that line with **source
+not syncing** when the hit's `use_guidance.freshness.source` is `not_syncing`.
 
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
 (the tables and columns a SQL statement creates and reads, a TOML key path). In hybrid
@@ -3214,7 +3223,9 @@ The `document_blob_gc` sweep, with a bucket:
 
 The bucket and prefix are this deployment's alone: two deployments sharing one prefix
 delete each other's originals. Erasure does not wait for the walk: it deletes the scope's
-objects before their rows ([retention and erasure](./memory/retention-and-erasure.md)).
+objects before their rows, and a user's erasure keeps another user's write of the same
+bytes, which that user's upload record locates
+([retention and erasure](./memory/retention-and-erasure.md)).
 
 Switch to `s3` only when every replica runs a build that reads the row's location: an
 older build reads the empty `data` column and answers the download `410 BLOB_GONE`. For

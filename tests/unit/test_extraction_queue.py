@@ -955,7 +955,8 @@ async def test_a_replays_stored_row_is_spend_of_its_namespace_and_its_user(
     _spending(monkeypatch, [_session_row("org-a", "one", "s1")], {"s1": (1000, 100)})
     await worker.run_pass(worker.ExtractionQueueConfig())
 
-    ch = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"), ddl("namespaces"))
+    tables = ("agent_events", "agent_events_private", "agent_spend_hourly", "namespaces")
+    ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
     (row,) = (event.to_row() for event in emitted)
     del row["args"]  # empty, the column's default: the local insert cannot type an empty map
     await ch.insert("loom.agent_events", [row])

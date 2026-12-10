@@ -9,9 +9,10 @@ namespace owner's policy thresholds say (`ready`), `advice` with the reasons
 for it: advice, not a decision, the state of the checks of the regression suite
 that covers its key (`checks`), for text a copy rule's run wrote the namespace and
 the rule it came from (`copied_from`, `copy_rule`), for a proposal written with
-`citations` their verdicts as the caller's own check reads them (`citation_check`), and
+`citations` their verdicts as the caller's own check reads them (`citation_check`),
 where its writer said the text came from and whether the caller can still read that
-source (`source`).
+source (`source`), and the other keys under which a pending proposal holds the same
+text (`same_text_keys`).
 `memory.proposal_decide`
 requires an administrator; acceptance requires an authenticated human independent
 of the proposer, and satisfied checks where the suite that covers the key is required.
@@ -59,8 +60,8 @@ class MemoryProposalsInput(BaseModel):
 class ProposalAdviceReason(BaseModel):
     # What holds for the proposal: `policy_ready`, `policy_reject`, `contradicts_fact`,
     # `harm_reported`, `usage_unread`, `sensitive`, `checks_required`, `policy_unmet`,
-    # `untested`, `stale` or `source_unavailable`. A client shows a code it does not know
-    # by its title.
+    # `untested`, `stale`, `source_unavailable` or `same_text_pending`. A client shows a
+    # code it does not know by its title.
     code: str
     # The words for it, at most 30 characters.
     title: str
@@ -205,6 +206,13 @@ class MemoryProposal(BaseModel):
     # `high` row lists it too: a reference is an id, never content. It changes no
     # `advice`.
     source: ProposalSource | None = None
+    # Up to five other keys, in key order, under which a pending proposal the caller can
+    # read holds the same stored text. Empty for a `high` row, when no other key holds
+    # it, and when the comparison could not be read, which `degraded` names as
+    # `same_text_unread`.
+    same_text_keys: list[str] = Field(default_factory=list)
+    # How many other keys hold the same text, also past the five listed.
+    same_text_total: int = 0
 
 
 class MemoryProposalsOutput(BaseModel):

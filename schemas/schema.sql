@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 217 tables + 5 views + 20 materialized views.
+-- Counts: 218 tables + 5 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (217)
+-- Tables (218)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -213,6 +213,24 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, run_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.agent_spend_hourly
+CREATE TABLE IF NOT EXISTS loom.agent_spend_hourly
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `scope` LowCardinality(String),
+    `user_id` String,
+    `operation` LowCardinality(String),
+    `hour` DateTime,
+    `cost_usd` SimpleAggregateFunction(sum, Decimal(38, 6)),
+    `ingested_hwm` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT toDateTime64(0, 3)
+)
+ENGINE = AggregatingMergeTree
+PARTITION BY toYYYYMMDD(ingested_hwm)
+ORDER BY (org, namespace, scope, user_id, operation, hour)
+TTL toDateTime(ingested_hwm) + toIntervalDay(2)
+SETTINGS allow_dimensions_outside_sorting_key = 1, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.agent_turn_usage
 CREATE TABLE IF NOT EXISTS loom.agent_turn_usage
 (
@@ -379,7 +397,8 @@ CREATE TABLE IF NOT EXISTS loom.blob_uploads
     `namespace` LowCardinality(String),
     `sha256` FixedString(64),
     `user_id` String,
-    `created_at` DateTime64(3) DEFAULT now64(3)
+    `created_at` DateTime64(3) DEFAULT now64(3),
+    `location` String DEFAULT ''
 )
 ENGINE = MergeTree
 ORDER BY (org, user_id, namespace, sha256)
@@ -5838,7 +5857,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (20)
+-- Materialized views (21)
 -- ======================================================================
 
 -- loom.agent_cost_rollup_refresh
@@ -6031,6 +6050,109 @@ FROM
 )
 WHERE fold_to > if(month = this_month, this_mark, last_mark)
 GROUP BY month
+SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 1000000000000, min_insert_block_size_bytes = 0;
+
+-- loom.agent_spend_hourly_refresh
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.agent_spend_hourly_refresh
+REFRESH EVERY 1 MINUTE APPEND TO loom.agent_spend_hourly
+(
+    `org` String,
+    `namespace` String,
+    `scope` String,
+    `user_id` String,
+    `operation` String,
+    `hour` DateTime,
+    `cost_usd` Decimal(38, 6),
+    `ingested_hwm` Nullable(DateTime64(3))
+)
+DEFINER = loom SQL SECURITY DEFINER
+AS WITH
+    greatest((
+        SELECT max(ingested_hwm)
+        FROM loom.agent_spend_hourly
+        WHERE (org = '') AND (namespace = '') AND (scope = 'w')
+    ), now64(3) - toIntervalHour(25)) AS folded,
+    (
+        SELECT min(ingested_at)
+        FROM
+        (
+            SELECT ingested_at
+            FROM loom.agent_events
+            WHERE (upstream_cost_usd > 0) AND (ts >= (now64(3) - toIntervalDay(2))) AND (ingested_at > folded)
+            UNION ALL
+            SELECT ingested_at
+            FROM loom.agent_events_private
+            WHERE (upstream_cost_usd > 0) AND (ts >= (now64(3) - toIntervalDay(2))) AND (ingested_at > folded)
+        )
+    ) AS first_unfolded,
+    least(if(first_unfolded > folded, first_unfolded + toIntervalHour(1), now64(3)), now64(3) - toIntervalSecond(70)) AS fold_to
+SELECT
+    org,
+    namespace,
+    if(grouping(uid) = 0, 'u', 'n') AS scope,
+    uid AS user_id,
+    operation,
+    hour,
+    sum(upstream_cost_usd) AS cost_usd,
+    fold_to AS ingested_hwm
+FROM
+(
+    SELECT
+        org,
+        namespace,
+        if((user_id IN ('', '-')), '', user_id) AS uid,
+        operation,
+        toDateTime(toStartOfHour(ts)) AS hour,
+        upstream_cost_usd
+    FROM loom.agent_events
+    WHERE (upstream_cost_usd > 0) AND (ts >= (now64(3) - toIntervalDay(2))) AND (ingested_at > folded) AND (ingested_at <= fold_to)
+    UNION ALL
+    SELECT
+        org,
+        namespace,
+        if((user_id IN ('', '-')), '', user_id) AS uid,
+        operation,
+        toDateTime(toStartOfHour(ts)) AS hour,
+        upstream_cost_usd
+    FROM loom.agent_events_private
+    WHERE (upstream_cost_usd > 0) AND (ts >= (now64(3) - toIntervalDay(2))) AND (ingested_at > folded) AND (ingested_at <= fold_to)
+)
+GROUP BY
+    GROUPING SETS (
+        (org, namespace, operation, hour),
+        (org, namespace, uid, hour))
+HAVING NOT ((grouping(uid) = 0) AND (uid = ''))
+UNION ALL
+WITH
+    greatest((
+        SELECT max(ingested_hwm)
+        FROM loom.agent_spend_hourly
+        WHERE (org = '') AND (namespace = '') AND (scope = 'w')
+    ), now64(3) - toIntervalHour(25)) AS folded,
+    (
+        SELECT min(ingested_at)
+        FROM
+        (
+            SELECT ingested_at
+            FROM loom.agent_events
+            WHERE (upstream_cost_usd > 0) AND (ts >= (now64(3) - toIntervalDay(2))) AND (ingested_at > folded)
+            UNION ALL
+            SELECT ingested_at
+            FROM loom.agent_events_private
+            WHERE (upstream_cost_usd > 0) AND (ts >= (now64(3) - toIntervalDay(2))) AND (ingested_at > folded)
+        )
+    ) AS first_unfolded,
+    least(if(first_unfolded > folded, first_unfolded + toIntervalHour(1), now64(3)), now64(3) - toIntervalSecond(70)) AS fold_to
+SELECT
+    '' AS org,
+    '' AS namespace,
+    'w' AS scope,
+    '' AS user_id,
+    '' AS operation,
+    toDateTime(0) AS hour,
+    toDecimal128(0, 6) AS cost_usd,
+    fold_to AS ingested_hwm
+HAVING fold_to > folded
 SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 1000000000000, min_insert_block_size_bytes = 0;
 
 -- loom.chunk_context_term_freq_mv

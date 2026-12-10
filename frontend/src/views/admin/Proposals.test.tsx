@@ -816,6 +816,37 @@ describe("ProposalsPanel", () => {
     expect(fact(dialog, "Advice")).toHaveTextContent("Source cannot be read");
   });
 
+  // Fails when the reason the server gave for text another key also holds is not a chip
+  // of the row and of the review, when the Same text row is missing or stands anywhere
+  // but after the source, or when its link does not open the other key's review.
+  it("the row shows the reason chip the server sent", async () => {
+    const reasons = [
+      { code: "untested", title: "No graded run relied on it" },
+      { code: "same_text_pending", title: "Same text also proposed" },
+    ];
+    const none = { source_class: "", kind: "manual", refs: [], state: "not_recorded" as const };
+    const first = { ...P, source: none, advice: "" as const, advice_reasons: reasons };
+    const other = { ...first, memory_id: "m2", memory_key: "deploy_day", same_text_keys: [P.memory_key] };
+    await show([{ ...first, same_text_keys: ["deploy_day"], same_text_total: 1 }]);
+    expect(screen.getByRole("table")).toHaveTextContent("Same text also proposed");
+    const dialog = await open();
+    expect(fact(dialog, "Advice")).toHaveTextContent("Same text also proposed");
+    expect(fact(dialog, "Source").nextElementSibling).toHaveTextContent(/^Same text$/);
+    expect(fact(dialog, "Same text")).toHaveTextContent("Also proposed under deploy_day");
+    // The link names the other key in the address, and the read by key opens its review.
+    listed = [first, { ...other, same_text_total: 1 }];
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [listed[1]], total: 1 });
+    await userEvent.click(within(dialog).getByRole("button", { name: "deploy_day" }));
+    await waitFor(() =>
+      expect(fact(screen.getByRole("dialog", { name: "Review proposal" }), "Key")).toHaveTextContent("deploy_day"),
+    );
+    expect(api.listProposals).toHaveBeenLastCalledWith(SCOPE, expect.objectContaining({ keys: ["deploy_day"] }));
+    expect(address()).toBe(`${HOME}&key=deploy_day`);
+    expect(fact(screen.getByRole("dialog", { name: "Review proposal" }), "Same text")).toHaveTextContent(
+      `Also proposed under ${P.memory_key}`,
+    );
+  });
+
   it("omits the line when the server names no rule's run", async () => {
     // A server a release behind sends neither field, and a proposal no rule's run wrote has
     // both empty. A source without a rule is no answer of the server: no line either.

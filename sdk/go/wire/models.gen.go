@@ -5170,6 +5170,7 @@ type FactsListOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Rows        []FactRow          `json:"rows"`
 	Truncated   *bool              `json:"truncated,omitempty"`
+	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
 }
 
 // FactsPathInput is the request to facts.path.
@@ -5199,6 +5200,7 @@ type FactsPathOutput struct {
 	Edges       []PathEdge         `json:"edges"`
 	Hops        int64              `json:"hops"`
 	Truncated   bool               `json:"truncated"`
+	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
 }
 
 // FactsRelatedInput is the request to facts.related.
@@ -5218,6 +5220,7 @@ type FactsRelatedOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Entity      string             `json:"entity"`
 	Related     []RelatedEntity    `json:"related"`
+	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
 }
 
 // FactsTraverseInput is the request to facts.traverse.
@@ -5248,6 +5251,7 @@ type FactsTraverseOutput struct {
 	Nodes           []TraversalNode    `json:"nodes"`
 	Truncated       *bool              `json:"truncated,omitempty"`
 	Hubs            *[]string          `json:"hubs,omitempty"`
+	Coverage        Optional[Coverage] `json:"coverage,omitempty"`
 }
 
 // FindingEvidence is a model used by Loom operations.
@@ -8941,8 +8945,9 @@ type MemoryDefinitionsDisputesOutput struct {
 
 // MemoryDefinitionsListInput is the request to memory.definitions.list.
 type MemoryDefinitionsListInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	KnownAsOf Optional[string] `json:"known_as_of,omitempty"`
 }
 
 // MemoryDefinitionsListOutput is the response from memory.definitions.list.
@@ -8954,6 +8959,7 @@ type MemoryDefinitionsListOutput struct {
 	Count       int64              `json:"count"`
 	Ceiling     int64              `json:"ceiling"`
 	Definitions []DefinitionEntry  `json:"definitions"`
+	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
 }
 
 // MemoryDeleteInput is the request to memory.delete.
@@ -10120,6 +10126,8 @@ type MemoryProposal struct {
 	CopyRule      *string                         `json:"copy_rule,omitempty"`
 	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
 	Source        Optional[ProposalSource]        `json:"source,omitempty"`
+	SameTextKeys  *[]string                       `json:"same_text_keys,omitempty"`
+	SameTextTotal *int64                          `json:"same_text_total,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -10323,6 +10331,7 @@ type MemoryRecordQueryInput struct {
 	Filters    *map[string]string `json:"filters,omitempty"`
 	Predicates *[]RecordPredicate `json:"predicates,omitempty"`
 	AsOf       Optional[string]   `json:"as_of,omitempty"`
+	KnownAsOf  Optional[string]   `json:"known_as_of,omitempty"`
 	Limit      *int64             `json:"limit,omitempty"`
 }
 
@@ -10334,18 +10343,24 @@ type MemoryRecordQueryOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Rows        []MemoryRecordRow  `json:"rows"`
 	Truncated   *bool              `json:"truncated,omitempty"`
+	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
 }
 
 // MemoryRecordRow is a model used by Loom operations.
 type MemoryRecordRow struct {
-	RecordID    string                      `json:"record_id"`
-	MemoryKey   *string                     `json:"memory_key,omitempty"`
-	MemoryID    *string                     `json:"memory_id,omitempty"`
-	Record      *map[string]json.RawMessage `json:"record,omitempty"`
-	FieldStates *map[string]string          `json:"field_states,omitempty"`
-	Status      *string                     `json:"status,omitempty"`
-	ValidAt     Optional[string]            `json:"valid_at,omitempty"`
-	ValidTo     Optional[string]            `json:"valid_to,omitempty"`
+	RecordID     string                      `json:"record_id"`
+	MemoryKey    *string                     `json:"memory_key,omitempty"`
+	MemoryID     *string                     `json:"memory_id,omitempty"`
+	Record       *map[string]json.RawMessage `json:"record,omitempty"`
+	FieldStates  *map[string]string          `json:"field_states,omitempty"`
+	Status       *string                     `json:"status,omitempty"`
+	ValidAt      Optional[string]            `json:"valid_at,omitempty"`
+	ValidTo      Optional[string]            `json:"valid_to,omitempty"`
+	Version      Optional[string]            `json:"version,omitempty"`
+	RecordedAt   Optional[string]            `json:"recorded_at,omitempty"`
+	ValidBasis   Optional[string]            `json:"valid_basis,omitempty"`
+	Since        Optional[string]            `json:"since,omitempty"`
+	SupersededAt Optional[string]            `json:"superseded_at,omitempty"`
 }
 
 // MemoryRecordWriteInput is the request to memory.record.write.
@@ -12570,6 +12585,72 @@ type OpsProjectionFailuresRetryInput = ProjectionFailureRetryInput
 // OpsProjectionFailuresRetryOutput is the response from ops.projection_failures.retry.
 type OpsProjectionFailuresRetryOutput = ProjectionFailureRetryOutput
 
+// Org is a model used by Loom operations.
+type Org struct {
+	Name        string `json:"name"`
+	State       string `json:"state"`
+	DisplayName string `json:"display_name"`
+	LegacyName  bool   `json:"legacy_name"`
+	Origin      string `json:"origin"`
+	Cell        string `json:"cell"`
+	Version     int64  `json:"version"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+// OrgCreateInput is the request to org.create.
+type OrgCreateInput struct {
+	Name        string  `json:"name"`
+	DisplayName *string `json:"display_name,omitempty"`
+}
+
+// OrgCreateOutput is the response from org.create.
+type OrgCreateOutput = OrgHTTPResponse
+
+// OrgGetInput is the request to org.get.
+type OrgGetInput struct {
+	Name string `json:"name"`
+}
+
+// OrgGetOutput is the response from org.get.
+type OrgGetOutput = OrgHTTPResponse
+
+// OrgHTTPResponse is a model used by Loom operations.
+type OrgHTTPResponse struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Name        string             `json:"name"`
+	State       string             `json:"state"`
+	DisplayName string             `json:"display_name"`
+	LegacyName  bool               `json:"legacy_name"`
+	Origin      string             `json:"origin"`
+	Cell        string             `json:"cell"`
+	Version     int64              `json:"version"`
+	CreatedAt   string             `json:"created_at"`
+	UpdatedAt   string             `json:"updated_at"`
+}
+
+// OrgListInput is the request to org.list.
+type OrgListInput struct {
+	Cursor *string          `json:"cursor,omitempty"`
+	Limit  *int64           `json:"limit,omitempty"`
+	State  Optional[string] `json:"state,omitempty"`
+	Cell   Optional[string] `json:"cell,omitempty"`
+	Origin Optional[string] `json:"origin,omitempty"`
+}
+
+// OrgListOutput is the response from org.list.
+type OrgListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Orgs        []Org              `json:"orgs"`
+	NextCursor  string             `json:"next_cursor"`
+}
+
 // OrgModelCallsInput is the request to org.model_calls.
 type OrgModelCallsInput struct {
 	Org string `json:"org"`
@@ -12600,6 +12681,16 @@ type OrgSetModelCallsInput struct {
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = OrgModelCallsOutput
+
+// OrgUpdateInput is the request to org.update.
+type OrgUpdateInput struct {
+	Name        string `json:"name"`
+	Version     int64  `json:"version"`
+	DisplayName string `json:"display_name"`
+}
+
+// OrgUpdateOutput is the response from org.update.
+type OrgUpdateOutput = OrgHTTPResponse
 
 // OtherClaim is a model used by Loom operations.
 type OtherClaim struct {
@@ -15860,6 +15951,7 @@ type TrackerDuplicateCheckOutput struct {
 	Rerank             *map[string]json.RawMessage            `json:"rerank,omitempty"`
 	Answer             *string                                `json:"answer,omitempty"`
 	RelatedPrs         *[]map[string]json.RawMessage          `json:"related_prs,omitempty"`
+	Coverage           Optional[Coverage]                     `json:"coverage,omitempty"`
 }
 
 // TrackerFlakyInput is the request to tracker.flaky.

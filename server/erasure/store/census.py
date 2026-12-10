@@ -612,7 +612,12 @@ _CENSUS: tuple[Substrate, ...] = (
 # registry test holds each saga's step list to `_CENSUS` owners ∪ these, so a
 # step cannot appear without saying whether the census sees its table.
 #   entity_canonical_map.tombstone   — alias map, no memory content.
-#   agent_events.scrub               — identity scrubbed, rows kept for cost.
+#   agent_events.scrub               — identity scrubbed, rows kept for cost;
+#                                       the user's rows of the hourly spend
+#                                       rollup deleted and counted by the step
+#                                       itself. Not counted here: a namespace
+#                                       erasure keeps the rollup's namespace
+#                                       rows, as it keeps the events.
 #   subject_last_seen.delete         — an end user's newest-call row: an
 #                                       identifier, no memory content.
 #   shared_embeddings.tombstone      — in the user scope, the search rows of the
@@ -678,7 +683,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Captures again what the removed deliveries landed; erases no table.
     "memory.refusals.delivered": (),
     "entity_canonical_map.tombstone": ("loom.entity_canonical_map",),
-    "agent_events.scrub": ("loom.agent_events", "loom.agent_events_private"),
+    "agent_events.scrub": (
+        "loom.agent_events",
+        "loom.agent_events_private",
+        "loom.agent_spend_hourly",
+    ),
     "subject_last_seen.delete": ("loom.subject_last_seen",),
     "shared_embeddings.tombstone": ("loom.memory_embeddings",),
     "consolidated.tombstone": ("loom.memory", "loom.memory_embeddings", "loom.memory_code_links"),

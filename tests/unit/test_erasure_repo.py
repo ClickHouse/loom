@@ -106,13 +106,15 @@ async def test_scrub_events_by_user_no_final_clause() -> None:
     """agent_events is MergeTree (append-only) — must NOT use FINAL on
     the count, that would be a syntax error."""
     ch = StubCH()
+    # Each stream's count; the spend rollup holds no row of the user.
     ch.query_one_returns.extend([{"n": 7}, {"n": 3}])
     assert await memory_steps.scrub_events_by_user("clickhouse", "alice", ch=ch) == 10
-    assert len(ch.query_one_calls) == len(ch.execute_calls) == 2
+    *mutations, (wait, _) = ch.execute_calls
+    assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
     for table, (sel_sql, _), (mut_sql, _) in zip(
         ("loom.agent_events", "loom.agent_events_private"),
-        ch.query_one_calls,
-        ch.execute_calls,
+        ch.query_one_calls[:2],
+        mutations,
         strict=True,
     ):
         assert f"FROM {table}" in sel_sql and "FINAL" not in sel_sql

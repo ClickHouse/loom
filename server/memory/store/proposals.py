@@ -18,7 +18,8 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
-from server.core.repo_base import _CHClient
+from server.core.hashing import hash_text
+from server.core.repo_base import _CHClient, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 
 
@@ -155,4 +156,38 @@ async def fetch_previews(
             str(r.get("preview") or ""), str(r.get("grounding") or ""), str(r.get("evidence") or "")
         )
         for r in rows
+    }
+
+
+async def same_text(
+    ch: _CHClient, org: str, namespace: str, hashes: list[str], scope: ReadFilters
+) -> dict[str, tuple[int, list[str]]]:
+    """For each content hash of `hashes` that more than one key holds among the pending
+    proposals inside `scope`: how many keys hold it, and the first six of them in key
+    order. Equal text is an equal stored hash: no value is read. The prefix, tags and
+    keys a listing was narrowed by do not narrow it. A `high` row is neither counted
+    nor named, and two pending rows of one key are one key. The hashes are bound a slice
+    at a time, each hash in one slice, which answers its whole group; none, no statement."""
+    where, params = _pending(org, namespace, prefix="", tags=[], keys=[], scope=scope)
+    params["hashes"] = list(hashes)
+    rows = await query_all_sliced(
+        ch,
+        f"""
+        SELECT hash, count() AS n, groupArraySorted(6)(memory_key) AS first_keys
+        FROM (
+            SELECT content_sha256 AS hash, memory_key
+            FROM loom.memory FINAL
+            WHERE {where}
+              AND sensitivity != 'high'
+              AND content_sha256 IN {{hashes:Array(String)}}
+            GROUP BY hash, memory_key
+        )
+        GROUP BY hash
+        HAVING n > 1
+        """,
+        params,
+        "hashes",
+    )
+    return {
+        hash_text(r["hash"]): (int(r["n"]), [str(key) for key in r["first_keys"]]) for r in rows
     }

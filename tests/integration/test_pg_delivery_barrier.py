@@ -141,16 +141,51 @@ async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
     seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
 ) -> None:
     conn, generations = seeded
-    assert await pg_memory.unsearchable_through(ORG, None) == {
-        "a": generations[ORG, "a"],
-        "c": generations[ORG, "c"],
-    }
-    assert await pg_memory.unsearchable_through(ORG, ["a", "b"]) == {"a": generations[ORG, "a"]}
-    assert await pg_memory.unsearchable_through(ORG, None, pg_memory.MEMORY_ROW) == {
-        "a": generations[ORG, "a"]
-    }
-    assert await pg_memory.unsearchable_through(OTHER, None) == {"b": generations[OTHER, "b"]}
+    searched = pg_memory.SEARCHED
+
+    async def behind(org: str, namespaces: Any, owed: int = searched) -> dict[str, int]:
+        # With a window, so the statement carries the write stamps' clause too.
+        seen = await pg_memory.barrier(org, namespaces, owed, 20.0)
+        assert not seen.fresh  # no namespace holds a stamp
+        return seen.behind
+
+    assert await behind(ORG, None) == {"a": generations[ORG, "a"], "c": generations[ORG, "c"]}
+    assert await behind(ORG, ["a", "b"]) == {"a": generations[ORG, "a"]}
+    assert await behind(ORG, None, pg_memory.MEMORY_ROW) == {"a": generations[ORG, "a"]}
+    assert await behind(OTHER, None) == {"b": generations[OTHER, "b"]}
     await _read_through_the_index(conn, sent)
+    for sql in sent:
+        plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
+        assert "namespace_write_stamps_pkey" in "\n".join(r[0] for r in plan)
+
+
+async def test_the_barrier_sees_a_stamp_within_the_window_in_a_namespace_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncpg
+
+    from server.core import write_stamps
+
+    searched = pg_memory.SEARCHED
+    async with own_database() as dsn:
+        conn = await asyncpg.connect(dsn)
+        try:
+            # The statement a cleared delivery's transaction sends before its commit.
+            await write_stamps.raise_stamps(conn, [(ORG, "b")])
+            monkeypatch.setattr(pg, "fetch", conn.fetch)
+            for namespaces in (["a", "b"], None):
+                seen = await pg_memory.barrier(ORG, namespaces, searched, 20.0)
+                assert seen == pg_memory.Barrier({}, True)
+            assert not (await pg_memory.barrier(ORG, ["a"], searched, 20.0)).fresh
+            assert not (await pg_memory.barrier(OTHER, None, searched, 20.0)).fresh
+            assert not (await pg_memory.barrier(ORG, ["b"], searched, 0.0)).fresh
+            # Past the window and its second of slack, the stamp no longer counts.
+            await conn.execute(
+                "UPDATE loom.namespace_write_stamps SET stamp = now() - interval '25 seconds'"
+            )
+            assert not (await pg_memory.barrier(ORG, ["b"], searched, 20.0)).fresh
+        finally:
+            await conn.close()
 
 
 async def test_the_watermark_capture_reads_the_owed_deliveries_through_their_index(
@@ -321,7 +356,8 @@ async def test_the_barrier_reads_one_owed_delivery_of_a_namespace_far_behind(
                 return await conn.fetch(sql, *args)
 
             monkeypatch.setattr(pg, "fetch", fetch)
-            assert await pg_memory.unsearchable_through(ORG, ["ns1", "ns2"]) == {"ns1": generation}
+            seen = await pg_memory.barrier(ORG, ["ns1", "ns2"], pg_memory.SEARCHED, 0.0)
+            assert seen.behind == {"ns1": generation}
             # A search of listed namespaces probes each one. The whole org's barrier is left
             # to the planner: it reads either every namespace or every owed delivery.
             await conn.execute(f"PREPARE barrier AS {sent[0]}")

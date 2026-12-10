@@ -720,15 +720,18 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement on the index table's state and every index insert made inside
     ClickHouse."""
+    from server.core.vectors.index import state as S
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
     from server.knowledge.store import vector_index as V
 
-    await V.read_state(ORG, ch=ch)
-    await V.declared_width(ch=ch)
-    await V.write_reset(ORG, [NS, "n2"], detail='{"reason": "erasure"}', actor="process:x", ch=ch)
-    await V.write_reset_every_index(detail='{"reason": "reembed"}', actor="process:x", ch=ch)
-    await V.pending_drops(ORG, ch=ch)
-    await V.fill_wait_seconds(ORG, [NS, "n2"], ch=ch)
-    await V.fill_wait_seconds(ORG, None, ch=ch)
+    await S.read_state(DOCS, ORG, ch=ch)
+    await S.declared_width(DOCS, ch=ch)
+    reason = '{"reason": "erasure"}'
+    await S.write_reset(DOCS, ORG, [NS, "n2"], detail=reason, actor="process:x", ch=ch)
+    await S.write_reset_every_index(DOCS, detail='{"reason": "reembed"}', actor="process:x", ch=ch)
+    await S.read_pending_drops(DOCS, ORG, ch=ch)
+    await S.read_fill_wait(DOCS, ORG, [NS, "n2"], ch=ch)
+    await S.read_fill_wait(DOCS, ORG, None, ch=ch)
     await V.copy_revision_rows(
         ORG,
         NS,
@@ -743,9 +746,9 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, ch=ch)
     # What the op that sets a namespace's method writes, and reads before it does.
-    await V.write_method(ORG, NS, "hnsw", actor="user:x", ch=ch)
+    await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
     await V.live_chunks(ORG, NS, model="m", ch=ch)
-    await V.other_graph_bytes(ORG, NS, ch=ch)
+    await S.other_graph_bytes(DOCS, ORG, NS, ch=ch)
     await V.oldest_clickhouse_version(ch=ch)
 
 
@@ -772,13 +775,17 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     counts, the checks, the reads of a stored vector's candidates, the fleet read and
     the delete of a stray `build` row."""
     from server.core import instances
+    from server.core.vectors.index import build as B
+    from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
     from server.knowledge.store import vector_index as V
 
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "doc://a", "upto": "doc://b"}
-    await V.build_states(ch=ch)
-    await V.build_state(ORG, NS, ch=ch)
-    await V.write_build(
+    await S.build_states(DOCS, ch=ch)
+    await S.build_state(DOCS, ORG, NS, ch=ch)
+    await S.write_build(
+        DOCS,
         ORG,
         NS,
         "building",
@@ -794,7 +801,7 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", ch=ch)
     await V.counts(ORG, NS, model="m", after="doc://b", upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
-    await V.index_cache_bytes(ch=ch)
+    await B.index_cache_bytes(ch=ch)
     await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
     await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("doc://a", 0, 1)
@@ -829,11 +836,12 @@ _INDEX_READ_ROWS = rows_by_substring(
 async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document search through a namespace's vector index: the state it reads, the
     candidate statement and the keyed read of `loom.chunks`."""
+    from server.core.vectors.index import state as S
     from server.knowledge.app import vector_index_read
     from server.knowledge.app.search import HybridSearchQuery
-    from server.knowledge.store import vector_index as V
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
 
-    await V.org_build_states(ORG, ch=ch)
+    await S.org_build_states(DOCS, ORG, ch=ch)
     query = HybridSearchQuery(
         org=ORG, namespaces=(NS,), embedding_model=MODEL, query_vec=SMALL_VEC, top_k=4
     )
@@ -1664,8 +1672,9 @@ _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads behind `memory.proposals`: the count, the locate in either order and the
     preview fetch, with and without the prefix, tags and keys, under the whole namespace or
-    a narrowed scope. The handlers case fills `count_only` and its stub locates no row,
-    which leaves the filtered locate and the fetch undriven. Then the reads of the
+    a narrowed scope, and the keys that hold a page's hashes. The handlers case fills
+    `count_only` and its stub locates no row, which leaves the filtered locate, the fetch
+    and the comparison undriven. Then the reads of the
     sources a page states: the live threads, the kinds of the review candidates and the
     sessions that hold a run."""
     from server.knowledge.store import conversations
@@ -1692,6 +1701,7 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         oldest_first=c["order"] == "oldest",
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
+    await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
     await conversations.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
     await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
     await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])

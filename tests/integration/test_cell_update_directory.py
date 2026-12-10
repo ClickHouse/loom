@@ -292,6 +292,96 @@ async def test_update_does_not_rebuild_missing_serving_directory_placement(confi
     assert await configured.fetchval("SELECT count(*) FROM loom_router.placements") == 0
 
 
+async def test_update_finds_a_placed_configured_org_whatever_its_letters(configured: Any) -> None:
+    """The placements' collation lowers ASCII letters only, so a name with an uppercase
+    letter outside ASCII is its own holder, not 'missing'."""
+    await configured.execute(
+        "INSERT INTO loom_router.placements (org,cell) VALUES ('École','first')"
+    )
+    original = fingerprint("first", "first", ("École",))
+    await configured.execute(
+        "UPDATE loom_router.cells SET current_fp=$1::jsonb WHERE cell='first'", json.dumps(original)
+    )
+    await change(fingerprint("first", "new", ("École",)))
+    row = await configured.fetchrow(
+        "SELECT origin, legacy_name FROM loom_router.org_directory WHERE org='École'"
+    )
+    assert tuple(row) == ("config", True)
+
+
+async def test_update_refuses_a_new_spelling_of_a_placed_org(configured: Any) -> None:
+    await configured.execute(
+        "INSERT INTO loom_router.placements (org,cell) VALUES ('Acme','first')"
+    )
+    with pytest.raises(directory.OperatorRefused, match="another spelling of org 'Acme'"):
+        await change(fingerprint("first", "new", ("acme",)))
+
+
+async def test_update_records_an_end_user_org_outside_the_rule_as_legacy(configured: Any) -> None:
+    """An end-user issuer's exact org was legal before the name rule, and `place` still
+    takes it at a first sign-in: the commit places it with legacy_name, never refusing."""
+    target = fingerprint("first", "new", ("configured-a",))
+    target["fields"]["end_user_orgs"] = ["Acme_Corp", "acme-*"]
+    await change(target)
+    rows = await configured.fetch(
+        "SELECT org, origin, legacy_name FROM loom_router.org_directory ORDER BY org"
+    )
+    assert [tuple(r) for r in rows] == [
+        ("Acme_Corp", "config", True),
+        ("configured-a", "config", False),
+    ]
+
+
+async def test_update_leaves_an_end_user_org_another_name_spells_unplaced(
+    configured: Any,
+) -> None:
+    """An end-user org that a placed org or another new name spells another way stays for
+    `place` to answer at sign-in; the update itself never refuses for it."""
+    await configured.execute(
+        "INSERT INTO loom_router.placements (org,cell) VALUES ('Placed','first')"
+    )
+    target = fingerprint("first", "new", ("acme",))
+    target["fields"]["end_user_orgs"] = ["Acme", "PLACED", "Beta", "BETA", "solo"]
+    await change(target)
+    rows = await configured.fetch("SELECT org FROM loom_router.placements ORDER BY org")
+    assert [r["org"] for r in rows] == ["Placed", "acme", "solo"]
+
+
+@pytest.mark.parametrize("blocked", ["closed", "quota"])
+async def test_update_on_a_cell_that_takes_no_new_org_leaves_end_user_orgs_unplaced(
+    configured: Any, blocked: str
+) -> None:
+    """A closed cell, or one at its quota, still takes a configuration update; its new
+    end-user orgs stay for `place` to answer at sign-in."""
+    if blocked == "closed":
+        await configured.execute("UPDATE loom_router.cells SET closed=true WHERE cell='first'")
+    else:
+        await configured.execute("UPDATE loom_router.cells SET placements_max=0 WHERE cell='first'")
+    target = fingerprint("first", "new")
+    target["fields"]["end_user_orgs"] = ["acme"]
+    await change(target)
+    row = await stored(configured)
+    assert json.loads(row["next_fp"]) == target
+    assert row["issuers"] == ["first", "new"]
+    assert await configured.fetchval("SELECT count(*) FROM loom_router.placements") == 0
+
+
+async def test_update_places_no_end_user_org_past_the_quota_its_configured_orgs_fill(
+    configured: Any,
+) -> None:
+    """The quota counts the new configured orgs and the end-user orgs together: an end-user
+    org that would fit alone stays unplaced, so the configured org still commits."""
+    await configured.execute("UPDATE loom_router.cells SET placements_max=1 WHERE cell='first'")
+    target = fingerprint("first", "new", ("a",))
+    target["fields"]["end_user_orgs"] = ["acme"]
+    await change(target)
+    row = await stored(configured)
+    assert json.loads(row["next_fp"]) == target
+    assert row["placed"] == 1
+    rows = await configured.fetch("SELECT org FROM loom_router.placements ORDER BY org")
+    assert [r["org"] for r in rows] == ["a"]
+
+
 @pytest.mark.asyncio
 async def test_configuration_fits_the_existing_operator_statement_budget(
     configured: Any,
@@ -312,7 +402,8 @@ async def test_configuration_fits_the_existing_operator_statement_budget(
         fingerprint("first", "new", tuple(f"configured-{i}" for i in range(40))), expected=expected
     )
     await asyncio.sleep(0)  # asyncpg schedules completed-query observers on the loop.
-    assert len(statements) == 9, statements
+    # The nine of the placements and the accepted pair, and the directory rows' insert.
+    assert len(statements) == 10, statements
     assert directory._bound_s(len(statements)) <= directory.CONTROL_MAX_S
     assert await configured.fetchval("SELECT count(*) FROM loom_router.placements") == 40
 

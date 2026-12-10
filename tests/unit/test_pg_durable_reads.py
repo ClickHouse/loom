@@ -115,6 +115,7 @@ _CALLERS = {
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
+    "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
     "server/memory/app/stewardship.py": "tells a head ClickHouse trails from an absent one, "
     "which only asks the caller to retry; sends nothing",

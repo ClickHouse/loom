@@ -1,0 +1,2772 @@
+{
+ "setup": {
+  "host": "one shared host, 32 cores; other workloads beside the runs (1-minute load per run in load_max)",
+  "clickhouse": "latest in Docker, embedded Keeper, max_server_memory_usage 3 GiB, data on tmpfs",
+  "postgres": "postgres:16 with one synchronous standby (FIRST 1), both on tmpfs, fsync off, synchronous_commit on",
+  "embedder": "fake-ngram-3072",
+  "harness": "bench/scale_load.py drain, in its own process, no server or workers process on the stores",
+  "void_wording": "ns500-i2-first and ns500-i2 record the worker's log line as their reason; this harness writes `voided: a pass stopped (<the error's repr>)`"
+ },
+ "runs": {
+  "ns500-i2-first": {
+   "backlog": 20000,
+   "namespaces": 500,
+   "orgs": 500,
+   "updates": false,
+   "value_bytes": 4096,
+   "settings": {
+    "pg_delivery_lease_seconds": 30,
+    "pg_delivery_enabled": true,
+    "pg_delivery_interval_seconds": 2,
+    "pg_delivery_idle_interval_seconds": 10,
+    "pg_delivery_batch_rows": 500,
+    "pg_delivery_max_attempts": 10,
+    "defaults": true
+   },
+   "postgres": {
+    "server_version": "16.15 (Debian 16.15-1.pgdg13+2)",
+    "synchronous_standby_names": "FIRST 1 (loom_standby)",
+    "synchronous_commit": "on",
+    "standby_sync_state": [
+     "sync"
+    ]
+   },
+   "gate_shape": true,
+   "ended": "voided: pg_delivery: ClickHouse unavailable (OverloadedError status 503); pass stopped",
+   "verification": {
+    "missing": {
+     "memory": 500,
+     "memory_embeddings": 257
+    },
+    "postgres": {
+     "owed": 19487,
+     "parked": 0,
+     "outbox": 0
+    }
+   },
+   "published": 513,
+   "wall_seconds": 68.04398782993667,
+   "pass_seconds": 64.0414003811311,
+   "drain_rate": 7.539240664173716,
+   "pass_rate": 8.010443196853457,
+   "seconds_per_group": 0.1245941641656247,
+   "seconds_per_claim": 0.042694266920754065,
+   "fence_statements_per_group": 5.992217898832685,
+   "fence_seconds_per_group": 0.03242412451361868,
+   "fence_share": 0.26023790705411254,
+   "n1_projection": {
+    "rate": 10.388528989386469,
+    "seconds_per_group": 0.09217003965200603,
+    "upper_bound": true,
+    "derived": true
+   },
+   "clickhouse_statements_per_group": 14.182879377431906,
+   "postgres_statements_per_group": 7.988326848249027,
+   "cpu_share": 0.21843996029669252,
+   "loop_lag_p99_ms": 461.21369800530374,
+   "load_max": 47.83935546875,
+   "cores": 32,
+   "insert_p90_ms": 31.0,
+   "saturated": [
+    "1-minute load 47.8 past half of 32 cores"
+   ],
+   "verdict": null,
+   "statements": {
+    "Insert _table_function.input": {
+     "statements": 1543,
+     "ms": 26536.0
+    },
+    "Insert loom.memory_embeddings": {
+     "statements": 1535,
+     "ms": 17014.0
+    },
+    "Insert system.one": {
+     "statements": 1028,
+     "ms": 2231.0
+    },
+    "Insert loom._migration_lock": {
+     "statements": 1027,
+     "ms": 2204.0
+    },
+    "Select loom._migration_lock": {
+     "statements": 1027,
+     "ms": 5012.0
+    },
+    "Insert system.columns": {
+     "statements": 1027,
+     "ms": 23889.0
+    },
+    "Alter loom._migration_lock": {
+     "statements": 1026,
+     "ms": 9450.0
+    },
+    "Select system.one": {
+     "statements": 526,
+     "ms": 564.0
+    },
+    "Select loom.audit_log": {
+     "statements": 514,
+     "ms": 2023.0
+    },
+    "Insert loom.memory": {
+     "statements": 514,
+     "ms": 16197.0
+    },
+    "Insert loom.memory_code_link_queue": {
+     "statements": 514,
+     "ms": 16197.0
+    },
+    "Insert loom.audit_log": {
+     "statements": 514,
+     "ms": 2639.0
+    },
+    "Insert loom.memory_versions": {
+     "statements": 514,
+     "ms": 16197.0
+    },
+    "Select loom.memory_embeddings": {
+     "statements": 513,
+     "ms": 2596.0
+    },
+    "Insert loom.memory_term_freq": {
+     "statements": 511,
+     "ms": 4896.0
+    },
+    "Insert loom.memory_doc_stats": {
+     "statements": 511,
+     "ms": 4426.0
+    },
+    "AsyncInsertFlush loom.namespace_write_marks": {
+     "statements": 12,
+     "ms": 24.0
+    },
+    "Insert loom.namespace_write_marks": {
+     "statements": 12,
+     "ms": 33.0
+    },
+    "Insert loom.carry_acks": {
+     "statements": 11,
+     "ms": 35.0
+    },
+    "Select loom._migrations": {
+     "statements": 10,
+     "ms": 45.0
+    },
+    "AsyncInsertFlush loom.carry_acks": {
+     "statements": 9,
+     "ms": 19.0
+    },
+    "Select system.tables": {
+     "statements": 8,
+     "ms": 41.0
+    },
+    "Select loom.runtime_overrides": {
+     "statements": 7,
+     "ms": 8.0
+    },
+    "AsyncInsertFlush loom._provider_participants": {
+     "statements": 7,
+     "ms": 14.0
+    },
+    "Insert loom._provider_participants": {
+     "statements": 7,
+     "ms": 21.0
+    },
+    "Select loom._provider_participants": {
+     "statements": 7,
+     "ms": 27.0
+    },
+    "Select system.columns": {
+     "statements": 4,
+     "ms": 42.0
+    },
+    "Insert loom.agent_events": {
+     "statements": 3,
+     "ms": 86.0
+    },
+    "Select system.parts": {
+     "statements": 2,
+     "ms": 36.0
+    },
+    "Insert loom.agent_events_private": {
+     "statements": 2,
+     "ms": 59.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly_refresh": {
+     "statements": 1,
+     "ms": 4.0
+    },
+    "Insert loom.subject_last_seen_refresh": {
+     "statements": 1,
+     "ms": 26.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly": {
+     "statements": 1,
+     "ms": 4.0
+    },
+    "Insert loom.memory_doc_stats_refresh": {
+     "statements": 1,
+     "ms": 42.0
+    },
+    "Insert loom_telemetry.sli_minute_refresh": {
+     "statements": 1,
+     "ms": 27.0
+    },
+    "Insert loom.memory_exposures": {
+     "statements": 1,
+     "ms": 4.0
+    },
+    "Insert loom.agent_cost_rollup_refresh": {
+     "statements": 1,
+     "ms": 33.0
+    },
+    "Insert loom_telemetry.sli_minute": {
+     "statements": 1,
+     "ms": 27.0
+    },
+    "Insert loom.subject_last_seen": {
+     "statements": 1,
+     "ms": 26.0
+    },
+    "Insert loom.memory_term_freq_refresh": {
+     "statements": 1,
+     "ms": 46.0
+    },
+    "Insert loom.agent_cost_rollup_daily": {
+     "statements": 1,
+     "ms": 33.0
+    }
+   },
+   "pg_statements": {
+    "source": "xact_commit",
+    "count": 4106
+   },
+   "pg_waits": {
+    "Client:ClientRead": 61,
+    "IPC:SyncRep": 2
+   },
+   "passes": [
+    {
+     "claimed": 500,
+     "published": 243,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 243,
+     "group_seconds": 30.0595,
+     "seconds": 30.151118382113054,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 240,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 240,
+     "group_seconds": 30.0343,
+     "seconds": 30.10303953010589,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 30,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 31,
+     "group_seconds": 3.724,
+     "seconds": 3.7872424689121544,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    }
+   ]
+  },
+  "ns500-i2": {
+   "backlog": 20000,
+   "namespaces": 500,
+   "orgs": 500,
+   "updates": false,
+   "value_bytes": 4096,
+   "settings": {
+    "pg_delivery_lease_seconds": 30,
+    "pg_delivery_enabled": true,
+    "pg_delivery_interval_seconds": 2,
+    "pg_delivery_idle_interval_seconds": 10,
+    "pg_delivery_batch_rows": 500,
+    "pg_delivery_max_attempts": 10,
+    "defaults": true
+   },
+   "postgres": {
+    "server_version": "16.15 (Debian 16.15-1.pgdg13+2)",
+    "synchronous_standby_names": "FIRST 1 (loom_standby)",
+    "synchronous_commit": "on",
+    "standby_sync_state": [
+     "sync"
+    ]
+   },
+   "gate_shape": true,
+   "ended": "voided: pg_delivery: ClickHouse unavailable (OverloadedError status 503); pass stopped",
+   "shutdown_error": "",
+   "verification": {
+    "missing": {
+     "memory": 500,
+     "memory_embeddings": 250
+    },
+    "postgres": {
+     "owed": 17694,
+     "parked": 0,
+     "outbox": 0
+    }
+   },
+   "published": 2306,
+   "wall_seconds": 329.7864242689684,
+   "pass_seconds": 309.7655875599012,
+   "drain_rate": 6.992404266220687,
+   "pass_rate": 7.4443388568915045,
+   "seconds_per_group": 0.13427203622015657,
+   "seconds_per_claim": 0.05632101591998203,
+   "fence_statements_per_group": 6.000433463372345,
+   "fence_seconds_per_group": 0.04064239271781535,
+   "fence_share": 0.3026869470511107,
+   "n1_projection": {
+    "rate": 10.071126189062445,
+    "seconds_per_group": 0.09362964350234121,
+    "upper_bound": true,
+    "derived": true
+   },
+   "clickhouse_statements_per_group": 14.207195491980928,
+   "postgres_statements_per_group": 7.917208495882098,
+   "cpu_share": 0.19427445244909872,
+   "loop_lag_p99_ms": 55.19023197703063,
+   "load_max": 49.4091796875,
+   "cores": 32,
+   "insert_p90_ms": 29.0,
+   "saturated": [
+    "1-minute load 49.4 past half of 32 cores"
+   ],
+   "verdict": null,
+   "statements": {
+    "Insert loom.memory_embeddings": {
+     "statements": 6931,
+     "ms": 83249.0
+    },
+    "Insert _table_function.input": {
+     "statements": 6923,
+     "ms": 117587.0
+    },
+    "Insert system.one": {
+     "statements": 4620,
+     "ms": 12840.0
+    },
+    "Select loom._migration_lock": {
+     "statements": 4615,
+     "ms": 31829.0
+    },
+    "Insert loom._migration_lock": {
+     "statements": 4614,
+     "ms": 12696.0
+    },
+    "Insert system.columns": {
+     "statements": 4614,
+     "ms": 105039.0
+    },
+    "Alter loom._migration_lock": {
+     "statements": 4614,
+     "ms": 49237.0
+    },
+    "Select system.one": {
+     "statements": 2356,
+     "ms": 2839.0
+    },
+    "Insert loom.memory_term_freq": {
+     "statements": 2312,
+     "ms": 25601.0
+    },
+    "Insert loom.memory_doc_stats": {
+     "statements": 2312,
+     "ms": 23492.0
+    },
+    "Select loom.memory_embeddings": {
+     "statements": 2308,
+     "ms": 9204.0
+    },
+    "Insert loom.memory": {
+     "statements": 2307,
+     "ms": 70883.0
+    },
+    "Select loom.audit_log": {
+     "statements": 2307,
+     "ms": 10033.0
+    },
+    "Insert loom.memory_code_link_queue": {
+     "statements": 2307,
+     "ms": 70883.0
+    },
+    "Insert loom.audit_log": {
+     "statements": 2307,
+     "ms": 12540.0
+    },
+    "Insert loom.memory_versions": {
+     "statements": 2307,
+     "ms": 70883.0
+    },
+    "AsyncInsertFlush loom.namespace_write_marks": {
+     "statements": 61,
+     "ms": 135.0
+    },
+    "Insert loom.namespace_write_marks": {
+     "statements": 61,
+     "ms": 302.0
+    },
+    "Select loom._migrations": {
+     "statements": 45,
+     "ms": 271.0
+    },
+    "Insert loom.carry_acks": {
+     "statements": 43,
+     "ms": 249.0
+    },
+    "AsyncInsertFlush loom.carry_acks": {
+     "statements": 41,
+     "ms": 96.0
+    },
+    "Select system.tables": {
+     "statements": 40,
+     "ms": 261.0
+    },
+    "AsyncInsertFlush loom._provider_participants": {
+     "statements": 34,
+     "ms": 78.0
+    },
+    "Insert loom._provider_participants": {
+     "statements": 34,
+     "ms": 111.0
+    },
+    "Select loom._provider_participants": {
+     "statements": 34,
+     "ms": 132.0
+    },
+    "Select loom.runtime_overrides": {
+     "statements": 33,
+     "ms": 36.0
+    },
+    "Insert loom.agent_events": {
+     "statements": 18,
+     "ms": 420.0
+    },
+    "Insert loom.agent_events_private": {
+     "statements": 12,
+     "ms": 276.0
+    },
+    "Select system.columns": {
+     "statements": 8,
+     "ms": 125.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly": {
+     "statements": 6,
+     "ms": 67.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly_refresh": {
+     "statements": 6,
+     "ms": 67.0
+    },
+    "Insert loom.memory_doc_stats_refresh": {
+     "statements": 6,
+     "ms": 155.0
+    },
+    "Insert loom.subject_last_seen_refresh": {
+     "statements": 6,
+     "ms": 124.0
+    },
+    "Insert loom_telemetry.sli_minute_refresh": {
+     "statements": 6,
+     "ms": 144.0
+    },
+    "Select system.parts": {
+     "statements": 6,
+     "ms": 121.0
+    },
+    "Insert loom.memory_exposures": {
+     "statements": 6,
+     "ms": 67.0
+    },
+    "Insert loom.agent_cost_rollup_refresh": {
+     "statements": 6,
+     "ms": 152.0
+    },
+    "Insert loom_telemetry.sli_minute": {
+     "statements": 6,
+     "ms": 144.0
+    },
+    "Insert loom.subject_last_seen": {
+     "statements": 6,
+     "ms": 124.0
+    },
+    "Insert loom.memory_term_freq_refresh": {
+     "statements": 6,
+     "ms": 155.0
+    },
+    "Insert loom.agent_cost_rollup_daily": {
+     "statements": 6,
+     "ms": 152.0
+    }
+   },
+   "pg_statements": {
+    "source": "xact_commit",
+    "count": 18265
+   },
+   "pg_waits": {
+    "Client:ClientRead": 138,
+    "IPC:SyncRep": 5
+   },
+   "passes": [
+    {
+     "claimed": 500,
+     "published": 240,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 240,
+     "group_seconds": 30.0941,
+     "seconds": 30.19365870882757,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 235,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 235,
+     "group_seconds": 30.1443,
+     "seconds": 30.2121913889423,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 203,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 203,
+     "group_seconds": 30.0288,
+     "seconds": 30.104510828852654,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 242,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 242,
+     "group_seconds": 30.0688,
+     "seconds": 30.138425066135824,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 220,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 220,
+     "group_seconds": 30.0132,
+     "seconds": 30.082528638886288,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 203,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 203,
+     "group_seconds": 30.1056,
+     "seconds": 30.19153097597882,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 216,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 216,
+     "group_seconds": 30.1009,
+     "seconds": 30.17760560894385,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 205,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 205,
+     "group_seconds": 30.0621,
+     "seconds": 30.13831885601394,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 223,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 223,
+     "group_seconds": 30.0903,
+     "seconds": 30.162504735169932,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 250,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 250,
+     "group_seconds": 30.0515,
+     "seconds": 30.13229278102517,
+     "cut": true,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 69,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 70,
+     "group_seconds": 8.1641,
+     "seconds": 8.232019971124828,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    }
+   ]
+  },
+  "ns500-i0": {
+   "backlog": 5000,
+   "namespaces": 500,
+   "orgs": 500,
+   "updates": false,
+   "value_bytes": 4096,
+   "settings": {
+    "pg_delivery_lease_seconds": 30,
+    "pg_delivery_enabled": true,
+    "pg_delivery_interval_seconds": 0,
+    "pg_delivery_idle_interval_seconds": 10,
+    "pg_delivery_batch_rows": 500,
+    "pg_delivery_max_attempts": 10,
+    "defaults": false
+   },
+   "postgres": {
+    "server_version": "16.15 (Debian 16.15-1.pgdg13+2)",
+    "synchronous_standby_names": "FIRST 1 (loom_standby)",
+    "synchronous_commit": "on",
+    "standby_sync_state": [
+     "sync"
+    ]
+   },
+   "gate_shape": false,
+   "ended": "voided: a pass failed (PostgresUnavailableError: the commit's answer was lost)",
+   "shutdown_error": "",
+   "verification": {
+    "missing": {
+     "memory": 123,
+     "memory_embeddings": 50
+    },
+    "postgres": {
+     "owed": 1193,
+     "parked": 0,
+     "outbox": 10
+    }
+   },
+   "published": 3790,
+   "wall_seconds": 650.6497746550012,
+   "pass_seconds": 610.6929637149442,
+   "drain_rate": 5.824946303884604,
+   "pass_rate": 6.206064626886834,
+   "seconds_per_group": 0.2073660318217128,
+   "seconds_per_claim": 0.06106929637149442,
+   "fence_statements_per_group": 5.775891341256367,
+   "fence_seconds_per_group": 0.0660207130730051,
+   "fence_share": 0.3183776652955763,
+   "n1_projection": {
+    "rate": 9.499191660536813,
+    "seconds_per_group": 0.1413453187487077,
+    "upper_bound": true,
+    "derived": true
+   },
+   "clickhouse_statements_per_group": 13.872665534804753,
+   "postgres_statements_per_group": 7.560950764006791,
+   "cpu_share": 0.1293267980375734,
+   "loop_lag_p99_ms": 1338.163235085085,
+   "load_max": 99.74267578125,
+   "cores": 32,
+   "insert_p90_ms": 32.0,
+   "saturated": [
+    "1-minute load 99.7 past half of 32 cores"
+   ],
+   "verdict": null,
+   "statements": {
+    "Insert _table_function.input": {
+     "statements": 8641,
+     "ms": 281917.0
+    },
+    "Insert loom.memory_embeddings": {
+     "statements": 8139,
+     "ms": 276716.0
+    },
+    "Insert system.one": {
+     "statements": 5681,
+     "ms": 40486.0
+    },
+    "Insert loom._migration_lock": {
+     "statements": 5670,
+     "ms": 36975.0
+    },
+    "Select loom._migration_lock": {
+     "statements": 5670,
+     "ms": 72061.0
+    },
+    "Insert system.columns": {
+     "statements": 5670,
+     "ms": 252449.0
+    },
+    "Alter loom._migration_lock": {
+     "statements": 5670,
+     "ms": 85395.0
+    },
+    "Select system.one": {
+     "statements": 3059,
+     "ms": 9351.0
+    },
+    "Select loom.audit_log": {
+     "statements": 2969,
+     "ms": 64139.0
+    },
+    "Insert loom.audit_log": {
+     "statements": 2969,
+     "ms": 29462.0
+    },
+    "Insert loom.memory": {
+     "statements": 2961,
+     "ms": 178762.0
+    },
+    "Insert loom.memory_code_link_queue": {
+     "statements": 2961,
+     "ms": 178762.0
+    },
+    "Insert loom.memory_versions": {
+     "statements": 2961,
+     "ms": 178762.0
+    },
+    "Select loom.memory_embeddings": {
+     "statements": 2960,
+     "ms": 20870.0
+    },
+    "Insert loom.memory_term_freq": {
+     "statements": 2715,
+     "ms": 114378.0
+    },
+    "Insert loom.memory_doc_stats": {
+     "statements": 2715,
+     "ms": 88651.0
+    },
+    "AsyncInsertFlush loom.namespace_write_marks": {
+     "statements": 116,
+     "ms": 6605.0
+    },
+    "Insert loom.namespace_write_marks": {
+     "statements": 116,
+     "ms": 11435.0
+    },
+    "Select loom._migrations": {
+     "statements": 88,
+     "ms": 3688.0
+    },
+    "Insert loom.carry_acks": {
+     "statements": 80,
+     "ms": 4131.0
+    },
+    "AsyncInsertFlush loom.carry_acks": {
+     "statements": 78,
+     "ms": 1604.0
+    },
+    "Select system.tables": {
+     "statements": 77,
+     "ms": 3626.0
+    },
+    "AsyncInsertFlush loom._provider_participants": {
+     "statements": 65,
+     "ms": 4503.0
+    },
+    "Select loom.runtime_overrides": {
+     "statements": 65,
+     "ms": 291.0
+    },
+    "Insert loom._provider_participants": {
+     "statements": 65,
+     "ms": 4587.0
+    },
+    "Select loom._provider_participants": {
+     "statements": 65,
+     "ms": 2970.0
+    },
+    "Insert loom.agent_events": {
+     "statements": 33,
+     "ms": 5941.0
+    },
+    "Insert loom.agent_events_private": {
+     "statements": 22,
+     "ms": 2430.0
+    },
+    "Select system.columns": {
+     "statements": 13,
+     "ms": 2335.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly": {
+     "statements": 11,
+     "ms": 2153.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly_refresh": {
+     "statements": 11,
+     "ms": 2153.0
+    },
+    "Insert loom.subject_last_seen_refresh": {
+     "statements": 11,
+     "ms": 714.0
+    },
+    "Insert loom.memory_doc_stats_refresh": {
+     "statements": 11,
+     "ms": 3607.0
+    },
+    "Insert loom_telemetry.sli_minute_refresh": {
+     "statements": 11,
+     "ms": 3511.0
+    },
+    "Select system.parts": {
+     "statements": 11,
+     "ms": 2331.0
+    },
+    "Insert loom.memory_exposures": {
+     "statements": 11,
+     "ms": 2153.0
+    },
+    "Insert loom.agent_cost_rollup_refresh": {
+     "statements": 11,
+     "ms": 1716.0
+    },
+    "Insert loom_telemetry.sli_minute": {
+     "statements": 11,
+     "ms": 3511.0
+    },
+    "Insert loom.subject_last_seen": {
+     "statements": 11,
+     "ms": 714.0
+    },
+    "Insert loom.memory_term_freq_refresh": {
+     "statements": 11,
+     "ms": 815.0
+    },
+    "Insert loom.agent_cost_rollup_daily": {
+     "statements": 11,
+     "ms": 1716.0
+    }
+   },
+   "pg_statements": {
+    "source": "xact_commit",
+    "count": 22267
+   },
+   "pg_waits": {
+    "Client:ClientRead": 299,
+    "IPC:SyncRep": 11,
+    "IO:WALInitWrite": 1,
+    "IO:WALWrite": 1
+   },
+   "passes": [
+    {
+     "claimed": 500,
+     "published": 251,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 251,
+     "group_seconds": 30.0116,
+     "seconds": 30.058593251975253,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 218,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 218,
+     "group_seconds": 30.0582,
+     "seconds": 30.10458465409465,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 163,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 163,
+     "group_seconds": 30.0687,
+     "seconds": 30.119225196074694,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 177,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 177,
+     "group_seconds": 30.0218,
+     "seconds": 30.094179103150964,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 135,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 135,
+     "group_seconds": 30.161,
+     "seconds": 30.23119733389467,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 61,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 61,
+     "group_seconds": 30.1977,
+     "seconds": 30.25922618387267,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 162,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 162,
+     "group_seconds": 30.1689,
+     "seconds": 30.241747159976512,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 208,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 208,
+     "group_seconds": 30.0842,
+     "seconds": 30.137397065060213,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 196,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 196,
+     "group_seconds": 30.1068,
+     "seconds": 30.150762722129002,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 320,
+     "failed": 0,
+     "groups_formed": 500,
+     "groups_started": 320,
+     "group_seconds": 30.0533,
+     "seconds": 30.101170730078593,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 357,
+     "failed": 0,
+     "groups_formed": 282,
+     "groups_started": 194,
+     "group_seconds": 30.089,
+     "seconds": 30.133881378918886,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 302,
+     "failed": 0,
+     "groups_formed": 337,
+     "groups_started": 195,
+     "group_seconds": 30.0499,
+     "seconds": 30.114187975181267,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 246,
+     "failed": 0,
+     "groups_formed": 364,
+     "groups_started": 130,
+     "group_seconds": 32.408,
+     "seconds": 32.46473805094138,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 127,
+     "failed": 0,
+     "groups_formed": 439,
+     "groups_started": 71,
+     "group_seconds": 30.0926,
+     "seconds": 30.167807281948626,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 107,
+     "failed": 0,
+     "groups_formed": 333,
+     "groups_started": 80,
+     "group_seconds": 30.119,
+     "seconds": 30.19851311389357,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 180,
+     "failed": 0,
+     "groups_formed": 304,
+     "groups_started": 85,
+     "group_seconds": 30.0911,
+     "seconds": 30.145205399021506,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 94,
+     "failed": 0,
+     "groups_formed": 206,
+     "groups_started": 47,
+     "group_seconds": 33.5933,
+     "seconds": 33.63502473407425,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 197,
+     "failed": 0,
+     "groups_formed": 321,
+     "groups_started": 103,
+     "group_seconds": 31.7975,
+     "seconds": 31.84099453384988,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 251,
+     "failed": 0,
+     "groups_formed": 270,
+     "groups_started": 119,
+     "group_seconds": 30.0134,
+     "seconds": 30.071212542941794,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 38,
+     "failed": 0,
+     "groups_formed": 234,
+     "groups_started": 30,
+     "group_seconds": 30.0421,
+     "seconds": 30.42331530386582,
+     "cut": true,
+     "idle": false,
+     "slept": 0.0
+    }
+   ]
+  },
+  "ns50-i2": {
+   "backlog": 5000,
+   "namespaces": 50,
+   "orgs": 50,
+   "updates": false,
+   "value_bytes": 4096,
+   "settings": {
+    "pg_delivery_lease_seconds": 30,
+    "pg_delivery_enabled": true,
+    "pg_delivery_interval_seconds": 2,
+    "pg_delivery_idle_interval_seconds": 10,
+    "pg_delivery_batch_rows": 500,
+    "pg_delivery_max_attempts": 10,
+    "defaults": true
+   },
+   "postgres": {
+    "server_version": "16.15 (Debian 16.15-1.pgdg13+2)",
+    "synchronous_standby_names": "FIRST 1 (loom_standby)",
+    "synchronous_commit": "on",
+    "standby_sync_state": [
+     "sync"
+    ]
+   },
+   "gate_shape": false,
+   "ended": "drained",
+   "shutdown_error": "",
+   "verification": {
+    "missing": {
+     "memory": 0,
+     "memory_embeddings": 0
+    },
+    "postgres": {
+     "owed": 0,
+     "parked": 0,
+     "outbox": 0
+    }
+   },
+   "published": 5000,
+   "wall_seconds": 86.64625150104985,
+   "pass_seconds": 68.63014942128211,
+   "drain_rate": 57.70590087142336,
+   "pass_rate": 72.85427821681978,
+   "seconds_per_group": 0.13726029884256422,
+   "seconds_per_claim": 0.013726029884256422,
+   "fence_statements_per_group": 6.0,
+   "fence_seconds_per_group": 0.031486,
+   "fence_share": 0.22938898039347877,
+   "n1_projection": {
+    "rate": 70.53464613571941,
+    "seconds_per_group": 0.10577429884256422,
+    "upper_bound": false,
+    "derived": true
+   },
+   "clickhouse_statements_per_group": 14.164,
+   "postgres_statements_per_group": 7.968,
+   "cpu_share": 0.2977318759102629,
+   "loop_lag_p99_ms": 18.987944908440106,
+   "load_max": 29.81396484375,
+   "cores": 32,
+   "insert_p90_ms": 28.0,
+   "saturated": [
+    "1-minute load 29.8 past half of 32 cores"
+   ],
+   "verdict": null,
+   "statements": {
+    "Insert _table_function.input": {
+     "statements": 1502,
+     "ms": 23679.0
+    },
+    "Insert loom.memory_embeddings": {
+     "statements": 1454,
+     "ms": 14884.0
+    },
+    "Insert system.one": {
+     "statements": 1001,
+     "ms": 2097.0
+    },
+    "Insert loom._migration_lock": {
+     "statements": 1000,
+     "ms": 2077.0
+    },
+    "Select loom._migration_lock": {
+     "statements": 1000,
+     "ms": 4882.0
+    },
+    "Insert system.columns": {
+     "statements": 1000,
+     "ms": 21166.0
+    },
+    "Alter loom._migration_lock": {
+     "statements": 1000,
+     "ms": 8784.0
+    },
+    "Select system.one": {
+     "statements": 514,
+     "ms": 574.0
+    },
+    "Select loom.audit_log": {
+     "statements": 500,
+     "ms": 2157.0
+    },
+    "Insert loom.memory": {
+     "statements": 500,
+     "ms": 14175.0
+    },
+    "Insert loom.memory_code_link_queue": {
+     "statements": 500,
+     "ms": 14175.0
+    },
+    "Insert loom.audit_log": {
+     "statements": 500,
+     "ms": 2505.0
+    },
+    "Select loom.memory_embeddings": {
+     "statements": 500,
+     "ms": 1898.0
+    },
+    "Insert loom.memory_versions": {
+     "statements": 500,
+     "ms": 14175.0
+    },
+    "Insert loom.memory_term_freq": {
+     "statements": 477,
+     "ms": 4178.0
+    },
+    "Insert loom.memory_doc_stats": {
+     "statements": 477,
+     "ms": 3715.0
+    },
+    "AsyncInsertFlush loom.namespace_write_marks": {
+     "statements": 16,
+     "ms": 32.0
+    },
+    "Insert loom.namespace_write_marks": {
+     "statements": 16,
+     "ms": 158.0
+    },
+    "Insert loom.carry_acks": {
+     "statements": 13,
+     "ms": 152.0
+    },
+    "AsyncInsertFlush loom.carry_acks": {
+     "statements": 11,
+     "ms": 22.0
+    },
+    "Select loom._migrations": {
+     "statements": 11,
+     "ms": 70.0
+    },
+    "Select system.tables": {
+     "statements": 10,
+     "ms": 68.0
+    },
+    "Select loom.runtime_overrides": {
+     "statements": 9,
+     "ms": 9.0
+    },
+    "AsyncInsertFlush loom._provider_participants": {
+     "statements": 9,
+     "ms": 18.0
+    },
+    "Insert loom._provider_participants": {
+     "statements": 9,
+     "ms": 26.0
+    },
+    "Select loom._provider_participants": {
+     "statements": 9,
+     "ms": 28.0
+    },
+    "Select system.columns": {
+     "statements": 3,
+     "ms": 24.0
+    },
+    "Insert loom.agent_events": {
+     "statements": 3,
+     "ms": 72.0
+    },
+    "Insert loom.agent_events_private": {
+     "statements": 2,
+     "ms": 52.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly": {
+     "statements": 1,
+     "ms": 11.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly_refresh": {
+     "statements": 1,
+     "ms": 11.0
+    },
+    "Insert loom.subject_last_seen_refresh": {
+     "statements": 1,
+     "ms": 9.0
+    },
+    "Insert loom.memory_doc_stats_refresh": {
+     "statements": 1,
+     "ms": 30.0
+    },
+    "Insert loom_telemetry.sli_minute_refresh": {
+     "statements": 1,
+     "ms": 20.0
+    },
+    "Select system.parts": {
+     "statements": 1,
+     "ms": 19.0
+    },
+    "Insert loom.memory_exposures": {
+     "statements": 1,
+     "ms": 11.0
+    },
+    "Insert loom.agent_cost_rollup_refresh": {
+     "statements": 1,
+     "ms": 43.0
+    },
+    "Insert loom_telemetry.sli_minute": {
+     "statements": 1,
+     "ms": 20.0
+    },
+    "Insert loom.subject_last_seen": {
+     "statements": 1,
+     "ms": 9.0
+    },
+    "Insert loom.memory_term_freq_refresh": {
+     "statements": 1,
+     "ms": 32.0
+    },
+    "Insert loom.agent_cost_rollup_daily": {
+     "statements": 1,
+     "ms": 43.0
+    }
+   },
+   "pg_statements": {
+    "source": "xact_commit",
+    "count": 3984
+   },
+   "pg_waits": {
+    "Client:ClientRead": 35
+   },
+   "passes": [
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.8421,
+     "seconds": 6.883579130051658,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.7528,
+     "seconds": 6.863643749151379,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.9308,
+     "seconds": 6.968641747022048,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.8669,
+     "seconds": 6.906372967874631,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.8352,
+     "seconds": 6.873571034055203,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.8675,
+     "seconds": 6.905035842908546,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.7941,
+     "seconds": 6.829055781010538,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.7688,
+     "seconds": 6.803921160986647,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.838,
+     "seconds": 6.871561158215627,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.6902,
+     "seconds": 6.724766850005835,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    }
+   ]
+  },
+  "ns50-i0": {
+   "backlog": 5000,
+   "namespaces": 50,
+   "orgs": 50,
+   "updates": false,
+   "value_bytes": 4096,
+   "settings": {
+    "pg_delivery_lease_seconds": 30,
+    "pg_delivery_enabled": true,
+    "pg_delivery_interval_seconds": 0,
+    "pg_delivery_idle_interval_seconds": 10,
+    "pg_delivery_batch_rows": 500,
+    "pg_delivery_max_attempts": 10,
+    "defaults": false
+   },
+   "postgres": {
+    "server_version": "16.15 (Debian 16.15-1.pgdg13+2)",
+    "synchronous_standby_names": "FIRST 1 (loom_standby)",
+    "synchronous_commit": "on",
+    "standby_sync_state": [
+     "sync"
+    ]
+   },
+   "gate_shape": false,
+   "ended": "drained",
+   "shutdown_error": "",
+   "verification": {
+    "missing": {
+     "memory": 0,
+     "memory_embeddings": 0
+    },
+    "postgres": {
+     "owed": 0,
+     "parked": 0,
+     "outbox": 0
+    }
+   },
+   "published": 5000,
+   "wall_seconds": 72.86392099782825,
+   "pass_seconds": 72.85478974087164,
+   "drain_rate": 68.62106693584371,
+   "pass_rate": 68.62966755904304,
+   "seconds_per_group": 0.1457095794817433,
+   "seconds_per_claim": 0.014570957948174328,
+   "fence_statements_per_group": 6.0,
+   "fence_seconds_per_group": 0.03521,
+   "fence_share": 0.2416450594753905,
+   "n1_projection": {
+    "rate": 90.49808195561685,
+    "seconds_per_group": 0.11049957948174327,
+    "upper_bound": false,
+    "derived": true
+   },
+   "clickhouse_statements_per_group": 14.246,
+   "postgres_statements_per_group": 7.932,
+   "cpu_share": 0.3604848825083526,
+   "loop_lag_p99_ms": 17.894040886312716,
+   "load_max": 84.4169921875,
+   "cores": 32,
+   "insert_p90_ms": 28.0,
+   "saturated": [
+    "1-minute load 84.4 past half of 32 cores"
+   ],
+   "verdict": null,
+   "statements": {
+    "Insert _table_function.input": {
+     "statements": 1502,
+     "ms": 25043.0
+    },
+    "Insert loom.memory_embeddings": {
+     "statements": 1502,
+     "ms": 16239.0
+    },
+    "Insert system.one": {
+     "statements": 1002,
+     "ms": 2342.0
+    },
+    "Alter loom._migration_lock": {
+     "statements": 1000,
+     "ms": 9865.0
+    },
+    "Select loom._migration_lock": {
+     "statements": 1000,
+     "ms": 5440.0
+    },
+    "Insert loom._migration_lock": {
+     "statements": 1000,
+     "ms": 2300.0
+    },
+    "Insert system.columns": {
+     "statements": 1000,
+     "ms": 22400.0
+    },
+    "Select system.one": {
+     "statements": 512,
+     "ms": 570.0
+    },
+    "Insert loom.memory_term_freq": {
+     "statements": 501,
+     "ms": 4738.0
+    },
+    "Insert loom.memory_doc_stats": {
+     "statements": 501,
+     "ms": 4153.0
+    },
+    "Insert loom.memory": {
+     "statements": 500,
+     "ms": 15052.0
+    },
+    "Select loom.audit_log": {
+     "statements": 500,
+     "ms": 2266.0
+    },
+    "Insert loom.memory_code_link_queue": {
+     "statements": 500,
+     "ms": 15052.0
+    },
+    "Insert loom.audit_log": {
+     "statements": 500,
+     "ms": 2635.0
+    },
+    "Select loom.memory_embeddings": {
+     "statements": 500,
+     "ms": 2042.0
+    },
+    "Insert loom.memory_versions": {
+     "statements": 500,
+     "ms": 15052.0
+    },
+    "AsyncInsertFlush loom.namespace_write_marks": {
+     "statements": 14,
+     "ms": 29.0
+    },
+    "Insert loom.namespace_write_marks": {
+     "statements": 14,
+     "ms": 156.0
+    },
+    "Insert loom.carry_acks": {
+     "statements": 11,
+     "ms": 147.0
+    },
+    "Insert loom._provider_participants": {
+     "statements": 9,
+     "ms": 28.0
+    },
+    "Select loom._migrations": {
+     "statements": 9,
+     "ms": 58.0
+    },
+    "Select loom._provider_participants": {
+     "statements": 9,
+     "ms": 31.0
+    },
+    "AsyncInsertFlush loom.carry_acks": {
+     "statements": 9,
+     "ms": 18.0
+    },
+    "AsyncInsertFlush loom._provider_participants": {
+     "statements": 9,
+     "ms": 20.0
+    },
+    "Select loom.runtime_overrides": {
+     "statements": 8,
+     "ms": 8.0
+    },
+    "Select system.tables": {
+     "statements": 8,
+     "ms": 56.0
+    },
+    "Insert loom.agent_events": {
+     "statements": 6,
+     "ms": 122.0
+    },
+    "Insert loom.agent_events_private": {
+     "statements": 4,
+     "ms": 80.0
+    },
+    "Select system.columns": {
+     "statements": 3,
+     "ms": 26.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly": {
+     "statements": 2,
+     "ms": 39.0
+    },
+    "Insert loom.memory_doc_stats_refresh": {
+     "statements": 2,
+     "ms": 79.0
+    },
+    "Insert loom.subject_last_seen_refresh": {
+     "statements": 2,
+     "ms": 23.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly_refresh": {
+     "statements": 2,
+     "ms": 39.0
+    },
+    "Insert loom.memory_exposures": {
+     "statements": 2,
+     "ms": 39.0
+    },
+    "Insert loom_telemetry.sli_minute_refresh": {
+     "statements": 2,
+     "ms": 42.0
+    },
+    "Insert loom.agent_cost_rollup_daily": {
+     "statements": 2,
+     "ms": 57.0
+    },
+    "Insert loom.agent_cost_rollup_refresh": {
+     "statements": 2,
+     "ms": 57.0
+    },
+    "Insert loom_telemetry.sli_minute": {
+     "statements": 2,
+     "ms": 42.0
+    },
+    "Insert loom.subject_last_seen": {
+     "statements": 2,
+     "ms": 23.0
+    },
+    "Insert loom.memory_term_freq_refresh": {
+     "statements": 2,
+     "ms": 94.0
+    },
+    "Select system.parts": {
+     "statements": 1,
+     "ms": 20.0
+    }
+   },
+   "pg_statements": {
+    "source": "xact_commit",
+    "count": 3966
+   },
+   "pg_waits": {
+    "Client:ClientRead": 39
+   },
+   "passes": [
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 8.3006,
+     "seconds": 8.368153000017628,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 7.5494,
+     "seconds": 7.604362565092742,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 7.2491,
+     "seconds": 7.306079117115587,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.9625,
+     "seconds": 7.001154383877292,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.9735,
+     "seconds": 7.011372640961781,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.8934,
+     "seconds": 6.9337323538493365,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 7.2028,
+     "seconds": 7.238289013039321,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 7.1467,
+     "seconds": 7.181868915911764,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 7.2391,
+     "seconds": 7.278432538965717,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.8993,
+     "seconds": 6.931345212040469,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    }
+   ]
+  },
+  "ns50-i2-updates": {
+   "backlog": 2000,
+   "namespaces": 50,
+   "orgs": 50,
+   "updates": true,
+   "value_bytes": 4096,
+   "settings": {
+    "pg_delivery_lease_seconds": 30,
+    "pg_delivery_enabled": true,
+    "pg_delivery_interval_seconds": 2,
+    "pg_delivery_idle_interval_seconds": 10,
+    "pg_delivery_batch_rows": 500,
+    "pg_delivery_max_attempts": 10,
+    "defaults": true
+   },
+   "postgres": {
+    "server_version": "16.15 (Debian 16.15-1.pgdg13+2)",
+    "synchronous_standby_names": "FIRST 1 (loom_standby)",
+    "synchronous_commit": "on",
+    "standby_sync_state": [
+     "sync"
+    ]
+   },
+   "gate_shape": false,
+   "ended": "drained",
+   "shutdown_error": "",
+   "verification": {
+    "missing": {
+     "memory": 0,
+     "memory_embeddings": 0
+    },
+    "postgres": {
+     "owed": 0,
+     "parked": 0,
+     "outbox": 0
+    }
+   },
+   "published": 2000,
+   "wall_seconds": 38.82662380300462,
+   "pass_seconds": 32.818849296309054,
+   "drain_rate": 51.51104587788621,
+   "pass_rate": 60.940588804401756,
+   "seconds_per_group": 0.16409424648154528,
+   "seconds_per_claim": 0.016409424648154525,
+   "fence_statements_per_group": 6.0,
+   "fence_seconds_per_group": 0.038305,
+   "fence_share": 0.23343292541526092,
+   "n1_projection": {
+    "rate": 64.18928280254951,
+    "seconds_per_group": 0.12578924648154527,
+    "upper_bound": false,
+    "derived": true
+   },
+   "clickhouse_statements_per_group": 14.06,
+   "postgres_statements_per_group": 7.835,
+   "cpu_share": 0.25619067602860296,
+   "loop_lag_p99_ms": 48.026569979265325,
+   "load_max": 103.4873046875,
+   "cores": 32,
+   "insert_p90_ms": 28.0,
+   "saturated": [
+    "1-minute load 103.5 past half of 32 cores"
+   ],
+   "verdict": null,
+   "statements": {
+    "Insert _table_function.input": {
+     "statements": 600,
+     "ms": 9954.0
+    },
+    "Insert loom.memory_embeddings": {
+     "statements": 564,
+     "ms": 6246.0
+    },
+    "Insert system.one": {
+     "statements": 400,
+     "ms": 1065.0
+    },
+    "Alter loom._migration_lock": {
+     "statements": 400,
+     "ms": 4117.0
+    },
+    "Insert loom._migration_lock": {
+     "statements": 400,
+     "ms": 1065.0
+    },
+    "Select loom._migration_lock": {
+     "statements": 400,
+     "ms": 2479.0
+    },
+    "Insert system.columns": {
+     "statements": 400,
+     "ms": 8873.0
+    },
+    "Select system.one": {
+     "statements": 205,
+     "ms": 241.0
+    },
+    "Insert loom.memory": {
+     "statements": 200,
+     "ms": 5934.0
+    },
+    "Insert loom.audit_log": {
+     "statements": 200,
+     "ms": 1081.0
+    },
+    "Insert loom.memory_code_link_queue": {
+     "statements": 200,
+     "ms": 5934.0
+    },
+    "Select loom.audit_log": {
+     "statements": 200,
+     "ms": 1009.0
+    },
+    "Insert loom.memory_versions": {
+     "statements": 200,
+     "ms": 5934.0
+    },
+    "Select loom.memory_embeddings": {
+     "statements": 200,
+     "ms": 947.0
+    },
+    "Insert loom.memory_term_freq": {
+     "statements": 182,
+     "ms": 1739.0
+    },
+    "Insert loom.memory_doc_stats": {
+     "statements": 182,
+     "ms": 1568.0
+    },
+    "AsyncInsertFlush loom.namespace_write_marks": {
+     "statements": 7,
+     "ms": 14.0
+    },
+    "Insert loom.namespace_write_marks": {
+     "statements": 7,
+     "ms": 18.0
+    },
+    "Select loom._migrations": {
+     "statements": 5,
+     "ms": 27.0
+    },
+    "AsyncInsertFlush loom.carry_acks": {
+     "statements": 5,
+     "ms": 12.0
+    },
+    "Insert loom.carry_acks": {
+     "statements": 5,
+     "ms": 16.0
+    },
+    "Select system.tables": {
+     "statements": 5,
+     "ms": 27.0
+    },
+    "AsyncInsertFlush loom._provider_participants": {
+     "statements": 4,
+     "ms": 10.0
+    },
+    "Select loom._provider_participants": {
+     "statements": 4,
+     "ms": 14.0
+    },
+    "Insert loom._provider_participants": {
+     "statements": 4,
+     "ms": 72.0
+    },
+    "Select loom.runtime_overrides": {
+     "statements": 3,
+     "ms": 3.0
+    }
+   },
+   "pg_statements": {
+    "source": "xact_commit",
+    "count": 1567
+   },
+   "pg_waits": {
+    "Client:ClientRead": 19
+   },
+   "passes": [
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 11.125,
+     "seconds": 11.203597775194794,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 7.258,
+     "seconds": 7.295606744010001,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 7.4727,
+     "seconds": 7.512248445069417,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 50,
+     "groups_started": 50,
+     "group_seconds": 6.7738,
+     "seconds": 6.807396332034841,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    }
+   ]
+  },
+  "ns1-i2": {
+   "backlog": 5000,
+   "namespaces": 1,
+   "orgs": 1,
+   "updates": false,
+   "value_bytes": 4096,
+   "settings": {
+    "pg_delivery_lease_seconds": 30,
+    "pg_delivery_enabled": true,
+    "pg_delivery_interval_seconds": 2,
+    "pg_delivery_idle_interval_seconds": 10,
+    "pg_delivery_batch_rows": 500,
+    "pg_delivery_max_attempts": 10,
+    "defaults": true
+   },
+   "postgres": {
+    "server_version": "16.15 (Debian 16.15-1.pgdg13+2)",
+    "synchronous_standby_names": "FIRST 1 (loom_standby)",
+    "synchronous_commit": "on",
+    "standby_sync_state": [
+     "sync"
+    ]
+   },
+   "gate_shape": false,
+   "ended": "drained",
+   "shutdown_error": "",
+   "verification": {
+    "missing": {
+     "memory": 0,
+     "memory_embeddings": 0
+    },
+    "postgres": {
+     "owed": 0,
+     "parked": 0,
+     "outbox": 0
+    }
+   },
+   "published": 5000,
+   "wall_seconds": 48.34086934197694,
+   "pass_seconds": 30.311940753366798,
+   "drain_rate": 103.43214898823167,
+   "pass_rate": 164.95149686001685,
+   "seconds_per_group": 3.0311940753366797,
+   "seconds_per_claim": 0.006062388150673359,
+   "fence_statements_per_group": 36.0,
+   "fence_seconds_per_group": 0.2137,
+   "fence_share": 0.0705002697579712,
+   "n1_projection": {
+    "rate": 108.28384224045656,
+    "seconds_per_group": 2.81749407533668,
+    "upper_bound": false,
+    "derived": true
+   },
+   "clickhouse_statements_per_group": 50.6,
+   "postgres_statements_per_group": 11.8,
+   "cpu_share": 0.3217979778136076,
+   "loop_lag_p99_ms": 377.4915059097111,
+   "load_max": 66.34228515625,
+   "cores": 32,
+   "insert_p90_ms": 31.200000000000017,
+   "saturated": [
+    "1-minute load 66.3 past half of 32 cores"
+   ],
+   "verdict": null,
+   "statements": {
+    "Insert system.one": {
+     "statements": 120,
+     "ms": 596.0
+    },
+    "Select loom._migration_lock": {
+     "statements": 120,
+     "ms": 816.0
+    },
+    "Insert loom._migration_lock": {
+     "statements": 120,
+     "ms": 596.0
+    },
+    "Alter loom._migration_lock": {
+     "statements": 120,
+     "ms": 725.0
+    },
+    "Insert _table_function.input": {
+     "statements": 32,
+     "ms": 823.0
+    },
+    "Insert loom.memory_embeddings": {
+     "statements": 30,
+     "ms": 629.0
+    },
+    "Insert system.columns": {
+     "statements": 20,
+     "ms": 744.0
+    },
+    "Select system.one": {
+     "statements": 18,
+     "ms": 77.0
+    },
+    "Insert loom.memory": {
+     "statements": 10,
+     "ms": 385.0
+    },
+    "Insert loom.audit_log": {
+     "statements": 10,
+     "ms": 71.0
+    },
+    "Insert loom.memory_term_freq": {
+     "statements": 10,
+     "ms": 151.0
+    },
+    "Insert loom.memory_code_link_queue": {
+     "statements": 10,
+     "ms": 385.0
+    },
+    "Select loom.audit_log": {
+     "statements": 10,
+     "ms": 68.0
+    },
+    "Insert loom.memory_doc_stats": {
+     "statements": 10,
+     "ms": 119.0
+    },
+    "Select loom.memory_embeddings": {
+     "statements": 10,
+     "ms": 87.0
+    },
+    "Insert loom.memory_versions": {
+     "statements": 10,
+     "ms": 385.0
+    },
+    "Insert loom.carry_acks": {
+     "statements": 8,
+     "ms": 148.0
+    },
+    "AsyncInsertFlush loom.namespace_write_marks": {
+     "statements": 6,
+     "ms": 12.0
+    },
+    "AsyncInsertFlush loom.carry_acks": {
+     "statements": 6,
+     "ms": 18.0
+    },
+    "Insert loom.namespace_write_marks": {
+     "statements": 6,
+     "ms": 18.0
+    },
+    "Select loom.runtime_overrides": {
+     "statements": 5,
+     "ms": 5.0
+    },
+    "Select loom._migrations": {
+     "statements": 5,
+     "ms": 60.0
+    },
+    "AsyncInsertFlush loom._provider_participants": {
+     "statements": 5,
+     "ms": 13.0
+    },
+    "Insert loom._provider_participants": {
+     "statements": 5,
+     "ms": 19.0
+    },
+    "Select loom._provider_participants": {
+     "statements": 5,
+     "ms": 19.0
+    },
+    "Select system.tables": {
+     "statements": 5,
+     "ms": 60.0
+    },
+    "Select system.columns": {
+     "statements": 2,
+     "ms": 6.0
+    }
+   },
+   "pg_statements": {
+    "source": "xact_commit",
+    "count": 118
+   },
+   "pg_waits": {
+    "Client:ClientRead": 21
+   },
+   "passes": [
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 3.2939,
+     "seconds": 3.497518935939297,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.6102,
+     "seconds": 2.6712027799803764,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 4.45,
+     "seconds": 4.523106754990295,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 3.616,
+     "seconds": 3.702512556221336,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.94,
+     "seconds": 3.024513555923477,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.3202,
+     "seconds": 2.3931440701708198,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.7142,
+     "seconds": 2.7888460969552398,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.5192,
+     "seconds": 2.5882081061135978,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.6044,
+     "seconds": 2.6723241361323744,
+     "cut": false,
+     "idle": false,
+     "slept": 2.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.3564,
+     "seconds": 2.4505637609399855,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    }
+   ]
+  },
+  "ns1-i0": {
+   "backlog": 5000,
+   "namespaces": 1,
+   "orgs": 1,
+   "updates": false,
+   "value_bytes": 4096,
+   "settings": {
+    "pg_delivery_lease_seconds": 30,
+    "pg_delivery_enabled": true,
+    "pg_delivery_interval_seconds": 0,
+    "pg_delivery_idle_interval_seconds": 10,
+    "pg_delivery_batch_rows": 500,
+    "pg_delivery_max_attempts": 10,
+    "defaults": false
+   },
+   "postgres": {
+    "server_version": "16.15 (Debian 16.15-1.pgdg13+2)",
+    "synchronous_standby_names": "FIRST 1 (loom_standby)",
+    "synchronous_commit": "on",
+    "standby_sync_state": [
+     "sync"
+    ]
+   },
+   "gate_shape": false,
+   "ended": "drained",
+   "shutdown_error": "",
+   "verification": {
+    "missing": {
+     "memory": 0,
+     "memory_embeddings": 0
+    },
+    "postgres": {
+     "owed": 0,
+     "parked": 0,
+     "outbox": 0
+    }
+   },
+   "published": 5000,
+   "wall_seconds": 30.58661922090687,
+   "pass_seconds": 30.570626121014357,
+   "drain_rate": 163.47017510789001,
+   "pass_rate": 163.55569494086947,
+   "seconds_per_group": 3.0570626121014355,
+   "seconds_per_claim": 0.006114125224202871,
+   "fence_statements_per_group": 36.0,
+   "fence_seconds_per_group": 0.177,
+   "fence_share": 0.05789871600906779,
+   "n1_projection": {
+    "rate": 173.60733683326947,
+    "seconds_per_group": 2.880062612101436,
+    "upper_bound": false,
+    "derived": true
+   },
+   "clickhouse_statements_per_group": 49.6,
+   "postgres_statements_per_group": 15.9,
+   "cpu_share": 0.5055289663864182,
+   "loop_lag_p99_ms": 542.7390561439097,
+   "load_max": 71.22607421875,
+   "cores": 32,
+   "insert_p90_ms": 34.400000000000034,
+   "saturated": [
+    "1-minute load 71.2 past half of 32 cores"
+   ],
+   "verdict": null,
+   "statements": {
+    "Insert system.one": {
+     "statements": 122,
+     "ms": 549.0
+    },
+    "Alter loom._migration_lock": {
+     "statements": 120,
+     "ms": 669.0
+    },
+    "Insert loom._migration_lock": {
+     "statements": 120,
+     "ms": 496.0
+    },
+    "Select loom._migration_lock": {
+     "statements": 120,
+     "ms": 605.0
+    },
+    "Insert _table_function.input": {
+     "statements": 32,
+     "ms": 813.0
+    },
+    "Insert loom.memory_embeddings": {
+     "statements": 30,
+     "ms": 700.0
+    },
+    "Insert system.columns": {
+     "statements": 20,
+     "ms": 723.0
+    },
+    "Select system.one": {
+     "statements": 16,
+     "ms": 56.0
+    },
+    "Insert loom.audit_log": {
+     "statements": 10,
+     "ms": 82.0
+    },
+    "Insert loom.memory_term_freq": {
+     "statements": 10,
+     "ms": 185.0
+    },
+    "Insert loom.memory_versions": {
+     "statements": 10,
+     "ms": 383.0
+    },
+    "Insert loom.memory": {
+     "statements": 10,
+     "ms": 383.0
+    },
+    "Select loom.audit_log": {
+     "statements": 10,
+     "ms": 53.0
+    },
+    "Insert loom.memory_code_link_queue": {
+     "statements": 10,
+     "ms": 383.0
+    },
+    "Select loom.memory_embeddings": {
+     "statements": 10,
+     "ms": 84.0
+    },
+    "Insert loom.memory_doc_stats": {
+     "statements": 10,
+     "ms": 175.0
+    },
+    "Insert loom.carry_acks": {
+     "statements": 6,
+     "ms": 132.0
+    },
+    "AsyncInsertFlush loom.namespace_write_marks": {
+     "statements": 4,
+     "ms": 10.0
+    },
+    "Insert loom._provider_participants": {
+     "statements": 4,
+     "ms": 23.0
+    },
+    "Insert loom.namespace_write_marks": {
+     "statements": 4,
+     "ms": 119.0
+    },
+    "Select loom._provider_participants": {
+     "statements": 4,
+     "ms": 17.0
+    },
+    "Select loom.runtime_overrides": {
+     "statements": 4,
+     "ms": 5.0
+    },
+    "AsyncInsertFlush loom._provider_participants": {
+     "statements": 4,
+     "ms": 19.0
+    },
+    "AsyncInsertFlush loom.carry_acks": {
+     "statements": 4,
+     "ms": 12.0
+    },
+    "Select loom._migrations": {
+     "statements": 3,
+     "ms": 37.0
+    },
+    "Insert loom.agent_events": {
+     "statements": 3,
+     "ms": 94.0
+    },
+    "Select system.tables": {
+     "statements": 3,
+     "ms": 37.0
+    },
+    "Select system.columns": {
+     "statements": 2,
+     "ms": 6.0
+    },
+    "Insert loom.agent_events_private": {
+     "statements": 2,
+     "ms": 65.0
+    },
+    "Insert loom.code_term_df_refresh": {
+     "statements": 1,
+     "ms": 24.0
+    },
+    "Insert loom.subject_last_seen_refresh": {
+     "statements": 1,
+     "ms": 25.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly": {
+     "statements": 1,
+     "ms": 26.0
+    },
+    "Insert loom.memory_doc_stats_refresh": {
+     "statements": 1,
+     "ms": 56.0
+    },
+    "Insert loom.memory_exposure_breadth_hourly_refresh": {
+     "statements": 1,
+     "ms": 26.0
+    },
+    "Insert loom.memory_exposures": {
+     "statements": 1,
+     "ms": 26.0
+    },
+    "Insert loom_telemetry.sli_minute": {
+     "statements": 1,
+     "ms": 29.0
+    },
+    "Insert loom.code_doc_stats": {
+     "statements": 1,
+     "ms": 24.0
+    },
+    "Insert loom.agent_cost_rollup_daily": {
+     "statements": 1,
+     "ms": 40.0
+    },
+    "Insert loom.code_term_freq": {
+     "statements": 1,
+     "ms": 24.0
+    },
+    "Insert loom.`.tmp.inner_id.b2c15f04-74dc-414e-bc0d-a31c1d745857`": {
+     "statements": 1,
+     "ms": 24.0
+    },
+    "Insert loom.subject_last_seen": {
+     "statements": 1,
+     "ms": 25.0
+    },
+    "Insert loom_telemetry.sli_minute_refresh": {
+     "statements": 1,
+     "ms": 29.0
+    },
+    "Insert loom.memory_term_freq_refresh": {
+     "statements": 1,
+     "ms": 51.0
+    },
+    "Insert loom.code_term_df": {
+     "statements": 1,
+     "ms": 24.0
+    },
+    "Insert loom.agent_cost_rollup_refresh": {
+     "statements": 1,
+     "ms": 40.0
+    }
+   },
+   "pg_statements": {
+    "source": "xact_commit",
+    "count": 159
+   },
+   "pg_waits": {
+    "Client:ClientRead": 17
+   },
+   "passes": [
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.4789,
+     "seconds": 2.54978642007336,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 3.2631,
+     "seconds": 3.3704187949188054,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 3.6565,
+     "seconds": 3.7173657258972526,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 3.2169,
+     "seconds": 3.26995044387877,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 3.9073,
+     "seconds": 3.9854186410084367,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.5579,
+     "seconds": 2.6463835320901126,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 3.1363,
+     "seconds": 3.238296871073544,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.3943,
+     "seconds": 2.4709763200953603,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.4127,
+     "seconds": 2.609108929987997,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    },
+    {
+     "claimed": 500,
+     "published": 500,
+     "failed": 0,
+     "groups_formed": 1,
+     "groups_started": 1,
+     "group_seconds": 2.6425,
+     "seconds": 2.7129204419907182,
+     "cut": false,
+     "idle": false,
+     "slept": 0.0
+    }
+   ]
+  }
+ }
+}
