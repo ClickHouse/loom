@@ -397,7 +397,9 @@ by operation and status.
    the caller's namespace opted into capture (`Operation.retains_no_payload`). The read
    writes no audit row, and the replay cache holds nothing for a read-only operation. A
    read that is answered, whatever its status, also adds one to the org's request count
-   for the day in the usage meter (`loom.usage_meter`), which names no caller or source.
+   for the day in the usage meter (`loom.usage_meter`), which names no caller or source;
+   a read by an assistant answer's token or by a token of another org, both answered
+   `denied`, adds none.
 2. **The deployment's session-protection latch.** One row for the whole deployment
    (`loom.knowledge_mirror_latch`): the time mirrored sources were first served. It is
    written once, by whichever request or process first needs it, and names no caller,

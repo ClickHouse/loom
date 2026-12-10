@@ -5,9 +5,10 @@ namespace's mirror, written by the sync pass) and a source assigned to a worker 
 
 Server code runs in this process against the stores the server under test uses. The
 registered source's worker is scripted: a channel that answers each resource's text, and
-a directory that answers the registration's approval and worker account as current. The registry, the sync states, the leases, the mirror, the documents, the heads
-and the deliveries are the real ones. An assigned source's turn is driven op by op through
-the handlers, as its worker subject. A fault is one function replaced for one call.
+a directory that answers the registration's approval and worker account as current. The
+registry, the sync states, the leases, the mirror, the documents, the heads and the
+deliveries are the real ones. An assigned source's turn is driven op by op through the
+handlers, as its worker subject. A fault is one function replaced for one call.
 
 Most cases need the Postgres authority in the server and in this process and skip
 without it; one needs a ClickHouse-only deployment and skips under Postgres."""
