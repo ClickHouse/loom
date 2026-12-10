@@ -20,8 +20,10 @@ The journal, numbering, runner directives and the rules for writing a migration 
 - **Provider rebuilds.** A boot with files pending first enrolls as a provider
   participant, then checks under the provider configuration lock (one Keeper key, held for
   that check only) that no provider rebuild is unfinished, and refuses to migrate if one
-  is: `Finish the provider rebuild before applying schema migrations`. A rebuild that
-  failed before it switched any table to the new vectors does not count. The files then
+  is: `Finish the provider rebuild before applying schema migrations`. A failed change
+  counts until it is retried to the end or discarded; to upgrade from a build without
+  Discard change, apply the files with `loom migrate`, start the new build and discard
+  the change rather than retry it, since its frozen recipe predates the files. The files then
   apply under the migration lock alone. A reconfiguration started meanwhile waits until
   the booting process acknowledges it, so a rebuild never runs beside a migration.
 - **A container killed while it migrates or reconfigures** blocks the others only for a

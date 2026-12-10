@@ -79,21 +79,6 @@ def discarded_row(
     return {**row, "state": "environment", "envelope": "", "progress": json.dumps(kept)}
 
 
-def migrations_blocked(rows: Sequence[dict[str, Any]]) -> bool:
-    """Schema migrations wait for a pending transition, except one that failed
-    before publish touched a live table: it never runs again unless retried, and
-    a retry checks the live schema again before it publishes."""
-    pending = pending_configuration(rows)
-    if pending is None:
-        return False
-    if pending["state"] != "failed":
-        return True
-    try:
-        return failed_phase(pending) not in ("drain", "snapshot", "rebuild", "verify")
-    except ValueError:
-        return True
-
-
 def llm_setup_settings(
     provider: str,
     model: str,

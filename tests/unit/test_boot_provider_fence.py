@@ -174,32 +174,3 @@ async def test_a_lock_still_missed_after_the_wait_fails_the_start(setup, monkeyp
         await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
     pending.assert_called_once()
     execute.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("progress", "runs"),
-    [
-        ("{}", True),
-        ('{"phase":"snapshot"}', True),
-        ('{"phase":"rebuild"}', True),
-        ('{"phase":"verify"}', True),
-        ('{"phase":"publish"}', False),
-        ('{"phase":"cleanup"}', False),
-        ('{"phase":"activate"}', False),
-        ('{"phase":"unknown"}', False),
-        ("[]", False),
-    ],
-)
-async def test_a_failed_change_blocks_boot_ddl_only_once_it_reached_publish(setup, progress, runs):
-    """A failed transition never runs again unless retried, so only one that may
-    have renamed a live table keeps an upgrade's migrations out."""
-    client, migrate, pending, rows, execute, _ = setup
-    rows.return_value = [{"state": "failed", "progress": progress}]
-    if runs:
-        await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
-        execute.assert_called_once()
-    else:
-        with pytest.raises(RuntimeError, match="Finish the provider rebuild"):
-            await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
-        execute.assert_not_called()

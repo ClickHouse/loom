@@ -209,7 +209,7 @@ LIVE = [(table, "") for table in REBUILD_TABLES]
 
 
 @pytest.mark.asyncio
-async def test_copies_drop_publish_then_target_then_source_and_never_a_live_table():
+async def test_only_the_job_copies_are_dropped_never_a_live_table():
     table = REBUILD_TABLES[0]
     copies = [
         (_copy(table, "source"), f"{MARK}:snapshot"),
@@ -218,7 +218,7 @@ async def test_copies_drop_publish_then_target_then_source_and_never_a_live_tabl
     ]
     client = _client([*LIVE, *copies], LIVE)
     dropped = await discard_rebuild_copies(JOB, held=lambda: True, ch=client)
-    assert dropped == [_copy(table, "publish"), _copy(table, "target"), _copy(table, "source")]
+    assert dropped == [name for name, _ in copies]
     assert [call.args[0] for call in client.execute.await_args_list] == [
         f"DROP TABLE IF EXISTS `loom`.`{name}` SYNC" for name in dropped
     ]

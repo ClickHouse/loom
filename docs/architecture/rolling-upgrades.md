@@ -3422,8 +3422,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      that transition reopens through its own matching-commit check at its next refresh,
      with no restart, and its coordinator never runs a failed row. The route
      (`POST /v1/admin/models/discard`) is not found on an N-1 replica: discard from an N
-     replica. N's boot fence lets an upgrade's migrations run past a transition that
-     failed before publication; N-1's still refuses them while any transition is failed.
+     replica. A failed transition still holds N's boot fence; apply N's migrations with
+     `loom migrate` first, then discard it rather than retry it, since its frozen view
+     recipe predates them.
      `tests/unit/test_provider_runtime.py` and `tests/unit/test_provider_discard.py`
      check N's side, and the mixed-version gate does not check this rule.
 

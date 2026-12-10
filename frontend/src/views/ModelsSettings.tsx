@@ -65,6 +65,8 @@ function RebuildProgress({ pending }: { pending: NonNullable<ModelStatus["pendin
 
 export function ModelsSettings() {
   const [status, setStatus] = useState<ModelStatus | null>(null);
+  // A load error clears on the next good poll; an action's refusal stays until the next action.
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [resetting, setResetting] = useState(false);
@@ -84,10 +86,10 @@ export function ModelsSettings() {
         const next = await getModelStatus(controller.signal);
         if (!controller.signal.aborted) {
           setStatus(next);
-          setError("");
+          setLoadError("");
         }
       } catch (e) {
-        if (!controller.signal.aborted) setError(`Couldn't load model settings: ${errorLine(e, { read: true })}`);
+        if (!controller.signal.aborted) setLoadError(`Couldn't load model settings: ${errorLine(e, { read: true })}`);
       } finally {
         loading = false;
       }
@@ -102,8 +104,8 @@ export function ModelsSettings() {
     };
   }, [reload]);
   if (!status)
-    return error ? (
-      <Alert role="alert" state="danger" size="small" text={error} />
+    return loadError ? (
+      <Alert role="alert" state="danger" size="small" text={loadError} />
     ) : (
       <Loading label="Loading model settings" />
     );
@@ -114,7 +116,7 @@ export function ModelsSettings() {
         {status.source === "dashboard" ? "saved dashboard settings" : "server environment"}. Saved dashboard settings
         take precedence over environment defaults.
       </p>
-      {error && <Alert role="alert" state="danger" size="small" text={error} />}
+      {(loadError || error) && <Alert role="alert" state="danger" size="small" text={loadError || error} />}
       {status.source === "dashboard" && !status.pending && (
         <div className="rounded-lg border border-border p-4">
           {confirmReset ? (
@@ -134,6 +136,7 @@ export function ModelsSettings() {
                   onClick={async () => {
                     if (resetting) return;
                     setResetting(true);
+                    setError("");
                     try {
                       await resetModelConfiguration(status.version);
                       setConfirmReset(false);
@@ -191,6 +194,7 @@ export function ModelsSettings() {
                         onClick={async () => {
                           if (!status.pending || discarding) return;
                           setDiscarding(true);
+                          setError("");
                           try {
                             await discardModelConfiguration(status.pending.config_id);
                             setConfirmDiscard(false);
@@ -215,6 +219,7 @@ export function ModelsSettings() {
                       onClick={async () => {
                         if (!status.pending || retrying) return;
                         setRetrying(true);
+                        setError("");
                         try {
                           await retryModelConfiguration(status.pending.config_id);
                           setReload((value) => value + 1);

@@ -136,6 +136,9 @@ describe("Environment configuration reset", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Discard change" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm discard" }));
     expect(await screen.findByText(/Couldn't discard the change: .*step: publish/)).toBeTruthy();
+    // The status poll does not clear the refusal.
+    await waitFor(() => expect(getModelStatus).toHaveBeenCalledTimes(2), { timeout: 4000 });
+    expect(screen.getByText(/Couldn't discard the change: .*step: publish/)).toBeTruthy();
   });
 
   it("retries the displayed failed job and refreshes its checkpoint status", async () => {

@@ -302,9 +302,9 @@ it does not create the coordinator lease or prove distributed quiescence itself.
 
 Boot migrations share the provider configuration fence once its table exists.
 Same-schema restarts skip migration DDL while a transition is pending; upgrades
-with pending migrations must wait for that transition to finish. A transition that
-failed before publication does not hold them: it runs again only when retried, and
-a retry checks each live schema again before it snapshots or publishes. Retention DDL is
+with pending migrations must wait for that transition to finish, a failed one
+included: its frozen view recipe is not compared with the live views again, so a
+retry after a migration could publish against a stale recipe. Retention DDL is
 admitted through the model-work gate and is skipped on a maintenance restart.
 Apply a changed retention environment after the rebuild by restarting again.
 MCP idle-run sweeps do not start new summarization work during maintenance.
@@ -320,9 +320,9 @@ lock it:
 2. refuses at the cleanup and activate steps, and whenever a `_backup` copy or a
    live table commented with this job's marker exists: publication already
    replaced a live table, so only a retry can finish;
-3. drops the job's copies (publish, then target, then source), each proven by a
-   name that carries the job id and a comment that begins with the job's marker,
-   before the first `DROP`; the lock is checked before each `DROP`;
+3. drops the job's copies, each proven by a name that carries the job id and a
+   comment that begins with the job's marker before the first `DROP`; the lock is
+   checked before each `DROP`;
 4. rewrites the failed transition's own row as a committed copy of its parent:
    the parent's envelope for a dashboard configuration, or only the parent's
    `action` and `environment` for an environment one. The parent's manifest and

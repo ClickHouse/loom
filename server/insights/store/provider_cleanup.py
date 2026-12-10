@@ -119,9 +119,6 @@ class RebuildPublished(ValueError):
     """The rebuild already replaced a live table; only its retry can finish."""
 
 
-_DROP_ORDER = ("publish", "target", "source")
-
-
 async def _job_tables(job_id: UUID, database: str, client: _CHClient) -> list[dict[str, str]]:
     return await client.query_all(
         "SELECT name, comment FROM system.tables WHERE database = {database:String} "
@@ -152,7 +149,7 @@ async def discard_rebuild_copies(
     db = _identifier(database)
     client = ch or _default_client()
     marker = f"provider-rebuild:{job_id}:"
-    copies: dict[str, str] = {}
+    copies: list[str] = []
     for row in await _job_tables(job_id, database, client):
         name, comment = str(row["name"]), str(row["comment"])
         if name in REBUILD_TABLES:
@@ -166,10 +163,9 @@ async def discard_rebuild_copies(
             raise RebuildPublished(name)
         if not comment.startswith(marker):
             raise ValueError("Discard found a copy this rebuild does not own")
-        copies[name] = match["kind"]
-    await _assert_idle(list(copies), database, client)
-    names = sorted(copies, key=lambda name: _DROP_ORDER.index(copies[name]))
-    for name in names:
+        copies.append(name)
+    await _assert_idle(copies, database, client)
+    for name in copies:
         if not held():
             raise ConfigurationLockUnavailable("provider_configuration_lock_lost")
         await client.execute(f"DROP TABLE IF EXISTS {db}.{_identifier(name)} SYNC")
@@ -178,4 +174,4 @@ async def discard_rebuild_copies(
         for row in await _job_tables(job_id, database, client)
     ):
         raise ValueError("Discard left rebuild copies behind")
-    return names
+    return copies
