@@ -5,8 +5,8 @@ The mixed concurrent-write profile: eight closed-loop clients send `memory.get`,
 `memory.pin` and working-memory calls round-robin over several server processes, to five
 orgs whose first namespace takes most of the writes. Each delete forgets a key the run
 set. Mode `users` spreads the writes over 20 user ids; mode `dash` leaves every write's
-user id at '-', so the writes of an org share the user scope a forget locks. Free: the
-fake embedder and LLM.
+user id at '-', so the writes of an org share one user scope, which a Postgres forget locks
+whole. Free: the fake embedder and LLM.
 
 - `serve` runs one server process with probes that append timed JSON lines to `--probe`:
   how long each memory commit held its locks (from the refusal locks to the end of the

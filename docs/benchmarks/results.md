@@ -1772,10 +1772,10 @@ namespace over several serving processes. Eight closed-loop clients send a mix w
 50 entries, 2 `memory.pin` and 6 working-memory calls, round-robin over 2 or 4 processes, to
 five orgs whose first namespace, seeded with 2,000 memories, takes most of the writes. Each
 delete forgets a key the run set. One profile spreads the writes over 20 user ids; the other
-leaves every write's user id at `'-'`, so the writes of an org share the user scope a forget
-locks. A materialized view sleeps 100 ms on each insert into `loom.memory_embeddings`, so
-each search-document send holds its KeeperMap fence, and under Postgres its heads, 100 ms
-longer. The ClickHouse authority on the same build is the control.
+leaves every write's user id at `'-'`, so the writes of an org share one user scope, which a
+Postgres forget locks whole. A materialized view sleeps 100 ms on each insert into
+`loom.memory_embeddings`, so each search-document send holds its KeeperMap fence, and under
+Postgres its heads, 100 ms longer. The ClickHouse authority on the same build is the control.
 
 - **Holds**: probes in each process time a commit from its refusal locks to the end of its
   transaction (a `memory.bulk_set` commit apart) and name the error each rolled-back commit
@@ -1805,7 +1805,9 @@ memory and its data on a 6 GiB tmpfs (a run writes more than 2 GiB), `postgres:1
 standby on tmpfs with `fsync`, `synchronous_commit` and `full_page_writes` off, the fake
 embedder and LLM, the background workers on the first process, and fresh stores for each run
 of 90 seconds, with up to 400 Postgres connections. A run that gave no verdict for its host
-was taken again. No run had a statement refused for memory. Times in ms, every figure in
+was taken again. No run had a statement refused for memory. The ClickHouse `'-'` rows ran
+with a forget at user id `'-'` taking every stripe of its namespace's refusal fence, the
+other rows before that change, which alters no other write. Times in ms, every figure in
 [`bench/results/write_contention.json`](../../bench/results/write_contention.json):
 
 | Authority  | Processes | User ids | Requests a second | Most load | Most memory stall % | ClickHouse memory refusals | Forgets    | Most 503s (op) | `memory.set` p50 / p99 | 503 codes                                  | Gated waits over 200 ms | Postgres log lines read | Commit hold p50 / p99 | Bulk commit hold p50 / p99 | Send fence hold p50 / p99 | Slowest `memory.bulk_set` / send fence hold | Send head hold p50 / p99 | Commits rolled back (single / bulk) | Rolled back on                  | Bulk returns to verdicts | Gate   |
@@ -1815,9 +1817,9 @@ was taken again. No run had a statement refused for memory. Times in ms, every f
 | Postgres   | 4         | spread   | 37.4              | 23.2      | 0.0                 | 0                          | 155 of 156 | bulk_set 9.33% | 96.8 / 1118.2          | ADMISSION_CONTENDED 9, PROJECTION_BEHIND 2 | 0                       | 5                       | 4.6 / 231.6           | 14.8 / 273.3               | 139.8 / 442.3             | 4799.4 / 682.2                              | 123.5 / 272.5            | 127 of 1152 / 100 of 168            | AdmissionMoved 227              | 17 of 75                 | fails  |
 | Postgres   | 4         | `'-'`    | 36.2              | 22.8      | 0.46                | 0                          | 140 of 141 | bulk_set 6.41% | 171.4 / 2581.5         | ADMISSION_CONTENDED 9                      | 0                       | 5                       | 5.4 / 118.7           | 17.3 / 137.7               | 140.4 / 318.5             | 4572.0 / 500.2                              | 124.3 / 253.6            | 609 of 1571 / 94 of 167             | AdmissionMoved 703              | 14 of 78                 | fails  |
 | ClickHouse | 2         | spread   | 30.2              | 17.8      | 0.0                 | 0                          | 136 of 137 | none           | 421.7 / 1260.7         | none                                       | –                       | –                       | –                     | –                          | 180.1 / 573.6             | 7719.7 / 731.7                              | –                        | –                                   | –                               | –                        | passes |
-| ClickHouse | 2         | `'-'`    | 30.0              | 24.3      | 0.08                | 0                          | 114 of 116 | none           | 456.5 / 1226.8         | none                                       | –                       | –                       | –                     | –                          | 187.1 / 425.1             | 5402.7 / 500.9                              | –                        | –                                   | –                               | –                        | passes |
+| ClickHouse | 2         | `'-'`    | 31.4              | 18.7      | 1.44                | 0                          | 117 of 119 | none           | 448.8 / 1186.6         | none                                       | –                       | –                       | –                     | –                          | 184.2 / 432.4             | 4454.7 / 742.2                              | –                        | –                                   | –                               | –                        | passes |
 | ClickHouse | 4         | spread   | 31.7              | 29.3      | 3.6                 | 0                          | 132 of 132 | none           | 410.7 / 1235.9         | none                                       | –                       | –                       | –                     | –                          | 178.2 / 441.1             | 4550.3 / 793.1                              | –                        | –                                   | –                               | –                        | passes |
-| ClickHouse | 4         | `'-'`    | 32.9              | 15.4      | 0.13                | 0                          | 169 of 170 | none           | 398.5 / 1047.9         | none                                       | –                       | –                       | –                     | –                          | 177.7 / 366.8             | 7084.4 / 462.0                              | –                        | –                                   | –                               | –                        | passes |
+| ClickHouse | 4         | `'-'`    | 33.9              | 15.8      | 0.01                | 0                          | 137 of 139 | none           | 402.6 / 1177.3         | none                                       | –                       | –                       | –                     | –                          | 178.5 / 403.1             | 5879.2 / 1421.3                             | –                        | –                                   | –                               | –                        | passes |
 
 **The gate fails under the Postgres authority** at both process counts and in both profiles:
 every run answered two to nine writes `ADMISSION_CONTENDED` and passed 1% 503s on
@@ -1838,25 +1840,28 @@ spread over user ids 13% of the commits rolled back at 2 processes and 17% at 4;
 user id at `'-'`, 26% and 40%. Locking heads before advancing the generation would shorten a
 wait these runs did not see; it would not change what fails.
 
-**The ClickHouse control passes**: no 5xx answer, `memory.set` at 1.0 to 1.3 s p99, each
-slowed send holding its fence 178 to 187 ms at p50 and 793 ms at most, the slowest
-`memory.bulk_set` at 4.6 to 7.7 s, and 114 to 169 forgets a run. Its writes take no
+**The ClickHouse control passes**: no 5xx answer, `memory.set` at 1.2 to 1.3 s p99, each
+slowed send holding its fence 178 to 184 ms at p50 and 1.4 s at most, the slowest
+`memory.bulk_set` at 4.5 to 7.7 s, and 117 to 137 forgets a run. Its writes take no
 namespace-wide lock and reach no verdict again at commit: same-key writes wait on the key's
-fence, and a write takes one stripe of each refusal scope (a forget every stripe of its
-user's), so the slowed send holds back the writes that share a stripe with it and every
-forget of its user. With every user id at `'-'` a forget therefore waits for every write in
-flight in its org: `memory.delete` reached 4,191 and 3,187 ms at p99 in those runs, against
-1,531 and 1,651 ms with the writes spread, where under Postgres the `'-'` runs show no such
-rise. The gate bars no latency; narrowing a forget's exclusion to its own namespace and user
-id is the open follow-up the [release gates](../architecture/storage-authority.md#release-gates)
-name.
+fence, and a write takes one stripe of each refusal scope, so the slowed send holds back the
+writes that share a stripe with it. A forget takes every stripe of its user's scope, or of
+its namespace's at user id `'-'` (`refusals.fence_names`), and so waits for every write in
+flight there. The `'-'` rows ran with that rule. The two runs they replace, under
+`excluded_runs`, ran while a `'-'` forget took every stripe of the user scope and so waited
+for every `'-'` write of its org: `memory.delete` reached 4,191 and 3,187 ms at p99 there,
+against 2,446 and 1,925 ms now and 1,531 and 1,651 ms with the writes spread; under Postgres
+the `'-'` runs show no such rise. The narrower fence helps this profile because org01 and
+org02 write to several namespaces and a quarter of org00's writes go outside `main`. A fleet
+that writes to one namespace at `'-'` keeps the whole cost, since a forget's refusal binds
+every write there ([release gates](../architecture/storage-authority.md#release-gates)).
 
 A saturated host stalls statements unpredictably, which is why such a run gives no verdict.
-The run under `excluded_runs` in the same file, taken before the harness recorded the host's
-cores and memory stall, ran at a load of 33.5 on the 32 cores: a send held its fence 21.3 s, a
+The stall run under `excluded_runs`, taken before the harness recorded the host's cores and
+memory stall, ran at a load of 33.5 on the 32 cores: a send held its fence 21.3 s, a
 `memory.bulk_set` took 37.3 s, `memory.set` and `memory.search` each answered one
 `BACKEND_UNAVAILABLE`, and the run's window outlasted its 90 seconds by 22.6 s. No run in
-the table stalled: its slowest fence hold was under 0.8 s.
+the table stalled: its slowest fence hold was under 1.5 s.
 
 ```bash
 # Postgres: log_lock_waits=on, deadlock_timeout=200ms, log_timezone=UTC and the default

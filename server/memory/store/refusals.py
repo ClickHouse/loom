@@ -93,8 +93,13 @@ def fence_names(rows: Sequence[Mapping[str, Any]], *, forgetting: bool = False) 
         stripe = int.from_bytes(hashlib.sha256(encoded.encode()).digest()[:4]) % _STRIPES
         names.add(_name(_scope("org", org, ""), stripe))
         names.add(_name(_scope("namespace", org, ns), stripe))
-        user_scope = _scope("user_id", org, uid)
-        names.update(_name(user_scope, n) for n in (range(_STRIPES) if forgetting else [stripe]))
+        names.add(_name(_scope("user_id", org, uid), stripe))
+        if forgetting:
+            # A forget's refusal binds the writes of its namespace and user id, and each of
+            # them takes a stripe of both scopes. User id '-' is the default every agent
+            # shares across namespaces, so for it the namespace is the narrower scope.
+            whole = _scope("namespace", org, ns) if uid == "-" else _scope("user_id", org, uid)
+            names.update(_name(whole, n) for n in range(_STRIPES))
     return sorted(names)
 
 
