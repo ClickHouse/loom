@@ -219,18 +219,19 @@ async def test_a_private_candidate_is_readable_to_an_administrator_only(
 
 
 async def test_a_curators_run_id_is_never_readable(ch: RecordingCH) -> None:
-    """Fails when a run id of the shape the server keeps for a curator pass's own row is
-    looked up, or reads `readable`."""
-    assert await _read(["run:cur-1765000000", _trace("run", 2)]) == [
+    """Fails when a run id of a shape the server keeps for the curator's own rows, a
+    pass's or a request's, is looked up, or reads `readable`."""
+    assert await _read(["run:cur-1765000000", "run:curq-1765000000", _trace("run", 2)]) == [
+        ("run", (), "unavailable"),
         ("run", (), "unavailable"),
         ("run", ("r-2",), "readable"),
     ]
     [runs] = ch.statements(_RUNS)
     assert runs.params["pairs"] == [("n", "r-2")]
-    # A session whose only run is a curator pass's row holds no run a contrast names.
+    # A session whose only run is a row of the curator's holds no run a contrast names.
     await _read([_trace("contrast", 1)])
     [sessions] = ch.statements(_SESSIONS)
-    assert "NOT match(run_id, '^cur-[0-9]{10}$')" in sessions.sql
+    assert runs_store.NOT_A_CURATOR_ROW in sessions.sql
 
 
 async def test_a_copy_address_is_not_looked_up(ch: RecordingCH) -> None:

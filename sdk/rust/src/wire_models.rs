@@ -22593,6 +22593,26 @@ pub struct CuratorWithheldOpinion {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorRequest {
+    pub request_id: String,
+    pub state: String,
+    pub filed_at: String,
+    #[serde(default = "default_curator_request_asked")]
+    pub asked: Integer,
+    #[serde(default = "default_curator_request_answered")]
+    pub answered: Integer,
+    #[serde(default = "default_curator_request_calls")]
+    pub calls: Integer,
+    #[serde(default = "default_curator_request_usd")]
+    pub usd: Option<f64>,
+    #[serde(default = "default_curator_request_model")]
+    pub model: String,
+    #[serde(default = "default_curator_request_model_title")]
+    pub model_title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorOpinions {
     #[serde(default = "default_curator_opinions_items")]
     pub items: Vec<CuratorOpinion>,
@@ -22600,6 +22620,8 @@ pub struct CuratorOpinions {
     pub withheld: Vec<CuratorWithheldOpinion>,
     #[serde(default = "default_curator_opinions_unavailable")]
     pub unavailable: String,
+    #[serde(default = "default_curator_opinions_request")]
+    pub request: Option<CuratorRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79439,6 +79461,27 @@ fn default_curator_opinions_withheld() -> Vec<CuratorWithheldOpinion> {
 }
 fn default_curator_opinions_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_request_asked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_request_answered() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_request_calls() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_request_usd() -> Option<f64> {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_curator_request_model() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_request_model_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_opinions_request() -> Option<CuratorRequest> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_curator_status_output_opinions() -> Option<CuratorOpinions> {
     serde_json::from_str("null").expect("schema default")
