@@ -1948,6 +1948,8 @@ async def test_a_late_projections_edge_ends_when_a_bulk_retired_its_row(
     monkeypatch.setattr(projections, "write_entity_edges", _london_held)
     monkeypatch.setattr(edge_repair, "_end_edges_of", _fails_once)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", _newest_wins)
+    # A bulk write reads the policy from the namespace row it reads once.
+    monkeypatch.setattr(conflicts, "policy_from", lambda _ns_row: "newest_wins")
     written = naive_utc_now()
     london = await handle_memory_set(
         MemorySetInput(

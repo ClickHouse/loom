@@ -5422,6 +5422,10 @@ settings:
   # process (costly). [restart]
   # otel_census_scope: "leader"
 
+  # Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing
+  # record): a crash loses at most this much metering; read at each pass. [live]
+  # usage_meter_flush_interval_s: 60.0
+
   # Metric export cadence, seconds. Spans keep their own 3 s batch delay, which bounds
   # span loss at SIGTERM. [restart]
   # otel_metrics_export_interval_s: 60
@@ -5454,8 +5458,8 @@ settings:
   # otel_environment: "dev"
 
   # Comma-separated path regexes the FastAPI instrumentation opens no span for (health
-  # polls). "" = instrument every path but the sign-in routes (/oauth/ and
-  # /v1/connect/), which are always left out: their URLs carry codes. Call spans (an
+  # polls). "" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and
+  # /worker-connect/), which are always left out: their URLs carry codes. Call spans (an
   # HTTP op or an MCP `tools/call`) are still recorded on an excluded path. [restart]
   # otel_excluded_urls: "/v1/health"
 

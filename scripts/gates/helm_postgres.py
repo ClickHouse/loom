@@ -77,7 +77,7 @@ def check_configured(docs: list[dict[str, Any]], what: str) -> None:
         env = {e["name"]: e for e in container["env"]}
         assert env["LOOM_STORAGE_AUTHORITY"]["value"] == "postgres", (what, name)
         assert env["LOOM_PG_DURABILITY"]["value"] == "synchronous", (what, name)
-        sizes = WORKER_SIZES if name == "Deployment/loom-workers" else WEB_SIZES
+        sizes = WORKER_SIZES if name == "StatefulSet/loom-workers" else WEB_SIZES
         assert tuple(env[n]["value"] for n in SIZES) == sizes, (what, name)
         dsn = urlsplit(env["LOOM_PG_DSN"]["value"])
         assert dsn.password is None, f"{what}: {name}'s DSN carries a password"
@@ -135,21 +135,23 @@ FIGURE = "loom.clickhouse.com/pg-connections"
 
 
 def annotation(doc: dict[str, Any]) -> tuple[int, int]:
-    """A Deployment's figure and its pods' (`loom.clickhouse.com/pg-connections`)."""
+    """A workload's figure and its pods' (`loom.clickhouse.com/pg-connections`)."""
     pod = doc["spec"]["template"]["metadata"]["annotations"][FIGURE]
     return int(doc["metadata"]["annotations"][FIGURE]), int(pod)
 
 
 def figures(doc: dict[str, Any]) -> set[str]:
-    """The figure annotations a Deployment and its pod template carry."""
+    """The figure annotations a workload and its pod template carry."""
     template = doc["spec"]["template"]["metadata"]
-    found = {"Deployment"} if FIGURE in doc["metadata"].get("annotations", {}) else set()
+    found = {"workload"} if FIGURE in doc["metadata"].get("annotations", {}) else set()
     return found | ({"pod"} if FIGURE in template.get("annotations", {}) else set())
 
 
 def deployments(*args: str) -> dict[str, dict[str, Any]]:
     docs = render(*args)
-    return {d["metadata"]["name"]: d for d in docs if d.get("kind") == "Deployment"}
+    return {
+        d["metadata"]["name"]: d for d in docs if d.get("kind") in ("Deployment", "StatefulSet")
+    }
 
 
 def budgeted(budget: int, *args: str) -> tuple[str, ...]:
@@ -167,30 +169,34 @@ def check_budget() -> None:
     # webWorkers unset: 3 pods of MAX_WORKERS processes.
     unset = deployments(*CLOUD, *sets("webWorkers="))["loom"]
     assert annotation(unset) == (3 * MAX_WORKERS * 8, MAX_WORKERS * 8), annotation(unset)
-    # The cloud overlay: 3 pods of 2 processes and a workers pod, 61 in all; a rollout
-    # doubles it, a hook Job adds 8 and the operator reserve 16.
+    # The cloud overlay: 3 pods of 2 processes and two workers pods, 74 in all. A rollout
+    # adds the old web pods' 48 and no workers pod (the StatefulSet stops each before
+    # starting its replacement), a hook Job 8 and the operator reserve 16.
     cloud = deployments(*CLOUD, *sets("networkPolicy.enabled=false"))
     assert annotation(cloud["loom"]) == (48, 16), annotation(cloud["loom"])
-    assert annotation(cloud["loom-workers"]) == (13, 13), annotation(cloud["loom-workers"])
+    assert annotation(cloud["loom-workers"]) == (26, 13), annotation(cloud["loom-workers"])
     render(*budgeted(146))
     refused(
         "postgres.connectionBudget 145 is below 146: "
-        "2 x (web 48 + workers 13) + jobs 8 + operator 16",
+        "2 x web 48 + workers 26 + jobs 8 + operator 16",
         *budgeted(145),
     )
     # The analytics export is a second Job pod at the web values.
     refused("is below 154", *budgeted(153, *EXPORT))
     render(*budgeted(154, *EXPORT))
     # Autoscaling counts the most pods it may run; the surge never changes the count.
-    refused("web 96 + workers 13", *budgeted(146, "autoscaling.enabled=true"))
+    refused("2 x web 96 + workers 26", *budgeted(146, "autoscaling.enabled=true"))
     render(*budgeted(146, "strategy.rollingUpdate.maxSurge=3"))
     # A render without the cluster counts the old pods at postgres.previousConnections.
     refused(
-        "during this rollout: the running pods' 120 + (web 48 + workers 13) + jobs 8",
+        "during this rollout: the running pods' 120 + (web 48 + workers 26) + jobs 8",
         *budgeted(146, "postgres.previousConnections=120"),
     )
-    render(*budgeted(146, "postgres.previousConnections=61"))
-    # Without the workers Deployment, one web pod runs the child at the workers sizes:
+    render(*budgeted(146, "postgres.previousConnections=48"))
+    # The upgrade that replaces a workers Deployment also counts that Deployment's 13.
+    refused("is below 159 during this rollout", *budgeted(158, "postgres.previousConnections=61"))
+    render(*budgeted(159, "postgres.previousConnections=61"))
+    # Without the workers StatefulSet, one web pod runs the child at the workers sizes:
     # the Deployment counts it once, and no pod's own figure does.
     off = deployments(*CLOUD, *sets("workers.enabled=false"))
     assert annotation(off["loom"]) == (48 + 13, 16) and "loom-workers" not in off

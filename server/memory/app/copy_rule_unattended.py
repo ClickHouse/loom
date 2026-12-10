@@ -157,8 +157,11 @@ async def _made(
     """One run of `stored`, a rule whose schedule is live: its whole answer and the
     outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
     and an owner whose standing is not `ok` end the run before a memory is read. A rule
-    that selects more than one evaluation judges is refused, and any other failure of
-    the evaluation is the run's, recorded `failed` for the next run to try again."""
+    that selects more than one evaluation judges is refused, and so is one that holds
+    `served_to` while read receipts are off. Any other failure of the evaluation is the
+    run's, recorded `failed` for the next run to try again: `usage_unavailable` for a
+    rule that holds `served_to`, whose candidates are read through the receipts, so the
+    run never falls back to the conditions that remain."""
     body, readable = stored_conditions(str(stored["conditions"]))
     if not readable:
         # Never the conditions this build does know: they would select more.
@@ -175,10 +178,11 @@ async def _made(
         return _nothing(stored), "failed", "standing_unverified"
     if verdict != "ok":
         return _nothing(stored), "refused", verdict
+    conditions = CopyRuleConditions.model_validate(body)
     try:
         output = await copy_rules.evaluated(
             stored,
-            CopyRuleConditions.model_validate(body),
+            conditions,
             dry_run=False,
             scope=WHOLE_NAMESPACE,
             # The proposal names who authorized the copy, so the review that decides it
@@ -190,10 +194,14 @@ async def _made(
             ch=get_client(),
         )
     except Exception as e:  # a run that fails is recorded, so the rule is due again in an hour
-        if isinstance(e, ValidationError) and e.extra.get("reason") == "rule_too_wide":
+        refusal = e.extra.get("reason") if isinstance(e, ValidationError) else None
+        if refusal == "rule_too_wide":
             return _nothing(stored, truncated=True), "refused", "rule_too_wide"
+        if refusal == "usage_unavailable":
+            return _nothing(stored), "refused", "usage_unavailable"
         log.exception("copy rule %s: the unattended run failed", stored["rule_id"])
-        return _nothing(stored), "failed", "error"
+        code = "usage_unavailable" if conditions.served_to is not None else "error"
+        return _nothing(stored), "failed", code
     if not output.applied and (output.reasons or {}).get("deferred"):
         return output, "waiting", "deferred"
     return output, "ran", ""

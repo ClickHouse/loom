@@ -1546,9 +1546,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     to a run). The gate covers the roll forward only: after a rollback the rules stay stored, nothing reads
     them, and a namespace erasure N-1 runs leaves the rules stored in the erased
     namespace or reading from it (names, typed conditions and the owner's subject, no
-    memory value) until the erasure is run again on N. A condition a later build adds
-    makes a rule unreadable on this build, never wider: `list` serves it with
-    `readable: false` and `run` answers 422 before it reads a memory
+    memory value) until the erasure is run again on N. A condition a later build adds,
+    such as `served_to`, makes a rule unreadable on this build, never wider: `list`
+    serves it with `readable: false` and `run` answers 422 before it reads a memory
     ([copy rules](copy-rules.md#rolling-upgrades)).
     `tests/unit/test_copy_rule_ops.py` checks N's side, and the mixed-version gate does
     not check this rule.
@@ -3130,7 +3130,36 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `frontend/src/lib/trackerSources.test.ts` check N's side, and the mixed-version
      gate does not check this rule.
 
-170. **A worker source's selection is replaced, and the source is paused and refreshed**
+170. **A person-authorized worker account** (the source worker and the worker routes
+     file, no migration): N serves `POST /v1/worker-connect/start` and
+     `/v1/worker-connect/finish`, which call the worker's two authorization routes for a
+     profile the routes file marks `person_authorization`. A server one release behind
+     serves neither route (404), never calls the worker's authorization routes, and
+     refuses to load a routes file that holds the key. A worker one release behind
+     refuses to start on a configuration that holds an authorization block, and reads a
+     connection record a newer worker wrote for an authorized account as `unavailable`.
+     So every worker replica is upgraded first, then every server replica, and only then
+     are the block and the key added. Before a rollback the key is removed from the
+     routes file; accounts a person authorized stop reading on an older worker, and each
+     person connects again after it. `tests/unit/test_mcp_worker_route_config.py` and
+     `tests/integration/test_worker_authorize_routes.py` check the server's half,
+     `source_worker/tests/test_profile_authorization.py` and
+     `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
+     gate does not check this rule.
+
+171. **Each org's use is metered in `loom.usage_meter`** (migration 172, a new table, fed
+     by the ledger's and the cost accumulator's hooks): N-1 meters nothing, so while
+     both serve, the requests and the model spend that N-1 replicas serve are in no
+     meter row. A day is fully metered only when every process that served that day
+     ran migration 172 or later, which billing checks by reading every row of
+     `loom.instances` hourly ([billing](../operations/billing.md#rolling-upgrades)).
+     N-1 never reads the table, and its rows are counts with no content. A rollback
+     leaves the table and its rows; nothing writes to it until N serves again, and the
+     meter's metrics and alerts go silent with N's processes. No gate holds the rollout.
+     `tests/unit/test_usage_meter.py` checks N's side, and the mixed-version gate does
+     not check this rule.
+
+172. **A worker source's selection is replaced, and the source is paused and refreshed**
      (no migration): N's `knowledge.source.worker_preview` and
      `knowledge.source.worker_register` take `replaces` and write the new selection as
      the next version of the held row, with its selection generation advanced. A replica

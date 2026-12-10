@@ -112,6 +112,53 @@ def test_an_enrollment_verifier_is_the_workers_own_public_key(tmp_path) -> None:
             load_worker_routes(tmp_path / "routes.json")
 
 
+def _person_route(tmp_path, **changes) -> dict:
+    verifier = Ed25519PrivateKey.generate()
+    (tmp_path / "verifier.pem").write_bytes(
+        verifier.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    profiles = [
+        {"digest": "f" * 64, "modes": ["live"], "person_authorization": True},
+        {"digest": "e" * 64, "modes": ["live"]},
+    ]
+    route = {**_ROUTE, "enrollment_verifier_file": "verifier.pem", "profiles": {"org": profiles}}
+    return route | changes
+
+
+@pytest.mark.asyncio
+async def test_a_profile_entry_may_allow_a_persons_authorization(tmp_path) -> None:
+    _provision(tmp_path, Ed25519PrivateKey.generate(), _person_route(tmp_path))
+    (route,) = load_worker_routes(tmp_path / "routes.json")
+    # Off unless the entry says so, and carried to the profile the handlers read.
+    assert [profile.person_authorization for profile in route.profiles] == [True, False]
+    async with open_worker_routes((route,)) as routes:
+        allowed = routes.profile(route.worker_id, "org", "f" * 64)
+        other = routes.profile(route.worker_id, "org", "e" * 64)
+    assert allowed is not None and allowed.person_authorization
+    assert other is not None and not other.person_authorization
+    # The key is a boolean: a string is refused, as every other value of the file is.
+    wrong = _person_route(tmp_path)
+    wrong["profiles"]["org"][0]["person_authorization"] = "yes"
+    _provision(tmp_path, Ed25519PrivateKey.generate(), wrong)
+    with pytest.raises(ValueError, match=r"profiles\.\[org\]\.0\.person_authorization"):
+        load_worker_routes(tmp_path / "routes.json")
+
+
+def test_person_authorization_without_an_enrollment_verifier_is_refused(tmp_path) -> None:
+    # The account a person authorizes is linked through the worker's enrollment.
+    route = _person_route(tmp_path)
+    del route["enrollment_verifier_file"]
+    _provision(tmp_path, Ed25519PrivateKey.generate(), route)
+    with pytest.raises(ValueError, match="^invalid source worker route configuration in ") as e:
+        load_worker_routes(tmp_path / "routes.json")
+    assert "workers.0" in str(e.value)
+    # The same worker without the key loads.
+    for profile in route["profiles"]["org"]:
+        profile.pop("person_authorization", None)
+    _provision(tmp_path, Ed25519PrivateKey.generate(), route)
+    assert len(load_worker_routes(tmp_path / "routes.json")) == 1
+
+
 @pytest.mark.asyncio
 async def test_runtime_without_configuration_leaves_directory_disabled() -> None:
     async with source_worker_runtime(""):

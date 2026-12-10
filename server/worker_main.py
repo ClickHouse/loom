@@ -78,11 +78,13 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
 async def _drain() -> None:
     """The child's writes land before its client goes."""
     from server.clients import _http as _http_clients
-    from server.observability import get_emitter, langfuse_scores, otel
+    from server.observability import get_emitter, langfuse_scores, otel, usage_meter
 
     await boot.drain_writes()
     await langfuse_scores.drain(timeout_s=5.0)
     await get_emitter().stop()
+    # After the last model call, before the exporter's final export.
+    await usage_meter.drain()
     otel.shutdown()
     await _http_clients.aclose()
 

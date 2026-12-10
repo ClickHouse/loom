@@ -252,21 +252,38 @@ console.log(saved.rule.revision, saved.rule.enabled); // 1 false
 #### What a condition selects
 
 A memory is selected when it meets every condition the rule states. Any writer of the
-source namespace can make a memory meet a condition, except `verified`:
+source namespace can make a memory meet a condition, except `verified` and `served_to`:
 
-| Condition             | A memory meets it when                                                           | Who can make it so                                                 |
-| --------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `memory_type`         | Its type equals the value.                                                       | The writer who saves it.                                           |
-| `key_prefix`          | Its key starts with the value.                                                   | The writer who saves it.                                           |
-| `tags_all`            | It carries every tag listed.                                                     | Any writer of the source.                                          |
-| `tags_any`            | It carries at least one tag listed.                                              | Any writer of the source.                                          |
-| `pinned`              | It is pinned.                                                                    | Any writer of the source.                                          |
-| `verified`            | A person verified its current text, and that person is not the one who wrote it. | A person who writes to the source, other than the memory's writer. |
-| `updated_within_days` | It was last updated at most that many days ago.                                  | Any writer of the source, by saving it again.                      |
-| `agent`               | It is filed under that agent label.                                              | The writer who saves it, who chooses the label.                    |
+| Condition             | A memory meets it when                                                                             | Who can make it so                                                 |
+| --------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `memory_type`         | Its type equals the value.                                                                         | The writer who saves it.                                           |
+| `key_prefix`          | Its key starts with the value.                                                                     | The writer who saves it.                                           |
+| `tags_all`            | It carries every tag listed.                                                                       | Any writer of the source.                                          |
+| `tags_any`            | It carries at least one tag listed.                                                                | Any writer of the source.                                          |
+| `pinned`              | It is pinned.                                                                                      | Any writer of the source.                                          |
+| `verified`            | A person verified its current text, and that person is not the one who wrote it.                   | A person who writes to the source, other than the memory's writer. |
+| `updated_within_days` | It was last updated at most that many days ago.                                                    | Any writer of the source, by saving it again.                      |
+| `agent`               | It is filed under that agent label.                                                                | The writer who saves it, who chooses the label.                    |
+| `served_to`           | Its current text was served to at least that many readers other than its writer in that many days. | The source's readers, by reading it.                               |
 
 An edit ends a verification, since the verification names the text that was verified. A
 match selects a memory for a proposal: it approves nothing in the destination.
+
+`served_to` selects by use: only memories that other people's reads were served. It takes
+two numbers, `readers` (1 to 20) and `within_days` (1 to 90), and narrows a rule that
+states another condition:
+
+```json
+{ "tags_all": ["runbook"], "served_to": { "readers": 3, "within_days": 30 } }
+```
+
+A reader is the user a read ran as, else the token's subject, counted once however often
+they read. The memory's writer does not count, and neither does a read of an earlier text
+of the memory, so an edit starts the count again. The condition reads the source's
+[read receipts](../architecture/read-receipts.md), so it needs them on
+(`read_receipts_enabled`, the default): while they are off, a save that stores the
+condition and a preview and a run of such a rule are refused with `usage_unavailable`. A
+rule stored before they were turned off can still be paused.
 
 #### Preview a rule
 

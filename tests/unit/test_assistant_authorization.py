@@ -1133,3 +1133,33 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
             assert not (asyncio.all_tasks() - {asyncio.current_task()})
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_an_answer_is_billed_once_and_a_refused_one_not_at_all(
+    client, world, native_model, monkeypatch, streamed
+):
+    from server.assistant.app import routes
+    from server.observability import usage_meter
+
+    def ledgered(**kw: Any) -> None:
+        # The ledger's meter hook, inside the answer's own request bag.
+        usage_meter.count_request(
+            SimpleNamespace(
+                kind="request",
+                status_class="ok" if kw["success"] else "client",
+                slo_class=kw["slo_class"],
+                org=kw["identity"]["org"],
+            )
+        )
+
+    monkeypatch.setattr(routes, "emit_agent_event", ledgered)
+    http, _ = client
+    body = {"messages": QUESTION, "stream": streamed}
+    assert http.post(ROUTE, headers=HEADERS, json=body).status_code == 200
+    world.over_cap = True  # refused by the cost check after authorization
+    assert http.post(ROUTE, headers=HEADERS, json=body).status_code == 429
+    totals = {(org, meter): t.value for (org, _, meter), t in usage_meter._totals.items()}
+    # assistant.ask is not read-only, so an answer is a `write` request.
+    assert totals.pop((ORG, "requests.write")) == 1
+    assert set(totals) == {(ORG, "provider.cost_nano_usd")}
