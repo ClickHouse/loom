@@ -533,6 +533,9 @@ async def test_grep_keeps_visible_lessons_ahead_of_ineligible_links(
 
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     monkeypatch.setattr(settings, "code_result_lessons_paths", 2)
+    # The order of the files is under test, not the wall-clock bound of the lessons
+    # read: a read cut by it keeps the first two files, the hidden one among them.
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 30.0)
     prior, first, last = ("src/a.py", "src/b.py", "src/c.py")
     sources = {
         prior: "def file_helper():\n    return 'payload_marker'\n",
