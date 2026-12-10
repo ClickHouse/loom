@@ -448,14 +448,22 @@ class RunClient:
         since: datetime | str | None = None,
         until: datetime | str | None = None,
         limit: int = 10,
+        run_namespaces: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """The revisions of one memory, document or skill of the agent's
         namespace that reads were served in [`since`, `until`) (30 days up to
         now by default, at most 190), newest served first: `found`, `revisions`
         (each with `versions`, `written_at`, `comparable`, `revision_recorded`,
-        the served times, `receipts`, `runs`, `session_runs`, `readers` and a
-        `statement`), `revisions_total`, `truncated` and `statement`. `key` is
-        the memory key, the document's source URI or the skill's name."""
+        the served times, `receipts`, `runs`, `session_runs`, `readers`, the
+        runs that read it and a `statement`), `revisions_total`, `truncated`
+        and `statement`. `key` is the memory key, the document's source URI or
+        the skill's name.
+
+        Of a revision's `runs`, `runs_readable` have a row in the namespace or
+        in `run_namespaces` (each needs `viewer`; `@me` is the end user's
+        personal collection), counted by grade in `grades`, by reliance in
+        `reported`, `retrieved_only` and `reliance_unknown`, and listed in
+        `runs_listed`; `runs_elsewhere` and `runs_ambiguous` count the rest."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -466,6 +474,8 @@ class RunClient:
         for name, at in (("since", since), ("until", until)):
             if at is not None:
                 payload[name] = at.isoformat() if isinstance(at, datetime) else at
+        if run_namespaces:
+            payload["run_namespaces"] = list(run_namespaces)
         return await self._agent.transport.post("/v1/run.revision_runs", payload)
 
     async def list(
