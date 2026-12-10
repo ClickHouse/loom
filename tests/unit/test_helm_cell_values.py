@@ -1,5 +1,5 @@
-"""The cell overlay: git mirrors on the workers pods only, the cell's settings, and the
-refusals beside `workers.keepsMirrors` (`scripts/gates/helm_cell_values.py`)."""
+"""The cell overlay: git mirrors cloned on the workers pods only, the cell's settings, and
+the refusals beside `cache.cloneMirrors` (`scripts/gates/helm_cell_values.py`)."""
 
 from __future__ import annotations
 
@@ -18,17 +18,26 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_only_the_workers_pods_keep_git_mirrors_on_a_cell() -> None:
+def test_the_cell_values_gate_passes() -> None:
     helm_cell_values.main()
 
 
+@pytest.mark.parametrize("overlays", [helm_cell_values.CELL, helm_cell_values.CLICKHOUSE_ONLY_CELL])
 def test_the_cell_settings_file_loads_without_an_unknown_key(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, overlays: tuple[str, ...]
 ) -> None:
     path = tmp_path / "loom.yaml"
-    path.write_text(helm_cell_values.cell_settings_file())
+    path.write_text(helm_cell_values.cell_settings_file(overlays))
     with caplog.at_level(logging.WARNING, logger="server.settings._file"):
         values = read_settings_file(str(path), set(Settings.model_fields))
     assert not caplog.records, caplog.text
     assert values["self_signup"] == "off" and values["self_signup_new_org"] is False
     Settings.model_validate(values)
+
+
+def test_a_cell_that_names_no_bucket_refuses_to_start(tmp_path: Path) -> None:
+    path = tmp_path / "loom.yaml"
+    path.write_text(helm_cell_values.cell_settings_file(bucket=""))
+    values = read_settings_file(str(path), set(Settings.model_fields))
+    with pytest.raises(ValueError, match="needs LOOM_DOCUMENT_S3_BUCKET"):
+        Settings.model_validate(values)

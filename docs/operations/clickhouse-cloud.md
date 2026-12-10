@@ -129,21 +129,33 @@ service's `max_connections` leaves for Loom. Raising `webWorkers` needs
 ## A cell of a multi-org deployment
 
 A cell that holds many orgs behind `loom router serve` ([cells](../architecture/cells.md))
-adds `deploy/helm/loom/values-cell.yaml` over the two overlays, as its header shows. The
-cell's name and the router's URL are set per cell ([attaching a cell](cell-attach.md)).
+adds `deploy/helm/loom/values-cell.yaml` over the two overlays, as its header shows, and
+names its bucket with `--set settingsFile.document_s3_bucket=...`: the overlay leaves it
+empty, so a cell installed without one refuses to start. The cell's name and the router's
+URL are set per cell ([attaching a cell](cell-attach.md)). A ClickHouse-only deployment
+that holds many orgs with no router
+([with no router](../architecture/cells.md#with-no-router)) takes the overlay over the EKS
+one alone; the router's limit and the Postgres parameter below do not apply to it.
 
-Each value bounds what an org costs the cell. ClickHouse advises keeping a table under
-about 1,000 partitions, and the tenant tables partition by org; `chunk_vectors` partitions
-by namespace too, so `knowledge_vector_index_max_namespaces_per_org: 1` keeps it at one
-partition an org ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)).
+ClickHouse advises keeping a table under about 1,000 partitions, and most tenant tables
+partition by org. `chunk_vectors` partitions by namespace too, so
+`knowledge_vector_index_max_namespaces_per_org: 1` keeps it at one partition an org;
+`memory_vectors` holds no partition while `memory_vector_index_max_namespaces_per_org`
+keeps its default, 0 ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)).
+`shared` and `working_memory` partition by `(org, namespace)`, and no value here bounds
+them: each namespace that holds a row is a partition, so 500 orgs with three namespaces
+that share memory give `shared` 1,500. Watch their partition counts in `system.parts`:
+they pass the advice first where orgs keep many namespaces.
+
 Originals go to the bucket, so no ClickHouse backup carries their bytes: the pod role needs
 S3 rights on `document_s3_prefix`, and the bucket versioning with a
 `NoncurrentVersionExpiration` rule ([backup and
 recovery](backup-and-recovery.md#the-portable-dump)). Sign-up stays off, both for
-namespaces and for new orgs: an org a sign-up makes takes a placement no operator chose,
-and the placement limit below is what keeps the org-partitioned tables within the advice
-([storage layout](../architecture/storage-layout.md#cells)). `workers.keepsMirrors` keeps
-the git mirrors on the workers pods' claims, so a rollout of the web pods loses no clone
+namespaces and for new orgs: an org a sign-up makes is one no operator chose, and the org
+count is what keeps the org-partitioned tables within the advice, on a cell through the
+placement limit below ([storage layout](../architecture/storage-layout.md#cells)).
+`cache.cloneMirrors: false` leaves the git mirrors to the workers pods' claims, so a rollout
+of the web pods loses no clone
 ([cache and git mirrors](kubernetes.md#cache-and-git-mirrors)).
 
 Two settings are not the chart's. After attach, bound the cell at half of that advice with
@@ -161,12 +173,13 @@ Loom's role cannot set it ([vacuum and wraparound](postgres.md#vacuum-and-wrapar
 
 A fresh cell installs with the overlay at once. A deployment that already serves takes the
 bucket in two upgrades ([rolling upgrades](../architecture/rolling-upgrades.md), rule 9):
-first one with the bucket settings and `document_object_store: clickhouse`, so every
-replica can read and erase bucket objects, then, once that rollout has finished, one with
-`s3`. A replica without the bucket answers a new original's download 410, and in a user's
-erasure deletes its row but not its object. `loom knowledge migrate-originals` moves the
-older originals afterwards ([where originals are
-stored](../features/knowledge.md#where-originals-are-stored)).
+first one with the overlay, the bucket and
+`--set settingsFile.document_object_store=clickhouse`, so every replica can read and erase
+bucket objects, then, once that rollout has finished, one without that override, which
+leaves the overlay's `s3`. A replica without the bucket answers a new original's download
+410, and in a user's erasure deletes its row but not its object.
+`loom knowledge migrate-originals` moves the older originals afterwards
+([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
 
 ## Rotating the password and the CA
 

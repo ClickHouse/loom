@@ -287,6 +287,11 @@ securityContext:
 cache:
   volume: emptyDir
   sizeLimit: 20Gi
+  # false: the web pods clone no git mirror, at boot or on a read, and only the workers
+  # pods do, on claims that outlive a rollout. Needs `workers.enabled`. A web pod's
+  # history read then answers without a mirror unless `ephemeral.dataSourceRef` brought
+  # one (docs/operations/kubernetes.md#cache-and-git-mirrors).
+  cloneMirrors: true
   ephemeral:
     storageClassName: ""
     size: 50Gi
@@ -348,10 +353,6 @@ workers:
   # LOOM_CODE_SCIP_CLANG_JOBS on the workers pods (a web pod that leads the
   # workers runs 1); 0 = half the node's CPUs, which the memory limit rarely covers.
   scipClangJobs: 4
-  # true: the web pods keep no git mirrors and only the workers pods clone them, so a
-  # rollout loses no clone. Needs `enabled`. A web pod's history read then answers
-  # without a mirror (docs/operations/kubernetes.md#cache-and-git-mirrors).
-  keepsMirrors: false
   # Each workers pod's claim at /app/var: git mirrors, a checkout and build tree per
   # compiler tier, the Go module cache and instance transfer scratch. It outlives rollouts
   # and is deleted with its pod's ordinal on a scale-down, or with the StatefulSet. Fixed at

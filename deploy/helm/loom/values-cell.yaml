@@ -1,11 +1,13 @@
-# A cell that holds many orgs, in a deployment behind `loom router serve`
+# A deployment that holds many orgs: a cell behind `loom router serve`
 # (docs/architecture/cells.md), on the EKS and ClickHouse Cloud overlays
 # (docs/operations/clickhouse-cloud.md#a-cell-of-a-multi-org-deployment):
 #   helm install loom deploy/helm/loom -f deploy/helm/loom/values-eks.yaml \
 #     -f deploy/helm/loom/values-clickhouse-cloud.yaml \
 #     -f deploy/helm/loom/values-cell.yaml \
 #     --set publicBaseUrl=https://loom.example.com --set clickhouse.host=... \
-#     --set postgres.host=...
+#     --set postgres.host=... --set settingsFile.document_s3_bucket=...
+# A ClickHouse-only deployment with no router (docs/architecture/cells.md#with-no-router)
+# takes it over the EKS overlay alone, without the Cloud overlay and postgres.host.
 # LOOM_CELL and the router URL are set per cell (docs/operations/cell-attach.md), not here.
 # Platform sign-in keeps its default: a JIT user lands in the one org that
 # env.LOOM_OIDC_JIT_ORG names.
@@ -16,15 +18,17 @@ settingsFile:
   knowledge_vector_index_max_namespaces_per_org: 1
   # Originals' bytes in the bucket rather than in ClickHouse rows and their backups.
   document_object_store: s3
-  # A placeholder, like postgres.host in the Cloud overlay.
-  document_s3_bucket: loom-originals-example
+  # Empty on purpose: the server refuses to start until the install names the bucket.
+  document_s3_bucket: ""
   document_s3_region: us-east-1
-  # Off for namespaces and new orgs: the operator places each org, so the cell's
-  # placement limit holds (docs/operations/clickhouse-cloud.md).
+  # Off for namespaces and new orgs: an operator makes each org, so the org count stays
+  # what the operator chose (docs/operations/clickhouse-cloud.md).
   self_signup: "off"
   self_signup_new_org: false
 
 workers:
   enabled: true
-  # A web pod's mirrors go with the pod; the workers pods' claims keep theirs.
-  keepsMirrors: true
+
+cache:
+  # The workers pods' claims keep the git mirrors across rollouts; a web pod's go with it.
+  cloneMirrors: false
