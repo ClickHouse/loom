@@ -138,6 +138,37 @@ async def test_selection_writes_nothing_while_a_process_below_the_migration_is_l
     assert w.calls == []
 
 
+async def test_selection_writes_nothing_for_an_org_that_is_not_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A suspended org keeps its index and its rows as they are; another org is chosen."""
+    w = _Writes(monkeypatch)
+    w.sizes = [*w.sizes, *_sizes(("held", "big", 900))]
+    w.states = [*w.states, SimpleNamespace(org="held", namespace="old", method=vi.HNSW)]
+
+    async def refused() -> list[str]:
+        return ["held"]
+
+    monkeypatch.setattr(app.org_registry, "work_refused", refused)
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(app.org_registry, "_holds", False)
+    assert await app.select() == {"hnsw": 1, "brute_force": 1, "size": 2}
+    assert all(call[1] != "held" for call in w.calls[1:])
+
+
+async def test_selection_writes_nothing_behind_a_shut_cell_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _Writes(monkeypatch)
+
+    async def shut() -> None:
+        return None
+
+    monkeypatch.setattr(app.org_registry, "work_refused", shut)
+    assert await app.select() == {}
+    assert w.calls == []
+
+
 async def test_selection_does_not_run_while_the_index_is_turned_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

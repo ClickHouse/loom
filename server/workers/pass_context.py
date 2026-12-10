@@ -149,6 +149,7 @@ def of(context: contextvars.Context) -> PassContext | None:
 
 def clear() -> None:
     _current.set(None)
+    org_registry.clear_pass()
 
 
 def note_failure(exc: BaseException, what: str = "") -> None:

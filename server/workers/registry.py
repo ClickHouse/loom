@@ -954,6 +954,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "memory_vector_index": _picks(
+        ("server.memory.app.vector_index_build.select", "server.core.vectors.index.build.run_once")
+    ),
     "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
     "code_embed_recovery": _picks(
         "server.code.workers.embed_recovery._run",

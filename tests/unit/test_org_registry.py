@@ -1455,6 +1455,25 @@ async def test_a_pass_run_inside_a_request_leaves_its_warnings_behind(
     assert [w.split(":")[0] for w in warned] == ["code_ingest", "-"]
 
 
+@pytest.mark.asyncio
+async def test_a_cleared_pass_leaves_no_worker_on_later_warnings(
+    serving: _Orgs, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`pass_context.clear` after `begin` unbinds the pass, so a later item is not
+    charged to it or silenced as already warned."""
+    from server.workers import pass_context
+
+    serving.required = True
+    assert await cell.refresh()
+    with caplog.at_level("WARNING", logger=org_registry.__name__):
+        pass_context.begin("code_ingest")
+        assert not org_registry.takes_work("gone", [])
+        pass_context.clear()
+        assert not org_registry.takes_work("gone", [])
+    warned = [r.getMessage() for r in caplog.records if "no live registry row" in r.getMessage()]
+    assert [w.split(":")[0] for w in warned] == ["code_ingest", "-"]
+
+
 def test_a_clickhouse_pick_binds_a_long_list_in_several_parameters() -> None:
     from server.core import ch_params
 

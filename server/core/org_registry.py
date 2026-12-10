@@ -306,6 +306,11 @@ def end_pass(token: contextvars.Token[tuple[str, set[str]] | None]) -> None:
     _pass.reset(token)
 
 
+def clear_pass() -> None:
+    """Unbind any pass bound to the current task, for a caller that kept no token."""
+    _pass.set(None)
+
+
 def _warn_missing(org: str) -> None:
     """One warning per org per pass for an item of an org with no live row: rows a deleted
     org left, which only `loom org erase` removes."""
