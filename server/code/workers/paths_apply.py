@@ -259,8 +259,9 @@ async def _fail_unowned(
     or turned local, since the upload): nothing applies them. They are failed under the
     namespace's lease, each as it is then (`_next_ready`): a worker that still applies
     one holds the lease, and would write the row it has in memory over the failed one.
-    Before each one the pass asks whether the org still takes work: an org suspended
-    since the visit began has no further batch failed, and the rest stay ready.
+    Before each one is read, and again once it is read, the pass asks whether the org
+    still takes work: an org suspended since the visit began has no further batch
+    failed, and the rest stay ready.
 
     The entry's state is left as it is. It names a batch from right before that
     batch's first write to the index (`SHIPMENT_UNFINISHED_KEY`), so the rounds that a
@@ -270,8 +271,8 @@ async def _fail_unowned(
         if not org_registry.takes_work(org, refused):
             return  # its org was suspended since the visit began: the rest waits
         batch = await _next_ready(repo, org, ns, refused)
-        if batch is None:
-            return
+        if batch is None or not org_registry.takes_work(org, refused):
+            return  # none left, or its org was suspended while the batch was read
         await repo.write_paths_batch(
             batch,
             status="failed",
@@ -296,7 +297,9 @@ async def _apply_owned(
     is spent no further batch is read. One that a later batch has overtaken is failed,
     on its row alone, since the index is at the later shipment and nothing is wrong
     with it. A batch that is not taken yet waits, and ends the namespace for this pass,
-    while the fleet does not take shipments (`_fleet_takes`)."""
+    while the fleet does not take shipments (`_fleet_takes`). Whether the org still
+    takes work is asked before each batch is read and again once it is read, before
+    the batch is taken or failed: a refused org's batch stays as it is."""
     org, ns = cfg.org, cfg.namespace
     counters: dict[str, int] = {}
     if not org_registry.takes_work(org, refused):
@@ -314,8 +317,11 @@ async def _apply_owned(
             break
         if not batch["cursor"] and not await _fleet_takes(result):
             break  # the batches after it follow it
+        overtaken = await _overtaken(repo, batch)
+        if not org_registry.takes_work(org, refused):
+            break  # its org was suspended while the batch was read: it stays as it is
         taken.add(str(batch["batch_id"]))
-        if await _overtaken(repo, batch):
+        if overtaken:
             await repo.write_paths_batch(batch, status="failed", error=_OVERTAKEN)
             result.batches_failed += 1
             continue

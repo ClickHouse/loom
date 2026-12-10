@@ -2973,6 +2973,43 @@ async def test_an_org_suspended_before_its_entry_is_read_has_nothing_written(
     assert (env.store.batch(ready)["status"], env.store.batch(ready)["cursor"]) == ("pending", "")
 
 
+@pytest.mark.parametrize("entry", ["external", "gone"])
+async def test_an_org_suspended_while_its_ready_batch_is_read_has_the_batch_left_as_it_is(
+    env: Any, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """The org is suspended while the read of a namespace's ready batch is in flight,
+    for an entry that takes shipments (the batch would be taken) and for a namespace
+    with no externally indexed entry (the batch would be failed). The batch is left as
+    it is: pending, with no cursor and no error. Once the org is active the next pass
+    applies or fails it."""
+    ns = NS if entry == "external" else "code-here"
+    with repos.derived_once():
+        head, payloads = kit.parts([_file("src/a.py", "f")], cfg=_cfg(ns))
+    env.store.stage(_id(1), head, payloads, ns=ns, at=1)
+    suspended: set[str] = set()
+    _suspend(monkeypatch, suspended)
+    ready = env.store.pending_paths_batches
+
+    async def suspended_as_it_reads(org: str = "", ns: str = "", **page: Any) -> Any:
+        if ns:  # the read under the lease
+            suspended.add(org)
+        return await ready(org, ns, **page)
+
+    with monkeypatch.context() as during:
+        during.setattr(env.store, "pending_paths_batches", suspended_as_it_reads)
+        result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.errors) == (0, 0, [])
+    row = env.store.batch(_id(1), ns=ns)
+    assert (row["status"], row["cursor"], row["error"]) == ("pending", "", "")
+    assert env.store.state == {}
+
+    suspended.clear()
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (
+        (1, 0) if entry == "external" else (0, 1)
+    )
+
+
 async def test_a_batch_cut_by_the_pass_ends_its_namespace_for_the_pass(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
