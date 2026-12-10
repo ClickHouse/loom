@@ -149,3 +149,40 @@ def test_cut_to_fit_gives_every_item_a_line_inside_the_budget() -> None:
     none = cut_to_fit([long, other], calls, char_budget=160)
     assert [item.text for item in none] == ["", ""]
     assert pack_evidence(none, char_budget=160).rendered == ""
+
+
+def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
+    """Fails when the space a text ends with is counted as cut from its line: a final
+    line break prints nothing, so the line stays longer than its share and the item
+    after it is left out. Fails too when a text that fits without that space is cut."""
+    short = EvidenceItem("memory:ns/short", "A short line.", score=0.8)
+    for end in ("\n", "\r\n", "\r\n\r\n", "\n\n\n"):
+        long = EvidenceItem("memory:ns/long", "x" * 900 + end, score=0.9)
+        for call, mark in (
+            ("", "[cut here]"),
+            ("g(long)", "[cut here: g(long) reads the whole record]"),
+        ):
+            fitted = cut_to_fit([long, short], [call, ""], char_budget=600)
+            packed = pack_evidence(fitted, char_budget=600)
+            first, second = packed.rendered.splitlines()
+            assert first.startswith("- [memory:ns/long] xxx") and first.endswith(f"x {mark}")
+            assert second == "- [memory:ns/short] A short line."
+            assert len(packed.rendered) == 600 and packed.truncated is False
+
+    # A cut that falls among the line breaks inside a text ends at the text before them.
+    inside = EvidenceItem("memory:ns/long", "x" * 481 + "\r\n" * 40 + "y" * 900, score=0.9)
+    packed = pack_evidence(cut_to_fit([inside, short], ["", ""], char_budget=600), char_budget=600)
+    assert packed.rendered.splitlines() == [
+        f"- [memory:ns/long] {'x' * 481} [cut here]",
+        "- [memory:ns/short] A short line.",
+    ]
+
+    # Only the space at its end is over the share: the text is whole, with no mark.
+    spaced = EvidenceItem("memory:ns/long", "x" * 540 + "\n" * 5, score=0.9)
+    packed = pack_evidence(
+        cut_to_fit([spaced, short], ["g(long)", ""], char_budget=600), char_budget=600
+    )
+    assert packed.rendered.splitlines() == [
+        f"- [memory:ns/long] {'x' * 540}",
+        "- [memory:ns/short] A short line.",
+    ]

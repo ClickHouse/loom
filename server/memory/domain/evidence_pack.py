@@ -131,8 +131,9 @@ def cut_to_fit(
     line longer than its share of the budget (`_shares`) has its text cut and ends with
     the mark that names its call of `calls`, the one that reads its whole record, or
     with the bare mark where that call is "" or its mark leaves the share no text: the
-    label names the record. An item whose share holds no text beside its label and the
-    bare mark has an empty text, which `pack_evidence` leaves out."""
+    label names the record. A line that fits without the space its text ends with loses
+    that space and has no mark. An item whose share holds no text beside its label and
+    the bare mark has an empty text, which `pack_evidence` leaves out."""
     said = _opening([_state(item) for item in items], any(item.changed_in for item in items))
     lines = [_line(item) for item in items]
     # Each opening sentence and each line but the last ends with the newline that joins it.
@@ -142,6 +143,12 @@ def cut_to_fit(
         items, calls, lines, _shares([len(line) for line in lines], room), strict=True
     ):
         if len(line) <= share:
+            fitted.append(item)
+            continue
+        # The space a text ends with is given up before any of the text, and is measured
+        # with it gone: a line break that ends a line prints nothing (`one_item`).
+        item = replace(item, text=item.text.rstrip())
+        if len(_line(item)) <= share:
             fitted.append(item)
             continue
         for rest_call in dict.fromkeys([item.rest_call or call, ""]):
