@@ -1785,6 +1785,17 @@ passes runs before the leg enters the lane, and the tracker binding gate its his
 op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
 are never refused as best-effort work.
 
+A read its caller cuts at a deadline of its own runs in a `stops_when_cut()` block. A
+cancelled task closes its statement's connection, and ClickHouse stops a statement whose
+client is gone only when the statement is read-only: the driver sets
+`cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read
+sent without `readonly` runs on to its class deadline after its slot was released. A read of
+the block is sent with `readonly = 2`, the level at which a statement still carries its own
+settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
+whether `n` slots are free and no statement waits for one. The reads of a search's taken-up
+namespaces use both ([`namespace_scope: taken_up`](../features/memory/search-and-ask.md#filters-and-scope)):
+they start only with room, and the dense read of each namespace stops when it is cut.
+
 The review brief's stored sections wait where `lead` is refused: their reads are the brief's
 answer, while `lead`'s are extras. They start more statements at once than a process's pool
 holds, so they run in the pool's share (`bulk_share()`): half the pool per process, at least

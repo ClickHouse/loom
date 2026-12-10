@@ -18,7 +18,8 @@ same count (`vector_rows`, finding `namespace_over_scan_ceiling`).
 The same count bounds a memory.search or memory.search_trace that reads the whole
 namespace: past `search_scope_ceiling_rows` it answers 422 SCOPE_TOO_LARGE (`refuse_search`).
 The search never waits for the count either, so a process's first such search, or one after
-a failed count, serves."""
+a failed count, serves. A search with `namespace_scope: taken_up` leaves a taken-up namespace
+past the same ceiling unread, on the same kept count (`past_search_ceiling`)."""
 
 from __future__ import annotations
 
@@ -116,15 +117,30 @@ def flag_write(org: str, namespace: str) -> None:
         )
 
 
+def _past_search_ceiling(org: str, namespace: str) -> tuple[int, int] | None:
+    """The kept count of the namespace's vector rows and `search_scope_ceiling_rows` when
+    the count is past the ceiling; None with the ceiling off or no count yet."""
+    ceiling = int(settings.search_scope_ceiling_rows)
+    if ceiling <= 0:
+        return None
+    rows = _kept_rows(org, namespace)
+    return (rows, ceiling) if rows is not None and rows > ceiling else None
+
+
+def past_search_ceiling(org: str, namespace: str) -> bool:
+    """Whether the kept count of the namespace's vector rows is past
+    `search_scope_ceiling_rows`, for a read beside a search that leaves such a namespace
+    out; no count yet reads it."""
+    return _past_search_ceiling(org, namespace) is not None
+
+
 def refuse_search(org: str, namespace: str) -> None:
     """Raise SCOPE_TOO_LARGE when the kept count of the namespace's vector rows is past
     `search_scope_ceiling_rows`. The caller decides that its search reads the whole
     namespace; no count yet serves."""
-    ceiling = int(settings.search_scope_ceiling_rows)
-    if ceiling <= 0:
-        return
-    rows = _kept_rows(org, namespace)
-    if rows is not None and rows > ceiling:
+    past = _past_search_ceiling(org, namespace)
+    if past is not None:
+        rows, ceiling = past
         raise ScopeTooLargeError(
             f"The namespace holds more than {ceiling:,} vector rows, too many to search whole. "
             "Narrow the search with read_scope (own_user with user_id, own_session with "

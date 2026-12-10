@@ -164,9 +164,10 @@ says what taking a namespace up is).
   (`recency_pool_weight`) do not apply to its rows: a namespace's rows are ranked by
   similarity alone. No model is called and the query is not embedded again.
   `namespaces_searched` names the addressed namespace and then each taken-up namespace
-  whose read completed; `namespaces_skipped` names the ones after the third. A taken-up
-  namespace past the fan-out cap (`LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES`) is not
-  read and not named. The three hits with the highest similarity are answered.
+  whose read completed; `namespaces_skipped` names the ones after the third, and those
+  of the first three past the scope ceiling (below). A taken-up namespace past the
+  fan-out cap (`LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES`) is not read and not named.
+  The three hits with the highest similarity are answered.
 - **What drops a hit.** Its namespace's own verdict abstains; its similarity is below
   that namespace's abstain threshold; its current row is graded `high`, redacted,
   expired, no longer live, not an accepted row (a proposal, a rejected, superseded or
@@ -194,9 +195,25 @@ says what taking a namespace up is).
   [codes-first read](../../architecture/clickhouse.md#vector-storage) rescores its
   candidates on their full vectors. Its cost therefore grows with the namespace's rows
   and with the embedding dimension, and a namespace that does not answer in time on
-  the deployment's ClickHouse is left out as above. The scope ceiling
-  (`LOOM_SEARCH_SCOPE_CEILING_ROWS`) judges the addressed namespace alone: a taken-up
-  namespace past it is still read, and is left out when it does not answer in time.
+  the deployment's ClickHouse is left out as above. A namespace's read that is cut
+  stops on ClickHouse within a second of the cut: it is sent
+  [read-only](../../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes),
+  so ClickHouse stops it when the server closes its connection, and it does not scan
+  on to the read deadline (`LOOM_CH_TIMEOUT_READ_S`).
+- **Past the scope ceiling.** A taken-up namespace that holds more vector rows than
+  the scope ceiling (`LOOM_SEARCH_SCOPE_CEILING_ROWS`) is not read: its read would be
+  cut at every search. `namespaces_skipped` names it, and `degraded` does not, since
+  no read failed. The count is the one the ceiling keeps for a search of that
+  namespace itself, counted beside a search and kept for
+  `LOOM_NAMESPACE_SCAN_SIZE_TTL_S`, so a namespace with no count yet is read.
+- **Under a full pool.** The taken-up reads take slots of the server's ClickHouse pool
+  (`LOOM_CH_POOL_MAXSIZE`) beside the home search's statements, and start only when
+  the pool has room: the read of which namespaces were taken up when two slots are
+  free and no statement waits for one, the namespaces' reads when two slots a
+  namespace are. Otherwise they are not sent, so they take no place in the pool's
+  queue ahead of a home statement, and `degraded` names what was left unread
+  (`taken_up_unread`, or `taken_up_namespace_dropped` for each namespace). A read that
+  started holds its slots until it answers or is cut.
 - **Who gets none.** A token bounded to one user or session, a request whose
   `read_scope` is below `namespace`, a request whose `scope` is `shared`, and a request
   for a parked `page`. A request that sends a time field with the value is refused with

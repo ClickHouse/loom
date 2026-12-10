@@ -406,6 +406,51 @@ async def test_slot_gate_fails_fast_with_503_and_counts_waiters(
     assert [key for k, key, _s in fake.calls if k == "query"] == ["SELECT slow 1"]
 
 
+async def _until(condition: Any) -> None:
+    """Wait for `condition`, failing in 2 s rather than hanging."""
+    async with asyncio.timeout(2):
+        while True:
+            if condition():
+                return
+            await asyncio.sleep(0.001)
+
+
+async def test_pool_has_room_counts_free_slots_and_refuses_behind_a_waiter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when optional work is told that the pool has room for statements that would
+    wait for a slot: more than are free, or any while another statement waits."""
+    fake = _FakeAsync(plan={"SELECT slow": [0.3, 0.3, 0.3]})
+    c = _client(monkeypatch, fake, ch_pool_maxsize=2, ch_pool_wait_ms=500, ch_timeout_read_s=30.0)
+    assert ch_mod.pool_has_room(2) and not ch_mod.pool_has_room(3)
+    holders = [asyncio.create_task(c.query_all("SELECT slow 1"))]
+    await _until(lambda: ch_mod.pool_reading()["in_use"] == 1)
+    assert ch_mod.pool_has_room(1) and not ch_mod.pool_has_room(2)
+    holders += [asyncio.create_task(c.query_all(f"SELECT slow {n}")) for n in (2, 3)]
+    await _until(lambda: ch_mod.pool_reading()["waiters"] == 1)
+    assert not ch_mod.pool_has_room(0)
+    await asyncio.gather(*holders)
+    assert ch_mod.pool_has_room(2)
+    # With the gate off no statement waits for a slot.
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 0)
+    assert ch_mod.pool_has_room(1000)
+
+
+def test_a_read_in_a_stops_when_cut_block_is_sent_read_only() -> None:
+    """Fails when a read of the block lacks `readonly = 2`, without which ClickHouse does
+    not stop a statement whose client closed its connection, when a write of the block
+    carries it and is refused, or when it outlives the block."""
+    write = "INSERT INTO loom.t (a) VALUES (1)"
+    assert "readonly" not in ch_mod.statement_settings("SELECT 1")
+    with ch_mod.stops_when_cut():
+        assert ch_mod.statement_settings("SELECT 1")["readonly"] == 2
+        assert ch_mod.statement_settings("WITH 1 AS a SELECT a")["readonly"] == 2
+        assert "readonly" not in ch_mod.statement_settings(write)
+        # The caller's own value stands.
+        assert ch_mod.statement_settings("SELECT 1", {"readonly": 1})["readonly"] == 1
+    assert "readonly" not in ch_mod.statement_settings("SELECT 1")
+
+
 async def test_best_effort_work_holds_its_kinds_slots_and_never_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
