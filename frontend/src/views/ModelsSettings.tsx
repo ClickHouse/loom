@@ -172,7 +172,7 @@ export function ModelsSettings() {
               </p>
               <RebuildProgress pending={status.pending} />
               {status.pending.state === "failed" &&
-                (confirmDiscard ? (
+                (confirmDiscard && !switched(status.pending.progress.phase) ? (
                   <div className="mt-3">
                     <p>
                       Loom keeps the models in force, removes this rebuild's temporary tables and resumes agent

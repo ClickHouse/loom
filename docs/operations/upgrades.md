@@ -21,9 +21,12 @@ The journal, numbering, runner directives and the rules for writing a migration 
   participant, then checks under the provider configuration lock (one Keeper key, held for
   that check only) that no provider rebuild is unfinished, and refuses to migrate if one
   is: `Finish the provider rebuild before applying schema migrations`. A failed change
-  counts until it is retried to the end or discarded; to upgrade from a build without
-  Discard change, apply the files with `loom migrate`, start the new build and discard
-  the change rather than retry it, since its frozen recipe predates the files. The files then
+  counts until it is retried to the end or discarded, so settle it before upgrading. On
+  a build without Discard change, read the step it stopped at in Admin › Models. One
+  that stopped at publish or later is retried to the end on that build first: after
+  the files, a retry would publish against its frozen recipe, which predates them, and
+  Discard refuses it. One that stopped earlier can stay pending: apply the files with
+  `loom migrate`, start the new build and discard the change, never retry it. The files then
   apply under the migration lock alone. A reconfiguration started meanwhile waits until
   the booting process acknowledges it, so a rebuild never runs beside a migration.
 - **A container killed while it migrates or reconfigures** blocks the others only for a

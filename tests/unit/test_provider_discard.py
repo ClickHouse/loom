@@ -134,7 +134,7 @@ async def test_with_nothing_committed_the_failed_id_returns_to_the_environment(r
         ("activate", "step: activate"),
         ("parent", "Model settings changed under"),
         ("published", "step: rebuild"),
-        ("unproven", "could not be proven safe"),
+        ("unproven", "could not be proven"),
     ],
 )
 async def test_each_refusal_writes_nothing(rows, change, message):

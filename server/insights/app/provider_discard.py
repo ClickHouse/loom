@@ -60,7 +60,8 @@ async def discard_configuration(request: ProviderDiscardInput) -> ProviderSaveRe
             except ValueError:
                 raise HTTPException(
                     409,
-                    "The rebuild's temporary tables could not be proven safe to remove",
+                    "The rebuild's temporary tables are still in use or could not be proven "
+                    "to belong to it",
                 ) from None
             if not lock.held:
                 raise ConfigurationLockUnavailable("provider_configuration_lock_lost")
