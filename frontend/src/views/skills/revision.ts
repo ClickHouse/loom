@@ -109,6 +109,22 @@ export const signInOff = (whoami: WhoAmI | null) => whoami?.authenticated === fa
 /** What a server without sign-in does with a saved skill. */
 export const STAYS_DRAFT = "This server runs without sign-in, so skills saved here stay drafts.";
 
+/** Why a draft may have nobody to publish it, and what fixes it, by the code the server
+ *  answers (`no_publisher`). The command line prints the same sentences
+ *  (`no_publisher_line` in sdk/python/loom/cli_skill.py). */
+const NO_PUBLISHER: Record<string, (namespace: string) => string> = {
+  sign_in_off: () =>
+    "Nobody can publish this draft: the server runs without sign-in, so no caller is a person. Turn sign-in on.",
+  no_other_admin: (namespace) =>
+    `No other administrator of ${namespace} holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.`,
+};
+
+/** The sentence for a `no_publisher` code; "" for no code, and for one a later server
+ *  answers that this page has no words for. */
+export function noPublisherLine(code: string | undefined, namespace: string): string {
+  return code && Object.hasOwn(NO_PUBLISHER, code) ? NO_PUBLISHER[code](namespace) : "";
+}
+
 /** What becomes of a revision sent for review: who reads it, and who publishes it. */
 export function reviewLine(whoami: WhoAmI | null, namespace: string): string {
   if (signInOff(whoami)) return STAYS_DRAFT;

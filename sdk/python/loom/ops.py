@@ -25549,6 +25549,7 @@ class SkillForkOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
+    no_publisher: NotRequired[str]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
 
 
@@ -25620,6 +25621,7 @@ class SkillGetOutput(TypedDict, total=False):
     contributors: NotRequired[list[str]]
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
+    no_publisher: NotRequired[str]
     forked: NotRequired[bool]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
     history: NotRequired[list["SkillHistoryEntry"]]
@@ -25768,6 +25770,7 @@ class SkillSaveOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
+    no_publisher: NotRequired[str]
 
 
 class SkillUsageInput(TypedDict, total=False):

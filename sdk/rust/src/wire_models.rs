@@ -69704,6 +69704,8 @@ pub struct SkillForkOutput {
     pub operations: Vec<SkillOperation>,
     #[serde(default = "default_skill_fork_output_current")]
     pub current: Option<SkillCurrent>,
+    #[serde(default = "default_skill_fork_output_no_publisher")]
+    pub no_publisher: String,
     #[serde(default = "default_skill_fork_output_forked_from")]
     pub forked_from: Option<SkillForkedFrom>,
 }
@@ -69944,6 +69946,8 @@ pub struct SkillGetOutput {
     pub open_draft: Option<SkillOpenDraft>,
     #[serde(default = "default_skill_get_output_operations")]
     pub operations: Vec<SkillOperation>,
+    #[serde(default = "default_skill_get_output_no_publisher")]
+    pub no_publisher: String,
     #[serde(default = "default_skill_get_output_forked")]
     pub forked: bool,
     #[serde(default = "default_skill_get_output_forked_from")]
@@ -70348,6 +70352,8 @@ pub struct SkillSaveOutput {
     pub operations: Vec<SkillOperation>,
     #[serde(default = "default_skill_save_output_current")]
     pub current: Option<SkillCurrent>,
+    #[serde(default = "default_skill_save_output_no_publisher")]
+    pub no_publisher: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85903,6 +85909,9 @@ fn default_skill_fork_output_operations() -> Vec<SkillOperation> {
 fn default_skill_fork_output_current() -> Option<SkillCurrent> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_skill_fork_output_no_publisher() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_skill_fork_output_forked_from() -> Option<SkillForkedFrom> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -86012,6 +86021,9 @@ fn default_skill_get_output_open_draft() -> Option<SkillOpenDraft> {
 fn default_skill_get_output_operations() -> Vec<SkillOperation> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_skill_get_output_no_publisher() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_skill_get_output_forked() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -86110,6 +86122,9 @@ fn default_skill_save_output_operations() -> Vec<SkillOperation> {
 }
 fn default_skill_save_output_current() -> Option<SkillCurrent> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_skill_save_output_no_publisher() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_skill_usage_published_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
