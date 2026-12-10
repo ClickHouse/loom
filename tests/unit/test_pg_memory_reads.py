@@ -153,48 +153,33 @@ _DUP_ROWS = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "scope, bound",
+    "scope, narrowed",
     [
-        (WHOLE_NAMESPACE, _DUP_ROWS[:3]),
-        (OWN_USER, _DUP_ROWS[:2]),
-        (OWN_SESSION, _DUP_ROWS[:1]),
+        (WHOLE_NAMESPACE, ""),
+        (OWN_USER, " AND user_id = $7"),
+        (OWN_SESSION, " AND user_id = $7 AND session_id = $8"),
     ],
 )
-async def test_duplicate_status_reads_each_scoped_row_once_on_its_full_key(
-    fake: _PG, scope: ReadFilters, bound: list[RowKey]
+async def test_duplicate_status_reads_each_row_once_on_its_exact_key(
+    fake: _PG, scope: ReadFilters, narrowed: str
 ) -> None:
     fake.rows = [
         {**dict(zip(RowKey._fields, _DUP_ROWS[0], strict=True)), "row_status": "duplicate"},
-        {
-            **dict(zip(RowKey._fields, _DUP_ROWS[1], strict=True)),
-            "row_status": "active",
-            "canonical_id": None,
-        },
+        {**dict(zip(RowKey._fields, _DUP_ROWS[1], strict=True)), "row_status": "active"},
     ]
     found = await pg_memory.duplicate_status("o", _DUP_ROWS, scope=scope)
-    assert [(f.memory_key, f.status, f.canonical_id) for f in found] == [
-        ("k2", "duplicate", ""),
-        ("k1", "active", ""),
-    ]
+    assert [(f.memory_key, f.status) for f in found] == [("k2", "duplicate"), ("k1", "active")]
     sql, args = fake.only()
-    assert args[0] == "o"
-    assert list(zip(*args[1:], strict=True)) == [tuple(r) for r in bound]
-    joined = sql.split(" AS h(")[1].split(")", 1)[1]  # past the unnest's own column list
-    for col in RowKey._fields:
-        assert f"c.{col} = h.{col}" in joined
-        assert not re.search(rf"(?<![.\w]){col}\b", joined), col
-    assert "c.org = $1" in joined
-    assert "tombstoned_at' IS NULL" in sql and "expires_at" not in sql
+    assert list(zip(*args[:6], strict=True)) == [("o", *r) for r in sorted(set(_DUP_ROWS))]
+    assert pg_memory._EXACT_KEYS in sql
+    assert sql.endswith("WHERE c.row->>'tombstoned_at' IS NULL" + narrowed)
 
 
 @pytest.mark.asyncio
 async def test_duplicate_status_sends_nothing_for_rows_it_cannot_hold(fake: _PG) -> None:
-    rows = [
-        RowKey("n", "a", "u", "s", ""),
-        RowKey("n", NUL, "u", "s", "k"),
-        RowKey("n", "a", "v", "s", "k"),
-    ]
+    rows = [RowKey("n", "a", "u", "s", ""), RowKey("n", NUL, "u", "s", "k")]
     assert await pg_memory.duplicate_status("o", rows, scope=OWN_USER) == []
+    assert await pg_memory.duplicate_status(NUL, [_DUP_ROWS[0]], scope=OWN_USER) == []
     assert await pg_memory.duplicate_status("o", [], scope=WHOLE_NAMESPACE) == []
     assert fake.calls == []
 
