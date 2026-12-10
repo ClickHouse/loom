@@ -1916,6 +1916,13 @@ describe("Skills", () => {
     expect(within(dialog).queryByRole("button", { name: "Namespace to fork into" })).toBeNull();
     const send = within(dialog).getByRole("button", { name: "Fork" });
     await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    // The dialog says what the press does: the revision named is the page's, which the
+    // namespace has moved past, never that the fork replaces the newer revision.
+    const said = within(dialog).getByTestId("fork-target");
+    expect(said).toHaveTextContent(
+      "ns/deploy-notes is at revision 4 now, and its page showed revision 3. A fork made from revision 3 saves nothing.",
+    );
+    expect(said).not.toHaveTextContent("replaces revision 4");
     await userEvent.click(send);
     await waitFor(() => expect(vi.mocked(forkSkill)).toHaveBeenCalledTimes(1));
     expect(vi.mocked(forkSkill).mock.calls[0]).toEqual([
@@ -1927,6 +1934,9 @@ describe("Skills", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "ns/deploy-notes is at revision 4 now, and this fork was made from revision 3. Nothing was saved.",
     );
+    // After the conflict the dialog names the revision it read, which the next press sends.
+    await waitFor(() => expect(said).toHaveTextContent("replaces revision 4 by bob"));
+    expect(said).not.toHaveTextContent("its page showed revision 3");
 
     // A reader of the namespace: the button stays in view with the role it needs.
     grants([grant("ns", "viewer"), grant("platform", "viewer")]);

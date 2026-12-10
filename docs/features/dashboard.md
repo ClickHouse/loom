@@ -584,7 +584,9 @@ namespace you write, as a draft there.
 - A fork labelled **Original changed** shows **Fork the original's new revision** under
   the label's line, to a reader of the original's namespace. It opens the same dialog
   with the fork's own namespace fixed, and names the latest revision the page shows, so a
-  draft saved since the page was read gives a conflict. After the fork the page reads the
+  draft saved since the page was read gives a conflict. The dialog says so before the
+  press, in place of what the fork replaces: the revision the namespace is at, the one
+  the page showed, and that a fork made from it saves nothing. After the fork the page reads the
   skill at its latest revision and opens **Changes**: the new draft against the published
   revision. Lines that were only in a replaced draft show when that draft is picked in
   **History**.

@@ -179,6 +179,9 @@ export function ForkSkillDialog({
   // The revision a fork replaces: the one the page showed, else the one read here.
   const shown = latest?.revision ?? 0;
   const expected = fixed && !moved ? fixed.revision : shown;
+  // The namespace has moved past the revision its page showed: a fork that names the page's
+  // revision saves nothing, so the dialog says that, never what a fork over the newer one does.
+  const behind = !!held && "detail" in held && expected !== shown;
   const sameText = !!forked && !!latest && latest.content_sha256 === forked.content_sha256;
   const records =
     sameText &&
@@ -304,14 +307,20 @@ export function ForkSkillDialog({
                 </Button>
               </div>
             )}
-            {forked && latest && !sameText && (
+            {behind && !records && (
+              <p className="m-0 wrap-anywhere">
+                {target}/{name} {shown ? `is at revision ${shown} now` : "holds no revision now"}, and its page showed
+                revision {expected}. A fork made from revision {expected} saves nothing.
+              </p>
+            )}
+            {forked && latest && !sameText && !behind && (
               <p className="m-0 wrap-anywhere">
                 {target} already holds {name}: the fork becomes its next draft and replaces{" "}
                 {lowerFirst(revisionLine(shown, latest.author ?? "", savedAt(latest, shown)))}. Lines {target} added are
                 removed; add them back in the draft before review.
               </p>
             )}
-            {sameText && !records && (
+            {sameText && !records && !behind && (
               <p className="m-0 wrap-anywhere">
                 {target}/{name} already holds this text. The draft records where it came from.
               </p>
