@@ -89,7 +89,7 @@ class _World:
             assert (scope, kw) == ("all_mine", {"kinds": "memory"})
             return Split([namespace, *self.fanout], [])
 
-        async def _taken_up(org: str, namespaces: list[str]) -> list[str]:
+        async def _taken_up(org: str, namespaces: list[str], **_: Any) -> list[str]:
             self.asked_taken_up.append(list(namespaces))
             if isinstance(self.taken, Exception):
                 raise self.taken

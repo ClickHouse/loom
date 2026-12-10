@@ -1028,6 +1028,9 @@ type CuratorProposals = wire.CuratorProposals
 // CuratorQuestionCount is a model used by Loom operations.
 type CuratorQuestionCount = wire.CuratorQuestionCount
 
+// CuratorRequest is a model used by Loom operations.
+type CuratorRequest = wire.CuratorRequest
+
 // CuratorSetup is a model used by Loom operations.
 type CuratorSetup = wire.CuratorSetup
 

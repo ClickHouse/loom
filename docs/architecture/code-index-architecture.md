@@ -631,7 +631,7 @@ the caller for. The header has no org field, and the namespace in its `shape` is
 compared with the entry's. A part is refused before anything is stored when the
 namespace has no entry or one this deployment indexes, when
 `LOOM_CODE_PATHS_APPLY_ENABLED` is off, while a live replica runs a build without the
-staging tables ([rolling upgrades](rolling-upgrades.md), rule 172), and while the
+staging tables ([rolling upgrades](rolling-upgrades.md), rule 174), and while the
 namespace is being erased. An upload asks the erasure ledger again under its lease,
 right before it stores a row, since the second it began: one that was held up past an
 erasure stores nothing, and the namespace's purge waits for the uploads that had
@@ -650,7 +650,7 @@ The worker asks what an upload asks before it takes a batch: while a live replic
 a build without the staging tables, or the fleet cannot be read, a ready batch stays
 ready and none is failed. A batch whose apply has begun is carried to its end, since
 held at its cursor it would leave rows of two commits under a replica that cannot say
-so ([rolling upgrades](rolling-upgrades.md), rule 172).
+so ([rolling upgrades](rolling-upgrades.md), rule 174).
 
 A namespace's batches apply in the order they were created. A batch that still lacks a
 part is passed over, so one created before another can become complete after it. Once

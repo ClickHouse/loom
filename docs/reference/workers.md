@@ -235,7 +235,7 @@ adding its row.
 | `conflict_resolver` | Judge the writes the conflict check marked, one LLM call per row, up to `memory_conflict_resolver_concurrency` at once, and act on the verdicts (`memory.app.conflict_resolver`). | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` | True | `LOOM_MEMORY_CONFLICT_RESOLVER_INTERVAL_SECONDS` | 10.0 |
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED` | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |
 | `copy_rule_runs` | The copy rule schedule worker: every 15 minutes, one pass that runs each copy rule whose schedule is live and due (`copy_rule_unattended.run_unattended`, the run a service account asks for). | always on |  | fixed | 900 |
-| `curator` | The curator's scheduled pass: once a cadence, in each namespace whose mode is not `off`, count what `curator.status` reports, store the namespace's finding counts and record the pass as one run… | `LOOM_CURATOR_ENABLED` | False | fixed | 300 |
+| `curator` | The curator's scheduled pass and its stored requests for opinions: once a cadence, in each namespace whose mode is not `off`, count what `curator.status` reports, store the namespace's finding counts… | `LOOM_CURATOR_ENABLED` | False | fixed | 300 |
 | `delete_version_check` | Finish the checks memory.delete_version owes after its tombstone. | `LOOM_DELETE_VERSION_CHECK_ENABLED` | True | `LOOM_DELETE_VERSION_CHECK_INTERVAL_SECONDS` | 60 |
 | `document_blob_gc` | Document-original sweep: `loom.document_blobs` rows no live document names, and bucket objects no row names. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `embedding_worker` | Embedding recovery worker. | `LOOM_EMBEDDING_WORKER_ENABLED` | True | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | 5 |
@@ -259,6 +259,7 @@ adding its row.
 | `mcp_session_run_sweep` | Idle run sweeper: completes an MCP session's implicit run, and a run its client opened and never completed, once no request reaches it within its idle window. | always on |  | `LOOM_MCP_SESSION_RUN_SWEEP_INTERVAL_SECONDS` | 60 |
 | `memory_code_links` | Code link pass: link the memories written since the last pass to the code they name (and, on the first pass or after falling behind the queue, the ones written before), then follow every repository's… | `LOOM_MEMORY_CODE_LINKS_ENABLED` | True | `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` | 60 |
 | `memory_expiry_sweep` | Memory expiry sweep worker. | `LOOM_MEMORY_EXPIRY_SWEEP_ENABLED` | True | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | 300 |
+| `memory_vector_index` | Select the namespaces whose memory vectors get an HNSW index, then build, verify and drop each namespace's index. | always on |  | fixed | 60 |
 | `memory_webhook_deliver` | Memory webhooks: POST the outbox's due events to their webhooks. | `LOOM_MEMORY_WEBHOOK_DELIVER_ENABLED` | True | `LOOM_MEMORY_WEBHOOK_DELIVER_INTERVAL_SECONDS` | 5 |
 | `namespace_gc` | namespace_gc worker — a registered bench namespace nobody writes to leaves. | `LOOM_NAMESPACE_GC_WORKER_ENABLED` | True | `LOOM_NAMESPACE_GC_INTERVAL_SECONDS` | 3600 |
 | `namespace_reminder` | The reminder worker: once an hour, one pass over the namespaces that named a reminder inbox (`server.memory.app.reminders`). | always on |  | fixed | 3600 |

@@ -245,10 +245,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
         ),
-        "namespace.tune_apply": (
-            "the tune card applies a draft through the draft's own op "
-            "(namespace.register_category, namespace.guide_set)"
-        ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
         ),

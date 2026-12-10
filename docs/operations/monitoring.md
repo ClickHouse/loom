@@ -219,7 +219,11 @@ curl -s -XPOST http://localhost:7777/v1/memory.search -H "Authorization: Bearer 
 ```
 
 If the search abstains, check `loom.embed.pending` and the `providers` block of
-`/v1/health`: a row waiting for its vector is stored but not yet searchable.
+`/v1/health`: a row waiting for its vector is stored but not yet searchable. The gauge
+counts each org from the last census pass that read it, up to one
+[rotation](#integrity-invariants) ago, so it may not show the smoke test's row yet; the
+last `embedding_worker` pass in `/v1/admin/workers.status` shows what the embedder did
+just now.
 
 ## Worker status
 
@@ -264,7 +268,7 @@ deployment, since it depends on the embedder.
 | `/v1/health` HTTP status                                      | 503                                                               | ClickHouse unreachable from this process                                                                  | [troubleshooting](./troubleshooting.md#every-operation-fails-and-v1health-returns-503)                                                                                                                                                                                            |
 | `/v1/health` `status`                                         | `degraded` for 5 minutes                                          | an `error` problem other than `code_tier_failing`                                                         | read `problems[].fix`                                                                                                                                                                                                                                                             |
 | `loom.search.top_similarity` mean                             | below your baseline for 30 minutes                                | retrieval got worse without failing (embedder change, fake fallback)                                      | [troubleshooting](./troubleshooting.md#search-returns-arbitrary-results-or-extraction-writes-nothing)                                                                                                                                                                             |
-| `loom.embed.pending`                                          | above 100 for 15 minutes                                          | memories not yet searchable; embedder throughput or quota                                                 | provider state in `/v1/health` → `providers`                                                                                                                                                                                                                                      |
+| `loom.embed.pending`                                          | above 100 for 15 minutes                                          | memories not yet searchable; embedder throughput or quota                                                 | provider state in `/v1/health` → `providers`; each org's count is from the last census pass that read it, up to one [rotation](#integrity-invariants) old                                                                                                                         |
 | any `loom.integrity.*` but `graph_facts_unlinked`             | above 0                                                           | a defect that already happened and will not drain ([below](#integrity-invariants))                        | the repair column                                                                                                                                                                                                                                                                 |
 | `loom.worker.consecutive_failures`                            | ≥ 3                                                               | a worker failing in a loop                                                                                | [troubleshooting](./troubleshooting.md#a-worker-fails-every-pass)                                                                                                                                                                                                                 |
 | `loom.process.open_fds / loom.process.fd_limit`               | above 0.5                                                         | a descriptor leak or too many connections                                                                 | per-process series (`loom.pid`)                                                                                                                                                                                                                                                   |
@@ -462,8 +466,15 @@ org whose own rate is the cause to another cell.
 ### Integrity invariants
 
 Each of these gauges should read 0 forever, except `loom.integrity.graph_facts_unlinked`,
-which is what the last `graph_relink` pass linked and reads 0 on the pass after. They are
-computed by the process holding the workers lease every 15 minutes and cached.
+which is what the last `graph_relink` pass linked and reads 0 on the pass after. The process
+holding the workers lease computes them in a rotation: every `LOOM_OTEL_INVARIANTS_PROBE_S`
+(3600 s) one pass reads the rows of the next `LOOM_OTEL_INVARIANTS_ORGS_PER_PASS` registered
+orgs (200), so at the defaults a rotation takes five hours for 1,000 orgs. Each gauge reads
+the sum of the last rotation that read every org, so an org's count can be up to two
+rotations old. `loom.embed.pending` is a backlog that drains, and it adds up each org's
+count from the last pass that read it, up to one rotation old. A process that takes the
+lease runs its first rotation a pass every 30 seconds and exports these gauges once that
+rotation is complete, except `graph_facts_unlinked`, which every pass reads.
 
 | Metric                                                          | A non-zero value means                                                                                      | Repair                                             |
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |

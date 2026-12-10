@@ -3159,14 +3159,54 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_usage_meter.py` checks N's side, and the mixed-version gate does
      not check this rule.
 
-172. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+172. **A request for the curator's opinions** (no migration): N's curator worker serves
+     a request for a model's opinion on chosen proposals from a row of `loom.agent_runs`
+     under an id range of its own, `curq-` and the second it was filed, at the version
+     floor of a pass row
+     ([a request for opinions](curator.md#a-request-for-opinions)). A replica of N-1
+     never reads the range as a pass: its pass statement ends at the `cur-` prefix, so
+     the row moves no cadence and N-1 runs no pass for it. While N-1 holds the worker
+     lease the request stays queued, no model is called for it, and `curator.status` on
+     N reads `expired` once it is 20 minutes old. N-1's `run.list` and `run.get` serve
+     the row as a run of `loom-curator`, with proposal ids, keyed hash prefixes, codes
+     and counts and no key or text; N leaves it out of both. A run a caller opens under
+     such an id on N-1 is written below the version floor and is never read as a
+     request. N-1's `curator.status` answers no `opinions.request`, which a client of N
+     reads as no request. N-1 reads no request row for opinions either: its
+     `curator.status` serves none that a request stored, and a pass it runs asks about
+     such a proposal again and stores its own opinion, at most 20 calls a pass under the
+     namespace's cost cap. No gate holds the rollout. A rollback needs no step: the rows
+     stay in the ledger as runs, and no build reads them as passes.
+     `tests/unit/test_curator_worker.py` and `tests/unit/test_pass_run_id.py` check N's
+     side, and the mixed-version gate does not check this rule.
+
+173. **The memory vector index** (`loom.memory_vectors` and `loom.memory_vector_state`,
+     migration `174_memory_vectors.sql`, the worker `memory_vector_index` and the live
+     settings `memory_vector_index_max_namespaces_per_org` and
+     `memory_vector_index_min_rows`): N-1 reads and writes neither table. A `method` row
+     that says `hnsw` is the stored value N-1 cannot honour: it writes search documents
+     with no index row, erases without the partition drop and redacts without the purge
+     request. So the selection writes no `method` row while a process below the
+     migration is live in any deployment on the store, and a fleet it cannot read stops
+     it too: no index is chosen while N-1 serves. An index chosen before an N-1 process
+     appears is not verified while that process is live; once it is gone the index is
+     built again from an empty partition
+     ([the memory vector index](clickhouse.md#the-memory-vector-index)). No search
+     reads the index in this build, and the cap's default, `0`, writes no row. Before a
+     rollback, set `memory_vector_index_max_namespaces_per_org` to `0` and wait for
+     `loom.memory_vectors` to hold no row ([rollback](../operations/upgrades.md#rollback)):
+     N-1's erasure does not reach that table. `tests/unit/test_memory_vector_selection.py`
+     checks the fleet gate and that it writes nothing, and the mixed-version gate does
+     not check this rule.
+
+174. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
-     `173_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     `175_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
      instance indexes as their own (rule 152) and write the state the apply writes, and
      its answers do not say that a shipment is half applied. So while any live replica's
-     schema version is below 173, or no heartbeat has been read, N refuses
+     schema version is below 175, or no heartbeat has been read, N refuses
      `code.paths_ingest` with a 503 and a 30-second retry: no batch exists before the
      fleet is on N. The apply worker asks the same check before it takes a batch,
      because a replica of N-1 can join after a batch was staged, as in a rollback: a
@@ -3231,7 +3271,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 172);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 174);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

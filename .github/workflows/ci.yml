@@ -618,6 +618,9 @@ jobs:
       # No Loom pod reaches the instance metadata service, with the policy on or off.
       - name: metadata egress
         run: python3 scripts/gates/helm_metadata_egress.py
+      # The workers StatefulSet: a claim per pod, a publish without a surge, the web cache unchanged.
+      - name: workers
+        run: python3 -m scripts.gates.helm_workers
       # Native assistant enablement adds no workload, store or network access.
       - name: assistant isolation
         run: python3 scripts/gates/helm_assistant_isolation.py
@@ -1377,6 +1380,7 @@ jobs:
           tests/integration/test_pg_delivery_barrier.py
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_cell_unset_gate_pg.py
+          tests/integration/test_upgrade_vacuum_check_pg.py
           tests/integration/test_backup_drill_pg.py
           tests/integration/test_cell_prepare.py
           tests/integration/test_cell_prepared_bot_native.py

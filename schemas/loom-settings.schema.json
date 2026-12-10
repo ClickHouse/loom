@@ -5916,6 +5916,18 @@
           "type": "integer",
           "description": "A searchable memory.set value serializing longer than this many chars gets one advisory line (the write still lands): only the first EXCERPT_LIMIT chars are embedded, and past the embedder's 8,191-token cap nothing is. 30,000 chars ≈ 8k tokens. 0 disables."
         },
+        "memory_vector_index_max_namespaces_per_org": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Namespaces of one org whose memory search vectors get an HNSW index in loom.memory_vectors, the largest first. 0 turns the memory index off: no write copies a vector into it and the index worker drops every partition. Set 0 and wait for loom.memory_vectors to empty before a rollback to a build without the index."
+        },
+        "memory_vector_index_min_rows": {
+          "default": 600000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "loom.memory_embeddings rows a namespace must hold before its memory vectors are indexed: past the largest read set the exact scan was measured at. An indexed namespace keeps its index until it holds fewer than half as many."
+        },
         "memory_webhook_ack_timeout_seconds": {
           "default": 10.0,
           "exclusiveMinimum": 0,
@@ -6469,10 +6481,16 @@
           "type": "integer",
           "description": "Write a gauge point only when its value changed or this many seconds after the last write; 0 = every export. The ClickHouse exporter only (LOOM_OTEL_EXPORTER=ch); OTLP exports every point. Off because gauge tiles fill gaps with 0 and would draw a sawtooth."
         },
+        "otel_invariants_orgs_per_pass": {
+          "default": 200,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Registered orgs one census pass reads; an org with no registry row is read in the slice its name sorts into. 0 = every org in each pass."
+        },
         "otel_invariants_probe_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between the state probe's whole-table readings (embed backlog, integrity invariants), taken on the lease holder only. The invariants read 0 and exist to catch drift, so an hour is enough; each reading is one FINAL pass over memory, memory_embeddings and entity_vectors."
+          "description": "Seconds between passes of the state probe's census (embed backlog, integrity invariants), taken on the lease holder only. The invariants read 0 and exist to catch drift, so an hour is enough; each pass is one FINAL pass over memory, memory_embeddings and entity_vectors for one slice of orgs. The invariant gauges read the sums of the last full rotation and the embed backlog each org's last reading. A process's first rotation runs a pass at every state-probe refresh (30 s)."
         },
         "otel_metrics_cardinality_limit": {
           "default": 20000,
@@ -6986,7 +7004,7 @@
         "retention_memory_embeddings_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority refuses it."
+          "description": "Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are kept; 0 = forever. The Postgres authority refuses it."
         },
         "retention_reconcile_enabled": {
           "default": true,
@@ -7073,7 +7091,7 @@
           "default": 1000000,
           "minimum": 0,
           "type": "integer",
-          "description": "Vector rows (every memory_embeddings row of the namespace, about two a memory) past which a memory.search or memory.search_trace that reads the whole namespace answers 422 SCOPE_TOO_LARGE; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only flags writes and may be set lower."
+          "description": "Vector rows (every memory_embeddings row of the namespace, about two a memory) past which a memory.search or memory.search_trace that reads the whole namespace answers 422 SCOPE_TOO_LARGE and a search with namespace_scope taken_up that reads its namespaces whole leaves a taken-up namespace unread; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only flags writes and may be set lower."
         },
         "search_trace_log_enabled": {
           "default": false,

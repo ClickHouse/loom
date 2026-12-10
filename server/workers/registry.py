@@ -606,6 +606,17 @@ _WORKERS: tuple[_Worker, ...] = (
         # the work a pass starts inside its budget, and the statements that end it
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Selects the namespaces whose memory vectors get an HNSW index, then builds,
+    # verifies and drops each one's index; one read of the state table when there is
+    # none and the index is turned off.
+    _Worker(
+        "memory_vector_index",
+        "server.memory.workers.vector_index",
+        None,
+        60,
+        # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     _Worker(
         "knowledge_source_push",
         "server.knowledge.workers.source_push",

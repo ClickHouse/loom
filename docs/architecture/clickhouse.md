@@ -403,10 +403,11 @@ sort key. Every reader of `loom.chunks` takes the test from
   statement already binds for its own `org`, namespace and model terms.
 
 - **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the subquery reads every retired ingestion. Three
-  statements use it, each of which reads every namespace at once: the erasure census
+  statements use it, each of which reads many namespaces at once: the erasure census
   (`server/erasure/store/census.py`), the orphan-graph statement of the erasure health
   check (`server/erasure/store/health.py`) and the state probe's invariant census
-  (`server/observability/otel_probes.py`, handed the text by `server/wiring.py`).
+  (`server/observability/otel_probes.py`, handed the text by `server/wiring.py`), which
+  reads the chunks of one slice of orgs a pass.
   `tests/unit/test_live_chunk_scope.py` fails when another module of the server uses it.
 
 ## Partitioning and TTL
@@ -710,7 +711,8 @@ flush never fails a request; a crash loses the queue.
   ([running it](../operations/deployment.md#measure-codes-first-recall)).
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
-  `embedding_dim > 0`.
+  `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
+  stub read skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
   new versions; reinforcement lives in `memory_reinforcement`. A lightweight `UPDATE` on
   `memory_embeddings` would leave a patch part, and the patch-parts probe keeps
@@ -732,16 +734,19 @@ version, over the two lower-case text columns, the chunk keys and `dated_at`.
 
 ### Where there is a vector index, and why not elsewhere
 
-One table declares a `vector_similarity` index: `chunk_vectors`, the index table for
-document vectors. A row is a chunk's key, its identity columns and a copy of its vector
-from `chunks`. A write inserts a chunk's row there when the namespace's document vector
-search method is `hnsw` ([the index row is written first](#the-index-row-is-written-first)),
-and the index build copies the chunks that were there before.
+Two tables declare a `vector_similarity` index: `chunk_vectors`, the index table for
+document vectors, and `memory_vectors`, the one for memory search documents
+([the memory vector index](#the-memory-vector-index)). This section describes
+`chunk_vectors`; the memory index follows its layout. A row is a chunk's key, its
+identity columns and a copy of its vector from `chunks`. A write inserts a chunk's row
+there when the namespace's document vector search method is `hnsw`
+([the index row is written first](#the-index-row-is-written-first)), and the index
+build copies the chunks that were there before.
 No namespace has that method unless a row of `chunk_vector_state` says so. A document
 search reads the table only for the keys of its nearest chunks
 ([a search through the index](#a-search-through-the-index)): every row a search returns
-is read from `chunks`. The memory, code and conversation tables have no vector index,
-for the four measured reasons that follow the layout.
+is read from `chunks`. `memory_embeddings`, the code and the conversation tables have no
+vector index, for the four measured reasons that follow the layout.
 
 **A table of its own.** A part of `chunks` holds many namespaces, so a namespace read
 there is a primary-key filter that removes rows of the part, and ClickHouse then scans
@@ -787,9 +792,10 @@ an index of the configured width; the publication of its next embedding rebuild 
 it for the active width. The quantization is `b1`, one bit per dimension, from 3,072 dimensions where the
 width is a multiple of 8, which ClickHouse requires of `b1`, and `i8` for every other
 width. ClickHouse refuses an insert that builds the graph and carries a vector of
-another width, or an empty one, with code 117 and stores no row of it. `scripts/ops/dump_schema.py` keeps this one
-declared index in `schemas/schema.sql` and removes every other `vector_similarity` index
-from the dump, so an index an operator added by hand never reaches the file.
+another width, or an empty one, with code 117 and stores no row of it.
+`scripts/ops/dump_schema.py` keeps the one declared index of each index table in
+`schemas/schema.sql` and removes every other `vector_similarity` index from the dump,
+so an index an operator added by hand never reaches the file.
 
 **Uncompressed vectors in small granules.** The column is `Array(BFloat16) CODEC(NONE)`,
 so a read decompresses nothing. `index_granularity` is 16 because ClickHouse schedules
@@ -1400,6 +1406,73 @@ more it reads 6-11x fewer bytes than the exact scan, inside the tenant's granule
 under `FINAL`. An index becomes worth revisiting when ClickHouse searches it within the
 primary-key ranges a read selects and resolves versions under `FINAL`.
 
+### The memory vector index
+
+`memory_vectors` is the index table of `memory_embeddings`, with its state in
+`memory_vector_state` (`server/memory/domain/vector_index.py`). It is built and verified,
+and no search reads it yet. It shares the document index's build, its state slots and
+its checks (`server/core/vectors/index/`); what differs is below.
+
+**One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
+namespace's private rows or its shared rows, so each scope has its own graph. A row is
+the 6-tuple `(scope, agent, user_id, session_id, memory_key, version)`, its `created_at`
+and a copy of its vector. Every version is its own row, so the table needs no `FINAL`.
+
+**The row predicate.** A row goes in for a `memory_embeddings` version that has no
+tombstone, a status an unfiltered search serves, a type it reads, and the model and the
+width the namespace's `build` row names. A stub (no vector yet) gets none. The index
+rows of a batch are inserted before the batch itself, in blocks of at most 100
+partitions, at the three statements that insert search documents, from the state of
+each org read before the write takes any lock
+(`tests/unit/test_memory_vector_insert_sites.py`). A failed index insert fails the
+write before any search document goes in.
+
+**Dead rows and their bound.** An index row that is not the servable head of its key is
+dead: a revised version, the version under a tombstone, a key the store no longer
+holds. The audit counts them one batch of keys at a time. The index is built again from
+an empty partition when it holds more dead rows than live ones, or a key twice. There
+is no age bound: a dead row is the vector of a version `memory_embeddings` still holds,
+so it holds nothing its source does not. A namespace rebuilds after about as many
+indexed revisions as it holds heads.
+
+**How content leaves.** A row leaves `memory_embeddings` in one of three ways, and its
+copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
+
+- The user and namespace erasure sagas drop the partitions in the step
+  `memory_vectors.drop`, by the two-reset drop of `chunk_vectors.drop`. A user erasure
+  drops every namespace that holds a row of the user in the index or in `memory`: a
+  summary or a shared copy of the user's memories is a search document of another
+  identity in those namespaces.
+- A redaction and the refusal cleanup of an orphan vector delete rows and then write a
+  `purge` row. The build's next audit builds the index again when a purge row is newer
+  than the build's start, so a deleted version leaves the index within one audit
+  period plus the rebuild, and requests that pile up before an audit cost one rebuild.
+  A failed index, which is never audited, is built again for such a row once its build
+  is an audit period old. A namespace with no `method` row in the writer's cached
+  state takes no purge row: no writer copies a row into it.
+  No search serves a deleted version meanwhile: a search takes its rows from
+  `memory_embeddings`. The start, not the drop, is the line, because a write may copy a
+  vector between the drop and the row that stamps it.
+- The retention TTL of `memory_embeddings` has a twin on `memory_vectors`, with the same
+  window, the same namespace overrides and no warm tier, so the graphs stay on the hot
+  volume. An index row carries its source row's retention stamps. Under the Postgres
+  authority neither table has a TTL.
+
+A tombstone keeps the row's version and its vector in `memory_embeddings`, so it needs
+no change in the index: the audit counts the copy dead.
+
+**Which namespaces get an index.** The worker `memory_vector_index` counts every
+namespace's `memory_embeddings` rows once an hour and gives the largest of each org by
+rows with no tombstone, at or above `memory_vector_index_min_rows` of them, an index, up
+to `memory_vector_index_max_namespaces_per_org` (0, the default, turns the index off and
+drops every partition). A namespace keeps its index down to half the floor, so the
+choice does not flap. An erasure tombstones every version, so an erased namespace counts
+no live row. The selection writes nothing while a process below the index's migration is
+live: such a process writes search documents with no index row. A failed count is tried
+again an hour later, and the build runs either way. The partitions are bounded by the
+cap times the orgs times the two scopes, and the build's cache check sums the graphs of
+both index tables, which share ClickHouse's index cache.
+
 ## Text indexes and lexical search
 
 | Table         | Index                        | Indexed expression | Tokenizer         |
@@ -1453,7 +1526,8 @@ The `code_chunks` 3-gram index answers substring grep: it narrows granules and t
 
 Skip indexes prune the rest: `bloom_filter` on `tags`, `entities`, `files`, `concepts`,
 `memory_id`, `content_sha256`; `ngrambf_v1` on `memory_key` and code symbol names; `minmax`
-on `valid_to`, `invalid_at`, `version`; `set` on `status` and `memory_type`.
+on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on `status` and
+`memory_type`.
 
 ### Rank, then read rows
 
@@ -1527,7 +1601,7 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one
   `ALTER TABLE loom.chunk_vectors DROP PARTITION ID` for each
-  (`server/erasure/store/steps_chunk_vectors.py`). A partition holds one
+  (`server/erasure/store/steps_index_vectors.py`). A partition holds one
   `(org, namespace, embedding_model)`, so a namespace erasure removes the namespace's rows
   and no other. A user erasure drops the partitions of every namespace that holds a row
   of the user. The other rows of those partitions are copies of `chunks` vectors that the
@@ -1817,6 +1891,17 @@ coverage positive control, fills inside the lane. The history policy gate a `lea
 passes runs before the leg enters the lane, and the tracker binding gate its history leg's
 op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
 are never refused as best-effort work.
+
+`stops_when_cut()` is the block for a scan its caller cuts at a deadline of its own. A
+cancelled task closes its statement's connection, and ClickHouse stops a statement whose
+client is gone only when the statement is read-only: the driver sets
+`cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read
+sent without `readonly` runs on to its class deadline after its slot was released. A read of
+the block is sent with `readonly = 2`, the level at which a statement still carries its own
+settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's key-axis and patch-part probes, whose readings every search uses. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
+whether `n` slots are free and no statement waits for one. The reads of a search's taken-up
+namespaces use both ([`namespace_scope: taken_up`](../features/memory/search-and-ask.md#filters-and-scope)):
+they start only with room, and the dense read of each namespace stops when it is cut.
 
 The review brief's stored sections wait where `lead` is refused: their reads are the brief's
 answer, while `lead`'s are extras. They start more statements at once than a process's pool

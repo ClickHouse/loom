@@ -13,21 +13,21 @@ a laptop, and `values-clickhouse-cloud.yaml`, over the EKS one, adds ClickHouse 
 Postgres as the memory authority ([ClickHouse Cloud and Managed
 Postgres](./clickhouse-cloud.md)).
 
-| Object                                | What it does                                                                                                                                                                                    |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deployment `<release>`                | The web pods. Rolls one pod at a time and takes none down before its replacement is ready.                                                                                                      |
-| Service, optional Ingress             | Routes to ready pods only. The readiness probe is `/v1/health/ready`.                                                                                                                           |
-| Secret                                | The keys the Loom pods share (the extractor's read only its token). Bring your own with `secrets.existingSecret`. The rest of the env is in the pod template.                                   |
-| ConfigMap `<release>-settings`        | The settings file (`settingsFile`), mounted at `/app/config/loom.yaml` on every pod; each hook Job carries its own copy.                                                                        |
-| PodDisruptionBudget                   | One pod at a time on node drains and upgrades.                                                                                                                                                  |
-| Optional HPA                          | CPU-based. Rate-limit shares resize as pods come and go.                                                                                                                                        |
-| Optional `<release>-workers`          | Background workers in their own pods (`workers.enabled`), the only pods that run the [compiler tiers](#compiler-tiers). Off by default: one web pod holds the lease and runs the other workers. |
-| Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                                                          |
-| Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                             |
-| Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                             |
-| NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                        |
-| Optional `<release>-code-tiers`       | A PrometheusRule on the failing code-index tiers (`alerts.prometheusRule.enabled`, [below](#alert-rules)).                                                                                      |
-| Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                       |
+| Object                                | What it does                                                                                                                                                                                                                       |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deployment `<release>`                | The web pods. Rolls one pod at a time and takes none down before its replacement is ready.                                                                                                                                         |
+| Service, optional Ingress             | Routes to ready pods only. The readiness probe is `/v1/health/ready`.                                                                                                                                                              |
+| Secret                                | The keys the Loom pods share (the extractor's read only its token). Bring your own with `secrets.existingSecret`. The rest of the env is in the pod template.                                                                      |
+| ConfigMap `<release>-settings`        | The settings file (`settingsFile`), mounted at `/app/config/loom.yaml` on every pod; each hook Job carries its own copy.                                                                                                           |
+| PodDisruptionBudget                   | One pod at a time on node drains and upgrades.                                                                                                                                                                                     |
+| Optional HPA                          | CPU-based. Rate-limit shares resize as pods come and go.                                                                                                                                                                           |
+| Optional `<release>-workers`          | A StatefulSet of background workers pods, each with its own cache claim (`workers.enabled`), the only pods that run the [compiler tiers](#compiler-tiers). Off by default: one web pod holds the lease and runs the other workers. |
+| Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                                                                                             |
+| Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                                                                |
+| Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                                                                |
+| NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                                                           |
+| Optional `<release>-code-tiers`       | A PrometheusRule on the failing code-index tiers (`alerts.prometheusRule.enabled`, [below](#alert-rules)).                                                                                                                         |
+| Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                                                          |
 
 ## Before you install
 
@@ -97,9 +97,9 @@ cellProbe:
   port: 8777
 ```
 
-Upgrade the release and wait for the web and, when enabled, workers Deployments to
-finish rolling before running prepare. Both pod types run the listener; a separate
-workers child does not. The listener requires Postgres and authentication; this
+Upgrade the release and wait for the web Deployment and, when enabled, the workers
+StatefulSet to finish rolling before running prepare. Both pod types run the listener; a
+separate workers child does not. The listener requires Postgres and authentication; this
 value does not configure those prerequisites.
 
 The chart creates a ClusterIP Service named `<fullname>-cell-probe`, shortening the
@@ -192,9 +192,16 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
 - **Zones.** Pods spread over zones, then nodes, and still schedule when a zone is short.
   The spread is kept at scheduling only: after a drain two pods can share a zone until
   the next rollout or the descheduler moves one.
-- **Cache on gp3.** Each pod gets its own ephemeral volume for `/app/var` (git mirrors,
-  the Go module cache), created with the pod and deleted with it. The StorageClass needs
-  `volumeBindingMode: WaitForFirstConsumer`, so each volume is made in its pod's zone.
+- **Cache on gp3.** Each web pod gets its own ephemeral volume for `/app/var` (git mirrors,
+  the Go module cache), created with the pod and deleted with it. Each workers pod keeps its
+  cache on a claim of its own, which outlives rollouts
+  ([cache and git mirrors](#cache-and-git-mirrors)). The StorageClass needs
+  `volumeBindingMode: WaitForFirstConsumer`, so each volume is made in its pod's zone,
+  `reclaimPolicy: Delete`, so a deleted claim's disk goes with it, and
+  `allowVolumeExpansion: true`, so a workers claim can grow.
+- **Workers pods.** Two, a leader and a warm standby, sized for every compiler tier at once
+  ([compiler tiers](#compiler-tiers)), each on a 1Ti gp3 claim
+  ([the workers' claims](#the-workers-claims)).
 - **NetworkPolicy.** On, with ingress from the ALB's subnets only. Pods reach DNS,
   ClickHouse, the EKS Pod Identity agent and port 443 anywhere but the instance metadata
   service; the cluster needs a policy engine (the VPC CNI's network policy agent, Calico
@@ -270,18 +277,19 @@ Error: UPGRADE FAILED: ... this upgrade changes the embedding settings or LOOM_J
 To make the change on purpose, upgrade with `--set mustMatchChange.publish=<token>`, any
 value the pods don't carry yet, such as `$(date +%s)`: the upgrade that brings a new token
 publishes, and later ones that keep it (`--reuse-values`) don't. A pre-upgrade Job runs
-`loom signing-key record-root` and `loom deployment publish --yes` with the new values.
-From that moment the old pods are not ready and answer calls on the connections they
-still hold with `503 CONFIG_DRIFT`, and the rollout replaces every pod at once
-(`maxSurge: 100%`). The outage lasts until the first new pod is ready and registered with
-the balancer: about 10 s with the image on the node, plus the image pull and the ALB's
-registration otherwise. Change nothing else in that upgrade (no new image, no pending
-migration), and pull the image onto the nodes first. The Deployments keep that surge
-strategy until the next upgrade: follow the publish with a `helm upgrade --reuse-values`
-(the same token, so no publish), or a later `kubectl rollout restart` surges every pod.
-A `helm rollback` to the publish revision brings that strategy back too: follow it the
-same way.
-Then:
+`loom signing-key record-root` and `loom deployment publish --yes` with the new values. From
+that moment the old pods are not ready and answer calls on the connections they still hold
+with `503 CONFIG_DRIFT`, and the web rollout replaces every pod at once (`maxSurge: 100%`).
+The outage lasts until the first new web pod is ready and registered with the balancer:
+about 10 s with the image on the node, plus the image pull and the ALB's registration
+otherwise. The workers StatefulSet replaces its pods one at a time, highest ordinal first: a
+drifted process stands aside, so no workers pass runs until the first replaced workers pod
+is ready, which takes its old pod's termination (up to `terminationGracePeriodSeconds`) and
+its start. Change nothing else in that upgrade (no new image, no pending migration), and
+pull the image onto the nodes first. The web Deployment keeps that surge strategy until the
+next upgrade: follow the publish with a `helm upgrade --reuse-values` (the same token, so no
+publish), or a later `kubectl rollout restart` surges every web pod. A `helm rollback` to
+the publish revision brings that strategy back too: follow it the same way. Then:
 
 - **New root secret:** tokens the old root signed (kid `default`) stop verifying at once;
   mint new ones. Tokens signed with a keyring key (`loom signing-key rotate`) keep
@@ -347,27 +355,104 @@ A clone takes as long as the repository: a bare clone of a large monorepo (14 GB
 about 12 minutes, two at a time per pod. To hold traffic until the mirrors are cloned,
 set `env.LOOM_READY_REQUIRES_MIRRORS: "true"` and raise `probes.startup`.
 
-The mirrors live in the pod's cache at `/app/var`, with the Go module cache, and are
-lost with the pod. The default `emptyDir` (`cache.sizeLimit`, 20 GiB) counts against the
+A web pod keeps its mirrors in its cache at `/app/var`, with the Go module cache, and loses
+them with the pod. The default `emptyDir` (`cache.sizeLimit`, 20 GiB) counts against the
 node's storage, and the kubelet evicts a pod that outgrows it. `cache.volume: ephemeral`
-gives each pod its own volume from a StorageClass instead (`cache.ephemeral`). Size it
-for full clones of every indexed repository plus the module cache. `workers.cache` is
-merged over `cache` for the workers pods, which also keep a checkout per compiler tier:
-about 30 GB beside the mirror for a ClickHouse-sized C++ entry with its build tree, or
-about 17 GB with `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` (less the 13 GB copy of the
-repository, not measured). A checkout shares the mirror's packs by hard link, which
-needs both on the cache volume. The pod that runs an [instance transfer](./consolidation.md)
-holds its bundle twice under `/app/var/transfer-work` (`LOOM_INSTANCE_TRANSFER_WORK_DIR`)
-while it runs.
+gives each web pod its own volume from a StorageClass instead (`cache.ephemeral`). Size it
+for full clones of every indexed repository plus the module cache. The pod that runs an
+[instance transfer](./consolidation.md) holds its bundle twice under
+`/app/var/transfer-work` (`LOOM_INSTANCE_TRANSFER_WORK_DIR`) while it runs.
 
-`cache.ephemeral.dataSourceRef` starts each new pod's volume from a snapshot instead of
-empty, e.g. a `VolumeSnapshot` of a warm workers volume (on EKS this needs the CSI
-snapshot controller and a `VolumeSnapshotClass` for the EBS driver). The mirrors and
-checkouts then fetch only what is new, and the C++ tier skips its CMake configure.
-Refresh the snapshot now and then: an old one still works, it just leaves more to fetch.
-Take it while `/app/var/transfer-work` is empty: an instance transfer holds its bundle
-there while it runs, password hashes included, and a snapshot keeps it where no erasure
-reaches it.
+`cache.ephemeral.dataSourceRef` starts each new web pod's volume from a snapshot instead of
+empty (on EKS this needs the CSI snapshot controller and a `VolumeSnapshotClass` for the EBS
+driver). The mirrors then fetch only what is new. Refresh the snapshot now and then: an old
+one still works, it just leaves more to fetch. Take it while `/app/var/transfer-work` is
+empty: an instance transfer holds its bundle there while it runs, password hashes included,
+and a snapshot keeps it where no erasure reaches it.
+
+### The workers' claims
+
+Each workers pod keeps `/app/var` on a PersistentVolumeClaim of its own,
+`cache-<release>-workers-<n>`, made from `workers.claim` (`storageClassName`, `size`, 100Gi
+by default). With `storageClassName` unset the claims take the cluster's default
+StorageClass; on a cluster without one they stay `Pending` and no workers pod starts, so
+name a class. The claim outlives rollouts and restarts, so a replaced pod finds its mirrors
+and its checkout per compiler tier where it left them. A new or lost claim clones its
+mirrors again before the compiler tiers run, two at a time at the clone rate above. It never
+starts from a snapshot: one would carry instance transfer bundles and the mirrors of retired
+repositories where no erasure reaches them.
+
+Size a claim for full bare clones of every indexed repository plus a checkout per compiler
+tier: about 30 GB beside the mirror for a ClickHouse-sized C++ entry with its build tree, or
+about 17 GB with `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` (less the 13 GB copy of the
+repository, not measured). A checkout shares the mirror's packs by hard link, which needs
+both on the claim. The C++ tier writes its index under `/app/var/scip-work`, and an instance
+transfer its bundle under `/app/var/transfer-work`, both on the claim.
+
+A scale-down deletes the claims of the ordinals it removes, and deleting the StatefulSet
+(`workers.enabled: false`, `helm uninstall`) deletes all of them. The disks go with them
+only on a StorageClass with `reclaimPolicy: Delete`; with `Retain`, the volumes keep
+repositories an org added and transfer scratch that nothing sweeps.
+
+The claim template is fixed at install: Kubernetes refuses a change to it, so an upgrade
+that changes `workers.claim` fails with
+
+```text
+Error: UPGRADE FAILED: cannot patch "loom-workers" with kind StatefulSet: StatefulSet.apps
+"loom-workers" is invalid: spec: Forbidden: updates to statefulset spec for fields other
+than 'replicas', 'ordinals', 'template', 'updateStrategy',
+'persistentVolumeClaimRetentionPolicy' and 'minReadySeconds' are forbidden
+```
+
+To grow a claim, edit its PVC (`kubectl patch pvc cache-loom-workers-0 -p
+'{"spec":{"resources":{"requests":{"storage":"2Ti"}}}}'`, for each ordinal) on a
+StorageClass with `allowVolumeExpansion: true`. A claim made again from the template (a
+scale down and up, a deleted claim, the stop in
+[backup and recovery](./backup-and-recovery.md)) comes back at `workers.claim.size`, not at
+the edited size. To change the template, delete the StatefulSet without its pods and claims,
+then upgrade with the new value; the StatefulSet the upgrade creates adopts both:
+
+```bash
+kubectl delete statefulset loom-workers --cascade=orphan
+helm upgrade loom deploy/helm/loom --reuse-values --set workers.claim.size=2Ti
+```
+
+`podSecurityContext.fsGroupChangePolicy: OnRootMismatch` keeps a workers pod's start short.
+With the default policy (`Always`) the kubelet changes the group and mode of every file on
+the volume before the container starts, and a claim holding millions of mirror and checkout
+files would hold up each step of a rollout for that walk. `OnRootMismatch` skips it once the
+volume's root has the group and mode. A `podSecurityContext` of your own keeps the key, or
+takes the walk.
+
+The workers pods prefer different zones, then different nodes, and the zone is only a
+preference (`ScheduleAnyway`, whatever `topologySpread.whenUnsatisfiable` says). A zonal
+claim (gp3) fixes its pod's zone once bound, so the spread weighs in only when a claim is
+first placed, and node fit can put both claims in one zone, where every later rollout keeps
+them. Each claim's zone is in its volume's node affinity. PersistentVolumes are
+cluster-scoped, so reading them takes cluster-scope read access, which the `admin` and
+`edit` roles of a namespace do not grant; ask someone who has it if you lack it. The `NS`
+column tells apart the claims of releases of the same name in different namespaces:
+
+```bash
+kubectl get pv -o custom-columns='NS:.spec.claimRef.namespace,CLAIM:.spec.claimRef.name,ZONE:.spec.nodeAffinity.required.nodeSelectorTerms[*].matchExpressions[*].values[*]'
+```
+
+With both claims in one zone, a loss of that zone stops the workers. To move one, delete its
+claim and then its pod, as for a claim in a lost zone; the spread prefers the other zone for
+the new claim, which clones again.
+
+- **A claim in a lost zone.** The pod stays `Pending` with a volume node affinity conflict.
+  Delete the claim, then the pod; the controller makes a new claim in a live zone, which
+  clones again: `kubectl delete pvc cache-loom-workers-<n> --wait=false`, then
+  `kubectl delete pod loom-workers-<n>`.
+- **A node that is down.** A StatefulSet runs at most one pod an ordinal, so it does not
+  replace a pod on an unreachable node until that pod object is deleted. Once the node is
+  confirmed down, taint it with
+  `kubectl taint nodes <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecute`
+  (Kubernetes 1.28 and later): its pods are deleted and their volumes detached, and the pod
+  starts on another node of the zone with its claim.
+- **A StorageClass whose volumes are pinned to one node** (local-path, local volumes) cannot
+  follow the pod: only deleting the claim moves it, and it clones again.
 
 ## Compiler tiers
 
@@ -402,6 +487,17 @@ translation units at once at a few GB each, and the default `workers.resources` 
 limit) is sized for that. The index and its delta are written under
 `/app/var/scip-work` on the cache volume (`LOOM_CODE_SCIP_WORK_DIR`), not `/tmp`:
 several GB for a full run of a large tree.
+
+Every tier at once needs more: the Python tier up to 16 GiB, TypeScript 8, Go and C++ jobs a
+few GiB each, the workers process about 6.5 GB, and a CPU per process. `values-eks.yaml`
+runs two workers pods with requests equal to limits, 13 CPUs and 64Gi, so they are
+Guaranteed: the server runs at OOM score -997 and a repository job at 1000, so the kernel
+kills a job first
+([repository-job sandbox](./code-index-operations.md#repository-job-sandbox)). Each node
+needs 13 allocatable CPUs and 64 GiB free per workers pod. On cgroup v2 a container past its
+memory limit loses every process unless the kubelet sets `singleProcessOOMKill: true`
+(Kubernetes 1.32 and later); web and workers pods share one `nodeSelector`, so set it on
+every node pool Loom runs on.
 
 ## Repository-job sandbox
 
@@ -513,32 +609,39 @@ certificate.
 
 ## Separate workers
 
-`workers.enabled: true` moves the background workers to their own Deployment
-(`workers.replicaCount`, `workers.resources`). Its pods take no traffic and elect one
-leader among themselves. The web pods run no workers. Use it to run the
-[compiler tiers](#compiler-tiers) at all, when the workers need more memory than a web
-pod, or to scale them apart from it. With `replicaCount: 2`
-the second pod is a standby with warm mirrors, and a PodDisruptionBudget keeps one of
-the two through a drain.
+`workers.enabled: true` moves the background workers to their own StatefulSet
+(`workers.replicaCount`, `workers.resources`), each pod on its own cache claim
+([the workers' claims](#the-workers-claims)). Its pods take no traffic and elect one leader
+among themselves. The web pods run no workers. Use it to run the
+[compiler tiers](#compiler-tiers) at all, when the workers need more memory than a web pod,
+or to scale them apart from it. With `replicaCount: 2` the second pod is a standby with warm
+mirrors, and a PodDisruptionBudget keeps one of the two through a drain.
+
+The StatefulSet replaces its pods one at a time, highest ordinal first, and stops each old
+pod before it starts the replacement, so a claim is never attached on two nodes. With
+`replicaCount: 1` (the chart's default; `values-eks.yaml` runs 2) every rollout, not only a
+publish, stops the workers: no pass runs for the old pod's termination (up to
+`terminationGracePeriodSeconds`, 95 s by default), the volume's detach and attach, and the
+new pod's boot. Run 2: the standby takes the lease while the other pod is replaced.
 
 ## Document extractor
 
-`extractor.enabled: true` runs the document extractor service ([document
-extraction](../architecture/document-extraction.md)) as a Deployment and a Service of
-its own, `extractor.replicaCount` pods (two by default), each running one extraction at
-a time. The Loom pods get `LOOM_DOCUMENT_EXTRACTOR_URL` pointing at it, unless `env` or
-`extraEnv` sets one, and both sides read the bearer token from the release Secret's
+`extractor.enabled: true` runs the document extractor service
+([document extraction](../architecture/document-extraction.md)) as a Deployment and a
+Service of its own, `extractor.replicaCount` pods (two by default), each running one
+extraction at a time. The Loom pods get `LOOM_DOCUMENT_EXTRACTOR_URL` pointing at it, unless
+`env` or `extraEnv` sets one, and both sides read the bearer token from the release Secret's
 `LOOM_DOCUMENT_EXTRACTOR_TOKEN` key: `secrets.extractorToken` (16 characters or more;
-`openssl rand -hex 24`), or that key in `secrets.existingSecret`. The extractor pods
-read that one key and nothing else of the Secret, mount no service-account token, run as
-uid 10001 on a read-only root filesystem with every capability dropped, and carry labels
-of their own, so no policy or Service that selects the Loom pods selects them. Their
+`openssl rand -hex 24`), or that key in `secrets.existingSecret`. The extractor pods read
+that one key and nothing else of the Secret, mount no service-account token, run as uid
+10001 on a read-only root filesystem with every capability dropped, and carry labels of
+their own, so no policy or Service that selects the Loom pods selects them. Their
 NetworkPolicy, rendered whatever `networkPolicy.enabled` says, admits the release's Loom
 pods on 8790 and allows no egress; either form of the Loom pods' policy allows egress to
 them. `extractor.env` takes the service's `LOOM_EXTRACTOR_*` limits
-([extractor](../../extractor/README.md)), and `extractor.resources` bounds each pod.
-Each side holds one token, so changing `secrets.extractorToken` restarts the Loom
-Deployments (web, and workers when enabled) and the extractor's, and while they roll, a
+([extractor](../../extractor/README.md)), and `extractor.resources` bounds each pod. Each
+side holds one token, so changing `secrets.extractorToken` restarts the web Deployment, the
+workers StatefulSet when enabled, and the extractor's Deployment, and while they roll, a
 Loom pod and an extractor pod may hold different tokens: extraction answers unavailable
 until every roll finishes.
 
