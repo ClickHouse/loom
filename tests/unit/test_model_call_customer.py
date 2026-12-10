@@ -625,16 +625,14 @@ def test_the_llm_reranker_lets_a_refusal_through_and_records_no_outage(
         """A real-looking client: the reranker skips the fake one."""
 
         async def complete(self, *a: Any, **k: Any) -> Any:
-            if held == "stale":
-                raise customer.SwitchUnread("stale")
-            await customer.require()
-            raise AssertionError("not reached")
+            raise customer.SwitchUnread("stale")
 
     error = customer.SwitchUnread if held == "stale" else customer.Unattributed
     monkeypatch.setattr("server.llm.client.get_llm_client", lambda: _Metered())
     provider_health.reset()
     candidates = [rerank_mod.RerankCandidate("k", "ns", "v", "fact", 1.0)]
-    # A stale switch is the client's answer to a named org; no org is refused before it.
+    # The reranker refuses a call naming no org before the client; a stale switch is the
+    # client's answer to a named one.
     named = customer.for_org("acme") if held == "stale" else contextlib.nullcontext()
     with named, pytest.raises(error):
         asyncio.run(rerank_mod._rerank_with_builtin_openai("builtin:openai", "q", candidates))
