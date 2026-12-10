@@ -480,6 +480,7 @@ def test_an_in_flight_cap_for_another_cells_org_is_refused_and_not_stored(
     monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
     put = AsyncMock()
     monkeypatch.setattr(runtime_overrides, "put", put)
+    monkeypatch.setattr(runtime_overrides, "load", AsyncMock(return_value={}))
     monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
     tenancy._elsewhere.put("placed-elsewhere", "us-1")
     admin = _auth("ops", Role.PLATFORM_ADMIN)

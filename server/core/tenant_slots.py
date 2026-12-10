@@ -1,13 +1,14 @@
 """Each org's in-flight requests in this process, capped at its share of
-LOOM_TENANT_MAX_CONCURRENT_REQUESTS and never below LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS,
-and its held calls, capped at its share of LOOM_TENANT_MAX_CONCURRENT_HELD. The transports
-hold a slot from a call's early rate charge until it ends (`hold`); a route outside the op
-registry that does comparable work (an upload) holds one around its own. A slot is of the
-kind the request holds in the process pools (`server.core.admission`): a held call (a stream
-route, an assistant answer, a long-poll moved by `hold_long_poll`) counts against the held
-cap, so agents waiting on their inboxes never take their org's request slots. An org's own
-request cap, a `tenant.inflight` runtime override (/v1/admin/tenant_inflight.set), replaces
-the formula for that org on every process; its held cap stays the formula's.
+LOOM_TENANT_MAX_CONCURRENT_REQUESTS and, unless the org has its own cap, never below
+LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS, and its held calls, capped at its share of
+LOOM_TENANT_MAX_CONCURRENT_HELD. The transports hold a slot from a call's early rate charge
+until it ends (`hold`); a route outside the op registry that does comparable work (an
+upload) holds one around its own. A slot is of the kind the request holds in the process
+pools (`server.core.admission`): a held call (a stream route, an assistant answer, a
+long-poll moved by `hold_long_poll`) counts against the held cap, so agents waiting on their
+inboxes never take their org's request slots. An org's own request cap, a `tenant.inflight`
+runtime override (/v1/admin/tenant_inflight.set), replaces the formula for that org on every
+process; its held cap stays the formula's.
 
 Each org's requests scanning memory vectors in this process, capped the same way at its
 share of LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS (`vector_scan`). A request holds one slot while
@@ -107,11 +108,6 @@ def set_inflight_cap(org: str, per_process: int) -> None:
 
 def clear_inflight_cap(org: str) -> None:
     _inflight_overrides.pop(org, None)
-
-
-def own_inflight_cap(org: str) -> int | None:
-    """The org's own request cap, or None when the formula applies."""
-    return _inflight_overrides.get(org)
 
 
 def inflight_cap(org: str) -> int:

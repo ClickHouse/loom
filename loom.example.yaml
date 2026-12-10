@@ -5705,7 +5705,8 @@ settings:
   # tenant_max_concurrent_requests: 256
 
   # The fewest requests one org may have in flight in each process, whatever the share
-  # of tenant_max_concurrent_requests comes to. [live]
+  # of tenant_max_concurrent_requests comes to. An org's own cap
+  # (/v1/admin/tenant_inflight.set) may be lower. [live]
   # tenant_min_in_flight_per_process: 16
 
   # Held calls (task.watch, knowledge.download, assistant answers and moved task.pull /

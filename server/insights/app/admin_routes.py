@@ -726,7 +726,9 @@ async def admin_tenant_quota_set(
             reason="quota_not_enforced",
         )
     key = (input.org, input.unit)
-    previous = org_quota.own_limit(*key)
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.TENANT_QUOTA, {}).get(key)
+    previous = stored.get("limit") if isinstance(stored, dict) else None
     if input.limit is None:  # clear: true
         await ro.clear(ro.TENANT_QUOTA, key)
         org_quota.clear_limit(*key)
@@ -754,7 +756,9 @@ async def admin_tenant_inflight_set(
 
     set_query_tag("admin.tenant_inflight_set")
     await admit_org(info, input.org, "set an in-flight cap for")
-    previous = tenant_slots.own_inflight_cap(input.org)
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.TENANT_INFLIGHT, {}).get((input.org,))
+    previous = stored.get("per_process") if isinstance(stored, dict) else None
     if input.per_process is None:  # clear: true
         await ro.clear(ro.TENANT_INFLIGHT, (input.org,))
         tenant_slots.clear_inflight_cap(input.org)
