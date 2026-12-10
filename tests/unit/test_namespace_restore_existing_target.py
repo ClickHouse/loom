@@ -11,6 +11,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -472,10 +473,17 @@ def _released_on_claim(monkeypatch: pytest.MonkeyPatch, ch: _CH, *modules: Any) 
     """A release that lands while the change waits for the account's claim: the
     row the change reads is the released one, never the one before it."""
 
+    released = False
+
     @asynccontextmanager
     async def released_meanwhile(org: str, namespace: str) -> AsyncIterator[None]:
-        assert ch.namespace_row is not None
-        ch.namespace_row.update(active=False, owner_email="", contact_email="", password_hash="")
+        nonlocal released
+        if not released:
+            released = True
+            assert ch.namespace_row is not None
+            ch.namespace_row.update(
+                active=False, owner_email="", contact_email="", password_hash=""
+            )
         yield
 
     for module in modules:
@@ -872,9 +880,13 @@ async def test_restore_recovers_only_its_committed_versions(
     async def no_erasure(_org: str, _ns: str, memories: Any) -> tuple[Any, int]:
         return list(memories), 0
 
+    async def bump_policy(org: str, *_scopes: str) -> None:
+        assert org == ORG
+
     if postgres:
         monkeypatch.setattr(namespace_snapshot.pg, "enabled", lambda: True)
         monkeypatch.setattr(namespace_snapshot.pg, "fetch", pg_fetch)
+        monkeypatch.setattr(namespace_snapshot.pg, "bump_policy", bump_policy)
         monkeypatch.setattr(namespace_snapshot.memory_snapshot, "without_erased", no_erasure)
         monkeypatch.setattr(namespace_snapshot.memory_snapshot, "publication_pending", not_pending)
 
@@ -884,7 +896,7 @@ async def test_restore_recovers_only_its_committed_versions(
         lost_reply = sends == ["key-0", "key-1"]
         if lost_reply and not after_commit:
             raise ConnectionError("before commit")
-        await before_write()
+        await before_write(SimpleNamespace(fetch=pg_fetch) if postgres else None)
         if postgres:
             pg_revisions.append(dict(row))
         else:
