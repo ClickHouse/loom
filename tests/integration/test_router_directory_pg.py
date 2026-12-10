@@ -430,6 +430,34 @@ async def test_operator_changes_write_the_row_and_its_audit(dsn: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_prepare_refuses_a_cell_host_under_the_org_host_suffix(
+    own_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before the probe and under the lock: no cells, hosts or audit row is written."""
+    import asyncpg
+
+    await directory.migrate()
+    name = f"oh-{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(settings, "org_host_suffix", "example.test")
+    refusal = f"LOOM_ORG_HOST_SUFFIX covers {name}.example.test"
+    assert await directory.refusal_before_probe(_first(name)) == refusal
+    with pytest.raises(directory.OperatorRefused, match=refusal):
+        await directory.register(_first(name))
+    conn = await asyncpg.connect(own_dsn)
+    try:
+        written = await conn.fetchval(
+            "SELECT (SELECT count(*) FROM loom_router.cells WHERE cell = $1) + "
+            "(SELECT count(*) FROM loom_router.hosts WHERE cell = $1) + "
+            "(SELECT count(*) FROM loom_router.audit WHERE detail->>'cell' = $1)",
+            name,
+        )
+        assert written == 0
+    finally:
+        await conn.close()
+        await directory.close()
+
+
+@pytest.mark.asyncio
 async def test_prepare_registers_a_cell_once_and_refuses_what_another_holds(own_dsn: str) -> None:
     import asyncpg
 

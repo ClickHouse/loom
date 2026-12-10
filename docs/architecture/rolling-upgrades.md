@@ -3291,7 +3291,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      environment first. `tests/unit/test_provider_activation.py` checks N's save, and
      the mixed-version gate does not check this rule.
 
-178. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+178. **A delegated token's first admin grant and join offer** (no migration): a namespace
+     a delegated token creates (`code.repo.add`, `code.repo.add_branch`,
+     `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
+     grant for the token's creator on N and for the token's own subject on N-1; a
+     collection's stays the token's on both. Both are ordinary grant rows that either build
+     reads; the one N-1 writes admits the token nowhere but a restricted namespace, as
+     before, and the creator joins or an admin grants them. Taking back a soft-deleted
+     name follows the grant: N-1 accepts the token's own admin grant and N the gate's
+     ADMIN check, which reads its creator's, so until the rollout ends one replica can
+     register the name again where the other refuses it as taken. N's Repositories page
+     offers a delegated token no join or request off a restricted namespace where it
+     cannot read, reading `delegated` from whoami, which both builds answer. Nothing runs
+     after the rollout and a rollback needs no step. `tests/unit/test_admin_grantee.py`,
+     `tests/unit/test_namespace_claimable.py` and the dashboard's `repositoryCard`,
+     `trackerSources` and `RepositoryCard` tests check N's side, and the mixed-version
+     gate does not check this rule.
+
+179. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
      `176_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
@@ -3363,7 +3380,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 178);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 179);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

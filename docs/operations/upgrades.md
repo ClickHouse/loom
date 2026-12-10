@@ -780,7 +780,8 @@ index takes the same step before a rollback to a build without it: set
 `memory_vector_index` worker running (rule 173). Before rolling back to a build that cannot read a local embedder saved in
 Admin › Models, reset the model settings to the environment (Admin › Models, or
 `POST /v1/admin/models/reset`), once any model change in progress has finished: a
-queued, rebuilding or failed change refuses the reset. The reset compares the saved model
+queued, validating, rebuilding or failed change refuses the reset, and a failed one is
+retried (Retry in Admin › Models, or `POST /v1/admin/models/retry`) until it commits. The reset compares the saved model
 with the environment each process started with, not an edited `.env` file. Where that
 environment already names the saved local model and its width (the standalone stack's
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild
@@ -925,7 +926,7 @@ runs to its end.
 After the rollback, an index another Loom instance shipped stays at its last applied
 shipment: the pending batches are not applied and expire, both operations answer as
 unknown, and the older build's workers take the entry over as the paragraph above says
-(rule 178).
+(rule 179).
 Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
 than one clearing horizon after the newer build serves alone again; once a clearing pass
 has run, run `loom reconcile` only with a build that carries

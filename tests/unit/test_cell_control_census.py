@@ -617,7 +617,7 @@ def function(path: str, name: str) -> ast.AST:
                 "_control_transaction(locked, seconds=CONTROL_MAX_S)",
                 "control_refusal(found, expected)",
                 "_configuration_commit(conn, found, current, pending, new, action, "
-                "registered=named, taken=taken)",
+                "registered=named)",
             ],
         ),
         (

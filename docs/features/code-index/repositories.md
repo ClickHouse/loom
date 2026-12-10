@@ -42,8 +42,10 @@ A repository added here gets none of the worker variables
 `LOOM_CODE_TIER_ENV_PASSTHROUGH` names: only the operator's `LOOM_CODE_REPOS_JSON`
 entries do, so a private registry token is never read by a repository an org member chose.
 
-Any signed-in member of an org can add a repository and becomes its first maintainer:
-a sign-in carries the `writer` role, which `code.repo.add` asks of the token itself.
+Any signed-in member of an org can add a repository and becomes its first maintainer
+(through a [delegated token](../../guides/tokens-and-grants.md#delegated-tokens), the
+account that created it does): a sign-in carries the `writer` role, which
+`code.repo.add` asks of the token itself.
 With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can (see
 the rules below).
 The remote can be `owner/name` (GitHub shorthand), an HTTPS URL, or an SSH/scp-style

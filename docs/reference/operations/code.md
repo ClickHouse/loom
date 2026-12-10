@@ -1331,7 +1331,7 @@ Add a repository's branch as a new read-only index.
 | `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
-| `my_role` | `str` | `admin` when the caller became the index's first maintainer; '' for a caller with no subject. |
+| `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
 | `remote_head` | `str` | The branch head SHA the remote answered with at add time. |
 | `also` | `list[dict[str, str]]` | The other branches registered in the same call ({branch, namespace, remote_head}) |
 | `skipped` | `list[dict[str, str]]` | The extra branches refused, per branch {branch, reason}; the others stay registered. |
@@ -1359,7 +1359,7 @@ Index another branch of a repository the caller maintains.
 | `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
-| `my_role` | `str` | `admin` when the caller became the index's first maintainer; '' for a caller with no subject. |
+| `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
 | `remote_head` | `str` | The branch head SHA the remote answered with at add time. |
 | `also` | `list[dict[str, str]]` | The other branches registered in the same call ({branch, namespace, remote_head}) |
 | `skipped` | `list[dict[str, str]]` | The extra branches refused, per branch {branch, reason}; the others stay registered. |

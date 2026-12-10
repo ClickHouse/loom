@@ -396,8 +396,8 @@ class CodeRepoAddOutput(BaseModel):
     classification: str
     # queued at creation; the worker moves it (see CodeRepoSummary.stage)
     index_stage: str = ""
-    # `admin` when the caller became the index's first maintainer; '' for a caller with no
-    # subject.
+    # `admin` when the caller became the index's first maintainer (a delegated token: the
+    # account that created it did); '' for a caller with no subject.
     my_role: str = "admin"
     # The branch head SHA the remote answered with at add time.
     remote_head: str = ""
