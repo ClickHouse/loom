@@ -528,6 +528,11 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         "RatelimitSetInput",
         {"org": "beta", "op_class": "read", "capacity": 1, "rate": 1},
     ),
+    "admin_tenant_quota_set": (
+        _INSIGHTS,
+        "TenantQuotaSetInput",
+        {"org": "beta", "unit": "memories", "limit": 10},
+    ),
 }
 
 
@@ -1293,6 +1298,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/settings.history POST": "the cell's settings",
     "/v1/admin/settings.list POST": "the cell's settings",
     "/v1/admin/settings.set POST": "the cell's settings",
+    "/v1/admin/tenant_quota.set POST": "named",
     "/v1/admin/sso.adopt POST": "named",
     "/v1/admin/sso.link POST": "named",
     "/v1/admin/sso.password_link POST": "named",

@@ -3351,7 +3351,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      caller of another client checks `coverage` itself
      ([read receipts](read-receipts.md#what-the-run-was-served-as-it-was-then)). The
      indexes are added without a mutation, so no part of `loom.read_receipts` is
-     rewritten during the roll. Migration `178_memory_versions_by_key.sql` gives
+     rewritten during the roll. Migration `179_memory_versions_by_key.sql` gives
      `loom.memory_versions` a ClickHouse projection, `by_key`, that holds the key
      columns of each part sorted by the key, and the two table settings a projection
      needs there, `deduplicate_merge_projection_mode` and

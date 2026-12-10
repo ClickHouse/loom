@@ -223,8 +223,9 @@ def test_the_journal_files() -> None:
         "174_memory_vectors.sql",
         "175_local_org_directory.sql",
         "176_retention_restamp.sql",
-        "177_read_receipts_as_of.sql",
-        "178_memory_versions_by_key.sql",
+        "177_org_usage.sql",
+        "178_read_receipts_as_of.sql",
+        "179_memory_versions_by_key.sql",
     ]
 
 

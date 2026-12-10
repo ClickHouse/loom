@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import pg
+from server.core import org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -727,6 +727,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     _cfg_task, head = await _set_fetch_existing(input)
     existing = head if head is not None and head.tombstoned_at is None else None
+    if existing is None and not input.dry_run:
+        # A new live head: refused at the org's limit before anything is embedded.
+        org_quota.check(input.org, org_quota.MEMORIES, 1)
 
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
