@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -196,6 +197,19 @@ async def test_an_org_setting_takes_its_name_and_a_log_row_does_not(
     assert not await local_orgs.in_use(org)
     await ch.insert("loom.org_retention", [{"org": org, "retention_days": 30, "version": 1}])
     assert await local_orgs.in_use(org)
+
+
+async def test_a_provider_transition_copy_is_left_out_of_the_name_probe(ch: Any) -> None:
+    """A provider transition creates and drops its copies while the server serves, so the
+    probe never names one: a copy dropped after the listing would fail it."""
+    org = unique_org("copy")
+    copy = f"loom._provider_rebuild_{uuid.uuid4().hex}_memory_source"
+    await ch.execute(f"CREATE TABLE {copy} (org String) ENGINE = MergeTree ORDER BY org")
+    try:
+        await ch.insert(copy, [{"org": org}])
+        assert not await local_orgs.in_use(org)
+    finally:
+        await ch.execute(f"DROP TABLE IF EXISTS {copy}")
 
 
 async def test_a_live_org_admin_row_with_no_account_refuses_its_name_to_a_sign_up(

@@ -138,12 +138,15 @@ async def in_use(
 # With no router, the tables whose rows say an org is taken: every MergeTree or KeeperMap
 # table of Loom's databases with an `org` column, a refreshable view's exchange table left
 # out. Less `LOG_TABLES`, it is the set the first cell attach scans
-# (server/cli/cell_scan.py).
+# (server/cli/cell_scan.py). A provider transition's copies are left out too: they hold
+# only rows copied from a listed table, and a copy dropped between the listing and the
+# probe would fail the probe.
 _ORG_TABLES_SQL = """
 SELECT database, name FROM system.tables
 WHERE database IN {dbs:Array(String)}
   AND (endsWith(engine, 'MergeTree') OR engine = 'KeeperMap')
   AND NOT startsWith(name, '.')
+  AND NOT startsWith(name, '_provider_rebuild_')
   AND (database, name) IN (
       SELECT database, table FROM system.columns
       WHERE database IN {dbs:Array(String)} AND name = 'org')
