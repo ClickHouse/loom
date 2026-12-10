@@ -348,14 +348,15 @@ dashboard shows the same report on the **Review queue**'s **Curator** tab.
 ```console
 $ loom curator status --namespace support
 curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 0, primer 1, unpin 1
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
 flagged: 1
   Reported harmful (4): refund-window  fix with memory.update_by_id
 stale: 1
   Linked code changed: upload-backoff (src/uploads/retry.py::retry_upload)  fix with memory.update_by_id
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
-pin: 0
+pin: 1
+  Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it (served on 5 of 7 days to 4 readers in 9 sessions): deploy-checklist  fix with memory.pin
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
 stewardship: 3 overdue, 1 due, 2 with nobody to act
@@ -405,6 +406,12 @@ $ loom call memory.update_by_id memory_id=<memory_id> if_match_sha256=<hash> val
 The write is refused with 409 `PRECONDITION_FAILED` when the fact changed after the
 report. An `unpin` finding's arguments are complete: pass them to `memory.unpin` as they
 are.
+
+A pin candidate's line says the days of the last 7 it was served on, then the readers and
+sessions it was served to, as counts; it says the days alone when its readers were not
+counted. When the namespace's read record could not be counted, the section line says so
+after its count, `pin: 2 (Facts read by many readers are not listed: the read record
+could not be counted)`, and the list holds only the facts served on 3 days or more.
 
 The last lines are about [stewardship](../architecture/stewardship.md#reminders): how
 many items wait for a person, by state, and how many name nobody who can act, or

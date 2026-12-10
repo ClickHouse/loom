@@ -1353,7 +1353,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `sections` list that names one of them with a validation error, and its answer
     holds no field for them. A client that wants every section sends the empty list,
     which both builds accept, and reads a section missing from the answer as not
-    computed; `loom curator status` does both. No gate holds the rollout, and a rollback
+    computed; `loom curator status` does both. N-1 lists in `pin` only the facts served
+    on 3 of the last 7 days and sends no `readers`, `sessions` or `partial`; the command
+    and the dashboard print the days alone for a finding without `readers`. No gate
+    holds the rollout, and a rollback
     leaves nothing behind. `tests/unit/test_curator_status.py` and
     `tests/unit/test_cli_curator.py` check N's side, and the mixed-version gate does not
     check this rule.

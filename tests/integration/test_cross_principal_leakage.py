@@ -3398,6 +3398,58 @@ def test_positive_control_tenant_a_finds_its_canary_through_the_five_reports(
     assert not seed.leaked(json.dumps(seed.path_ends)), "an end of the path holds a nonce"
 
 
+def test_curator_status_names_no_reader_for_any_role(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A pin candidate carries how many readers and sessions its key was served to, as
+    counts. Fails when the administrator's answer holds a reader's user id, a token's
+    subject or id, an agent label or a session id of the receipts counted, or when a
+    viewer or a writer of the namespace is answered anything but the role refusal."""
+    org, ns = unique_org("leak-readers"), f"team-{uuid.uuid4().hex[:6]}"
+    tokens = {
+        role: mint_test_token(org=org, namespaces=[ns], roles=[role], subject=f"{role}-of-team")
+        for role in ("admin", "writer", "viewer")
+    }
+    body = {"org": org, "namespace": ns, "agent": "a", "memory_key": "handover"}
+    r = _post(
+        control_plane_url,
+        tokens["writer"],
+        "memory.set",
+        {**body, "value": "The handover is written before five."},
+    )
+    assert r.status_code == 200, r.text[:300]
+    # Four readers, each under names nothing else in the namespace holds.
+    names = [
+        {
+            "actor": f"zqsubject{uuid.uuid4().hex[:8]}",
+            "token_id": f"zqtoken{uuid.uuid4().hex[:8]}",
+            "agent": f"zqagent{uuid.uuid4().hex[:8]}",
+            "user_id": f"zquser{uuid.uuid4().hex[:8]}",
+            "session_id": f"zqsession{uuid.uuid4().hex[:8]}",
+        }
+        for _ in range(4)
+    ]
+    columns = ["org", "namespace", "kind", "item_key", "operation", *names[0]]
+    ch_client.insert(
+        "loom.read_receipts",
+        [[org, ns, "memory", "handover", "memory.search", *reader.values()] for reader in names],
+        column_names=columns,
+    )
+    status = {"org": org, "namespace": ns, "sections": ["pin"]}
+    r = _past_own_pace(control_plane_url, tokens["admin"], "curator.status", status)
+    assert r.status_code == 200, r.text[:300]
+    (item,) = r.json()["pin"]["items"]
+    # The readers were counted, so an answer without their names is not an empty one.
+    assert (item["memory_key"], item["readers"], item["sessions"]) == ("handover", 4, 4), item
+    held = [name for reader in names for name in reader.values() if name in r.text]
+    assert not held, f"the answer names {held}"
+    for role in ("writer", "viewer"):
+        refused = _past_own_pace(control_plane_url, tokens[role], "curator.status", status)
+        assert refused.status_code == 403, f"{role}: {refused.status_code} {refused.text[:300]}"
+        assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT", refused.text[:300]
+        assert not [n for reader in names for n in reader.values() if n in refused.text]
+
+
 def test_an_org_admin_neither_reads_nor_sets_another_orgs_model_calls(
     control_plane_url, mint_test_token
 ) -> None:
