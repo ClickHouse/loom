@@ -40,7 +40,9 @@ class NativeMeasurements(TestCase):
                             {
                                 **call,
                                 "tool_call_id": "plugin",
-                                "function_name": "mcp__plugin_clickhouse-loom_loom__loom_code_search",
+                                "function_name": (
+                                    "mcp__plugin_clickhouse-loom_loom__loom_code_search"
+                                ),
                             },
                         ],
                     },

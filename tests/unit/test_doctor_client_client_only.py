@@ -130,7 +130,10 @@ def test_no_plugin_and_no_entry_names_both_fixes(tmp_path: Path) -> None:
     checks = dc.claude_code_checks(tmp_path, "https://loom.test")
     assert _grades(checks)["client:claude-code:mcp"] == "WARN"
     d = _detail(checks, "client:claude-code:mcp")
-    assert "claude plugin install clickhouse-loom@loom" in d and "loom install --client claude-code" in d
+    assert (
+        "claude plugin install clickhouse-loom@loom" in d
+        and "loom install --client claude-code" in d
+    )
 
 
 def _cfg(home: Path, token: str) -> None:
