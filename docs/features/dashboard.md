@@ -466,7 +466,9 @@ The tab says "fetched" throughout: Loom does not know whether a session followed
 
 A skill that is stale carries a label, on its row of the list and beside its name on its
 page, with one line that says what the label means. **Long wait for review**: a draft has
-waited for review for more than 14 days, shown to a writer. **Names an unknown
+waited for review for more than 14 days, shown to a writer. **Draft evidence gone**: a
+draft names evidence that no longer exists, so it cannot be published; save it again
+without that evidence. Shown to a writer. **Names an unknown
 operation**: the published revision names an operation this server does not serve.
 **Original changed**: the skill this one was forked from now serves another revision; fork
 it again to take the new text, or keep the skill as the namespace's own. **Original
@@ -1629,6 +1631,26 @@ The plan then shows how many proposals were decided ("Rejected 37 of 40") and on
 each one left pending, with the reason: its text changed, someone decided it first, the
 reviewer proposed it, or an earlier deletion refuses its text. Decided rows leave the
 selection and the rows left pending stay selected.
+
+Beside them the toolbar holds **Get opinions…**, which asks the deployment's model whether
+each selected proposal fits the namespace's guide
+([filing a request](../architecture/curator.md#filing-a-request)). It takes at most 20
+rows. Its dialog reads the plan first and sends nothing to a model: the proposals that
+would be asked about, by key; the rows passed over at no cost, each with why (not pending,
+sensitive, filed under a user or a session, holding no text, or already holding an opinion
+on this text and guide); the estimated cost, or "unknown" for a model with no listed price; what is sent
+(the namespace's guide and each proposal's text, cut to 2,000 characters, to the
+deployment's model provider); and that the request starts at the curator's next check,
+within 5 minutes, and cannot be withdrawn once sent. **Cancel** holds the focus when the
+dialog opens. **Ask the model** files the request for the proposals the plan would ask
+about, never for a row it passed over, and closes the dialog; it is unavailable when every
+selected row was passed over. A request that files nothing, because no proposal of the
+plan is still to be asked about, reads the plan of every selected row again. The cost is
+estimated for the guide and the texts as the plan read them: a guide saved before the
+curator's check is the one sent. A prerequisite of the curator that is not met is
+shown with its title and who can change it, a namespace outside `assist` mode reads that
+opinions are asked for in that mode, a request that is already queued or running is said,
+and a busy curator offers **Retry**. The rows stay selected when the dialog closes.
 
 The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)

@@ -415,6 +415,34 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
+    """The `block_number_columns` doctor line: WARN naming each table a migration set
+    the block-number columns on that exists without them. Either a migration is pending,
+    or a ClickHouse that sets them only at creation refused the migration's ALTER on a
+    table that held rows (`server/core/schema/block_columns.py`)."""
+    from server.core.schema import block_columns
+
+    try:
+        rows = _doctor_ch_query(
+            settings,
+            block_columns.LACKING_SQL + " FORMAT JSONEachRow",
+            {"db": database(), "tables": block_columns.declared_tables()},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("block_number_columns", WARN, f"could not read system.tables: {e}")
+    if not rows:
+        return ("block_number_columns", PASS, "every table a migration sets them on carries them")
+    tables = ", ".join(f"loom.{r['name']}" for r in rows)
+    return (
+        "block_number_columns",
+        WARN,
+        f"{tables}: without the block-number columns. `loom migrate` sets them where a "
+        "migration is pending. On a ClickHouse that sets them only at creation, a table "
+        "that held rows keeps its layout: a retention restamp of it runs as an ALTER UPDATE "
+        "mutation, as on a server without lightweight updates, and no action is needed.",
+    )
+
+
 def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
     """The doctor lines that read ClickHouse; skipped (`settings` None) when it
     did not answer."""
@@ -427,6 +455,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                 "trusted_proxies",
                 "keeper",
                 "replica_consistency",
+                "block_number_columns",
             )
         ]
     return [
@@ -435,6 +464,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_trusted_proxies_check(settings),
         _doctor_keeper_check(settings),
         _doctor_replica_consistency_check(settings),
+        _doctor_block_columns_check(settings),
     ]
 
 

@@ -139,6 +139,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
   "curator.status": "admin",
+  // The Proposals tab's "Get opinions…".
+  "curator.opinions_request": "admin",
   // The settings dialog's Document vector search block reads on open; an admin builds and
   // removes the index from it.
   "knowledge.vector_search_status": "viewer",

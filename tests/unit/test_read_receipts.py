@@ -238,6 +238,7 @@ def test_a_row_holds_the_tables_columns_and_no_content() -> None:
         "user_id": "-",
         "session_id": "-",
         "consumer": "",
+        "as_of_ns": 0,
     }
     # a document is filed under the namespace that holds it, by revision and chunk
     assert [document[c] for c in ("namespace", "item_key", "version", "doc_version")] == [
