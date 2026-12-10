@@ -533,30 +533,52 @@ async def parked_heads(
     ]
 
 
-async def unsearchable_through(
-    org: str, namespaces: Sequence[str] | None, owed: int = SEARCHED
-) -> dict[str, int]:
-    """The namespaces (any of the org's when None) holding a revision that owes ClickHouse
-    one of the `owed` targets, each with its current generation: the barrier a search
-    admitted now sees through (a later commit numbers its revision above it)."""
+@dataclass(frozen=True)
+class Barrier:
+    """What a search's barrier saw: each namespace holding a revision that still owes
+    ClickHouse a target, with its current generation, and whether one it reads has a write
+    stamp within the read-your-writes window."""
+
+    behind: dict[str, int]
+    fresh: bool
+
+
+async def barrier(
+    org: str, namespaces: Sequence[str] | None, owed: int, window_s: float
+) -> Barrier:
+    """One statement, so one snapshot: the namespaces (any of the org's when None) holding
+    a revision that owes ClickHouse one of the `owed` targets, each with its current
+    generation (a later commit numbers its revision above it), and whether one of them has
+    a write stamp within `window_s` on Postgres's clock. A stamp may trail its write by
+    `write_stamps.SLACK_S`, so the window is widened by that; `window_s` <= 0 reads no
+    stamps."""
     if pg.unstorable(org):
-        return {}  # Postgres holds no such org, so nothing of it is owed
+        return Barrier({}, False)  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
-    scoped = ""
+    scoped = stamped = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND g.scope = ANY($3::text[])"
+        stamped = " AND s.namespace = ANY($3::text[])"
     # The namespace list filters scope_generations, so each listed namespace is one probe
     # of memory_deliveries_owed that stops at its first row owing one of `owed`.
-    rows = await pg.fetch(
+    sql = (
         "SELECT g.scope, g.generation FROM loom.scope_generations g "
         f"WHERE g.org = $1{scoped} AND EXISTS ("
         "  SELECT 1 FROM loom.memory_deliveries d "
         "  WHERE d.org = g.org AND d.namespace = g.scope "
-        f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)",
-        *args,
+        f"  AND {_OWED_DELIVERY} AND d.targets & $2 <> 0)"
     )
-    return {r["scope"]: int(r["generation"]) for r in rows}
+    if window_s > 0:
+        args.append(float(window_s + write_stamps.SLACK_S))
+        sql += (
+            " UNION ALL SELECT NULL, NULL WHERE EXISTS ("
+            f"  SELECT 1 FROM {write_stamps.TABLE} s WHERE s.org = $1{stamped}"
+            f"  AND s.stamp >= statement_timestamp() - make_interval(secs => ${len(args)}))"
+        )
+    rows = await pg.fetch(sql, *args)
+    behind = {r["scope"]: int(r["generation"]) for r in rows if r["scope"] is not None}
+    return Barrier(behind, fresh=any(r["scope"] is None for r in rows))
 
 
 # Evidence expires by age, so a refusal never waits on the sweep, which only reclaims it.

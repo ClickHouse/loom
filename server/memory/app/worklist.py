@@ -299,8 +299,8 @@ async def _entries(
             limit,
             None if kind.kind in ANY_CALLER else caller,
             request_scope(),
-            # Under the Postgres authority a call that waited at the barrier reads
-            # sequentially, and shares no read with a call that does not.
+            # Under the Postgres authority a call the barrier sends to sequential reads
+            # shares no read with a call that reads plain.
             sequential_reads_active(),
         )
         answer, notes = await _shared(key, lambda: _noted(kind.kind, org, namespace, limit, caller))

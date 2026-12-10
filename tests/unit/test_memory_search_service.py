@@ -140,7 +140,6 @@ async def test_triple_match_filters_to_current_valid_triples() -> None:
         org="clickhouse",
         namespace="ns",
         query_triples=[("user", "works_at", "clickhouse")],
-        expand_synonyms=False,
     )
 
     sql, params = ch.query_all_calls[0]

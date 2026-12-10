@@ -123,14 +123,14 @@ def test_the_barrier_records_a_wait_only_when_something_was_behind(
     monkeypatch.setattr(pg_pipeline, "_search_wait", waits)
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
-    async def unsearchable(org: str, namespaces: Any, owed: int) -> dict[str, int]:
-        return behind
+    async def unsearchable(org: str, namespaces: Any, owed: int, window_s: float) -> Any:
+        return pg_memory.Barrier(behind, False)
 
     async def wait(*a: Any, **k: Any) -> None:
         if raises:
             raise ProjectionBehindError("behind")
 
-    monkeypatch.setattr(pg_memory, "unsearchable_through", unsearchable)
+    monkeypatch.setattr(pg_memory, "barrier", unsearchable)
     monkeypatch.setattr(pg_validation, "wait_searchable", wait)
     from server.observability import genai
 
