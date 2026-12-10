@@ -29,7 +29,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
+from server.core.ch_params import FIELD_BYTES
+from server.core.ttl_cache import TtlCache
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -309,15 +313,95 @@ def compute_alters(
     return out
 
 
+# Where a namespace's retention applies only under the ClickHouse authority.
+_CH_ONLY_RETENTION = (*_PG_HELD, "loom.chunks")
+
+
+def namespace_retention_applies(table: str) -> bool:
+    """Whether a namespace's `retention_days` reaches `table`'s TTL. Mirrors
+    `compute_alters`: never on audit_log, and not on memory, its history, its vectors,
+    documents or chunks under the Postgres authority."""
+    from server.core import pg
+
+    return table != "loom.audit_log" and not (table in _CH_ONLY_RETENTION and pg.enabled())
+
+
+def lowers_retention(settings_obj: Any, old_days: int, new_days: int, org_days: int) -> bool:
+    """Whether a namespace's own retention going from `old_days` to `new_days` shortens
+    what its rows keep on any table where it applies, given its org's default and each
+    table's own default (0 at every level is forever)."""
+
+    def effective(own: int, table_days: int) -> float:
+        return own or org_days or table_days or float("inf")
+
+    return any(
+        effective(new_days, t.retention_days(settings_obj) or 0)
+        < effective(old_days, t.retention_days(settings_obj) or 0)
+        for t in TARGETS
+        if namespace_retention_applies(t.table)
+    )
+
+
+# The managed tables with the warm volume, per volume name; each process reads its own.
+_WARM_TABLES: TtlCache[str, frozenset[str]] = TtlCache(
+    lambda: settings.retention_reconcile_interval_seconds,
+    name="storage.warm_volume_tables",
+    maxsize=4,
+)
+
+
+async def warm_volume_tables(ch: Any, settings_obj: Any) -> frozenset[str]:
+    """The managed tables whose storage policy has the warm volume, read at most once
+    per `retention_reconcile_interval_seconds` in this process. Raises when the read
+    fails."""
+    volume = _warm_volume_name(settings_obj)
+    found = _WARM_TABLES.get(volume)
+    if found is not None:
+        return found
+    rows = await ch.query_all(
+        "SELECT DISTINCT t.name AS name FROM system.tables AS t"
+        " INNER JOIN system.storage_policies AS p ON t.storage_policy = p.policy_name"
+        " WHERE t.database = {db:String} AND t.name IN {names:Array(String)}"
+        " AND p.volume_name = {warm:String}",
+        {
+            "db": split_table(TARGETS[0].table)[0],
+            "names": [split_table(t.table)[1] for t in TARGETS],
+            "warm": volume,
+        },
+    )
+    found = frozenset(f"loom.{r['name']}" for r in rows)
+    _WARM_TABLES.put(volume, found)
+    return found
+
+
+async def planned_alters(settings_obj: Any, ch: Any) -> dict[str, str]:
+    """The MODIFY TTL each managed table should carry now, by table."""
+    overrides = await _fetch_namespace_overrides(ch)
+    return {
+        target.table: sql
+        for target, sql, _ in compute_alters(settings_obj, namespace_overrides=overrides)
+    }
+
+
 async def _formatted(ch: Any, sql: str) -> str:
     """ClickHouse's own canonical single-line form of a statement, so the
     TTL we want and the TTL the table has are compared after the same
-    formatter (spacing, parentheses and literal quoting all normalise)."""
-    row = await ch.query_one("SELECT formatQuerySingleLine({q:String}) AS f", {"q": sql})
+    formatter (spacing, parentheses and literal quoting all normalise). A long
+    clause is bound in pieces that each fit one form field (`server/core/ch_params.py`)."""
+    pieces = [sql[i : i + _PIECE_CHARS] for i in range(0, len(sql), _PIECE_CHARS)] or [""]
+    params = {f"q{i}": piece for i, piece in enumerate(pieces)}
+    arg = ", ".join(f"{{{name}:String}}" for name in params)
+    if len(pieces) > 1:
+        arg = f"concat({arg})"
+    row = await ch.query_one(f"SELECT formatQuerySingleLine({arg}) AS f", params)
     return str((row or {}).get("f") or "").strip()
 
 
-async def _current_ttl(ch: Any, table: str) -> str:
+# Characters per bound piece: four bytes each at most, so a piece fits FIELD_BYTES.
+_PIECE_CHARS = FIELD_BYTES // 4
+
+
+async def current_ttl(ch: Any, table: str) -> str:
     """The TTL clause `table` carries now (after `TTL `, before `SETTINGS`),
     or '' when it has none. Raises when system.tables cannot be read."""
     db, name = split_table(table)
@@ -346,7 +430,7 @@ async def current_ttl_matches(ch: Any, table: str, alter_sql: str) -> bool | Non
     boot piles up TTL mutations per table and draws code 517 ("previous
     mutations not finished") once a rewrite outlives the next restart."""
     try:
-        current = await _current_ttl(ch, table)
+        current = await current_ttl(ch, table)
         if not current:
             return False
         want = await _formatted(ch, alter_sql)
@@ -366,9 +450,10 @@ def alter_statement(alter_sql: str) -> str:
     The planned SQL is kept bare so `current_ttl_matches` can compare it
     with the table's own clause; the executed statement adds
     `materialize_ttl_after_modify = 0`. A MODIFY TTL is then a metadata
-    change: rows already past the new TTL leave at their part's next
-    merge, or when an operator runs `ALTER TABLE … MATERIALIZE TTL` — not
-    in a rewrite of every part per namespace registration."""
+    change, not a rewrite of every part per namespace registration: rows
+    already past the new TTL leave at a TTL merge once their part records the
+    new expiry, after its next merge or a `MATERIALIZE TTL`, which only
+    recalculates (`materialize_ttl_recalculate_only = 1`)."""
     return alter_sql + MATERIALIZE_OFF
 
 
@@ -376,26 +461,9 @@ def alter_statement(alter_sql: str) -> str:
 _NO_TTL_TO_REMOVE = "doesn't have any table TTL expression"
 
 
-async def unfinished_mutations(ch: Any, table: str) -> int | None:
-    """Unfinished mutations on `table` (`system.mutations.is_done = 0`), or
-    None when the read fails (fail-open: the ALTER is issued).
-    An ALTER assigned behind unfinished mutations is refused with
-    `Code: 517` once the queue is deep; deferring to the next pass costs a
-    retention policy nothing it promised."""
-    db, name = split_table(table)
-    try:
-        row = await ch.query_one(
-            "SELECT count() AS n FROM system.mutations "
-            "WHERE database = {db:String} AND table = {name:String} AND is_done = 0",
-            {"db": db, "name": name},
-        )
-    except Exception:  # noqa: BLE001 — an unreadable queue never blocks the ALTER
-        log.info("retention/tiering: mutation-queue read failed for %s; proceeding", table)
-        return None
-    if not row:
-        return 0
-    val = row.get("n") if isinstance(row, dict) else row[0]
-    return int(val or 0)
+# ClickHouse refuses a metadata ALTER it cannot assign yet: the table is altered at the
+# next pass.
+_CANNOT_ASSIGN_ALTER = 517
 
 
 async def apply(
@@ -453,7 +521,7 @@ async def apply(
             # A failed read defers the removal to the next pass: REMOVE TTL on
             # a table without one is an error.
             try:
-                if not await _current_ttl(ch, target.table):
+                if not await current_ttl(ch, target.table):
                     continue
             except Exception as e:  # noqa: BLE001 — an unreadable table is retried next pass
                 log.warning(
@@ -464,15 +532,9 @@ async def apply(
                 continue
             statement = f"ALTER TABLE {target.table} REMOVE TTL"
             change = "no window set; removing its TTL"
-        pending = await unfinished_mutations(ch, target.table)
-        if pending:
-            log.info(
-                "retention/tiering: %s has %d unfinished mutation(s); ALTER deferred "
-                "to the next reconcile pass",
-                target.table,
-                pending,
-            )
-            continue
+        # Sent whatever mutations are pending: a metadata-only MODIFY TTL or REMOVE TTL
+        # creates none, and waiting behind recalculations or erasure would keep deleting
+        # at a window a namespace has just lengthened.
         log.info("retention/tiering: %s -> %s", target.table, change)
         try:
             await ch.execute(statement)
@@ -481,6 +543,9 @@ async def apply(
             if target.table not in planned and _NO_TTL_TO_REMOVE in str(e):
                 # an overlapping pass removed it first
                 log.info("retention/tiering: %s TTL already removed", target.table)
+                continue
+            if error_code(e) == _CANNOT_ASSIGN_ALTER:
+                log.info("retention/tiering: %s ALTER not assigned yet; next pass", target.table)
                 continue
             log.exception(
                 "retention/tiering: ALTER failed for %s; continuing",
@@ -496,6 +561,10 @@ __all__ = [
     "alter_statement",
     "apply",
     "compute_alters",
+    "current_ttl",
     "current_ttl_matches",
-    "unfinished_mutations",
+    "lowers_retention",
+    "namespace_retention_applies",
+    "planned_alters",
+    "warm_volume_tables",
 ]

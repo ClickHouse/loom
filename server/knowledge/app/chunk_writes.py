@@ -113,6 +113,9 @@ async def copy_revision(
                 model=get_embedder().model_name,
                 dim=width,
             )
+    from server.identity.app import retention_stamp
+
+    stamp = (await retention_stamp.stamps({(org, to_namespace)}))[(org, to_namespace)]
     return await chunks_repo.copy_revision(
         org,
         namespace,
@@ -122,6 +125,7 @@ async def copy_revision(
         to_namespace=to_namespace,
         to_version=to_version,
         to_revision=to_revision,
+        stamp=(stamp.retention_days, stamp.org_retention_days, stamp.warm_days),
     )
 
 
