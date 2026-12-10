@@ -181,7 +181,12 @@ async def test_a_hold_list_past_a_cap_keeps_the_clause_that_names_each_namespace
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(retention_overrides, "warm_volume_tables", warm)
     monkeypatch.setattr(retention_state, "backfilled", done)
+
+    async def no_org_defaults(ch: Any) -> dict[str, int]:
+        return {}
+
     monkeypatch.setattr(retention_state, "holds", holds)
+    monkeypatch.setattr(retention_overrides, "fetch_org_defaults", no_org_defaults)
     settings_obj = _FakeSettings()
     backfilled = await retention_overrides.backfilled_stamps(settings_obj, _NoReads())
     assert backfilled == {"loom.conversations": frozenset({RETENTION})}  # its restamps run
@@ -199,12 +204,119 @@ async def test_a_hold_list_past_a_cap_keeps_the_clause_that_names_each_namespace
 async def test_no_table_reads_its_stamps_while_an_older_build_is_live(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def live(ch: Any) -> bool:
-        return True
+    from server.core import instances
 
-    monkeypatch.setattr(retention_state, "older_build_live", live)
+    async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
+        return 1_000, True
+
+    monkeypatch.setattr(instances, "read_below", read_below)
     # The markers are not read: that build's lease holder would install the named clause.
     assert await retention_state.backfilled(_NoReads(), fresh=True) == frozenset()
+
+
+class _Markers:
+    """The finished backfill walks, by when each started."""
+
+    def __init__(self, **started: Any) -> None:
+        self.started = started
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        assert "FROM loom.retention_backfills FINAL" in sql
+        since = params["since"]
+        return [
+            {"table_name": f"loom.{t}", "stamp": RETENTION}
+            for t, at in self.started.items()
+            if at > since
+        ]
+
+
+@pytest.mark.stamp_clauses
+@pytest.mark.asyncio
+async def test_a_walk_counts_only_after_the_last_beat_of_an_older_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import instances
+
+    async def stopped_an_hour_ago(ch: Any, migration: int) -> tuple[int, bool]:
+        return 3_600_000, False
+
+    monkeypatch.setattr(instances, "read_below", stopped_an_hour_ago)
+    now = naive_utc_now()
+    ch = _Markers(conversations=now - timedelta(minutes=30), agent_events=now - timedelta(hours=2))
+    done = await retention_state.backfilled(ch, fresh=True)
+    assert done == frozenset({("loom.conversations", RETENTION)})
+
+
+@pytest.mark.stamp_clauses
+@pytest.mark.asyncio
+async def test_a_table_that_walks_again_names_each_org_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After an older build left, a table names each namespace until its walk finishes
+    again: a namespace without its own value keeps its org's days, not the table's."""
+    from server.core import pg
+
+    async def warm(ch: Any, settings_obj: Any) -> frozenset[str]:
+        return frozenset()
+
+    async def done(ch: Any, *, fresh: bool = False) -> frozenset[tuple[str, str]]:
+        return frozenset({("loom.conversations", RETENTION)})
+
+    async def no_holds(ch: Any, tables: list[str]) -> dict[str, Hold]:
+        return {t: Hold() for t in tables}
+
+    async def org_defaults(ch: Any) -> dict[str, int]:
+        return {"o": 400}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(retention_overrides, "warm_volume_tables", warm)
+    monkeypatch.setattr(retention_overrides, "fetch_org_defaults", org_defaults)
+    monkeypatch.setattr(retention_state, "backfilled", done)
+    monkeypatch.setattr(retention_state, "holds", no_holds)
+    settings_obj = _FakeSettings()
+    settings_obj.retention_agent_events_days = 30
+    own = [{"org": "o", "namespace": "own", "retention_days": 7, "warm_days": 0}]
+    plan = await retention_overrides._plan(settings_obj, _NoReads(), own)
+    events = plan.alters["loom.agent_events"][0]
+    # The namespace's own value first, then its org's default, then the table's.
+    assert (
+        events.index("namespace = 'own'")
+        < events.index("org = 'o',")
+        < events.index("INTERVAL 30 DAY)")
+    )
+    assert "INTERVAL 400 DAY" in events
+    # A table that reads its stamps carries the org default there; audit_log never.
+    assert "multiIf" not in plan.alters["loom.conversations"][0]
+    assert "400" not in plan.alters.get("loom.audit_log", ("",))[0]
+
+
+@pytest.mark.stamp_clauses
+@pytest.mark.asyncio
+async def test_no_org_default_is_read_once_every_table_reads_its_stamps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+
+    async def warm(ch: Any, settings_obj: Any) -> frozenset[str]:
+        return frozenset()
+
+    async def done(ch: Any, *, fresh: bool = False) -> frozenset[tuple[str, str]]:
+        tables = ("conversations", "agent_events", "agent_events_private")
+        return frozenset((f"loom.{t}", RETENTION) for t in tables)
+
+    async def no_holds(ch: Any, tables: list[str]) -> dict[str, Hold]:
+        return {t: Hold() for t in tables}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(retention_overrides, "warm_volume_tables", warm)
+    monkeypatch.setattr(retention_state, "backfilled", done)
+    monkeypatch.setattr(retention_state, "holds", no_holds)
+    plan = await retention_overrides._plan(_FakeSettings(), _NoReads(), [])
+    assert set(plan.stamps) == {
+        "loom.conversations",
+        "loom.agent_events",
+        "loom.agent_events_private",
+    }
 
 
 @pytest.mark.asyncio
@@ -250,6 +362,29 @@ async def test_an_org_default_is_refused_on_a_clickhouse_only_deployment(
     from server.identity.app import org_retention
 
     with pytest.raises(PreconditionFailedError, match="Postgres memory authority"):
+        await org_retention._refuse_before_switch(_NoReads())
+
+
+@pytest.mark.stamp_clauses
+@pytest.mark.asyncio
+async def test_an_org_default_beside_an_older_build_is_refused_for_that_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import instances, pg
+    from server.core.errors import PreconditionFailedError
+    from server.identity.app import org_retention
+
+    async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
+        return 1_000, True
+
+    async def warm(ch: Any, settings_obj: Any) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(instances, "read_below", read_below)
+    monkeypatch.setattr(retention_overrides, "warm_volume_tables", warm)
+    # No table reads its stamps beside it; the caller is told why, not "still backfilling".
+    with pytest.raises(PreconditionFailedError, match="older build is live"):
         await org_retention._refuse_before_switch(_NoReads())
 
 

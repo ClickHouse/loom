@@ -11,6 +11,8 @@ resume point to the range's end. A change the statement may not have seen stays
 pending, for the restamp worker. A leader change, a crash or a rerun resumes at the
 marker, and a range sent twice writes the same values. A process of an older build that
 joins later sends every table back to the start: it trusts no stamp that build wrote.
+Until the walk finishes again, the table keeps the clause that names each namespace,
+which carries the org defaults (`retention_overrides.compute_alters`).
 """
 
 from __future__ import annotations
@@ -56,12 +58,15 @@ async def _run_pass() -> dict[str, Any]:
             return rec.outcome
         ch = get_client()
         markers = await store.markers(ch=ch)
-        if await retention_state.older_build_live(ch):
-            # Its writers stamp without the send deadline and its namespace.register
-            # records no change time: every stamp is walked again once it is gone.
-            for key, marker in markers.items():
-                if marker.started_at > EPOCH:
-                    await store.write_marker(store.Marker(*key), ch=ch)
+        # An older build's writers stamp without the send deadline, and its
+        # namespace.register writes no retention_lengthened_at: a walk that started
+        # before its last beat starts again once it is gone, whoever held the lease.
+        since = await retention_state.walks_trusted_after(ch)
+        for key, marker in list(markers.items()):
+            if marker.started_at > EPOCH and (since is None or marker.started_at <= since):
+                markers[key] = store.Marker(*key)
+                await store.write_marker(markers[key], ch=ch)
+        if since is None:
             rec.outcome = {"waiting": "a live process runs an older build"}
             return rec.outcome
         warm = await retention_overrides.warm_volume_tables(ch, settings)

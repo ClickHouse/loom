@@ -180,16 +180,19 @@ def _per_namespace(
     *,
     global_days: int,
     per_row_expr: Callable[[int], str],
+    org_defaults: dict[str, int] | None = None,
 ) -> str | None:
     """The TTL expression for one side (retention or tiering): the global
     default alone, or a `multiIf` that gives each namespace with a non-zero
-    `field` its own day count (first match wins) and every other row the
-    global default. None when neither is set."""
+    `field` its own day count, then each org of `org_defaults` its default
+    (first match wins), and every other row the global default. None when
+    nothing is set."""
     with_days = [o for o in overrides if int(o.get(field) or 0) > 0]
-    if not with_days and global_days <= 0:
+    orgs = sorted((org_defaults or {}).items())
+    if not with_days and not orgs and global_days <= 0:
         return None
     default = per_row_expr(global_days) if global_days > 0 else _NEVER
-    if not with_days:
+    if not with_days and not orgs:
         return default
     cases: list[str] = []
     for ovr in with_days:
@@ -197,6 +200,9 @@ def _per_namespace(
             f"org = {_sql_quote(ovr['org'])} AND namespace = {_sql_quote(ovr['namespace'])}"
         )
         cases.append(per_row_expr(int(ovr[field])))
+    for org, days in orgs:
+        cases.append(f"org = {_sql_quote(org)}")
+        cases.append(per_row_expr(days))
     return f"multiIf({', '.join(cases)}, {default})"
 
 
@@ -205,6 +211,7 @@ def _retention_clause(
     *,
     global_days: int,
     namespace_overrides: list[dict[str, Any]],
+    org_defaults: dict[str, int] | None = None,
 ) -> str | None:
     """DELETE-side TTL expression; None if nothing should expire."""
 
@@ -215,7 +222,11 @@ def _retention_clause(
         return f"{target.ttl_column_expr} + INTERVAL {days} DAY"
 
     expr = _per_namespace(
-        namespace_overrides, "retention_days", global_days=global_days, per_row_expr=per_row_expr
+        namespace_overrides,
+        "retention_days",
+        global_days=global_days,
+        per_row_expr=per_row_expr,
+        org_defaults=org_defaults,
     )
     return None if expr is None else f"{expr} DELETE"
 
@@ -337,12 +348,14 @@ def _compose_ttl(
     tiering_days: int,
     warm_volume: str,
     namespace_overrides: list[dict[str, Any]],
+    org_defaults: dict[str, int] | None = None,
 ) -> str | None:
     """Compose the full TTL clause (retention + tiering)."""
     retention_part = _retention_clause(
         target,
         global_days=retention_days,
         namespace_overrides=namespace_overrides,
+        org_defaults=org_defaults,
     )
     tiering_part = _tiering_clause(
         target,
@@ -377,16 +390,29 @@ async def fetch_namespace_overrides(ch: Any) -> list[dict[str, Any]]:
     return rows
 
 
+async def fetch_org_defaults(ch: Any) -> dict[str, int]:
+    """Each org's default retention, read as consistently as the overrides. Only the
+    Postgres mode has org defaults (`org.set_retention`)."""
+    rows = await ch.query_all(
+        "SELECT org, retention_days FROM loom.org_retention FINAL WHERE retention_days > 0"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+    return {str(r["org"]): int(r["retention_days"]) for r in rows}
+
+
 def compute_alters(
     settings_obj: Any,
     *,
     namespace_overrides: list[dict[str, Any]] | None = None,
     stamps: dict[str, frozenset[str]] | None = None,
     holds: dict[str, Hold] | None = None,
+    org_defaults: dict[str, int] | None = None,
 ) -> list[tuple[RetentionTarget, str, dict[str, Any]]]:
     """Return (target, alter_sql, debug_params) tuples. Pure function —
     tests pass an explicit namespace_overrides list. A table named in `stamps` gets the
-    clause that reads those stamps, holding its entry of `holds`."""
+    clause that reads those stamps, holding its entry of `holds`. Any other table where a
+    namespace's retention applies names each namespace, then each org of `org_defaults`
+    (`fetch_org_defaults`)."""
     ovr_all = namespace_overrides or []
     warm_volume = _warm_volume_name(settings_obj)
     out: list[tuple[RetentionTarget, str, dict[str, Any]]] = []
@@ -429,6 +455,7 @@ def compute_alters(
                 tiering_days=t_days,
                 warm_volume=warm_volume,
                 namespace_overrides=overrides,
+                org_defaults=org_defaults if namespace_retention_applies(target.table) else None,
             )
         if ttl_clause is None:
             continue
@@ -600,10 +627,20 @@ async def _plan(
     if namespace_overrides is None:
         namespace_overrides = await fetch_namespace_overrides(ch)
     stamps, holds = await _stamped(settings_obj, ch, fresh=True)
+    # A table that names each namespace while its backfill walks (again, after an
+    # older build was live) carries the org defaults its rows follow.
+    named = any(namespace_retention_applies(t.table) and t.table not in stamps for t in TARGETS)
+    org_defaults = (
+        await fetch_org_defaults(ch) if named and retention_state.stamped_clauses() else {}
+    )
     alters = {
         target.table: (sql, params)
         for target, sql, params in compute_alters(
-            settings_obj, namespace_overrides=namespace_overrides, stamps=stamps, holds=holds
+            settings_obj,
+            namespace_overrides=namespace_overrides,
+            stamps=stamps,
+            holds=holds,
+            org_defaults=org_defaults,
         )
     }
     return Plan(alters, stamps, holds)
@@ -826,16 +863,17 @@ __all__ = [
     "RetentionTarget",
     "alter_statement",
     "apply",
+    "backfilled_stamps",
     "compute_alters",
     "current_ttl",
     "current_ttl_matches",
     "fetch_namespace_overrides",
+    "fetch_org_defaults",
     "lengthens_retention",
     "lowers_retention",
     "namespace_retention_applies",
     "org_lengthens_retention",
     "org_lowers_retention",
-    "backfilled_stamps",
     "planned_alters",
     "reading_stamps",
     "stamp_targets",

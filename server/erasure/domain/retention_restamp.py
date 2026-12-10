@@ -28,8 +28,8 @@ class Entry:
 
     org: str
     namespace: str
-    changed_at: datetime = EPOCH
-    days: int = 0
+    changed_at: datetime
+    days: int
     warm: int = 0
     lowered_at: datetime = EPOCH
     lengthened_at: datetime = EPOCH

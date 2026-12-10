@@ -490,13 +490,16 @@ directory: per (table, stamp) it walks `loom.namespaces` and `loom.org_retention
 ranges, one `ALTER … UPDATE` per range that matches only rows whose stamp differs, and
 records the range in flight and its progress in `loom.retention_backfills`. It starts
 once no older build is live, and an older build that joins later sends every table back
-to the clause that names each namespace and the walk back to its start. The clause is
-then the same size for any number of namespaces: the row's own days, else its org's,
-else the table's, `greatest` with a hold list of `cityHash64` entries carrying a
-lengthened namespace's or org's new days until its restamp (at most 2,000 of each, about
-116 KB with the whole statement). Admission answers 503 past them, checked and written
-under one deployment-wide claim; a list that grew past them during the backfill keeps
-the table on the clause that names each namespace until its restamps empty it.
+to the clause that names each namespace and the walk back to its start: a walk counts
+only if it started after that build's last heartbeat. Until the walk finishes again,
+that clause names each org default after the namespaces, so the rows of an org's
+namespaces keep the org's days. The clause that reads the stamps is then the same size
+for any number of namespaces: the row's own days, else its org's, else the table's,
+`greatest` with a hold list of `cityHash64` entries carrying a lengthened namespace's
+or org's new days until its restamp (at most 2,000 of each, about 116 KB with the whole
+statement). Admission answers 503 past them, checked and written under one
+deployment-wide claim; a list that grew past them during the backfill keeps the table on
+the clause that names each namespace until its restamps empty it.
 
 The `retention_restamp` worker writes each change onto the rows written before it, from
 the ledger in `loom.retention_restamps`: a namespace or org default is pending on a table

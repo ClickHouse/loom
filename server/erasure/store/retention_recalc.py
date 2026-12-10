@@ -32,7 +32,7 @@ async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, li
     rows = await ch.query_all(
         """
         SELECT n.table_name AS table_name, n.org AS org, n.namespace AS namespace,
-               n.lowered_at AS lowered_at,
+               n.changed_at AS changed_at, n.days AS days, n.lowered_at AS lowered_at,
                r.recalc_lowered_at AS recalc_lowered_at,
                r.recalc_issued_lowered_at AS recalc_issued_lowered_at,
                r.recalc_issued_at AS recalc_issued_at,
@@ -40,12 +40,14 @@ async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, li
                r.issued_changed_at AS issued_changed_at, r.issued_tag AS issued_tag,
                r.issued_at AS issued_at
         FROM (
-            SELECT org, namespace, retention_lowered_at AS lowered_at,
+            SELECT org, namespace, retention_changed_at AS changed_at,
+                   retention_days AS days, retention_lowered_at AS lowered_at,
                    arrayJoin({tables:Array(String)}) AS table_name
             FROM loom.namespaces FINAL
             WHERE retention_lowered_at > 0
             UNION ALL
-            SELECT org, '' AS namespace, retention_lowered_at AS lowered_at,
+            SELECT org, '' AS namespace, retention_changed_at AS changed_at,
+                   retention_days AS days, retention_lowered_at AS lowered_at,
                    arrayJoin({tables:Array(String)}) AS table_name
             FROM loom.org_retention FINAL
             WHERE retention_lowered_at > 0
@@ -70,6 +72,8 @@ async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, li
             Entry(
                 org=str(r["org"]),
                 namespace=str(r["namespace"]),
+                changed_at=read_time(r["changed_at"]),
+                days=int(r["days"] or 0),
                 lowered_at=read_time(r["lowered_at"]),
                 recalc_lowered_at=read_time(r["recalc_lowered_at"]),
                 recalc_issued_lowered_at=read_time(r["recalc_issued_lowered_at"]),

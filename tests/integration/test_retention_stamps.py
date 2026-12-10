@@ -133,11 +133,13 @@ async def test_each_table_is_due_the_lowerings_it_has_not_recalculated(ch: Any) 
             params={"org": org, "ns": namespace, "at": lowered},
             settings={"async_insert": 0},
         )
-    covered = Entry(org, "a", lowered_at=lowered, recalc_lowered_at=lowered)
+    covered = Entry(org, "a", lowered, 7, lowered_at=lowered, recalc_lowered_at=lowered)
     await store.record("loom.chunks", [covered], ch=ch)
     due = await store.due(["loom.chunks", "loom.conversations"], ch=ch)
     mine = {t: [e.namespace for e in rows if e.org == org] for t, rows in due.items()}
     assert mine == {"loom.chunks": ["b"], "loom.conversations": ["a", "b"]}
+    # Each carries its directory value, which a restamp of it would write.
+    assert {e.days for rows in due.values() for e in rows if e.org == org} == {7}
 
 
 @pytest.mark.destructive

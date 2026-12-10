@@ -24,7 +24,7 @@ from server.erasure.store import retention_recalc as ledger
 from server.erasure.store import retention_restamp as store
 from server.erasure.workers import retention_restamp as worker
 from server.settings import settings
-from server.storage import retention_state
+from server.storage import retention_overrides, retention_state
 from server.storage.retention_state import RETENTION, TableState
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -650,11 +650,18 @@ async def test_a_lost_or_failed_backfill_range_is_sent_again(
         monkeypatch.setattr(retention_backfill, name, getattr(world, name))
     whole = backfill_store.Range(("", ""), None, (), ())
     directory = _Directory(monkeypatch, whole)
+    sent = world.submit_mutation
+
+    async def submit(table: str, **kw: Any) -> None:
+        directory.order.append("submit")
+        await sent(table, **kw)
+
+    monkeypatch.setattr(retention_backfill, "submit_mutation", submit)
     lost = _marker(issued_tag="gone", issued_at=NOW - timedelta(minutes=5))
     assert await retention_backfill.backfill_step(None, lost) == "submitted"
     assert directory.markers[-1].issued_tag not in ("", "gone")
     # Recorded before it is sent: a pass that dies in between sends it again.
-    assert directory.order[-1] == "marker" and len(world.submitted) == 1
+    assert directory.order[-2:] == ["marker", "submit"] and len(world.submitted) == 1
 
     world.mutations["bad"] = {"is_done": 0, "latest_fail_reason": "x", "mutation_id": "m9"}
     with pytest.raises(MutationFailed):
@@ -678,13 +685,56 @@ async def test_an_older_build_sends_every_backfill_back_to_the_start(
     async def write_marker(marker: backfill_store.Marker, **_: Any) -> None:
         written.append(marker)
 
-    async def live(ch: Any) -> bool:
-        return True
+    async def live(ch: Any) -> None:
+        return None
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(retention_backfill, "get_client", lambda: None)
     monkeypatch.setattr(backfill_store, "markers", markers)
     monkeypatch.setattr(backfill_store, "write_marker", write_marker)
-    monkeypatch.setattr(retention_state, "older_build_live", live)
+    monkeypatch.setattr(retention_state, "walks_trusted_after", live)
     assert "waiting" in await retention_backfill.run_pass()
     assert written == [backfill_store.Marker(TABLE, RETENTION)]
+
+
+@pytest.mark.asyncio
+async def test_an_older_build_that_left_unseen_still_sends_its_walks_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An older process that held the lease all along and stopped: the walk that
+    started before its last beat starts again, one that started after it stays done."""
+    from server.core import pg
+    from server.erasure.workers import retention_backfill
+
+    before = backfill_store.Marker(
+        "loom.agent_events", RETENTION, started_at=NOW - timedelta(hours=2), finished_at=NOW
+    )
+    after = _marker(finished_at=NOW)  # started an hour ago
+    written: list[backfill_store.Marker] = []
+
+    async def markers(**_: Any) -> dict[tuple[str, str], backfill_store.Marker]:
+        return {(m.table, m.stamp): m for m in (before, after)}
+
+    async def write_marker(marker: backfill_store.Marker, **_: Any) -> None:
+        written.append(marker)
+
+    async def last_beat(ch: Any) -> Any:
+        return NOW - timedelta(minutes=90)
+
+    async def step(ch: Any, marker: backfill_store.Marker) -> str:
+        return "submitted"
+
+    async def warm(ch: Any, settings_obj: Any) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(retention_backfill, "get_client", lambda: None)
+    monkeypatch.setattr(retention_backfill, "backfill_step", step)
+    monkeypatch.setattr(retention_overrides, "warm_volume_tables", warm)
+    monkeypatch.setattr(backfill_store, "markers", markers)
+    monkeypatch.setattr(backfill_store, "write_marker", write_marker)
+    monkeypatch.setattr(retention_state, "walks_trusted_after", last_beat)
+    outcome = await retention_backfill.run_pass()
+    assert written == [backfill_store.Marker("loom.agent_events", RETENTION)]
+    assert outcome[f"loom.agent_events:{RETENTION}"] == "submitted"
+    assert f"{TABLE}:{RETENTION}" not in outcome

@@ -177,8 +177,8 @@ def _no_retention_stamp_reads() -> Iterator[None]:
 def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterator[None]:
     """Until a table's retention backfill finishes, its TTL names each namespace
     (`server/storage/retention_overrides.py`). The unit fakes hold no backfill markers
-    and no system tables, so here every table is in that state and no table default is
-    recorded, unless a test is marked `stamp_clauses`."""
+    and no system tables, so here every table is in that state, no org sets a default
+    and no table default is recorded, unless a test is marked `stamp_clauses`."""
     from server.storage import retention_overrides, retention_state
 
     if request.node.get_closest_marker("stamp_clauses"):
@@ -191,11 +191,20 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
     async def _unrecorded(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    before = retention_overrides.backfilled_stamps, retention_state.note_defaults
+    before = (
+        retention_overrides.backfilled_stamps,
+        retention_overrides.fetch_org_defaults,
+        retention_state.note_defaults,
+    )
     retention_overrides.backfilled_stamps = _none  # type: ignore[assignment]
+    retention_overrides.fetch_org_defaults = _none  # type: ignore[assignment]
     retention_state.note_defaults = _unrecorded  # type: ignore[assignment]
     yield
-    retention_overrides.backfilled_stamps, retention_state.note_defaults = before
+    (
+        retention_overrides.backfilled_stamps,
+        retention_overrides.fetch_org_defaults,
+        retention_state.note_defaults,
+    ) = before
 
 
 @pytest.fixture(autouse=True)

@@ -3297,24 +3297,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      namespace, and its new workers do nothing. Under the Postgres authority N's
      `retention_backfill` and `retention_restamp` workers and N's `org.set_retention` wait
      until no live process runs a schema below migration 176 (`instances.read_below`),
-     and while one does, N reads no backfill marker (`retention_state.backfilled`): an
-     N-1 process that joins after a table switched (a rollback, a pod restarted on the
-     old image) sends every table back to the clause that names each namespace at N's
-     next reconcile pass, as N-1's lease holder would, and the backfill walks every
-     stamp again once it is gone. So nothing reads a stamp beside N-1: an N-1 writer
-     stamps without the send deadline the restamp's delay counts on, and N-1's
-     `namespace.register` writes no `retention_lengthened_at` and resets the change
-     times. The backfill trusts no stamp N-1 wrote: it sets every row's stamps to its
-     namespace's and org's current values. N-1 serving beside an N process that already
-     waits writes the directory rows N's reads expect, since each new column defaults
-     to 0. On the clause that names each namespace, a held lengthening applies at once
-     with each namespace's current value; an org default stops applying, and its
-     namespaces' rows follow the table default again. Before a rollback, set
-     `retention_days` on those namespaces where the table default is shorter than the
-     org's. `tests/unit/test_retention_fixed_clause.py`,
-     `tests/unit/test_retention_restamp.py` and
-     `tests/integration/test_retention_restamp.py` check N's side, and the mixed-version
-     gate does not check this rule.
+     and N counts a backfill walk only if it started after the last heartbeat of every
+     N-1 process (`retention_state.walks_trusted_after`): an N-1 process that joins
+     after a table switched (a rollback, a pod restarted on the old image) sends every
+     table back to the clause that names each namespace at N's next reconcile pass, and
+     the backfill walks every stamp again once it is gone, whichever build held the
+     lease. So nothing reads a stamp N-1 could have written: an N-1 writer stamps
+     without the send deadline the restamp's delay counts on, and N-1's
+     `namespace.register` writes `retention_lengthened_at` back to 0, so no hold list
+     names a lengthening it made. The backfill trusts no stamp N-1 wrote: it sets every
+     row's stamps to its namespace's and org's current values. N-1 serving beside an N
+     process that already waits writes the directory rows N's reads expect, since each
+     new column defaults to 0. N's clause that names each namespace applies each
+     namespace's current value at once and names each org default after them, so the
+     rows of an org's namespaces keep the org's days while the walk runs. Only while an
+     N-1 process holds the lease does its clause leave the org defaults out, and those
+     rows follow the table default. Before a rollback, set `retention_days` on those
+     namespaces where the table default is shorter than the org's.
+     `tests/unit/test_retention_fixed_clause.py`, `tests/unit/test_retention_restamp.py`
+     and `tests/integration/test_retention_restamp.py` check N's side, and the
+     mixed-version gate does not check this rule.
 
 178. **A delegated token's first admin grant and join offer** (no migration): a namespace
      a delegated token creates (`code.repo.add`, `code.repo.add_branch`,

@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
@@ -76,19 +76,22 @@ _BACKFILLED: TtlCache[str, frozenset[tuple[str, str]]] = TtlCache(
 
 async def backfilled(ch: Any, *, fresh: bool = False) -> frozenset[tuple[str, str]]:
     """The (table, stamp) pairs whose backfill finished, read at most once per
-    `retention_reconcile_interval_seconds` in this process unless `fresh`. None while a
-    process of an older build is live: every table keeps the clause that names each
-    namespace, as that build's lease holder would install, and the backfill walks again
-    once it is gone (`retention_backfill`)."""
+    `retention_reconcile_interval_seconds` in this process unless `fresh`. A walk counts
+    only if it started after the last beat of every process of an older build
+    (`walks_trusted_after`): no pair while one is live, and every table keeps the clause
+    that names each namespace until the backfill has walked again (`retention_backfill`)."""
     found = None if fresh else _BACKFILLED.get("all")
     if found is not None:
         return found
-    if await older_build_live(ch):
+    since = await walks_trusted_after(ch)
+    if since is None:
         found = frozenset()
     else:
         rows = await ch.query_all(
             "SELECT table_name, stamp FROM loom.retention_backfills FINAL"
-            " WHERE finished_at > 0 SETTINGS select_sequential_consistency = 1"
+            " WHERE finished_at > 0 AND started_at > {since:DateTime64(3)}"
+            " SETTINGS select_sequential_consistency = 1",
+            params={"since": since},
         )
         found = frozenset((str(r["table_name"]), str(r["stamp"])) for r in rows)
     _BACKFILLED.put("all", found)
@@ -109,6 +112,21 @@ async def older_build_live(ch: Any) -> bool:
 
     _, live = await instances.read_below(ch, RESTAMP_MIGRATION)
     return live
+
+
+async def walks_trusted_after(ch: Any) -> datetime | None:
+    """The time a backfill walk must start after to trust the stamps: the last beat of
+    any process of an older build, by this process's clock, plus the clock margin.
+    None while one is live. A process that stopped, crashed or held the lease all along
+    still sends a walk that started before its last beat back to the start."""
+    from server.core import instances
+    from server.core.datetimes import naive_utc_now
+
+    age_ms, live = await instances.read_below(ch, RESTAMP_MIGRATION)
+    if live:
+        return None
+    last_beat = naive_utc_now() - timedelta(milliseconds=age_ms)
+    return last_beat + timedelta(seconds=CLOCK_MARGIN_S)
 
 
 @dataclass(frozen=True)
@@ -357,5 +375,6 @@ __all__ = [
     "rewrite_path",
     "stamped_clauses",
     "table_states",
+    "walks_trusted_after",
     "write_table_state",
 ]

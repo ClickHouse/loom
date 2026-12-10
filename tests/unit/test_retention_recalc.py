@@ -32,9 +32,8 @@ class _World:
         self.clause_on_table = True
 
     def entry(self, namespace: str) -> Entry:
-        return self.ledger.get(namespace) or Entry(
-            "o", namespace, lowered_at=self.lowered[namespace]
-        )
+        lowered = self.lowered[namespace]
+        return self.ledger.get(namespace) or Entry("o", namespace, lowered, 7, lowered_at=lowered)
 
     def due(self) -> list[Entry]:
         rows = [replace(self.entry(ns), lowered_at=at) for ns, at in self.lowered.items()]
@@ -201,7 +200,7 @@ async def test_a_ledger_row_carries_every_column_of_the_ledger() -> None:
     from tests.unit.schema_ddl import columns
 
     ch = RecordingCH()
-    await store.record(TABLE, [Entry("o", "a", lowered_at=NOW)], ch=ch)
+    await store.record(TABLE, [Entry("o", "a", NOW, 7, lowered_at=NOW)], ch=ch)
     (row,) = ch.inserted(store.LEDGER)
     assert set(row) == set(columns("retention_restamps"))
 
@@ -214,7 +213,7 @@ async def test_a_table_that_fails_does_not_stop_the_others(
     reached: list[str] = []
 
     async def due(names: list[str], *, ch: Any = None) -> dict[str, list[Entry]]:
-        return {name: [Entry("o", "a", lowered_at=NOW)] for name in names}
+        return {name: [Entry("o", "a", NOW, 7, lowered_at=NOW)] for name in names}
 
     async def recalculate_table(ch: Any, table: str, rows: list[Entry], **_: Any) -> dict[str, int]:
         reached.append(table)
