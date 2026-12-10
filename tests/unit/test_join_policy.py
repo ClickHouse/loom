@@ -382,8 +382,8 @@ def test_browse_lists_a_delegated_token_s_role_as_its_gate_admits_it(
     async def _unread(*_a: Any) -> None:
         return None
 
-    async def _no_guides(*_a: Any) -> dict[str, Any]:
-        return {}
+    async def _guides(org: str, names: list[str]) -> dict[str, Any]:
+        return {n: {"revision": 1, "summary": f"about {n}"} for n in names}
 
     async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
         return [subject]
@@ -392,21 +392,23 @@ def test_browse_lists_a_delegated_token_s_role_as_its_gate_admits_it(
         monkeypatch.setattr(f"{target}.get_client", lambda: ch)
     monkeypatch.setattr(ns_app, "_restricted_names", _restricted)
     monkeypatch.setattr(ns_app, "subject_aliases", _spellings)
-    monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
+    monkeypatch.setattr(namespace_guides, "summaries", _guides)
     monkeypatch.setattr(directory(), "restricted_code_namespaces", lambda org: set())
     configured = {"code-cfg", "code-r"}
     monkeypatch.setattr(
         directory(), "code_entry", lambda org, ns: object() if ns in configured else None
     )
 
-    def listed(*named: str) -> dict[str, tuple[str, str]]:
+    def browse(*named: str) -> list[Any]:
         token = principal(
             "viewer", org="o", subject="tok", namespaces=("team-a", *named), creator="alice"
         )
         with acting_as(token):
             body = NamespaceBrowseInput(org="o", limit=100)
-            rows = asyncio.run(ns_app.handle_namespace_browse(body)).rows
-            return {r.namespace: (r.my_status, r.my_role) for r in rows}
+            return asyncio.run(ns_app.handle_namespace_browse(body)).rows
+
+    def listed(*named: str) -> dict[str, tuple[str, str]]:
+        return {r.namespace: (r.my_status, r.my_role) for r in browse(*named)}
 
     assert listed() == {
         "mem": ("pending", ""),
@@ -415,6 +417,9 @@ def test_browse_lists_a_delegated_token_s_role_as_its_gate_admits_it(
         "code-r": ("member", ""),
     }
     assert listed("code-r")["code-r"] == ("member", "viewer")
+    # A guide summary shows on a public row, and on a private one only where a role is listed:
+    # `namespace.guide_get` refuses the token on the row with no configured entry.
+    assert {r.namespace for r in browse() if r.guide_summary} == {"mem", "code-cfg"}
     monkeypatch.setattr(ns_app, "_restricted_names", _unread)
     assert {role for _, role in listed("code-r").values()} == {""}
 

@@ -1,5 +1,6 @@
 """`authz.delegated_role` is the highest role `authz._check_delegated` admits a delegated
-token at, the role `code.repos` and `tracker.source.list` report for it."""
+token at, the role `code.repos`, `tracker.source.list` and `namespace.browse` report for
+it."""
 
 from __future__ import annotations
 

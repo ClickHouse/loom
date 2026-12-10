@@ -434,9 +434,8 @@ class _BrowseEntry(BaseModel):
     repo: str = ""
     branch: str = ""
     # The current revision of the namespace's guide (the `expected_revision` of its next
-    # `namespace.guide_set`) and its one-line summary, for a public row or one the caller
-    # reads (a delegated token, through its creator's grant); 0 and "" when it never had a
-    # guide, and "" when the guide was cleared.
+    # `namespace.guide_set`) and its one-line summary, for a public row or one listed with
+    # a `my_role`; 0 and "" when it never had a guide, and "" when the guide was cleared.
     guide_revision: int = 0
     guide_summary: str = ""
 

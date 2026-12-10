@@ -916,16 +916,15 @@ async def _restricted_names(org: str) -> set[str] | None:
     return names | directory().restricted_code_namespaces(org)
 
 
-def _guide_shown(
-    row: dict[str, Any], standing: tuple[_Standing, str], hidden: set[str] | None
-) -> bool:
+def _guide_shown(row: dict[str, Any], role: str, hidden: set[str] | None) -> bool:
     """Whether a directory row shows its guide's summary: a public row's to the
-    org, a private code row's (listed to everyone) to its members, and never a
+    org, a private code row's (listed to everyone) to a caller listed with a role
+    there (`my_role`, a delegated token's as its gate admits it), and never a
     restricted row's, whose reads take a token naming it. Unknown restrictions
     (`hidden` None) show none."""
     if hidden is None or str(row["namespace"]) in hidden:
         return False
-    return row.get("visibility") == "public" or standing[0] == "member"
+    return row.get("visibility") == "public" or bool(role)
 
 
 # `join_policy.effective_join_policy` resolving to approval: the word itself, or `inherit` on a
@@ -1061,7 +1060,8 @@ async def handle_namespace_browse(
             standing: tuple[_Standing, str] = gate_standing.get(r["namespace"], ("none", ""))
             status, own_role = own_standing.get(r["namespace"], ("none", ""))
             role = standing[1]
-            # With the restrictions unread, the gate classifies nothing, so admits no role.
+            # With the restrictions unread, the gate refuses every namespace but a repository
+            # its config restricts: none is listed with a role, understated, never overstated.
             if creator:
                 role = (
                     ""
@@ -1080,7 +1080,7 @@ async def handle_namespace_browse(
                 cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None
             except RegistryUnread:
                 cfg = None
-            guide = guides.get(r["namespace"]) if _guide_shown(r, standing, hidden) else None
+            guide = guides.get(r["namespace"]) if _guide_shown(r, role, hidden) else None
             out.append(
                 _BrowseEntry(
                     kind=str(r.get("kind") or "memory"),
