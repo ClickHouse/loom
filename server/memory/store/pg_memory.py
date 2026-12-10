@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import pg, pg_lease
+from server.core import pg, pg_lease, write_stamps
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -1140,7 +1140,7 @@ async def _complete_in(
     # `_lock_held`'s lock, with what is left of each delivery and the milliseconds since
     # its revision's commit on Postgres's clock.
     locked = await conn.fetch(
-        "SELECT d.targets, d.lease_token, "
+        "SELECT d.org, d.namespace, d.targets, d.lease_token, "
         "extract(epoch FROM clock_timestamp() - r.committed_at) * 1000 AS lag_ms "
         "FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
         f"ON (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq), {_HELD_LIST} "
@@ -1171,6 +1171,10 @@ async def _complete_in(
         done,
         LATE_DELIVERY_S,
     )
+    # A searched target cleared: the namespace's write stamp is raised before the commit.
+    cleared = {(r["org"], r["namespace"]) for r in locked if int(r["targets"]) & done & SEARCHED}
+    if cleared and not write_stamps.note(cleared):
+        raise RuntimeError("a searched delivery was cleared outside pg.transaction()")
     searchable = []
     for r in locked:  # a revision whose last search target this cleared
         owed = int(r["targets"])

@@ -603,6 +603,24 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
         await client.close()
 
 
+def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type() -> None:
+    """Its type tells it apart in a log line; its code, status and detail are unchanged."""
+    from server.core.errors import BackendUnavailableError
+    from tests.unit.ch_fake import server_error
+
+    late = ch.late_send(server_error(f"{ch.DEADLINE_MESSAGE}: while executing throwIf"), "w")
+    assert isinstance(late, ch.LateSendError) and isinstance(late, BackendUnavailableError)
+    assert late.status_code == 503
+    assert late.to_detail() == {
+        "code": "BACKEND_UNAVAILABLE",
+        "message": "w reached the server too late; retry",
+        "operation": "",
+        "outcome_unknown": False,
+        "retry_after_s": 1,
+    }
+    assert ch.late_send(server_error("another refusal: while executing throwIf"), "w") is None
+
+
 async def _until_none_running(client: chdb.AsyncChdbClient, marker: str) -> list[Any]:
     """What still runs with `marker` once it ended, or after 5 s."""
     for _ in range(100):

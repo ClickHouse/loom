@@ -13,6 +13,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.past_time import Coverage
+
 _MAX_LIMIT = 500
 _DEFAULT_LIMIT = 50
 
@@ -87,6 +89,9 @@ class FactsListOutput(BaseModel):
     rows: list[FactRow]
     # True when more triples matched than `limit`.
     truncated: bool = False
+    # Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps
+    # no history, so the block is at level `today_only` and never complete.
+    coverage: Coverage | None = None
 
 
 # ============================================================
@@ -118,6 +123,9 @@ class FactsRelatedOutput(BaseModel):
     entity: str
     # Neighbours of `entity` over any relation, by summed `co_occur` descending.
     related: list[_RelatedEntity]
+    # Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps
+    # no history, so the block is at level `today_only` and never complete.
+    coverage: Coverage | None = None
 
 
 # ============================================================
@@ -234,6 +242,9 @@ class FactsTraverseOutput(BaseModel):
     # in the order the walk met them; empty when the policy is off or no
     # node crossed the threshold.
     hubs: list[str] = Field(default_factory=list)
+    # Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps
+    # no history, so the block is at level `today_only` and never complete.
+    coverage: Coverage | None = None
 
 
 # ============================================================
@@ -295,6 +306,9 @@ class FactsPathOutput(BaseModel):
     # the way. False + not found = the two entities are not connected
     # within `max_hops` on qualifying edges.
     truncated: bool
+    # Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps
+    # no history, so the block is at level `today_only` and never complete.
+    coverage: Coverage | None = None
 
 
 # ============================================================

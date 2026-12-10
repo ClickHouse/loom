@@ -52,6 +52,7 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 | --- | --- | --- |
 | `rows` | `list[FactRow]` | The matching triples in `sort_by` order. |
 | `truncated` | `bool` | True when more triples matched than `limit`. |
+| `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
 ## `facts.path`
 
@@ -81,6 +82,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 | `edges` | `list[_PathEdge]` | len(path) - 1 when found |
 | `hops` | `int` | len(edges) when found; hops explored when not |
 | `truncated` | `bool` | True when the answer may be incomplete: the hop budget ran out with unexplored frontier, or per-hop top-k trimming dropped neighbours on the way. |
+| `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
 ## `facts.related`
 
@@ -100,6 +102,7 @@ Return the entities that co-occur with `input.entity` via any relation, ranked b
 | --- | --- | --- |
 | `entity` | `str` | `entity` canonicalised like a write, or "" when it has no canonical form. |
 | `related` | `list[_RelatedEntity]` | Neighbours of `entity` over any relation, by summed `co_occur` descending. |
+| `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
 ## `facts.traverse`
 
@@ -130,5 +133,6 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 | `nodes` | `list[_TraversalNode]` | ordered by hop ASC, then cumulative_weight DESC |
 | `truncated` | `bool` | True when `max_nodes` cut the walk short. |
 | `hubs` | `list[str]` | Entities the hub policy reported but did not expand, in the order the walk met them; empty when the policy is off or no node crossed the threshold. |
+| `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 
 <!-- prettier-ignore-end -->

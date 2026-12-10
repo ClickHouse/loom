@@ -1495,11 +1495,49 @@ these stores, and no partition of it passed 7 in any of a run's samples. The dec
 [publication](../architecture/storage-authority.md#publication).
 
 A series is used only when every write each of its runs served was published by its own
-process's flush before its settle ended. In each other series run on the same host and
-stores, at least one run's flushes left writes to the delivery worker, on a `TimeoutError`,
-a `FenceUnavailableError` or a `BackendUnavailableError`, at 4 and at 16 processes among
-others. The cause is not established, so those series are not used and their runs are not in
-the artifact.
+process's flush before its settle ended. The other series left writes to the delivery worker
+through parked refusal fences. A send treats any error after it passed its fences as one
+that may have started the insert, including a refusal known to precede the send, so it
+leaves its fences to expire, 142 s at the defaults. Here ClickHouse refused the insert short
+of disk space (code 243), it started too late for the start guard after the host stalled, or
+`rmt_carry` refused it before sending. A flush that meets one of those stripes waits at it
+up to the 60 s write limit, and its process, which sends one flush at a time, holds every
+later commit in its queue meanwhile: their 4 s leases run out there (`stage=queued`), and
+the waiting flush ends at the limit (`kind=admission_deadline`, `fence_wait_s=60.01`, naming
+the parked fence). These series ran on one shared host with ClickHouse (on a 2 GiB tmpfs)
+and Postgres on tmpfs, five runs each unless noted, at 8 writes a second for 120 s with a
+30 s settle; the counts are the server logs' lines (`pg_batch: left to the delivery worker`,
+by stage and cause, and `lease_writes: fences left to expire`), and the runs are not in the
+artifact:
+
+| Series                              | Runs with hand-offs | Writes left | Queued behind a flush | At a fence | Lease store | Other | Sends that parked fences | On a parked fence | Write p99, median run | 1-minute load |
+| ----------------------------------- | ------------------- | ----------- | --------------------- | ---------- | ----------- | ----- | ------------------------ | ----------------- | --------------------- | ------------- |
+| 16 processes                        | 3 of 5              | 469         | 429                   | 14         | 9           | 17    | 28                       | 333               | 0.4 s                 | 58 to 207     |
+| 4 processes                         | 1 of 5              | 206         | 202                   | 4          | 0           | 0     | 4                        | 206               | 0.2 s                 | 13 to 40      |
+| 16 processes, 64 orgs               | 5 of 5              | 1,163       | 1,069                 | 73         | 0           | 21    | 82                       | 1,035             | 18 s                  | 21 to 193     |
+| 16 processes, 32 busy loops, 4 runs | 4 of 4              | 532         | 447                   | 27         | 28          | 30    | 28                       | 344               | 51 s                  | 120 to 204    |
+| 1 process, 32 busy loops, 3 runs    | 3 of 3              | 601         | 514                   | 2          | 10          | 75    | 4                        | 126               | 13 s                  | 73 to 80      |
+
+"On a parked fence" counts the writes left at a fence that a send parked in the 142 s
+before, and those queued behind a flush that spent at least half their wait at such a fence.
+The 146 sends that parked fences were refused for disk space (81), started too late (28),
+were refused by `rmt_carry` before sending (34), or were refused as overloaded or cancelled
+(3). "Lease store" is a fence take whose KeeperMap statement failed or timed out
+(`LeaseUnavailable`), 38 of its 47 beside the busy loops; "Other" is sends that Postgres or
+ClickHouse did not answer or refused as late, and commits whose lease ran out during the
+heads read.
+
+Bounding the fence wait by the flush's lease does not help. With the wait ending at the
+group's earliest lease, the 16-process series left 1,958 writes and the 4-process one 2,150
+(1-minute load 16 to 206), nearly all at a fence: a group's wait ends at its oldest commit's
+lease, often under a second away, so a stripe held by a live sender fails a group of several
+commits that the longer wait would have admitted (write p99 medians 18 s and 5.4 s). Handing
+a commit the fences refused to the delivery worker at once as well left 1,602 at 16
+processes (p99 median 0.5 s): sent one at a time, a refused group's commits had spent their
+leases at the fence. Neither change is kept. What would cut these hand-offs is fewer parks:
+a send known not to have started releasing its fences, which changes when fences are
+released and needs a model of the fenced send first, and a flush that meets a busy stripe
+not holding the rest of its process's queue.
 
 **Flush-sized inserts without a server.** `parts` sends a flush's inserts into the memory
 tables with no serving process in the way (not a flush's `audit_log` insert): each publisher
@@ -1608,6 +1646,122 @@ a deployment never does. `measure --ops` and `--calls` narrow a run (the bulk pe
 rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the batched join and
 the per-fact codes-first read), `pg` without `--dead-fraction` times a vacuum of the rows as
 loaded, and `load-ch --offset` grows a load (the 500k run grew the 250k one).
+
+#### Delivery drain rate
+
+`scale_load.py drain` (`bench/scale_drain.py`) measures the
+[release gate](../architecture/storage-authority.md#release-gates) on how fast the
+`pg_delivery` worker publishes a backlog, as a cell has after a ClickHouse outage. It
+commits revisions of 4,096-byte values owing their memory row, search document and audit
+row, with no lease held, round-robin over `--namespaces` namespaces in up to 500 orgs, so
+the oldest leases mix the namespaces and a 500-claim batch spans up to 500 of them. No
+search document is in ClickHouse, so the worker embeds every one, with the fake embedder:
+no paid call is made, and a provider's `embed_many` latency per namespace adds to every
+figure below. The harness then runs the real `pg_delivery.run_pass()` in its own process
+as the supervisor runs it, each pass under its pass context and deadline and followed by
+the wait `next_interval_seconds` gives (the interval, or the idle interval after a pass
+that found nothing), until nothing is owed or `--max-seconds` (3,600) runs out. Owed
+counts the deliveries a search waits for and the audit outbox's rows: a delivery claimed
+again after a cut pass released it defers its audit row to the outbox.
+
+- **Drain rate**: revisions published over the time from the first pass's start until
+  nothing was owed, the waits between passes included. **Pass rate**: over the passes' own
+  seconds.
+- **Groups**: wrappers on `publish_claims` and `_publish_namespace` count the namespaces
+  each pass's claims form and those it starts, one at a time; one on `check_time` marks a
+  pass cut a lease into it, which releases the claims it did not start.
+- **Fences**: `system.query_log`'s statements in the window on `loom._migration_lock`, the
+  KeeperMap table that `refusals.publication` fences each memory send and each
+  search-document send with; their summed `query_duration_ms`, so the round trips to them
+  are not counted. The **N+1 projection** (derived, never the verdict) takes that time out
+  of a group and replays each pass from the cost of a group, starting groups until a lease
+  has gone by; one marked as an upper bound is still cut.
+- **Postgres commits**: `pg_stat_database.xact_commit`, less the sampler's own reads, since
+  `pg_stat_statements` is not loaded. Process CPU is `getrusage` over the wall time; loop
+  lag is how late a 100 ms sleep wakes.
+
+The harness refuses stores holding another org's rows, deliveries or outbox rows already
+owed, a recorded authority other than Postgres, a Postgres with no synchronous standby
+streaming or with commits that do not wait for it, another client session on it (a server
+or workers process would publish the backlog too), a provider's embedder, and an `--env`
+naming other stores than the worker's settings (`LOOM_ENV_FILE`). It voids a run in which
+a pass failed, a publish failed, or ClickHouse or Postgres stopped a pass, and exits
+non-zero unless every staged revision is in `loom.memory` and `loom.memory_embeddings` at
+its version with no delivery owed or parked and the audit outbox empty. A run whose
+1-minute load passed half the host's cores, or whose ClickHouse inserts' p90 passed 100 ms,
+is marked saturated and gives no verdict; the verdict is read only from 20,000 new keys over
+500 namespaces at the default settings.
+
+The runs used one host with 32 cores, ClickHouse latest in Docker with its embedded Keeper
+and 3 GiB, `postgres:16` with one synchronous standby as `dev/ci_start_postgres.sh` starts
+it, both stores on tmpfs with `fsync` off (each commit still waits on the standby), the
+default `LOOM_PG_DELIVERY_*` settings but the interval where the table says, and each run
+on freshly migrated stores with nothing else connected. Other workloads held the host's
+1-minute load at 30 to 100 through the runs (the most each saw is in the table), so
+**every run is saturated by the rule above: none is a verdict, and the gate stays open until
+the harness runs on a host it does not saturate.** Times in ms, rates in revisions a
+second, every figure in
+[`bench/results/scale_drain.json`](../../bench/results/scale_drain.json):
+
+| Namespaces | Interval | Keys    | Backlog | Drain rate | Pass rate | ms a group | ms a claim | Fence statements a group | Fence ms a group (share) | N+1 projection     | ClickHouse statements a group | Postgres commits a group | Process CPU | Loop-lag p99 | Most load | Ended           |
+| ---------- | -------- | ------- | ------- | ---------- | --------- | ---------- | ---------- | ------------------------ | ------------------------ | ------------------ | ----------------------------- | ------------------------ | ----------- | ------------ | --------- | --------------- |
+| 500        | 2 s      | new     | 20,000  | 7.5        | 8.0       | 125        | 43         | 6.0                      | 32 (26%)                 | 10.4 (upper bound) | 14.2                          | 8.0                      | 22%         | 461          | 48        | voided at 513   |
+| 500        | 2 s      | new     | 20,000  | 7.0        | 7.4       | 134        | 56         | 6.0                      | 41 (30%)                 | 10.1 (upper bound) | 14.2                          | 7.9                      | 19%         | 55           | 49        | voided at 2,306 |
+| 500        | 0 s      | new     | 5,000   | 5.8        | 6.2       | 207        | 61         | 5.8                      | 66 (32%)                 | 9.5 (upper bound)  | 13.9                          | 7.6                      | 13%         | 1338         | 100       | voided at 3,790 |
+| 50         | 2 s      | new     | 5,000   | 57.7       | 72.9      | 137        | 14         | 6.0                      | 31 (23%)                 | 70.5               | 14.2                          | 8.0                      | 30%         | 19           | 30        | drained         |
+| 50         | 0 s      | new     | 5,000   | 68.6       | 68.6      | 146        | 15         | 6.0                      | 35 (24%)                 | 90.5               | 14.2                          | 7.9                      | 36%         | 18           | 84        | drained         |
+| 50         | 2 s      | revised | 2,000   | 51.5       | 60.9      | 164        | 16         | 6.0                      | 38 (23%)                 | 64.2               | 14.1                          | 7.8                      | 26%         | 48           | 103       | drained         |
+| 1          | 2 s      | new     | 5,000   | 103.4      | 165.0     | 3031       | 6          | 36.0                     | 214 (7%)                 | 108.3              | 50.6                          | 11.8                     | 32%         | 377          | 66        | drained         |
+| 1          | 0 s      | new     | 5,000   | 163.5      | 163.6     | 3057       | 6          | 36.0                     | 177 (6%)                 | 173.6              | 49.6                          | 15.9                     | 51%         | 543          | 71        | drained         |
+
+The 500-namespace runs were voided before their backlog drained, twice when ClickHouse
+refused for memory (its tmpfs data counted against its container's limit) and once when a
+Postgres commit's connection closed under the host's load, so their rates are over the
+passes they ran; a fourth ended on `claim_due` passing the 5 s statement timeout and left no
+figures. They still show the shape the gate reads. A pass claims 500 revisions of 500
+namespaces and publishes them a namespace at a time; at 125 to 207 ms a namespace, it
+reaches its 30 s stop after 150 to 240 and releases the rest, so the interval is 2 s of 32
+and the rate stays under 8. A namespace's publish sends about 14 ClickHouse statements and
+8 Postgres commits in series, 6 of the statements the fences' (26 to 32% of a namespace's
+time), while the process uses 13 to 22% of a core: the time goes to round trips and waits,
+not to CPU. One namespace with 500 claims publishes them as one group in about 3 s, which
+is why its pass rate is about 165. A loop-lag p99 of up to 1.3 s says the process's event
+loop stops for whole seconds at a time; these runs do not say why.
+
+Derived, for hosted stores: at the defaults, 116 a second over 500 single-revision
+namespaces needs a pass of 500 to take at most 500 / 116 − 2 = 2.3 s, 4.6 ms a namespace,
+and at an interval of 0 at most 8.6 ms. The 22 statements of a namespace, at an assumed
+1 ms round trip each to services in the region, take 22 ms before any server time. Without
+the fences' 6 (the N+1 path) they take 16 ms. So no setting of the interval, and not the
+fences alone, brings a serial pass to a cell's write rate; on these figures the change is
+concurrent namespace publishes or claim loops, after a model of them
+(`scale_drain.decision` reads the order: no change at or above 116, then the fences when
+the projection reaches 116, then the interval and batch settings when the pass rate does,
+then worker shards when the process is at its CPU limit, then concurrency). After a 600 s
+outage a cell owes 69,600 revisions at its mean write rate and 208,200 at its peak; at the
+500-namespace rate of about 7 a second that is 2.8 and 8.3 hours with no new writes, and
+while writes go on at 116 a second the backlog never drains.
+
+Neither earlier figure is this rate. The fleet runs' 921 writes in 109 delivery inserts
+([several serving processes](#memory-at-scale)) were what earlier runs had left, published
+beside the fleet's own flushes, so they show the backlog the worker had, not how fast it
+goes. `cell_trigger_gate.py`'s `delivery_rps` times five back-to-back passes on one
+namespace, one group a pass with no wait between passes, and its gate reads only the
+trigger on/off ratio.
+
+```bash
+# the gate's shape, then the other shapes and settings
+PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --out bench/out/scale/drain.json
+PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --namespaces 50 --backlog 5000 \
+    --interval 0 --out bench/out/scale/drain-50-0.json
+PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --namespaces 50 --backlog 2000 \
+    --updates --out bench/out/scale/drain-50-revised.json
+```
+
+`--batch-rows` and `--interval` set `LOOM_PG_DELIVERY_BATCH_ROWS` and
+`LOOM_PG_DELIVERY_INTERVAL_SECONDS` for the run alone; `--updates` revises keys staged and
+drained before the timer starts, so the held-document read, the head re-read and the old
+vectors' retirement do real work.
 
 ### Documents at scale
 

@@ -402,3 +402,31 @@ def build_coverage(
             gap_phrases=gap_phrases,
         ),
     )
+
+
+# Why a read that answers one kind names every other kind at `none`.
+ONE_KIND = "this read answers one kind"
+
+
+def todays_coverage(
+    as_of: datetime, *, namespace: str, kind: KindCoverage, todays: list[str], now: datetime
+) -> Coverage:
+    """The block of a read that filters today's state by the world time `as_of` and
+    reads no history: `kind` is the one kind it answers, at a level below `exact`, and
+    `todays` names what in the answer is today's. The answer is never complete: its one
+    gap says today's state stands in."""
+    instants = resolve_instants(as_of=as_of, now=now)
+    assert instants is not None  # a world time alone always resolves
+    others = [
+        KindCoverage(kind=other, level="none", reason=ONE_KIND)
+        for other in KIND_LEVELS
+        if other != kind.kind
+    ]
+    return build_coverage(
+        instants,
+        namespace=namespace,
+        kinds=[kind, *others],
+        gaps=[Gap(kind=kind.kind, reason="todays")],
+        todays=todays,
+        retention_days=None,
+    )

@@ -389,9 +389,11 @@ Latency, throughput and storage at scale.
   Zipf-sized over many orgs, then measures the memory ops through a server under either
   authority, the parts and the vector leg's read, `OPTIMIZE`, erasure by user and by
   org, Postgres sizes, vacuum and a one-org dump, `memory.set` at fixed rates over
-  several servers, and flush-sized inserts into the memory tables from several loops,
-  with no server. Free with the fake providers; point it only at a private ClickHouse
-  and Postgres ([results](../docs/benchmarks/results.md#memory-at-scale)).
+  several servers, flush-sized inserts into the memory tables from several loops,
+  with no server, and the delivery worker's drain rate over a staged backlog (`drain`,
+  in its own process; `scale_drain.py`). Free with the fake providers; point it only
+  at a private ClickHouse and Postgres
+  ([results](../docs/benchmarks/results.md#memory-at-scale)).
 - **`documents_scale.py`** — documents at scale: loads a synthetic document corpus
   straight into ClickHouse (`loom.chunks`, `loom.documents`,
   `loom.chunk_supersessions`) in one of two sizes, merges it, then sends each
