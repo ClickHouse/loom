@@ -164,7 +164,7 @@ def _clearing_grade(
     if horizon > configured:
         how += f", raised from {configured}"
     return PASS, (
-        f"on: Postgres {major}, autovacuum memory {mb} MB; horizon {horizon} minutes ({how}) "
+        f"on: Postgres {major}, autovacuum_work_mem {mb} MB; horizon {horizon} minutes ({how}) "
         f"at LOOM_CH_BACKUP_INTERVAL_MINUTES {interval} ({interval_source}): the ClickHouse "
         f"service must back up every {interval} minutes and keep its last two backups, "
         "which Loom cannot read"

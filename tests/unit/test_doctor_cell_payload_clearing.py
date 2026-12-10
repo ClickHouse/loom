@@ -28,7 +28,7 @@ ONE_GB_KB = 1024 * 1024
 def test_postgres_17_with_1gb_passes_and_names_the_horizon_and_the_backups() -> None:
     grade, detail = doctor_cell._clearing_grade(170000, ONE_GB_KB, **ON)
     assert grade == "PASS"
-    assert detail.startswith("on: Postgres 17, autovacuum memory 1024 MB; ")
+    assert detail.startswith("on: Postgres 17, autovacuum_work_mem 1024 MB; ")
     assert (
         "horizon 2940 minutes (twice the interval plus 60) at "
         "LOOM_CH_BACKUP_INTERVAL_MINUTES 1440 (settings_file)" in detail
@@ -50,9 +50,10 @@ def test_a_small_vacuum_memory_warns_with_its_size() -> None:
     assert detail == "autovacuum_work_mem is 64 MB: set 1GB on the Postgres service"
 
 
-def test_an_unset_vacuum_memory_warns_whatever_maintenance_work_mem_reads() -> None:
+def test_an_unset_autovacuum_work_mem_warns() -> None:
     """At -1 autovacuum takes the server's maintenance_work_mem, which a role setting or
-    the DSN may hide from the doctor's session."""
+    the DSN may hide from the doctor's session, so the doctor does not read it."""
+    assert "maintenance_work_mem" not in doctor_cell._VACUUM_MEMORY
     grade, detail = doctor_cell._clearing_grade(180001, -1, **ON)
     assert (grade, detail) == (
         "WARN",
