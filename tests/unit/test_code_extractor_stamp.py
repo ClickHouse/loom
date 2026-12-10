@@ -597,6 +597,10 @@ def _run(
             ),
             patch("server.code.app.index.reconcile.heal", new=fake_heal),
             patch("server.code.app.index.dependents.reextract_paths", new=reextract),
+            patch(
+                "server.code.app.index.gitrepo.blob_ids_at",
+                side_effect=lambda _git, shas, paths: {sha: {} for sha in shas},
+            ),
             patch("server.code.app.index.denylist.load_denylist", return_value=None),
             patch(
                 "server.embedding.embedder.get_embedder",
