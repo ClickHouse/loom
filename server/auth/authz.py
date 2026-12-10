@@ -857,26 +857,30 @@ def delegated_role(
     creator: Role | None,
     own: Role | None,
     restricted: bool,
-    code: bool,
 ) -> Role | None:
     """The highest role `_check_delegated` admits the delegated token `auth` at on
     `namespace`, for a listing that read the grants itself: the creator's live grant
     (`creator`), at most the token's own claim (`delegation.ceiling_role`). A code
-    namespace's read needs the creator's grant alone; any other read, the claim's read
-    ceiling; writer and admin, its write ceiling too. On a restricted namespace the claim
+    namespace's read (`_is_code_namespace`) needs the creator's grant alone; any other
+    read, the claim's read ceiling; writer and admin, its write ceiling too. On a
+    restricted namespace, which `LOOM_RESTRICTED_SERVE=false` closes to everyone, the claim
     must also be of the namespace's org and name it, and the token's own direct grant
     (`own`) reach the role (`_check_restricted`); nowhere else does the token's own grant
     count. An org-readable repository's read, which needs no grant, is the listing's to
     show."""
     from server.auth.delegation import ceiling_role
 
+    if restricted and not settings.restricted_serve:
+        return None
     role = creator
     if restricted:
         named = auth.org == org and names_namespace(auth, org, namespace)
         role = min(creator, own) if creator is not None and own is not None and named else None
     if role is None:
         return None
-    if ceiling_role(auth, org, namespace) is None and (restricted or not code):
+    if ceiling_role(auth, org, namespace) is None and (
+        restricted or not _is_code_namespace(org, namespace)
+    ):
         return None
     write = ceiling_role(auth, org, namespace, write=True)
     if role == Role.VIEWER or write is None:

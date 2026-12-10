@@ -9,7 +9,7 @@ import asyncio
 import time
 from uuid import UUID
 
-from server.core.ch_names import SCHEMA, physical
+from server.core.ch_names import PROVIDER_COPY_PREFIX, SCHEMA, physical
 from server.core.repo_base import _CHClient, _default_client
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest
 from server.insights.store.provider_staging import StagingNames, _identifier
@@ -37,7 +37,7 @@ async def _inspect(manifest: RebuildManifest, database: str, client: _CHClient) 
         {
             "database": database,
             "live": list(live),
-            "prefix": f"_provider_rebuild_{manifest.job_id.hex}_",
+            "prefix": f"{PROVIDER_COPY_PREFIX}{manifest.job_id.hex}_",
         },
     )
     present = {str(row["name"]): UUID(str(row["uuid"])) for row in rows}

@@ -533,7 +533,7 @@ async def start_oidc_login(kind: str, address: str, **data: str) -> Response:
         state=oidc_state,
         nonce=nonce,
         code_challenge=_b64url(hashlib.sha256(verifier.encode("ascii")).digest()),
-        offline=kind != "dashboard",  # the dashboard's token never refreshes
+        offline=kind not in ("dashboard", "org_claim"),  # neither ever refreshes
     )
     response = RedirectResponse(url=url, status_code=302)
     response.set_cookie(
@@ -629,6 +629,8 @@ def _restart_url(pending: dict[str, Any]) -> str:
         return "/me?sign_in=sso"
     if pending["kind"] == "device":
         return "/oauth/device?" + urlencode({"user_code": pending["user_code"]})
+    if pending["kind"] == "org_claim":
+        return "/org/claim"  # the claim is posted again, never put in a link
     return "/oauth/authorize?" + urlencode(
         {
             "response_type": "code",
@@ -794,6 +796,10 @@ async def _finish_oidc_login(request: Request) -> Response:
         await oidc.revoke(upstream)
         return _expired_sign_in()
     email = oidc.verified_email(id_claims)
+    if kind == "org_claim":
+        from server.auth import org_claims
+
+        return await org_claims.finish_oidc(pending, email, upstream)
     resolved = await _account_for(email, pending, upstream) if email else None
     if isinstance(resolved, Response):
         return resolved

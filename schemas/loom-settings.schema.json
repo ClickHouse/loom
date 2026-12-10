@@ -6391,6 +6391,13 @@
           "type": "integer",
           "description": "Days the `procedure_plane` check of ops.health reads: it warns when ≥ `ops_procedure_plane_min_packs` packs flowed and none showed a procedure while procedures exist, or when success retention over ≥ `ops_procedure_plane_min_pairs` pairs is below `ops_procedure_plane_retention_warn`."
         },
+        "org_owner_claim_ttl_hours": {
+          "default": 72,
+          "maximum": 720,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Hours an org's owner claim stays redeemable, from 1 to 720 (30 days); a platform admin reissues an expired one (org.update reissue_owner_claim)."
+        },
         "org_registry_required": {
           "default": false,
           "type": "boolean",
@@ -7107,10 +7114,34 @@
           "type": "string",
           "description": "Browser self-signup: \"off\" (endpoint 404s) or \"open\" (/v1/auth/self-signup mints JWTs scoped to the requested namespace). A non-loopback bind refuses \"open\" unless identity_provider is \"trust-network\", allow_insecure is set, or oauth_login_provider is \"oidc\" (which closes sign-up)."
         },
+        "self_signup_new_org": {
+          "default": false,
+          "type": "boolean",
+          "description": "Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an email, and the verified link creates the org with an owner claim. Off: its routes answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres authority LOOM_CELL, where it runs on the router's first cell. With no router, a sign-up can take the name of an org that exists only in minted tokens that have written nothing: register such an org with org.create before turning this on."
+        },
         "self_signup_org": {
           "default": "dev",
           "type": "string",
           "description": "Default org for self-signed tokens."
+        },
+        "self_signup_orgs_per_domain": {
+          "default": 20,
+          "maximum": 10000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Orgs one mail domain may sign up for in 24 hours, at most 10,000; 0 = no limit. Not applied to LOOM_SELF_SIGNUP_SHARED_EMAIL_DOMAINS, whose mailboxes are counted apart."
+        },
+        "self_signup_orgs_per_identity": {
+          "default": 5,
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Orgs one mailbox may sign up for in 24 hours, at most 1,000; 0 = no limit. A mailbox is the address without a +tag, and without dots where its provider ignores them."
+        },
+        "self_signup_shared_email_domains": {
+          "default": "gmail.com,googlemail.com,outlook.com,hotmail.com,live.com,yahoo.com,icloud.com,me.com,aol.com,proton.me,protonmail.com,gmx.com,mail.com,yandex.com,zoho.com",
+          "type": "string",
+          "description": "Comma-separated mail domains many unrelated people share, which the per-domain org sign-up limit does not count."
         },
         "sensitivity_sweep_enabled": {
           "default": true,

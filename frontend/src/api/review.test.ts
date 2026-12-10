@@ -104,6 +104,19 @@ describe("review requests", () => {
     expect(newest).toEqual({ ...scope, limit: 100 });
   });
 
+  it("the default list sends no cursor", async () => {
+    // Fails when the first page sends a field a server a release behind would name as
+    // ignored, or when a next page is asked without the cursor given.
+    const [first, blank, next] = await bodies(async () => {
+      await listProposals(scope);
+      await listProposals(scope, { cursor: "" });
+      await listProposals(scope, { order: "oldest", cursor: "c1" });
+    });
+    expect(first).toEqual({ ...scope, limit: 100 });
+    expect(blank).toEqual({ ...scope, limit: 100 });
+    expect(next).toEqual({ ...scope, limit: 100, order: "oldest", cursor: "c1" });
+  });
+
   it("a rejection sends the hash it read and the reason", async () => {
     const hash = { deploy_window: "a".repeat(64) };
     const [rejected, bare, accepted] = await bodies(async () => {

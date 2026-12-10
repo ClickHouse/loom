@@ -242,6 +242,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     ligatures `ﬁ` and `ĳ`, full-width letters, superscripts, fractions, `ª`, `º`, `ſ`).
     For the other scripts the two builds write separate nodes until N-1 stops serving,
     and a node N-1 wrote keeps its fragment name until a write states that entity again.
+    N also keeps apart names that N-1 merges on spelling alone: two different identifiers
+    (`decisions.py` and `decision.py`) and names whose numbers differ (`windows 10` and
+    `windows 1.0`). N-1 keeps folding a new such mention into its look-alike until it stops
+    serving; N splits a stored fold the next time a write names that mention.
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
     know `entity_triple_rows` and `entity_edge_rows`, so an erasure it runs during the
     rollout leaves their rows in its scope and still records the saga `completed`. Once
@@ -3199,14 +3203,71 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks the fleet gate and that it writes nothing, and the mixed-version gate does
      not check this rule.
 
-174. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+174. **A worker source's selection is replaced, and the source is paused and refreshed**
+     (no migration): N's `knowledge.source.worker_preview` and
+     `knowledge.source.worker_register` take `replaces` and write the new selection as
+     the next version of the held row, with its selection generation advanced. A replica
+     older than N ignores `replaces` and checks the name as a new source's, so it answers
+     `name_taken`. A preview and a registration answered by different builds therefore
+     answer `stale` or `name_taken` and never write: the evidence binds the held source
+     ID and the next generation, which an older registration compares with a new ID's
+     first generation. A new registration's fingerprint is the same on both builds, since
+     the registration it hashes already carried `paused: false`. An older replica that
+     runs the sync worker takes turns over a replaced selection as over any registration:
+     it reads the added resources and keeps the kept ones, and it does not retire a copy
+     outside the selection, so that copy stays stored and served to its owner until a
+     turn of N sweeps it; an older turn keeps the mirror state's `worker_selection_swept`
+     as it found it. An older replica honours a registration's `paused` flag (it takes no
+     turn and serves no copy) and has no operation that writes it, and its turn clears a
+     refresh request without reading every selected resource once. `worker.source_id`
+     and `worker.team_access` are absent from an older replica's list and inspect
+     answers, which a client reads as a server that does not replace selections. Nothing
+     runs after the rollout, and a rollback needs no step: an older build reads a
+     replaced row as a registration of that selection.
+     `tests/unit/test_mcp_worker_setup_register.py` pins a new registration's
+     fingerprint, and the mixed-version gate does not check this rule.
+
+175. **The cursor of `memory.proposals`** (no migration): N answers `next_cursor` on a
+     listing that leaves proposals and reads the page after it when the value comes back
+     as `cursor`. N-1 does not know the field: it names `cursor` in `ignored_args`,
+     answers its first page again and carries no `next_cursor`. So while both builds
+     serve, a client that pages can get a first page for a cursor. Every client that
+     sent a cursor and finds it in `ignored_args` appends nothing of that answer and
+     stops: `loom proposals list` prints nothing of it, says after how many proposals the
+     list is cut and exits 1, and the dashboard's **Load more** leaves with a line that
+     says more proposals wait. A first page is asked with no `cursor` field, so N-1 names
+     nothing for it. Within one second N lists by id in the direction of `order` and N-1
+     by last write, so two pages read from the two builds can order the proposals of one
+     second differently; a cursor is only ever read by N. The cursor is computed for each
+     answer and stored nowhere, so nothing runs after the rollout and a rollback needs no
+     step; a cursor issued before a rollback is ignored by N-1 like any other.
+     `tests/unit/test_cli_proposals.py`, `tests/unit/test_proposals_listing.py` and
+     `frontend/src/views/admin/Proposals.test.tsx` check both sides, and the
+     mixed-version gate does not check this rule.
+
+176. **A delegated token's standing in `namespace.browse`** (no migration): for a token
+     with a `creator` claim, N's browse lists the token's own grant or request as
+     `my_status` and the role its gate admits as `my_role` (`authz.delegated_role`), and
+     with `include_closed` also lists a closed namespace where only the token's own row
+     is, as `code.repos` does under rule 169. N-1 lists the creator's standing and role
+     and lists a closed namespace by the creator's rows alone. N's browse shows a guide
+     summary on a private repository only where it lists a role; N-1 shows one where the
+     creator is a member. N's `tracker.source.list` also lists no `held_role` for such a
+     token on a restricted namespace while `LOOM_RESTRICTED_SERVE=false`, where N-1 lists
+     one. A client that reads a replica of each build sees one or the other until its
+     next read; the server checks every join, leave and read on both builds, and no gate
+     holds the rollout. `tests/unit/test_join_policy.py` and
+     `tests/unit/test_delegated_role.py` check N's side, and the mixed-version gate does
+     not check this rule.
+
+177. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
-     `175_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     `176_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
      instance indexes as their own (rule 152) and write the state the apply writes, and
      its answers do not say that a shipment is half applied. So while any live replica's
-     schema version is below 175, or no heartbeat has been read, N refuses
+     schema version is below 176, or no heartbeat has been read, N refuses
      `code.paths_ingest` with a 503 and a 30-second retry: no batch exists before the
      fleet is on N. The apply worker asks the same check before it takes a batch,
      because a replica of N-1 can join after a batch was staged, as in a rollback: a
@@ -3271,7 +3332,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 174);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 177);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

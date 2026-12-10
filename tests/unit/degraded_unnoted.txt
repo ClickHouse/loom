@@ -487,6 +487,7 @@ server/memory/app/triple_projections.py::_write_stated_relations::2             
 server/memory/app/triple_projections.py::reconcile_row_facts::1                        write
 server/memory/app/value_updates.py::link_value_updates._one::1                         write
 server/memory/app/value_updates.py::link_value_updates::1                              write
+server/memory/app/vector_index_build.py::run_once::1                                   logged_only_nonanswer  # the memory vector index worker's selection: the failure is noted on the pass and counted, and the build of the indexes chosen before still runs
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error

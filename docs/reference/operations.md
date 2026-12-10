@@ -723,12 +723,12 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`org.create`](operations/org.md#orgcreate) | Create an active org on the first cell. | platform_admin | idempotent | hidden | yes |
+| [`org.create`](operations/org.md#orgcreate) | Create an active org, on the first cell under a router, with a one-time owner claim. | platform_admin | idempotent | hidden | yes |
 | [`org.get`](operations/org.md#orgget) |  | platform_admin | idempotent | hidden |  |
 | [`org.list`](operations/org.md#orglist) |  | platform_admin | idempotent | hidden |  |
 | [`org.model_calls`](operations/org.md#orgmodel_calls) | The org's current setting; enabled and unlocked when it was never set. | org_admin | idempotent | no |  |
 | [`org.set_model_calls`](operations/org.md#orgset_model_calls) | Switch the org's model calls off or on. | org_admin | idempotent | no | yes |
-| [`org.update`](operations/org.md#orgupdate) | Rename an org's display name, at its version. | platform_admin | idempotent | hidden | yes |
+| [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, or revoke an org admin a claim made, ending its org admin tokens in the org. | platform_admin | idempotent | hidden | yes |
 
 ### policy
 
@@ -793,7 +793,7 @@ Fields for every `run` op: [operations/run.md](operations/run.md).
 | [`run.list`](operations/run.md#runlist) | A page of a namespace's agent runs and their match count (`total`), filtered and sorted. | viewer | read | hidden |  |
 | [`run.reliance`](operations/run.md#runreliance) | What run `run_id` was served, at which revisions, and what its client reported relying on. | viewer | read | no |  |
 | [`run.retract_credit`](operations/run.md#runretract_credit) | Cancel the usage credit of one run, or of the caller's labels over at most 30 days. | writer | idempotent | no | yes |
-| [`run.revision_runs`](operations/run.md#runrevision_runs) | The revisions of one memory, document or skill that reads were served in a window, with the reads, runs and readers of each. | viewer | read | no |  |
+| [`run.revision_runs`](operations/run.md#runrevision_runs) | The revisions of one memory, document or skill that reads were served in a window, with the reads and readers of each and the runs that read it, by grade and by reliance. | viewer | read | no |  |
 
 ### search
 

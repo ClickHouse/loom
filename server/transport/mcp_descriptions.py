@@ -997,6 +997,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "same text. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
+        "`next_cursor` sent back as `cursor` reads the next page; "
         "`count_only` only counts."
     ),
     "memory.copy_rule.list": (

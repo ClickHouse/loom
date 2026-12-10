@@ -111,6 +111,11 @@ class NamespaceDirectory(Protocol):
         it cannot be read."""
         ...
 
+    async def org_in_use(self, org: str) -> bool:
+        """Whether `org` holds any row, live or not, in a table with an `org` column but
+        the log tables the first cell attach leaves out. Raises when it cannot be read."""
+        ...
+
 
 _directory: NamespaceDirectory | None = None
 

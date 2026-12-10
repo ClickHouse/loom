@@ -60,6 +60,8 @@ MISSING = {
     "open_draft": None,
     "operations": [],
     "history": [],
+    # Filled for a draft alone.
+    "no_publisher": "",
     # Filled for a revision that is a fork.
     "forked": False,
     "forked_from": None,

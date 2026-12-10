@@ -533,6 +533,28 @@ class AuthSettings(BaseModel):
     self_signup: Literal["off", "open"] = "off"
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
+    # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
+    # email, and the verified link creates the org with an owner claim. Off: its routes
+    # answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres
+    # authority LOOM_CELL, where it runs on the router's first cell. With no router, a
+    # sign-up can take the name of an org that exists only in minted tokens that have
+    # written nothing: register such an org with org.create before turning this on.
+    self_signup_new_org: Annotated[bool, LIVE] = False
+    # Orgs one mailbox may sign up for in 24 hours, at most 1,000; 0 = no limit. A mailbox
+    # is the address without a +tag, and without dots where its provider ignores them.
+    self_signup_orgs_per_identity: Annotated[int, LIVE] = Field(default=5, ge=0, le=1000)
+    # Orgs one mail domain may sign up for in 24 hours, at most 10,000; 0 = no limit. Not
+    # applied to LOOM_SELF_SIGNUP_SHARED_EMAIL_DOMAINS, whose mailboxes are counted apart.
+    self_signup_orgs_per_domain: Annotated[int, LIVE] = Field(default=20, ge=0, le=10000)
+    # Comma-separated mail domains many unrelated people share, which the per-domain org
+    # sign-up limit does not count.
+    self_signup_shared_email_domains: Annotated[str, LIVE] = (
+        "gmail.com,googlemail.com,outlook.com,hotmail.com,live.com,yahoo.com,icloud.com,"
+        "me.com,aol.com,proton.me,protonmail.com,gmx.com,mail.com,yandex.com,zoho.com"
+    )
+    # Hours an org's owner claim stays redeemable, from 1 to 720 (30 days); a platform
+    # admin reissues an expired one (org.update reissue_owner_claim).
+    org_owner_claim_ttl_hours: Annotated[int, LIVE] = Field(default=72, ge=1, le=720)
 
     # The mail server Loom's emails go through (invitations, notices, and join requests to a
     # namespace's admins): `smtps://user:password@host:465`, or `smtp://` on 587 with STARTTLS.
@@ -7458,7 +7480,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # claim one grouped read (a run's by the run_id index, a window's by the credited_at
     # and actor indexes) and one fenced insert.
     "run.retract_credit": 800,
-    # Two grouped reads of one item's range of the receipts, pruned by the window.
+    # Two grouped reads of one item's range of the receipts, pruned by the window, then
+    # one join of the item's run labels to the run rows of the namespaces read, and the
+    # rows of the runs listed, read by id.
     "run.revision_runs": 500,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,

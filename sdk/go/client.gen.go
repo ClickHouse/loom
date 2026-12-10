@@ -3113,6 +3113,9 @@ type OpsProjectionFailuresRetryOutput = wire.OpsProjectionFailuresRetryOutput
 // Org is a model used by Loom operations.
 type Org = wire.Org
 
+// OrgClaimed is a model used by Loom operations.
+type OrgClaimed = wire.OrgClaimed
+
 // OrgCreateInput is the request to org.create.
 type OrgCreateInput = wire.OrgCreateInput
 
@@ -3539,8 +3542,14 @@ type RunRetractCreditInput = wire.RunRetractCreditInput
 // RunRetractCreditOutput is the response from run.retract_credit.
 type RunRetractCreditOutput = wire.RunRetractCreditOutput
 
+// RunRevisionRunsFlag is a model used by Loom operations.
+type RunRevisionRunsFlag = wire.RunRevisionRunsFlag
+
 // RunRevisionRunsInput is the request to run.revision_runs.
 type RunRevisionRunsInput = wire.RunRevisionRunsInput
+
+// RunRevisionRunsListedRun is a model used by Loom operations.
+type RunRevisionRunsListedRun = wire.RunRevisionRunsListedRun
 
 // RunRevisionRunsOutput is the response from run.revision_runs.
 type RunRevisionRunsOutput = wire.RunRevisionRunsOutput

@@ -36,6 +36,7 @@ from server.memory.app.entity_resolution import (  # noqa: E402
     choose_canonical_candidate,
     compact_entity_text,
     entity_similarity,
+    identifier_mismatch,
     normalized_entropy,
 )
 
@@ -69,6 +70,7 @@ def _reference(
         and (best_score - second) >= min_gap
         and entropy <= max_entropy
         and not _short_name_mismatch(mention, best)
+        and not identifier_mismatch(mention, best)
     ):
         return EntityResolutionDecision(mention, best, best_score, "fuzzy")
     return EntityResolutionDecision(mention, mention, 1.0, "self")

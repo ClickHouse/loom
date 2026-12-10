@@ -4,16 +4,19 @@ record belongs to, the window a read covers, and the sentences that say the coun
 A revision is one content: versions that hold the same content are one revision, by the
 function `run.reliance` uses (`revisions_of`). Reads whose revision the record does not
 hold are one entry of their own, so every counted read is in exactly one entry.
+
+`run_outcomes` reads one entry's runs from the row the tally statement returned for it:
+the counts the answer prints, its flags and, through `revision_statement`, its sentences.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from server.core.datetimes import to_naive_utc
-from server.memory.domain.read_receipts import MEMORY, ServedPair
+from server.memory.domain.read_receipts import MEMORY, RunTally, ServedPair
 from server.tasks.domain.reliance import Revision, revisions_of
 
 # The served pairs one read takes for an item.
@@ -28,6 +31,21 @@ WRITE_TIME_MIN_NS = 10**18  # not a setting: the nanosecond clock's range
 WRITE_TIME_END_NS = 4 * 10**18  # not a setting: the nanosecond clock's range
 # The first time a receipt's `ts` holds: an earlier bound cannot be bound as a DateTime.
 EPOCH = datetime(1970, 1, 1)
+# What a refused read of the run rows says narrows it: it reads the run rows of the
+# namespaces the call names beside the item's receipts in the window.
+RUNS_NARROW = "fewer run namespaces or a shorter window"
+# The readable runs one revision lists.
+# not a setting: it bounds the answer, and the ids of 50 revisions are one read by id
+RUNS_LISTED = 50
+# The failed runs that raise `repeated_failures`.
+# not a setting: two failures are the fewest that repeat
+REPEATED_FAILURES_MIN = 2
+REPEATED_FAILURES = "repeated_failures"
+FLAG_TITLES = {
+    REPEATED_FAILURES: (
+        f"{REPEATED_FAILURES_MIN} or more runs that read this revision were graded fail"
+    ),
+}
 
 
 class Entry(NamedTuple):
@@ -151,6 +169,134 @@ def revision_name(kind: str, revision: Revision | None, written: str | None) -> 
     return f"{label} {revision.versions[0]}."
 
 
+class RunOutcomes(NamedTuple):
+    """The runs that read one entry. `readable`, `elsewhere` and `ambiguous` sum to
+    `runs`; `grades` holds the keys `pass`, `fail` and `ungraded`, which sum to
+    `readable`; for a memory `reported`, `retrieved_only` and `reliance_unknown` sum to
+    `readable`, and all three are None for a document and a skill. `flags` holds the
+    codes of `FLAG_TITLES` the counts raise."""
+
+    runs: int
+    readable: int
+    elsewhere: int
+    ambiguous: int
+    grades: dict[str, int]
+    reported: int | None
+    retrieved_only: int | None
+    reliance_unknown: int | None
+    flags: tuple[str, ...]
+
+
+def run_outcomes(kind: str, tally: RunTally | None) -> RunOutcomes:
+    """What the answer says of an entry's runs, from the row the tally returned for it;
+    None is an entry no run read. Only a readable run takes a grade, so a failed run
+    the call cannot read raises no flag."""
+    if tally is None:
+        tally = RunTally(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ())
+    memory = kind == MEMORY
+    return RunOutcomes(
+        runs=tally.runs,
+        readable=tally.readable,
+        elsewhere=tally.elsewhere,
+        ambiguous=tally.ambiguous,
+        grades={"pass": tally.passed, "fail": tally.failed, "ungraded": tally.ungraded},
+        reported=tally.reported if memory else None,
+        retrieved_only=tally.retrieved_only if memory else None,
+        reliance_unknown=tally.reliance_unknown if memory else None,
+        flags=(REPEATED_FAILURES,) if tally.failed >= REPEATED_FAILURES_MIN else (),
+    )
+
+
+class ListedRun(NamedTuple):
+    """One readable run of an entry, as its row holds it. `reported` is whether its
+    report names the item: None when the item is no memory or the row is stored outside
+    the item's namespace, where a report cannot name it."""
+
+    namespace: str
+    run_id: str
+    status: str
+    grade: str
+    grade_source: str
+    graded_at: datetime | None
+    duration_ms: int
+    reported: bool | None
+
+
+def rows_by_label(rows: Iterable[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """The run rows read by id, by label, for the labels exactly one row holds. A label
+    whose row was erased, or that a second namespace opened, since it was counted has no
+    entry."""
+    held: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        held.setdefault(str(row["run_id"]), []).append(row)
+    return {label: found[0] for label, found in held.items() if len(found) == 1}
+
+
+def listed_runs(
+    kind: str, namespace: str, labels: Sequence[str], by_label: Mapping[str, Mapping[str, Any]]
+) -> list[ListedRun]:
+    """The run rows of `labels`, in their order, from `by_label` (`rows_by_label` of the
+    run rows read by id, each with `names_key`). A label with no entry is left out."""
+    listed = []
+    for label in labels:
+        row = by_label.get(label)
+        if row is None:
+            continue
+        stored = str(row["namespace"])
+        in_item_namespace = kind == MEMORY and stored == namespace
+        listed.append(
+            ListedRun(
+                namespace=stored,
+                run_id=label,
+                status=str(row["status"]),
+                grade=str(row["grade"]),
+                grade_source=str(row["grade_source"]),
+                graded_at=row["graded_at"],
+                duration_ms=int(row["duration_ms"]),
+                reported=bool(row["names_key"]) if in_item_namespace else None,
+            )
+        )
+    return listed
+
+
+def _run_sentences(runs: RunOutcomes) -> list[str]:
+    """One sentence for each count of `runs` that is not zero, then each flag's title."""
+    parts = []
+    if runs.readable:
+        grades = runs.grades
+        parts.append(
+            f"{counted(runs.readable, 'run')} can be read here: {grades['pass']} graded"
+            f" pass, {grades['fail']} graded fail, {grades['ungraded']} not graded."
+        )
+    if runs.reported or runs.retrieved_only:
+        parts.append(
+            f"Of the runs stored in its namespace, {runs.reported} reported relying on it"
+            f" and {runs.retrieved_only} did not."
+        )
+    if runs.reliance_unknown:
+        parts.append(
+            f"{counted(runs.reliance_unknown, 'run')} stored in another namespace cannot"
+            " report it: a report names keys of the run's own namespace."
+        )
+    if runs.elsewhere == 1:
+        parts.append(
+            "1 run is not shown: its row is in a namespace this call did not read, was"
+            " erased, or was never opened."
+        )
+    elif runs.elsewhere:
+        parts.append(
+            f"{runs.elsewhere} runs are not shown: their rows are in a namespace this call"
+            " did not read, were erased, or were never opened."
+        )
+    if runs.ambiguous:
+        parts.append(
+            f"{counted(runs.ambiguous, 'run label')} matched a run in more than one"
+            " namespace read and took no grade."
+        )
+    parts.extend(f"{FLAG_TITLES[code]}." for code in runs.flags)
+    return parts
+
+
 def revision_statement(
     name: str,
     *,
@@ -158,7 +304,7 @@ def revision_statement(
     readers: int,
     first_served_at: str,
     last_served_at: str,
-    runs: int,
+    runs: RunOutcomes,
     session_runs: int,
     unlabelled_receipts: int,
 ) -> str:
@@ -168,8 +314,8 @@ def revision_statement(
         f"The record holds {counted(receipts, 'read')} of it by {counted(readers, 'reader')},"
         f" from {first_served_at} to {last_served_at}.",
     ]
-    if runs:
-        parts.append(f"{counted(runs, 'run')} read it.")
+    if runs.runs:
+        parts.append(f"{counted(runs.runs, 'run')} read it.")
     if session_runs:
         parts.append(
             f"{counted(session_runs, 'MCP session')} read it under the session's own run,"
@@ -177,7 +323,7 @@ def revision_statement(
         )
     if unlabelled_receipts:
         parts.append(f"{counted(unlabelled_receipts, 'read')} named no run.")
-    return " ".join(parts)
+    return " ".join(parts + _run_sentences(runs))
 
 
 def answer_statement(

@@ -874,6 +874,16 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.machine_identities": "auth plane: registered bots and their public keys; no memory.",
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
+    "loom.org_directory": (
+        "with no router, each org's row: display name, origin, version and its owner claim's "
+        "hash and times; no memory, no subject or email."
+    ),
+    "loom.org_admins": (
+        "auth plane, with no router: the account subjects a redeemed owner claim made org "
+        "admins of an org, and when each was granted or revoked; no memory content. A revoked "
+        "row is kept, as a revoked grant is, and no erasure deletes a row: org.update "
+        "remove_org_admin revokes one."
+    ),
     "loom.retention_restamps": (
         "the retention ledger: org, namespace and table names with the times of the "
         "lowerings each table's TTL recalculation covered; no memory."

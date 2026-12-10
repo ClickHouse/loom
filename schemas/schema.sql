@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 225 tables + 5 views + 21 materialized views.
+-- Counts: 227 tables + 5 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (225)
+-- Tables (227)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -4147,6 +4147,38 @@ ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, from_key, to_key, relation)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.org_admins
+CREATE TABLE IF NOT EXISTS loom.org_admins
+(
+    `org` String,
+    `subject` String,
+    `granted_at` DateTime64(3),
+    `revoked_at` Nullable(DateTime64(3)),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, subject)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_directory
+CREATE TABLE IF NOT EXISTS loom.org_directory
+(
+    `org` String,
+    `display_name` String,
+    `origin` LowCardinality(String),
+    `request_hash` String,
+    `owner_claim_sha256` String,
+    `owner_claim_expires_at` Nullable(DateTime64(3)),
+    `owner_claim_version` UInt32,
+    `claimed_at` Nullable(DateTime64(3)),
+    `created_at` DateTime64(3),
+    `updated_at` DateTime64(3),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.org_model_calls
 CREATE TABLE IF NOT EXISTS loom.org_model_calls

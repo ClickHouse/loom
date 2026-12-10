@@ -663,7 +663,7 @@ Raised in `server/memory/app/query.py`.
 
 #### `INVALID_EMAIL`
 
-Raised in `server/auth/self_signup.py`.
+Raised in `server/auth/self_signup.py`, `server/identity/app/org_signup.py`.
 
 #### `INVALID_FORMAT`
 
@@ -688,6 +688,10 @@ HTTP 422, raised as `server.core.errors.KnownAsOfInFutureError`. 422 — a read 
 #### `LOCKED`
 
 Raised in `server/memory/domain/lock.py`. What to do: [common errors](#common-errors-and-what-to-do).
+
+#### `MAIL_UNAVAILABLE`
+
+Raised in `server/identity/app/org_signup.py`.
 
 #### `MAPPING_FAILED`
 
@@ -823,7 +827,7 @@ HTTP 422, raised as `server.core.errors.OrderRecentNoRerankError`. 422 — a `kn
 
 #### `ORG_EXISTS`
 
-HTTP 409, raised as `server.core.errors.OrgExistsError`. 409 — `org.create` names an org the router's org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name… Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.OrgExistsError`. 409 — `org.create` names an org the org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name; with no router, a… Category `input`, retryable: no.
 
 #### `ORG_MISMATCH`
 
@@ -841,6 +845,10 @@ Raised in `server/router/orgs.py`.
 
 HTTP 503, raised as `server.core.errors.OrgRegistryUnavailableError`. 503 — the org ops need the router's org directory, which only the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority). Category `configuration`, retryable: no.
 
+#### `ORG_SIGNUP_DISABLED`
+
+Raised in `server/identity/app/org_signup.py`.
+
 #### `ORG_SUSPENDED`
 
 HTTP 403, raised as `server.core.errors.OrgSuspendedError`. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry"). Category `auth`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
@@ -857,9 +865,13 @@ HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retr
 
 HTTP 409, raised as `server.core.runtime_overrides.OverrideNotStoredError`. 409 — ClickHouse refused to store the override (a read-only user, for example), so no process changed; the server log has the reason. Category `configuration`, retryable: no.
 
+#### `OWNER_CLAIM_SPENT`
+
+HTTP 409, raised as `server.core.errors.OwnerClaimSpentError`. 409 — an org's owner claim was redeemed, expired or reissued before this redeem spent it (docs/architecture/cells.md, "Owner claims"). Category `input`, retryable: no.
+
 #### `PASSWORD_LOGIN_SSO`
 
-Raised in `server/auth/login.py`.
+Raised in `server/auth/login.py`, `server/auth/org_claims.py`.
 
 #### `PAST_TIME_UNSUPPORTED`
 

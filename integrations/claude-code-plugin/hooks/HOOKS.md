@@ -473,8 +473,10 @@ in.
   code line says why no index is read, as the server answered it: no
   checkout, no remote, no answer in time, a repository this Loom does not
   index, one it indexes that the session's principal is not a reader of (with
-  how the namespace is joined, or that a request is pending), or one whose
-  namespace the session's token does not name. An index the session reads
+  how the namespace is joined, or that a request is pending; for a token
+  created from an account, that the account is not a reader, with how the
+  namespace is joined), or one whose namespace the session's token does not
+  name. An index the session reads
   that is still being built, or whose first index stopped on an error, gets
   one more line with its stage and the share of its chunks embedded. These
   lines state what is and name no command; they say nothing of what a prompt
