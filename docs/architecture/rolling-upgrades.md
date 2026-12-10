@@ -4192,9 +4192,10 @@ full stop covers it.
      commit, each changed Go file with compiler rows that an uploaded Go batch does not
      hold, before the batch moves `scip_commit_go`. N-1's apply worker writes none, so on
      N a changed file of a module the producer did not upload while N-1 applied the
-     batches reads as current until the module's batch applies. A rollback leaves the marks, which read stale as
-     above. `tests/integration/test_code_scip_tier_watermark.py` checks N's writes
-     and ends; the mixed-version gate does not check this rule.
+     batches reads as current until the module's batch applies. A rollback leaves the
+     marks, which read stale as above.
+     `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 
