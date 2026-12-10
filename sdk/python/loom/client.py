@@ -2020,6 +2020,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_assign", body, **options),
         )
 
+    async def source_worker_disconnect(
+        self, body: _ops.KnowledgeSourceWorkerDisconnectBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerDisconnectOutput:
+        """`knowledge.source.worker_disconnect`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerDisconnectOutput",
+            await self._agent.call("knowledge.source.worker_disconnect", body, **options),
+        )
+
     async def source_worker_enroll(
         self, body: _ops.KnowledgeSourceWorkerEnrollBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerEnrollOutput:

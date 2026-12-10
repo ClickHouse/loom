@@ -1181,6 +1181,10 @@
               "body",
               "options"
             ],
+            "source_worker_disconnect": [
+              "body",
+              "options"
+            ],
             "source_worker_enroll": [
               "body",
               "options"

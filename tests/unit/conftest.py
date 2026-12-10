@@ -1353,6 +1353,47 @@ def _cell_router_fresh() -> Iterator[None]:
     cell_router._reset_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def _repair_walks_fresh() -> Iterator[None]:
+    """The embedding worker and the entity extractor keep their walk's exact position and
+    the entity backlog as module state: every test starts with none. The walk's org read
+    answers an empty table, and its reads within an agent no key, unless a test fakes
+    them, so a pass that a test drives with fakes of the other reads sends no statement
+    to the default client."""
+    from server.memory import store as memory_repo
+    from server.memory.workers import embedding, entity_extractor, repair_walk
+    from server.observability import metrics_gauges
+
+    async def no_org(after: str, **_: Any) -> None:
+        return None
+
+    async def no_keys(*_: Any, **__: Any) -> int:
+        return 0
+
+    async def no_key(*_: Any, **__: Any) -> None:
+        return None
+
+    reads = (memory_repo.next_memory_org, memory_repo.agent_keys_through, memory_repo.agent_key_at)
+    memory_repo.next_memory_org = no_org  # type: ignore[assignment]
+    memory_repo.agent_keys_through = no_keys  # type: ignore[assignment]
+    memory_repo.agent_key_at = no_key  # type: ignore[assignment]
+    walks = (embedding._walk, entity_extractor._walk)
+    embedding._walk = repair_walk.Walk("embedding_worker")
+    entity_extractor._walk = repair_walk.Walk("entity_extractor")
+    entity_extractor._backlog_keys.clear()
+    entity_extractor._queued = None
+    yield
+    (
+        memory_repo.next_memory_org,
+        memory_repo.agent_keys_through,
+        memory_repo.agent_key_at,
+    ) = reads  # type: ignore[assignment]
+    embedding._walk, entity_extractor._walk = walks
+    entity_extractor._backlog_keys.clear()
+    entity_extractor._queued = None
+    metrics_gauges._repair_walk_started.clear()
+
+
 def _reset_deferred_ledgers() -> None:
     from server.core import namespace_write_marks
     from server.memory.app import drops, graph_write_marks

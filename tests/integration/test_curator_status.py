@@ -44,7 +44,13 @@ NO_PROPOSALS = {
     "with_opinion": 0,
     "opinion_withheld": 0,
 }
-NO_FINDINGS: dict[str, Any] = {"items": [], "unavailable": "", "partial": None}
+# A section with no finding. Only `stale` ever sets `citing_unavailable`.
+NO_FINDINGS: dict[str, Any] = {
+    "items": [],
+    "unavailable": "",
+    "partial": None,
+    "citing_unavailable": "",
+}
 NO_PRIMER = {
     "guide_tokens": 0,
     "guide_budget_tokens": 200,

@@ -405,6 +405,43 @@ async def test_the_heads_read_takes_the_newer_of_the_two_stores(
     assert await documents_repo.document_heads(ORG, NS, [], ch=alone) == {}
 
 
+async def test_the_heads_read_returns_a_deleted_head_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read that asks for deleted heads drops one, returns it unmarked,
+    marks a live head, or keeps the filter on live rows under either authority; or when
+    the default read returns a deleted head."""
+    sha = "a" * 64
+    rows = [_head_row("live", 20, sha), _head_row("deleted-in-ch", 10, sha, deleted=1)]
+    uris = ["live", "deleted-in-ch", "deleted-head", "absent"]
+    head = documents_repo.DocumentHead
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    alone = RecordingCH().on(_HEADS_SQL, rows)
+    assert await documents_repo.document_heads(ORG, NS, uris, deleted=True, ch=alone) == {
+        "live": head(20, sha, "-", False),
+        "deleted-in-ch": head(10, sha, "-", True),
+    }
+    assert "superseded_at IS NULL" not in alone.statements(_HEADS_SQL)[0].sql
+
+    async def head_hashes(org: str, namespace: str, held: dict[str, int]) -> dict[str, Any]:
+        return {"deleted-head": pg_documents.HeadHash(50, True, sha, "-")}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "head_hashes", head_hashes)
+    both = RecordingCH().on(_HEADS_SQL, rows)
+    assert await documents_repo.document_heads(ORG, NS, uris, deleted=True, ch=both) == {
+        "live": head(20, sha, "-", False),
+        "deleted-in-ch": head(10, sha, "-", True),
+        "deleted-head": head(50, sha, "-", True),
+    }
+    # The default answers the live heads alone.
+    assert await documents_repo.document_heads(ORG, NS, uris, ch=both) == {
+        "live": head(20, sha, "-")
+    }
+    assert head(20, sha, "-") == head(20, sha, "-", False)
+
+
 async def test_postgres_reads_the_row_only_of_a_head_newer_than_clickhouse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -464,6 +501,11 @@ async def test_the_heads_statement_reads_the_live_row_of_each_source(
     assert heads == {
         URI: documents_repo.DocumentHead(2, sha, "u-7"),
         "copy.md": documents_repo.DocumentHead(5, sha, "-"),
+    }
+    # Asked for deleted heads too, the deleted document answers, marked.
+    assert await documents_repo.document_heads(ORG, NS, uris, deleted=True, ch=db) == {
+        **heads,
+        "gone.md": documents_repo.DocumentHead(3, sha, "-", True),
     }
     # One document, one value: the get's field and the duplicate cluster's are the column.
     (got,) = [r for r in await documents_repo._read(ORG, NS, ["copy.md"], False, db)]

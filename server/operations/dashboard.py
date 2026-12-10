@@ -297,6 +297,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an account host's control plane assigns a source and is the only place it is "
             "changed; the Sources page lists the source and who manages it"
         ),
+        "knowledge.source.worker_disconnect": (
+            "Experimental source worker setup; the dashboard has no account disconnect control yet"
+        ),
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
         ),

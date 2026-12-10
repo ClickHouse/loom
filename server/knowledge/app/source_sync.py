@@ -336,6 +336,9 @@ class TurnResult:
     # A mirrored source's mirror, once its turn knows it: the state the turn derived
     # from the mirror's documents is written there (`_write_state`).
     mirror: str = ""
+    # The turn failed because the owner disconnected the worker account a copied source
+    # reads through: the pass leaves it out of its tally (`PassResult.refused_orgs`).
+    owner_revoked: bool = False
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -402,8 +405,10 @@ class PassResult:
     retiring: SourceTally = field(default_factory=SourceTally)
     # Orgs with a turn whose credential the provider refused, a turn left out of the
     # tally: only its org can rotate it, however many orgs hold one (dormant accounts), so
-    # it tells nothing of the worker. An org whose every turn was refused counts only in a
-    # leg that ran for it (mining the documents it stored before, say).
+    # it tells nothing of the worker. Neither does a copied source's turn whose owner
+    # disconnected the worker account (`TurnResult.owner_revoked`), left out the same way.
+    # An org whose every turn was left out counts only in a leg that ran for it (mining
+    # the documents it stored before, say).
     refused_orgs: set[str] = field(default_factory=set)
     # The pass bound stopped the pass before every source, or every file of one, was
     # handled.
@@ -750,7 +755,11 @@ async def _sync_turn(
         log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
         return None
     if _mirrored(src):
-        # Every cause alike: a mirror's turn leaves no more than its one code.
+        if turn.owner_revoked:
+            # The owner's own act, in the source's sync state: no failure of the pass.
+            result.refused_orgs.add(src.org)
+            return turn
+        # Every other cause alike: a mirror's turn leaves no more than its one code.
         result.turns.handled(src, kind="" if turn.status == "ok" else "SYNC_FAILED")
         if turn.status != "ok":
             _mirror_failure(src, result)
