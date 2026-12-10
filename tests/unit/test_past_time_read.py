@@ -2332,7 +2332,9 @@ def _no_erasure(monkeypatch: pytest.MonkeyPatch, erasures: list[list[dict[str, s
 def _shares_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """The namespace has no shared copy and no history of one."""
 
-    async def _none(_org: str, _ns: str, bounds: list[int]) -> list[past_time.SharedSet]:
+    async def _none(
+        _org: str, _ns: str, bounds: list[int], _prefix: str = ""
+    ) -> list[past_time.SharedSet]:
         return [past_time.SharedSet() for _ in bounds]
 
     monkeypatch.setattr(past_time, "shared_at_each", _none)

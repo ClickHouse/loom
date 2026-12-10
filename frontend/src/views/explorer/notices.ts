@@ -1,4 +1,4 @@
-import type { TaxonomyResponse } from "../../api";
+import type { Coverage, TaxonomyResponse } from "../../api";
 import { parseChTime, relativeTime } from "../../lib/format";
 import { NODE_CAP, shorten } from "./model";
 
@@ -16,6 +16,9 @@ import { NODE_CAP, shorten } from "./model";
  * `communitiesCopy` reads `namespace.taxonomy` for the Facets Colour /
  * Communities section: how many communities are shown and when they were
  * computed, or — when none are — what computes them and when, in a sentence that is never clamped.
+ *
+ * `graphDateNotice` is what the Facets date control shows under a chosen day: the graph
+ * keeps no history, so the answer is today's graph filtered by the date, never complete.
  */
 
 export interface ExpandOutcome {
@@ -57,6 +60,27 @@ export function expandNotice(o: ExpandOutcome): ExpandNotice {
           : `Nothing new under ${name} within one hop${o.known > 0 ? ` · ${o.known} already shown` : ""}`,
     tone: "ok",
   };
+}
+
+export const GRAPH_DATE_COPY = "Today's graph, filtered by date";
+
+export interface GraphDateNotice {
+  /** What a date does to the graph, said whether or not the server sent a block. */
+  head: string;
+  /** The coverage sentence of the answer shown; null while none carries a block. */
+  sentence: string | null;
+  /** False for every answer of the graph at a date: the graph keeps no history. */
+  complete: boolean;
+}
+
+/** The line under the date control: null while no date is chosen, so the line shows only
+ *  with one. An answer with no block is still today's graph, and is not marked complete. */
+export function graphDateNotice(
+  asOf: string,
+  coverage: Pick<Coverage, "summary" | "complete"> | null | undefined,
+): GraphDateNotice | null {
+  if (!asOf) return null;
+  return { head: GRAPH_DATE_COPY, sentence: coverage?.summary || null, complete: coverage?.complete === true };
 }
 
 export function expandFailure(entity: string, message: string): ExpandNotice {

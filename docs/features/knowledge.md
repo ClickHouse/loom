@@ -3214,7 +3214,9 @@ The `document_blob_gc` sweep, with a bucket:
 
 The bucket and prefix are this deployment's alone: two deployments sharing one prefix
 delete each other's originals. Erasure does not wait for the walk: it deletes the scope's
-objects before their rows ([retention and erasure](./memory/retention-and-erasure.md)).
+objects before their rows, and a user's erasure keeps another user's write of the same
+bytes, which that user's upload record locates
+([retention and erasure](./memory/retention-and-erasure.md)).
 
 Switch to `s3` only when every replica runs a build that reads the row's location: an
 older build reads the empty `data` column and answers the download `410 BLOB_GONE`. For

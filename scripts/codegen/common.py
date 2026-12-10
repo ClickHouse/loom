@@ -73,6 +73,13 @@ _TIME_FIELDS = ("known_as_of", "as_of")
 _OTHER_STATE_FIELDS = {"knowledge.get": ("revision",)}
 
 
+def _sent_when_set(annotation: Any) -> bool:
+    """Whether a client can tell a time field that was sent from one that was not by
+    testing it for null. A string field whose empty value means now (the `as_of` of
+    `tracker.duplicate_check`) cannot be told so: `""` is sent and asks for today."""
+    return annotation is not str
+
+
 def _is_coverage(annotation: Any) -> bool:
     from server.core.past_time import Coverage
 
@@ -87,13 +94,18 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
     The block is found by its type, since other outputs use the name `coverage` for
     something else. Every client raises when a request sent one of the fields and the
     answer has no block: a server that did not read the time fields served today's
-    state. An op whose output has no block is absent and keeps its `as_of` unchecked."""
+    state. An op whose output has no block is absent and keeps its `as_of` unchecked,
+    and so is one whose only time field is a string that is empty for now."""
     from server.operations.registry import ALL_OPERATIONS
 
     out: dict[str, tuple[tuple[str, ...], str]] = {}
     for op in sorted(ALL_OPERATIONS, key=lambda o: o.name):
         asked = op.input_model.model_fields
-        fields = [name for name in _TIME_FIELDS if name in asked]
+        fields = [
+            name
+            for name in _TIME_FIELDS
+            if name in asked and _sent_when_set(asked[name].annotation)
+        ]
         block = next(
             (n for n, f in op.output_model.model_fields.items() if _is_coverage(f.annotation)),
             None,
