@@ -1319,10 +1319,12 @@ def test_loom_connect_installs_the_claude_code_plugin(
     assert result.returncode == 0, result.stderr
     calls = claude.read_text().splitlines()
     assert "plugin marketplace add ClickHouse/loom" in calls
-    assert (
+    plugin_install = (
         "plugin install clickhouse-loom@loom --config "
-        "server_url=http://localhost:28977/mcp?toolset=coding&schema_profile=plugin" in calls
+        "server_url=http://localhost:28977/mcp?toolset=coding&schema_profile=plugin"
     )
+    # a marketplace added before may not list clickhouse-loom until it is refreshed
+    assert calls.index("plugin marketplace update loom") < calls.index(plugin_install)
     assert "mcp list" not in calls
     assert "Claude Code: connected to http://localhost:28977" in result.stdout
     assert "Connected: Claude Code." in result.stdout
@@ -1345,7 +1347,7 @@ def test_a_claude_plugin_from_before_is_left_as_it_is(
         f'--config "server_url=http://localhost:{port}/mcp?toolset=coding&schema_profile=plugin"'
         in result.stdout
     )
-    assert "loads both" in result.stdout
+    assert "both load" in result.stdout
     assert "Connected:" not in result.stdout
     assert "Your agents keep the Loom setup they had." in result.stdout
 
