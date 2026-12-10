@@ -683,7 +683,7 @@ CENSUS = {
     "server/identity/app/dashboard_routes.py:_from_own_origin": "a",
     "server/identity/app/dashboard_routes.py:dashboard_page": "c",
     "server/identity/app/mail.py:link_base": "c",
-    "server/identity/app/orgs.py:_with_claim": "c",
+    "server/identity/app/orgs.py:_claim_url": "c",
     "server/observability/problems.py:_exposure_problems": "d",
     "server/settings/__init__.py:inference_issuer": "c",
     "server/settings/__init__.py:_check_inference_identity": "d",
