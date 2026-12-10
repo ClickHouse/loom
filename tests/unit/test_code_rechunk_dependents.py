@@ -77,6 +77,87 @@ async def _none():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path_count,page_size", [(3, 1), (600, 200)])
+async def test_git_metadata_is_sampled_once_per_path_and_pin(
+    walk, monkeypatch, path_count, page_size
+):
+    from unittest.mock import AsyncMock
+
+    walk.repo.paths = [f"{i:05}.cpp" for i in range(path_count)]
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", page_size)
+    reader = AsyncMock(side_effect=lambda _g, shas, paths: {s: {} for s in shas})
+    monkeypatch.setattr("server.code.app.index.gitrepo.blob_ids_at", reader)
+    for _ in range(6):
+        await walk.step()
+    requests = [call.args[2] for call in reader.await_args_list]
+    assert requests == [
+        set(walk.repo.paths[i : i + page_size]) for i in range(0, path_count, page_size)
+    ]
+    assert repair.read(walk.repo.state)["input_blobs"] == dict.fromkeys(walk.repo.paths)
+    await walk.step(head="next-head")
+    assert reader.await_args_list[-1].args[2] == set(walk.repo.paths)
+    assert reader.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_git_metadata_survives_restart_and_samples_missing_map_keys(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    reader = AsyncMock(side_effect=lambda _g, shas, paths: {s: {} for s in shas})
+    monkeypatch.setattr("server.code.app.index.gitrepo.blob_ids_at", reader)
+    for _ in range(3):
+        await walk.step()
+    detail = repair.read(walk.repo.state)
+    assert detail["through"] == "a.cpp"
+    detail["input_blobs"].pop("a.cpp")
+    await repair.write(walk.repo, _cfg(), detail)
+    await walk.step()
+    assert [c.args[2] for c in reader.await_args_list] == [{"a.cpp"}, {"a.cpp"}, {"b.cpp"}]
+    assert repair.read(walk.repo.state)["input_blobs"] == {"a.cpp": None, "b.cpp": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["unavailable", "short"])
+async def test_failed_metadata_sample_keeps_durable_progress(walk, monkeypatch, failure):
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index.gitrepo import GitError
+
+    for _ in range(4):
+        await walk.step()
+    before = repair.read(walk.repo.state)
+    error = GitError("git unavailable" if failure == "unavailable" else "answered 0 of 1 names")
+    monkeypatch.setattr("server.code.app.index.gitrepo.blob_ids_at", AsyncMock(side_effect=error))
+    await walk.step()
+    assert walk.result.errors
+    after = repair.read(walk.repo.state)
+    assert after["through"] == before["through"]
+    assert after["input_blobs"] == before["input_blobs"]
+    assert after["input_head"] == before["input_head"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("git_dir,head", [("", "head"), ("/mirror", "")])
+async def test_unsampled_git_inputs_do_not_become_verified_absences(monkeypatch, git_dir, head):
+    from unittest.mock import AsyncMock
+
+    reader = AsyncMock()
+    monkeypatch.setattr("server.code.app.index.gitrepo.blob_ids_at", reader)
+    detail = {"input_blobs": {"a.cpp": None}, "input_head": head}
+    assert (
+        await repair.sampled_blobs(SimpleNamespace(git_dir=git_dir), head, {"a.cpp"}, detail) == {}
+    )
+    assert "input_blobs" not in detail
+    reader.assert_not_awaited()
+
+
+def test_clearing_resolution_inputs_clears_git_metadata():
+    detail = {"input_blobs": {"a.cpp": None}, "input_head": "head"}
+    repair.clear_inputs(detail)
+    assert "input_blobs" not in detail and "input_head" not in detail
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("converged", [False, True], ids=["upgrade", "converged"])
 @pytest.mark.parametrize("change", ["file", "symbol", "hierarchy"])
 async def test_unused_language_upgrade_keeps_completed_receipt_reachable(
@@ -1012,6 +1093,7 @@ async def test_partial_dependency_page_does_not_advance_past_a_retry_hole(walk, 
     await walk.step()
     assert repair.read(walk.repo.state)["through"] == "a.cpp"
     assert repair.read(walk.repo.state)["git_input_paths"] == ["a.cpp"]
+    assert repair.read(walk.repo.state)["input_blobs"] == {"a.cpp": None}
     assert not repair.read(walk.repo.state).get("completed")
     await walk.step()
     assert pages == [["a.cpp", "b.cpp", "c.py"], ["b.cpp", "c.py"]]

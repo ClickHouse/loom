@@ -217,6 +217,7 @@ async def _settle(repo, cfg):
         "file_revision": repair.file_revision(await repo.live_file_hashes(cfg.org, cfg.namespace)),
         "corpus_revision": revision,
         "hierarchy_revision": await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace),
+        "symbol_revision": await repo.symbol_resolution_revision(cfg.org, cfg.namespace),
         "corpus_checked_at": repair.time.time(),
     }
     await repair.write(repo, cfg, detail)

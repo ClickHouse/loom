@@ -10,11 +10,24 @@ reaches the persisted file row, bounded.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
 
-from server.code.app.index import ingest, ingest_chunks, ingest_edges, ingest_parse, ingest_stats
+from server.code.app.index import (
+    ingest,
+    ingest_chunks,
+    ingest_edges,
+    ingest_headers,
+    ingest_parse,
+    ingest_stats,
+    rechunk_inputs,
+)
+from server.code.app.index.denylist import Denylist
+from server.code.domain.extract.bounded_parse import ParseTimeout
+from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
+from server.code.domain.extract.treesitter import parse_cpp
 
 
 class _StubRepo:
@@ -56,6 +69,62 @@ class _StubRepo:
 
 
 _SRC = b"int f() { return 1; }\nint g() { return f(); }\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("captured", [False, True])
+async def test_terminal_header_parse_invalidates_published_text(monkeypatch, captured):
+    old = "namespace DB { class Holder { public: Holder(int); private: Old widget_; }; }"
+    new = old.replace("Old widget_", "New widget_")
+    path = "src/Holder.h"
+
+    class Repo(_StubRepo):
+        text = old
+
+        async def chunks_of_path(self, *_args, **_kwargs):
+            return [{"content": self.text, "start_line": 1, "end_line": 1}]
+
+        async def live_paths_present(self, _org, _ns, paths):
+            return {path} & set(paths)
+
+        async def insert_rows(self, table, rows):
+            await super().insert_rows(table, rows)
+            if table == "code_chunks" and rows:
+                self.text = "\n".join(r["content"] for r in rows if not r.get("tombstoned_at"))
+
+    def failed_parse(*_args):
+        raise ParseTimeout("source limit", ran=True)
+
+    monkeypatch.setattr(ingest_headers, "_header_cache", {})
+    repo = Repo()
+    assert (await ingest_headers._header_text(repo, "o", "n", path))[0] == old
+    with rechunk_inputs.capture() if captured else nullcontext():
+        await ingest_headers._header_text(repo, "o", "n", path)
+        with monkeypatch.context() as patch:
+            patch.setitem(ingest_parse._PARSERS, "cpp", failed_parse)
+            stats = await ingest.ingest_file(
+                repo,
+                "o",
+                "n",
+                path=path,
+                source=new.encode(),
+                commit_sha="c" * 40,
+                embedding_model="fake",
+                denylist=Denylist(),
+            )
+        assert stats.parse_terminal and stats.error == "parse: ParseTimeout"
+        assert repo.file_rows()[0]["index_error"] == stats.error
+        assert "New widget_" in (await ingest_headers._header_text(repo, "o", "n", path))[0]
+        pf = parse_cpp("src/Holder.cpp", b"namespace DB { Holder::Holder(int x) : widget_(x) {} }")
+        header = await ingest_headers.header_context(
+            repo, "o", "n", pf, pf.path, ingest_stats.FileIngestStats(path=pf.path)
+        )
+        table = {
+            "Old": [("old", "DB::Old::Old", "function")],
+            "New": [("new", "DB::New::New", "function")],
+        }
+        edges, _ = extract_edges_and_misses(pf, table, header)
+        assert [e.to_symbol_id for e in edges if e.edge_kind == "calls"] == ["new"]
 
 
 async def _ingest(repo: _StubRepo, path: str = "src/a.cpp") -> ingest_stats.FileIngestStats:

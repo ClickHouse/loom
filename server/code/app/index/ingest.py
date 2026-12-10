@@ -666,6 +666,8 @@ async def _chunk_stage(
     )
 
     await repo.insert_rows("code_chunks", chunk_rows + moved_rows + tombstones)
+    if chunk_rows or moved_rows or tombstones:
+        forget_header(org, ns, path)
     return bool(chunk_rows or moved_rows or tombstones)
 
 

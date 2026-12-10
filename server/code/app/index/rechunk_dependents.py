@@ -74,10 +74,28 @@ async def input_blobs(cfg: Any, head: str, paths: set[str]) -> dict[str, str]:
     return (await blob_ids_at(cfg.git_dir, (head,), paths))[head]
 
 
+async def sampled_blobs(
+    cfg: Any, head: str, paths: set[str], detail: dict[str, Any]
+) -> dict[str, str]:
+    """Reuse verified presence or absence only at the same immutable Git pin."""
+    if not getattr(cfg, "git_dir", "") or not head:
+        detail.pop("input_blobs", None)
+        return {}
+    cached = detail.get("input_blobs") if detail.get("input_head") == head else {}
+    cached = cached if isinstance(cached, dict) else {}
+    missing = paths - cached.keys()
+    found = await input_blobs(cfg, head, missing)
+    # blob_ids_at verifies a complete response before omitted paths mean absence.
+    sampled = {p: cached[p] if p in cached else found.get(p) for p in sorted(paths)}
+    detail["input_blobs"] = sampled
+    return {p: oid for p, oid in sampled.items() if oid is not None}
+
+
 def clear_inputs(detail: dict[str, Any]) -> None:
     detail.update(through="", input_paths=[], git_input_paths=[], input_membership=False)
     detail.pop("input_revision", None)
     detail.pop("input_head", None)
+    detail.pop("input_blobs", None)
 
 
 async def refresh_completed(
@@ -105,7 +123,7 @@ async def refresh_completed(
     hierarchy = await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace)
     hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
     files = file_revision(hashes)
-    blobs = await input_blobs(cfg, head, selected)
+    blobs = await sampled_blobs(cfg, head, selected, detail)
     if (
         pending(state)
         or detail.get("file_revision") != files
@@ -181,7 +199,7 @@ async def _checkpoint(
     checked_at = time.time()
     hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
     selected = set(detail.get("input_paths", [])) | set(detail.get("git_input_paths", []))
-    blobs = await input_blobs(cfg, head, selected)
+    blobs = await sampled_blobs(cfg, head, selected, detail)
     files = file_revision(hashes)
     through = str(detail.get("through") or "")
     if (
@@ -276,7 +294,7 @@ async def repair(
     git_paths = set(detail["git_input_paths"]) | inputs.git_paths | set(batch[:completed])
     selected = text_paths | git_paths
     membership = detail["input_membership"] or inputs.membership
-    blobs = await input_blobs(cfg, head, selected)
+    blobs = await sampled_blobs(cfg, head, selected, detail)
     inputs_before = input_revision(hashes, blobs, selected, membership)
     prefix = prefix_revision(hashes, candidate)
     if (
