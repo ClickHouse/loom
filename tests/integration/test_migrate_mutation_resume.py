@@ -3,15 +3,18 @@ a timed-out run started instead of issuing the statement again, and every statem
 kind's mutation is matched to its statement on the release under test (the formatter and
 `system.mutations.command` space a statement differently, and a new release may
 change either). Each case migrates one file from its own directory with a 2 s wait,
-on a seeded table whose merges are stopped so its mutation cannot finish.
+on a seeded table whose merges are stopped so its mutation cannot finish. A statement
+that starts no mutation on a table that is not replicated does not wait at all.
 
 Skips cleanly when LOOM_CH_HOST is unset."""
 
 from __future__ import annotations
 
+import functools
 import os
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -166,3 +169,36 @@ def test_each_statement_kind_waits_on_its_own_mutation(
     rerun = _migrate(mig_dir)
     assert "an earlier run started" in rerun.stdout, rerun.stdout + rerun.stderr
     assert _mutations(ch_client, table) == mutations
+
+
+def test_metadata_statements_on_a_merge_tree_table_do_not_sleep(
+    ch_client: Any, seeded: tuple[str, str, Path]
+) -> None:
+    from server.core.schema.migrate_mutations import FileMutations
+    from server.settings import settings
+
+    table, _, _ = seeded
+    # `ENGINE = MergeTree` is SharedMergeTree on ClickHouse Cloud and
+    # ReplicatedMergeTree in a Replicated database: those keep the looks.
+    engine = ch_client.query(
+        "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = {t:String}",
+        parameters={"t": table},
+    ).result_rows[0][0]
+    late = engine.startswith(("Replicated", "Shared"))
+    mutations = FileMutations(ch_client, level=2, wait_s=10, cluster=settings.ch_cluster)
+    began = time.monotonic()
+    for n in range(3):
+        stmt = f"ALTER TABLE loom.{table} MODIFY COLUMN v String DEFAULT '{n}'"
+        mutations.run(n, stmt, table, functools.partial(ch_client.command, stmt))
+    mutations.finish()
+    took = time.monotonic() - began
+    if late:
+        assert took >= 5.5, (engine, took)  # two statements' looks, then the grace
+    else:
+        assert took < 1.5, (engine, took)
+    known = ch_client.query(
+        "SELECT count() FROM system.clusters WHERE cluster = {c:String}",
+        parameters={"c": settings.ch_cluster},
+    ).result_rows[0][0]
+    if not known:
+        assert mutations.cluster == ""

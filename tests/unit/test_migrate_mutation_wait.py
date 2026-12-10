@@ -13,8 +13,10 @@ from types import SimpleNamespace
 import pytest
 
 from server.core.ch_names import qualify
+from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import migrate as mig
 from server.core.schema import migrate_mutations as mm
+from server.core.schema.journal import split_statements
 
 ALL = frozenset(mig._SYNC_SETTINGS)
 
@@ -243,6 +245,7 @@ class _CH:
         self.cluster_known = True
         self.next_id = 1
         self.shows_after = 0.0
+        self.engine: str | None = None  # None: system.tables shows no row
 
     def start(self, table: str, command: str, **kw) -> _Mutation:
         m = _Mutation(f"{self.next_id:010d}", table, command, self.clock.t, **kw)
@@ -287,6 +290,8 @@ class _CH:
         if "system.mutations" in sql:
             self.reads.append((self.clock.t, sql, settings))
             return SimpleNamespace(result_rows=self._rows(sql, params, settings))
+        if sql.startswith("SELECT engine, toString(uuid)") and self.engine:
+            return SimpleNamespace(result_rows=[(self.engine, "u", 0)])
         return SimpleNamespace(result_rows=[])  # probes, the ledger belt
 
     def issued(self, needle: str) -> int:
@@ -490,6 +495,76 @@ def test_a_mutation_shown_after_the_grace_is_waited_on_before_the_record(clock, 
     assert run(ch, UPDATE) == 0
     assert ch.waited == [("t", ["0000000001"])]
     assert clock.t >= 6.0 and ch.recorded == ["1999_mut.sql"]
+
+
+MODIFY = "ALTER TABLE loom.t MODIFY COLUMN version UInt64 DEFAULT 0;\n"
+
+
+@pytest.mark.parametrize("cluster", ["", "c"])
+@pytest.mark.parametrize("engine", ["MergeTree", "ReplacingMergeTree"])
+def test_a_statement_on_a_table_that_is_not_replicated_reads_once(
+    clock, run, cluster, engine
+) -> None:
+    ch = _CH(clock)
+    ch.engine = engine
+    assert run(ch, MODIFY, cluster=cluster) == 0
+    assert [t for t, _, _ in ch.reads] == [0.0, 0.0]  # before and after the statement
+    assert clock.t == 0.0 and ch.recorded == ["1999_mut.sql"]
+
+
+def test_a_fresh_installs_metadata_statements_do_not_sleep(clock, run) -> None:
+    """The statements of 020, 021, 066 and 071 that start no mutation."""
+    stmts = [
+        s
+        for f in sorted(MIGRATIONS_DIR.glob("0[2-7]*.sql"))
+        if f.name[:3] in {"020", "021", "066", "071"}
+        for s in split_statements(f.read_text())
+        if mig.polled_table(s) and "MATERIALIZE" not in s
+    ]
+    assert len(stmts) == 12
+    ch = _CH(clock)
+    ch.engine = "ReplacingMergeTree"
+    assert run(ch, "".join(f"{s};\n" for s in stmts)) == 0
+    assert clock.t == 0.0 and ch.recorded == ["1999_mut.sql"]
+
+
+def test_an_update_on_a_table_that_is_not_replicated_is_found_at_once(clock, run) -> None:
+    ch = _CH(clock, runs_for=1.0)
+    ch.engine = "MergeTree"
+    assert run(ch, UPDATE) == 0
+    assert ch.waited == [("t", ["0000000001"])]
+    # before the statement, the read after it, then the wait's polls
+    assert [t for t, _, _ in ch.reads] == [0.0, 0.0, 0.0, 0.5, 1.5]
+    assert clock.t == 1.5 and ch.recorded == ["1999_mut.sql"]
+
+
+def test_the_grace_runs_once_a_file(clock, run) -> None:
+    ch = _CH(clock)
+    ch.engine = "SharedReplacingMergeTree"
+    text = MODIFY + "\nALTER TABLE loom.t MODIFY COLUMN w UInt8 DEFAULT 1;\n"
+    assert run(ch, text, cluster="c") == 0
+    reads = [t for t, _, _ in ch.reads]
+    # the second statement's read before it, its looks, then one read per statement
+    assert reads[5:] == [1.75, 1.75, 2.0, 2.5, 3.5, 3.75, 3.75]
+    assert clock.t == 3.75 and ch.recorded == ["1999_mut.sql"]
+
+
+def test_a_replicated_table_keeps_the_looks(clock, run) -> None:
+    ch = _CH(clock, runs_for=6.0)
+    ch.engine = "ReplicatedReplacingMergeTree"
+    ch.shows_after = 1.9  # a replica slower than the looks
+    assert run(ch, UPDATE) == 0
+    assert ch.waited == [("t", ["0000000001"])]
+    assert clock.t >= 6.0 and ch.recorded == ["1999_mut.sql"]
+
+
+def test_an_unknown_cluster_is_asked_once_a_file(clock, run) -> None:
+    ch = _CH(clock, runs_for=1.0)
+    ch.cluster_known = False
+    assert run(ch, UPDATE, cluster="c") == 0
+    asked = [sql for _, sql, _ in ch.reads if "clusterAllReplicas" in sql]
+    assert len(asked) == 1 and len(ch.reads) > 3
+    assert ch.waited == [("t", ["0000000001"])] and ch.recorded == ["1999_mut.sql"]
 
 
 def test_level_3_judges_an_id_on_the_replicas_that_answer(clock, run) -> None:

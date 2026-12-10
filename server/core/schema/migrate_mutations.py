@@ -7,11 +7,13 @@ looks in system.mutations for a mutation that is not done and whose command is t
 whole statement, left by a run that timed out or was killed: a failed one stops the
 file, a running one is waited on. Otherwise the statement is issued, its new mutation
 is the one whose command the statement holds (the server may leave out commands that
-do not mutate), and the runner polls until it is done before the next statement. Every
-system.mutations read goes to every replica of `LOOM_CH_CLUSTER` where it is set; at
-level 3 a replica that does not answer is left out, at level 2 it fails the read,
-which is retried until the deadline. docs/development/migrations.md has the
-operator's side.
+do not mutate), and the runner polls until it is done before the next statement. On a
+table that is not replicated the read right after the statement is final; on a
+replicated or shared one the runner looks a few times, and reads once more before the
+file is recorded. Every system.mutations read goes to every replica of
+`LOOM_CH_CLUSTER` where the server knows that cluster; at level 3 a replica that does
+not answer is left out, at level 2 it fails the read, which is retried until the
+deadline. docs/development/migrations.md has the operator's side.
 """
 
 from __future__ import annotations
@@ -23,11 +25,13 @@ from typing import Any
 
 from server.core.ch_errors import error_code, is_connection_failure, is_transient_network_error
 from server.core.ch_names import database, qualify
+from server.core.schema.table_rebuild import table_row
 
-# When the runner looks for a statement's mutation, in seconds after the statement
-# returned. The mutation is registered before the ALTER returns, so this covers only
-# a replica's list catching up; the read before the file is recorded catches a
-# slower one.
+# When the runner looks for a statement's mutation on a replicated or shared table, in
+# seconds after the statement returned. A table that is not replicated lists its
+# mutation before the ALTER returns; on a replicated one a replica's list fills from
+# its queue, which the looks cover. The read before the file is recorded, _GRACE after
+# its last statement that showed none, catches a slower replica.
 # not a setting: visibility lag, not a wait an operator tunes
 _LOOKS = (0.0, 0.25, 0.75, 1.75)
 _GRACE = 2.0  # not a setting: as above
@@ -102,6 +106,7 @@ class _Unmatched:
     table: str
     formatted: str
     before: set[str]
+    started: float
 
 
 class FileMutations:
@@ -115,6 +120,7 @@ class FileMutations:
         self._deadline: float | None = None
         self.seen: set[str] = set()
         self.unmatched: list[_Unmatched] = []
+        self._late: dict[str, bool] = {}
 
     def deadline(self) -> float:
         """Set when first asked for, so the statements before a file's first wait do
@@ -153,6 +159,9 @@ class FileMutations:
             except Exception as e:
                 if error_code(e) != _CLUSTER_DOESNT_EXIST:
                     raise
+                # chDB, or a server without the cluster: one node, so the file's
+                # later reads go to the local table at once.
+                self.cluster = ""
         q = _MUTATIONS_SQL.format(source="system.mutations")
         return list(self.ch.query(q, parameters=params).result_rows)
 
@@ -166,6 +175,14 @@ class FileMutations:
             elif not is_done and m.state != "failed":
                 m.state, m.detail = "running", f"{parts} part(s) to do"
         return out
+
+    def _lists_late(self, table: str) -> bool:
+        """Whether loom.`table` may list its mutation after the ALTER returns: a
+        replicated or shared engine, or a table the server does not show."""
+        if table not in self._late:
+            row = table_row(self.ch, table)
+            self._late[table] = row is None or row[0].startswith(("Replicated", "Shared"))
+        return self._late[table]
 
     # -- one statement -------------------------------------------------------------
 
@@ -185,20 +202,25 @@ class FileMutations:
             self._wait(table, left)
             return
         before = set(listed)
+        late = self._lists_late(table)
         issue()
         started = time.monotonic()
-        for at in _LOOKS:
+        for at in _LOOKS if late else (0.0,):
             time.sleep(max(0.0, started + at - time.monotonic()))
             new = self._new_matching(table, formatted, before)
             if new:
                 self._wait(table, new)
                 return
-        time.sleep(max(0.0, started + _GRACE - time.monotonic()))
-        self.unmatched.append(_Unmatched(index, table, formatted, before))
+        if late:
+            self.unmatched.append(_Unmatched(index, table, formatted, before, started))
 
     def finish(self) -> None:
-        """The read before the file is recorded: a statement's mutation that a
-        replica showed only after the looks is waited on."""
+        """The read before the file is recorded, at least _GRACE after each statement
+        that showed no mutation: one a replica showed only after the looks is waited
+        on."""
+        if self.unmatched:
+            last = max(u.started for u in self.unmatched)
+            time.sleep(max(0.0, last + _GRACE - time.monotonic()))
         for u in self.unmatched:
             new = [
                 i for i in self._new_matching(u.table, u.formatted, u.before) if i not in self.seen
