@@ -74,18 +74,26 @@ def _fresh_hit_reread_wanted(
     )
 
 
-def _sequential_retry_wanted(
-    *, pool_empty: bool, already_sequential: bool, enabled: bool, remaining_wall_s: float
-) -> bool:
+def _sequential_retry_wanted(*, pool_empty: bool, already_sequential: bool, enabled: bool) -> bool:
     """Read-your-writes for search: retry an empty pool once with sequential consistency.
 
     An ANN leg over a namespace with rows returns rows; an EMPTY pool right
     after a write is what a lagging Cloud replica looks like — the part the
     caller just inserted is not in this replica's metadata yet. Pay one
     more pass with sequential consistency only then: never when something
-    came back, never inside the retry itself, never when the operator
-    turned read-your-writes off, and never when the wall budget is spent."""
-    return pool_empty and not already_sequential and enabled and remaining_wall_s > 0.05
+    came back, never inside the retry itself, and never when the operator
+    turned read-your-writes off."""
+    return pool_empty and not already_sequential and enabled
+
+
+def _wall_allows_reread(search_budget: Any) -> bool:
+    """A wanted re-read runs only with time left in the wall budget. One it skips is
+    noted, as a failed one is, so the caller can tell the answer was not checked."""
+    if search_budget.wall_left_s() > 0.05:
+        return True
+    log.info("memory.search: wall budget spent; read-your-writes re-read skipped")
+    degradations.partial("memory.search", "read_your_writes_unchecked", "the wall budget was spent")
+    return False
 
 
 async def _fresh_namespace_reread(input: MemorySearchInput) -> MemorySearchOutput | None:
@@ -121,8 +129,8 @@ async def _consistency_reread(
 ) -> MemorySearchOutput | None:
     """Phase 17: read-your-writes after the fact. A fresh newest hit, or an
     empty pool, re-runs the whole search under sequential consistency within
-    the wall budget; the caller returns an adopted re-read. None = keep the
-    first pass."""
+    the wall budget, and one the budget leaves no time for is noted; the caller
+    returns an adopted re-read. None = keep the first pass."""
     from server.settings import settings as _settings
 
     input = ctx.input
@@ -142,15 +150,12 @@ async def _consistency_reread(
     if getattr(input, "_pass_depth", 0) != 0 or getattr(input, "_merged_into_parent", False):
         return None
     reread_input = input.model_copy(update={"_pass_depth": 1})
-    if (
-        _fresh_hit_reread_wanted(
-            final_hits,
-            already_sequential=sequential_reads_active(),
-            enabled=read_your_writes_enabled(),
-            window_s=_rw_window_s,
-        )
-        and search_budget.wall_left_s() > 0.05
-    ):
+    if _fresh_hit_reread_wanted(
+        final_hits,
+        already_sequential=sequential_reads_active(),
+        enabled=read_your_writes_enabled(),
+        window_s=_rw_window_s,
+    ) and _wall_allows_reread(search_budget):
         log.info(
             "memory.search: newest hit ingested %.1f s ago; re-reading with sequential "
             "consistency (read-your-writes, cross-process)",
@@ -171,8 +176,7 @@ async def _consistency_reread(
         pool_empty=not final_hits,
         already_sequential=sequential_reads_active(),
         enabled=read_your_writes_enabled(),
-        remaining_wall_s=search_budget.wall_left_s(),
-    ):
+    ) and _wall_allows_reread(search_budget):
         log.info(
             "memory.search: empty pool over %d namespace(s); one retry with "
             "sequential consistency (read-your-writes)",

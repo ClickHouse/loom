@@ -1830,12 +1830,14 @@ adds `select_sequential_consistency = 1` where it matters:
   key, a profile section) run inside `own_write_reads()`.
 - **Searches of a namespace written recently** (within
   `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`; an empty pool
-  re-runs the search that way (`LOOM_CH_READ_YOUR_WRITES`). Under the Postgres authority
-  the search barrier's statement reads the write stamp of each namespace the barrier
-  captures, which every searched publication and direct write raises on the Postgres clock
-  ([storage authority](storage-authority.md#search)). A write is also known through
-  `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
-  the server's clock, before it answers.
+  re-runs the search that way (`LOOM_CH_READ_YOUR_WRITES`). The re-run fits in the
+  search's wall budget: one the budget leaves no time for names
+  `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under
+  the Postgres authority the search barrier's statement reads the write stamp of each
+  namespace the barrier captures, which every searched publication and direct write
+  raises on the Postgres clock ([storage authority](storage-authority.md#search)). A write
+  is also known through `loom.namespace_write_keys`, one Keeper key per namespace that a
+  write sets, stamped by the server's clock, before it answers.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
 
