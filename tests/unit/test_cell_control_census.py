@@ -210,6 +210,7 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
+        ("submit_mutation", "ALTER TABLE", "{table}"): 1,
         ("run_lightweight_delete", "DELETE FROM", "{table}"): 1,
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
@@ -217,6 +218,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/store/retention_recalc.py": {
         ("check_or_submit_recalculation", "ALTER TABLE", "{table}"): 1
     },
+    "server/erasure/store/retention_restamp.py": {("lightweight_update", "UPDATE", "{table}"): 1},
+    "server/erasure/workers/retention_backfill.py": {
+        ("backfill_step", "UPDATE", "{set_clause}"): 1
+    },
+    "server/erasure/workers/retention_restamp.py": {("_submit", "UPDATE", "{set_clause}"): 1},
     # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
     # an erasure's removal from the copy, each over a fixed list of the copy's tables.
     "server/cli/authority_mover.py": {
@@ -685,7 +691,8 @@ def test_reads_registration_and_immutable_placement_are_explicit_exceptions():
     assert "place_one(conn, org, cell_name, candidate, refusal)" in calls(found.functions["place"])
     assert "cell_of(locked)" in calls(found.functions["place"])
     assert "verify(candidate)" in calls(found.functions["place"])
-    assert "refusal(candidate)" in calls(found.functions["place_one"])
+    assert "placement_reason(candidate, refusal)" in calls(found.functions["place_one"])
+    assert "refusal(candidate)" in calls(found.functions["placement_reason"])
     for name in ("set_limit", "rotate_credential"):
         assert not any(call.startswith("claim(") for call in calls(found.functions[name]))
 

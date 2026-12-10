@@ -247,7 +247,14 @@ class PreconditionFailedError(LoomServerError):
     account's `memory.copy_rule.run` answers it for a rule that is not due, with
     `next_due` (UTC): call again then; and where scheduled and requested runs are
     turned off (`copy_rule_runs_enabled`), which an operator changes. A category
-    register's refusal carries no hash: list the categories again.
+    register's refusal carries no hash: list the categories again. `org.set_retention`
+    answers it, with no hash, on a ClickHouse-only deployment (set each namespace's
+    `retention_days`), and until every table under namespace retention reads its
+    retention stamps and every live process runs the release that added it: retry once
+    the backfill and the rollout are done. On a ClickHouse-only deployment
+    `namespace.register` answers it, with no hash, for a `retention_days` or `warm_days`
+    that would render a table's TTL past the server's `max_query_size`: clear another
+    namespace's value, or have the operator raise the limit.
     `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
@@ -503,15 +510,12 @@ class OrgExistsError(LoomServerError):
 
 
 class CellFullError(LoomServerError):
-    """409 — `org.create` found the cell it places new orgs on closed, not attached, or at
-    its placement limit (`loom cell limit`). Nothing was written; an operator raises the
-    limit or opens the cell."""
+    """409 — `org.create` found every cell it may place the new org on closed, not attached,
+    or at its placement limit (`loom cell limit`); the message names each cell and why.
+    Nothing was written; an operator raises a limit, opens a cell or attaches one."""
 
     code = "CELL_FULL"
     status_code = 409
-
-    def __init__(self, message: str, cell: str) -> None:
-        super().__init__(message, cell=cell)
 
 
 class OwnerClaimSpentError(LoomServerError):
@@ -537,9 +541,10 @@ class DirectoryReconcilingError(LoomServerError):
 
 
 class OrgRegistryUnavailableError(LoomServerError):
-    """503 — the org ops need the router's org directory, which only the first cell of a
-    router serves (`LOOM_CELL` set, under the Postgres authority). Here an org is the
-    claim its tokens carry. Not retried: only the deployment's configuration changes it."""
+    """503 — the org ops need the router's org directory, which the first cell of a router
+    serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its
+    `remove_org_admin`. Here an org is the claim its tokens carry. Not retried: only the
+    deployment's configuration changes it."""
 
     code = "ORG_REGISTRY_UNAVAILABLE"
     status_code = 503
@@ -687,7 +692,9 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30) or while another open of the same inputs by the same opener holds
     their claim, and a checkpoint, a close or a cancel of a correction likewise; a service
     account's `memory.copy_rule.run` while a live replica lacks the copy rule run table
-    (`retry_after_s` 30), or while another run of the rule is writing. Safe to resend on an
+    (`retry_after_s` 30), or while another run of the rule is writing; a retention
+    lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
+    take, until its next hold restamp. Safe to resend on an
     idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
