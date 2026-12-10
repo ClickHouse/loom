@@ -159,7 +159,8 @@ built from it is right.
   **already exists**; seeds nothing. Recall@k, MRR, rank@1 and
   `best_cos_rank`; `--min-recall` / `--min-mrr` gate; `--param KEY=VALUE`
   overrides any `memory.search` field. Request failures are excluded from the
-  ratios, never counted as misses.
+  ratios, never counted as misses. `served_status_fixture.py` seeds the committed
+  corpus it replays a ranking-neutral change over (`bench/fixtures/served_status/`).
 - **`relied_on_set.py`** / **`relied_on_sweep.py`** — a relevance set labelled
   by what agents actually relied on (search traces joined to usage events),
   and every ranking arm swept against it on the paired bootstrap bound.
