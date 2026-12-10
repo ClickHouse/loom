@@ -1203,13 +1203,14 @@ export interface SettingWarning {
   more?: number;
 }
 
-/** A stored change: the setting's row after it, and its warnings (none from an older server). */
+/** A stored change: the setting's row after it (null after the reset of a setting the
+ *  answering replica does not have), and its warnings (none from an older server). */
 export interface SettingChanged {
-  setting: SettingRow;
+  setting: SettingRow | null;
   warnings: SettingWarning[];
 }
 
-type SettingSetAnswer = { setting: SettingRow; warnings?: SettingWarning[] };
+type SettingSetAnswer = { setting: SettingRow | null; warnings?: SettingWarning[] };
 
 /** POST /v1/admin/settings.set — override a live setting, refused (409) unless `expected`
  *  is still the value in force. */

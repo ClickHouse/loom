@@ -91,6 +91,14 @@ export function DeploymentSettings() {
   const [pageSize, setPageSize] = usePageSize("deployment-settings");
   const [reads, setReads] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
+  // The warnings of each setting's last change here, by name: shown under its row until
+  // the row is changed again or undone. Not stored: leaving the page drops them. Each
+  // keeps the value its change stored: an Undo sends that as `expected`, because the
+  // listed row is the value before the change until the list is read again. A reset on a
+  // replica that lacks the setting answers no row, and so no value.
+  const [warnings, setWarnings] = useState<Warned>({});
+  const warned = (name: string, after: SettingChanged) =>
+    setWarnings((all) => ({ ...all, [name]: { found: after.warnings, stored: after.setting?.value } }));
   const allowed = hasPlatformAdminClaim(whoami);
 
   useAbortableEffect(
@@ -114,10 +122,14 @@ export function DeploymentSettings() {
     [allowed, reads],
   );
 
-  const shownRows = useMemo(
-    () => matching(rows ?? [], query, changedOnly, liveOnly),
-    [rows, query, changedOnly, liveOnly],
-  );
+  // A row that shows a notice stays whatever the filters: a reset to the default would
+  // otherwise take the row off "Changed only", and its notice and Undo with it.
+  const shownRows = useMemo(() => {
+    const kept = new Set(matching(rows ?? [], query, changedOnly, liveOnly));
+    return (rows ?? []).filter(
+      (r) => kept.has(r) || (warnings[r.name]?.found ?? []).some((w) => warningSentence(w) !== ""),
+    );
+  }, [rows, query, changedOnly, liveOnly, warnings]);
   // One array per list read and filter: the table waits for a new one to place focus.
   const pageRows = useMemo(() => shownRows.slice(page * pageSize, (page + 1) * pageSize), [shownRows, page, pageSize]);
 
@@ -198,7 +210,7 @@ export function DeploymentSettings() {
       )}
       {!error && rows !== null && (
         <div className="space-y-2" aria-busy={refreshing || undefined}>
-          <SettingsTable rows={pageRows} onChanged={refresh} />
+          <SettingsTable rows={pageRows} warnings={warnings} warned={warned} onChanged={refresh} />
           <ListPager
             label="Settings pages"
             page={page}
@@ -252,7 +264,20 @@ const HEADERS = [{ label: "Setting" }, { label: "Value" }, { label: "Source" }, 
 /** The id of a row's control, so focus can land on it once it renders. */
 const controlId = (kind: "change" | "value", name: string) => `setting-${kind}-${name}`;
 
-function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () => void }) {
+/** The warnings of each setting's last change, by name, and the value that change stored. */
+type Warned = Record<string, { found: SettingWarning[]; stored: SettingRow["value"] }>;
+
+function SettingsTable({
+  rows,
+  warnings,
+  warned,
+  onChanged,
+}: {
+  rows: SettingRow[];
+  warnings: Warned;
+  warned: (name: string, after: SettingChanged) => void;
+  onChanged: () => void;
+}) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   // The value the edit started from: a Save sends it as `expected`, so a change made
@@ -265,15 +290,6 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
   // from): under "Changed only" a reset to the default takes the row off the list, and
   // focus then goes to the list itself.
   const [focusNext, setFocusNext] = useState<{ id: string; after?: SettingRow[] } | null>(null);
-  // The warnings of each setting's last change here, by name: shown under its row until
-  // the row is changed again or undone. Not stored: leaving the page drops them. Each
-  // keeps the value its change stored: an Undo sends that as `expected`, because the
-  // listed row is the value before the change until the list is read again.
-  const [warnings, setWarnings] = useState<Record<string, { found: SettingWarning[]; stored: SettingRow["value"] }>>(
-    {},
-  );
-  const warned = (name: string, after: SettingChanged) =>
-    setWarnings((all) => ({ ...all, [name]: { found: after.warnings, stored: after.setting.value } }));
   useEffect(() => {
     if (!focusNext || rows === focusNext.after) return;
     const el = document.getElementById(focusNext.id) ?? document.getElementById("settings-list");
@@ -289,7 +305,7 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
     setBusy(true);
     try {
       const after = await adminSettingSet(row.name, parsed(draft, row), expected);
-      toast(`${row.name} is ${shown(after.setting.value)} on every replica within seconds`, "ok");
+      toast(`${row.name} is ${shown(after.setting?.value)} on every replica within seconds`, "ok");
       warned(row.name, after);
       close(row.name, true);
       onChanged();

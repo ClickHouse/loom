@@ -379,3 +379,13 @@ def test_a_turn_that_goes_on_with_a_partial_listing_keeps_the_longer_gap() -> No
     # The next pass starts a day later: its own gap replaces the week.
     day = later + timedelta(days=1)
     assert _ended(rest, now=day, claimed_at=day)["verified_gap_s"] == 86_400
+
+
+def test_a_first_pass_of_two_turns_keeps_no_gap() -> None:
+    """Fails when the turn that goes on with a source's first, partial listing stores the
+    minutes between the two as its gap, so the source is not judged by its schedule."""
+    first = _ended({}, listing="partial", now=NOW - timedelta(minutes=5))
+    rest = _ended(first)
+    assert "verified_gap_s" not in rest
+    at = {"version": VERSION, "now": NOW}
+    assert schedule.shown(rest, interval=FULL, **at)["verified_gap_seconds"] == FULL

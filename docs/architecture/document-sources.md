@@ -710,7 +710,8 @@ that ends a turn without an error, as the whole seconds since the verified time 
 replaces. A first verified turn has no earlier time and writes none, so the source is
 judged by its schedule until its second. A turn that goes on with a partial listing is
 due at once and belongs to the same pass over the source, so it keeps the gap that pass
-began with when that is the longer, and the first turn of the next pass replaces it. A
+began with when that is the longer, and writes none when that pass is the source's first;
+the first turn of the next pass replaces it. A
 turn that ends with an error moves neither the verified time nor the gap. One long outage therefore flags the source until its next
 verified turn, which is what its copies went through. `delete` outranks `withhold`, a gap
 equal to a bound is not flagged, and both bounds are read on every call, so a changed

@@ -262,6 +262,45 @@ describe("DeploymentSettings", () => {
     expect(screen.queryByRole("button", { name: `Undo the change of ${BOUND}` })).toBeNull();
   });
 
+  // Fails when a reset to the default that warns takes its row off "Changed only", and
+  // with the row the notice and its Undo.
+  it("a reset that warns keeps its row and its notice", async () => {
+    api.adminSettingsList.mockResolvedValue([bound({ value: 2592000, source: "override" })]);
+    api.adminSettingReset.mockResolvedValue({
+      setting: bound({ value: 129600, source: "default" }),
+      warnings: [{ ...WARNING, previous: 2592000, previous_source: "override" }],
+    });
+    render(<DeploymentSettings />);
+    const reset = await screen.findByRole("button", { name: `Reset ${BOUND}` });
+    api.adminSettingsList.mockResolvedValue([bound({})]);
+    await act(async () => {
+      fireEvent.click(reset);
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("button", { name: `Reset ${BOUND}` })).toBeNull());
+    expect(screen.getByRole("status")).toHaveTextContent("and 3 more");
+    expect(screen.getByRole("status").closest("tr")).toHaveTextContent(BOUND);
+    // Undo sets the override back, expecting the default the reset left in force.
+    api.adminSettingSet.mockResolvedValue({ setting: bound({ value: 2592000, source: "override" }), warnings: [] });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: `Undo the change of ${BOUND}` }));
+    });
+    expect(api.adminSettingSet).toHaveBeenLastCalledWith(BOUND, 2592000, 129600);
+  });
+
+  // Fails when the page reads the value of a row the answer does not carry: a replica
+  // that lacks the setting answers its reset with no row.
+  it("a reset answered without a row leaves the page standing", async () => {
+    api.adminSettingReset.mockResolvedValue({ setting: null, warnings: [] });
+    render(<DeploymentSettings />);
+    const reset = await screen.findByRole("button", { name: "Reset memory_ask_recency_weight" });
+    await act(async () => {
+      fireEvent.click(reset);
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("table", { name: "Settings" })).toBeTruthy();
+  });
+
   it("tells a caller without a platform admin claim, and reads nothing", () => {
     useStore.setState({ whoami: { authenticated: true, roles: ["org_admin"] } as never });
     render(<DeploymentSettings />);

@@ -67,10 +67,7 @@ async def advise(
     found, sources = await store.sources_with_gap_above(value, limit=NAMED_SOURCES, ch=ch)
     if not found:
         return []
-    named = [
-        {"org": s.org, "namespace": s.namespace, "name": s.name, "gap_seconds": s.gap_seconds}
-        for s in sources
-    ]
+    named = [s._asdict() for s in sources]
     return [
         {"code": "bound_shorter_than_turns", **was, "sources": named, "more": found - len(named)}
     ]

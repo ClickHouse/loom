@@ -325,8 +325,12 @@ def ended(
             gap = max(0, int((now.replace(microsecond=0) - verified).total_seconds()))
             # A turn that goes on with a partial listing is the same pass over the
             # source, due at once: it keeps the gap that pass began with when that is
-            # the longer, so the gap says how far apart the passes are.
-            after["verified_gap_s"] = max(gap, state.verified_gap_s) if state.turn_partial else gap
+            # the longer, and writes none when the pass is the source's first, so the
+            # gap says how far apart the passes are.
+            if not state.turn_partial:
+                after["verified_gap_s"] = gap
+            elif state.verified_gap_s:
+                after["verified_gap_s"] = max(gap, state.verified_gap_s)
         after["verified_at"] = stamp
     if was_full:
         # A full listing that has not completed leaves none recorded, so every later
