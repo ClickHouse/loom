@@ -661,13 +661,14 @@ async def test_a_busy_take_that_uses_up_the_wait_is_an_admission_deadline(monkey
     name = _fence("org", 6)
     monkeypatch.setattr(writes.leases, "take", take)
     monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
-    monkeypatch.setattr(writes.asyncio, "sleep", AsyncMock())
+    sleep = AsyncMock()
+    monkeypatch.setattr(writes.asyncio, "sleep", sleep)
     with pytest.raises(writes.FenceUnavailableError) as failed:
         async with writes.fenced_many([name], wait_s=0.25):
             pytest.fail("a busy holder was admitted")
     assert (failed.value.kind, failed.value.fence) == ("admission_deadline", _short(name))
     assert attempts == 1
-    writes.asyncio.sleep.assert_not_awaited()
+    sleep.assert_not_awaited()
 
 
 @pytest.mark.asyncio
