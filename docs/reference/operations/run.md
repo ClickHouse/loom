@@ -218,7 +218,8 @@ The revisions of one memory, document or skill that reads were served in a windo
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace that holds the item. |
 | `kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `key` names. |
-| `key` | `str` | required | The memory key, the document's source URI or the skill's name. |
+| `key` | `str` | `''` | The memory key, the document's source URI or the skill's name. |
+| `report_id` | `str` | `''` | The id of a problem report (`knowledge.reports.submit`): the answer is the one for the memory key or document the report is about. |
 | `since` | `datetime \| None` | `None` | Start of the window; unset = 30 days before `until`. |
 | `until` | `datetime \| None` | `None` | End of the window, exclusive; unset or later than now = now. |
 | `limit` | `int` | `10` | Revisions listed, the most recently served first (1–50). |
@@ -227,13 +228,17 @@ The revisions of one memory, document or skill that reads were served in a windo
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `found` | `bool` | False when the record holds no served read of the item in the window, whether or not the item exists; `revisions` is then empty. |
-| `kind` | `str` |  |
+| `kind` | `str` | The item's kind and key; both empty when `reason` is set. |
 | `key` | `str` |  |
+| `report` | `RunRevisionRunsReport \| None` | The problem report the call named by `report_id`; null when the call named none, or the caller may not read the report or the address of what it is about. |
+| `reason` | `str` | Why a call that named a report lists no revision: `report_not_found`, `report_names_no_item` or `report_names_a_mirrored_copy`; empty otherwise. |
 | `since` | `str` | The window read, ISO UTC: `until` is exclusive. |
 | `until` | `str` |  |
 | `revisions` | `list[RunRevisionRunsRevision]` | One entry per revision served, the most recently served first, at most `limit`. |
 | `revisions_total` | `int \| None` | The number of entries the window holds; null when the item has more than 512 served (version, content) pairs in the window, so the total is not known. |
 | `truncated` | `bool` | True when the pairs were cut at 512 (the oldest served are left out), or when there are more entries than `limit`. |
+| `reports_on_other_revisions` | `int \| None` | Problem reports on the item that name no revision listed here: one outside the window or past `limit`, a version two listed revisions hold, or no revision. |
+| `reports_truncated` | `bool` | True when the item has more than 500 problem reports: the counts cover the 500 filed most recently. |
 | `statement` | `str` | The same facts in sentences. |
 
 <!-- prettier-ignore-end -->

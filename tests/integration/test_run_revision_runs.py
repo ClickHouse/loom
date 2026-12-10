@@ -13,11 +13,19 @@ Each revision also shows the runs that read it: the ones whose row the call may 
 with their grades and whether they reported relying on the item, and one count for the
 runs it cannot show. The run rows are read in the namespaces the call names and may
 read, and in no other.
+
+An administrator of the namespace also reads the problem reports that name each
+revision, tied by the hash or the version a report stored, and a call that names a
+report opens the item the report is about.
 """
 
 from __future__ import annotations
 
+import json
+import re
 import sys
+import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -73,7 +81,13 @@ class _Team:
             return c.post(f"/v1/{op}", json={**self.scope, **body}, headers=headers)
 
     def ok(self, op: str, **body: Any) -> dict[str, Any]:
-        r = self.post(op, **body)
+        """The answer of a call that must succeed. A 429 is the test's own pace on the
+        namespace's bucket: the call waits the time the refusal names and is sent again."""
+        for _ in range(20):
+            r = self.post(op, **body)
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
         return dict(r.json())
 
@@ -687,9 +701,10 @@ async def test_receipts_written_between_the_two_reads_keep_every_count_consisten
         RunRevisionRunsInput(org=org, namespace=ns, key=KEY)
     )
 
-    # The two reads of the record, then the tally of the runs: no run row is stored,
-    # so no run is listed and none is read by id.
-    assert late.reads == 3
+    # The two reads of the record, the item's problem reports (with auth off the caller
+    # administers the namespace), then the tally of the runs: no run row is stored, so
+    # no run is listed and none is read by id.
+    assert late.reads == 4
     assert (out.found, out.revisions_total, out.truncated) == (True, 2, False)
     assert sorted((r.versions, r.receipts, r.runs) for r in out.revisions) == [
         (["5"], 2, 1),
@@ -1265,7 +1280,554 @@ async def test_run_rows_deleted_between_the_reads_count_elsewhere(
 
     [after] = (await revision_runs.handle_run_revision_runs(asked)).revisions
 
-    assert gone.reads == 3
+    # The record's two reads, the item's problem reports, then the tally.
+    assert gone.reads == 4
     assert (after.runs, after.runs_readable, after.runs_elsewhere) == (3, 0, 3)
     assert after.grades == {"pass": 0, "fail": 0, "ungraded": 0}
     assert (after.flags, after.runs_listed) == ([], [])
+
+
+# ------------------------------------------------------------------ problem reports
+
+PROBLEM = "The window is 28 days, not 30."
+NO_REPORTS = {"open": 0, "closed": 0, "ids": []}
+REPORTED = {"code": "problem_reported", "title": "A problem report names this revision"}
+
+
+def _admin(team: _Team) -> str:
+    """The token of a person who administers the team's namespace."""
+    return str(
+        team.mint(
+            org=team.org,
+            namespaces=[team.ns],
+            roles=["admin"],
+            subject=f"adam-{uuid.uuid4().hex[:6]}",
+            is_service_account=False,
+        )
+    )
+
+
+def _file(team: _Team, key: str = KEY, problem: str = PROBLEM, **body: Any) -> str:
+    """File a report that the memory at `key` is incorrect, on what is served now."""
+    about = {"kind": "incorrect", "target_kind": "memory", "target_key": key}
+    filed = team.ok("knowledge.reports.submit", agent="w", problem=problem, **about, **body)
+    return str(filed["report_id"])
+
+
+def _served_under(
+    team: _Team, ch: Any, key: str, run: str, value: Any = FIRST, receipts: int = 1
+) -> dict[str, Any]:
+    """Write `value` under `key` and read it under `run`: the read, once its receipt is
+    the item's `receipts`-th."""
+    team.ok("memory.set", agent="w", memory_key=key, value=value, memory_type="semantic")
+    got = team.ok("memory.get", agent="w", memory_key=key, run=run)
+    team.served(ch, key, receipts)
+    return got
+
+
+def _moved_on(team: _Team, key: str, before: dict[str, Any]) -> dict[str, Any]:
+    """The row at `key` once its version is past `before`'s, read as a look, which adds
+    no read to any revision."""
+
+    def moved() -> dict[str, Any] | None:
+        got = team.ok("memory.get", agent="w", memory_key=key, consumer="loom-ui")
+        return got if got["version"] != before["version"] else None
+
+    return wait_until(moved, description=f"the next version of {key} reads back")
+
+
+def _replaced(team: _Team, key: str, value: Any, before: dict[str, Any]) -> dict[str, Any]:
+    team.ok("memory.set", agent="w", memory_key=key, value=value, memory_type="semantic")
+    return _moved_on(team, key, before)
+
+
+def _reports_counted(answer: dict[str, Any]) -> int:
+    """`open` plus `closed` over the listed revisions, plus the reports on no listed one."""
+    named = sum(r["reports"]["open"] + r["reports"]["closed"] for r in answer["revisions"])
+    return int(named + answer["reports_on_other_revisions"])
+
+
+def test_a_report_is_counted_under_the_revision_it_named(team: _Team, ch_client: Any) -> None:
+    """Two revisions of a definition, a report filed on the first. Fails unless an
+    administrator reads 1 open report with its id and the flag on the first revision
+    and none on the second, or when a caller who is no administrator reads any of it."""
+    first = _served_under(team, ch_client, KEY, "run-before")
+    report_id = _file(team)
+    second = _replaced(team, KEY, SECOND, first)
+    team.ok("memory.get", agent="w", memory_key=KEY, run="run-after")
+    team.served(ch_client, KEY, 2)
+
+    answer = team.revisions(token=_admin(team))
+
+    newer, older = answer["revisions"]
+    assert (newer["versions"], older["versions"]) == (
+        [str(second["version"])],
+        [str(first["version"])],
+    )
+    assert older["reports"] == {"open": 1, "closed": 0, "ids": [report_id]}
+    assert (older["resolved_reports"], older["flags"]) == ([], [REPORTED])
+    assert older["statement"].endswith(" 1 problem report names this revision: 1 open, 0 closed.")
+    assert (newer["reports"], newer["resolved_reports"], newer["flags"]) == (NO_REPORTS, [], [])
+    assert "problem report" not in newer["statement"] + answer["statement"]
+    assert (answer["reports_on_other_revisions"], answer["reports_truncated"]) == (0, False)
+    assert (answer["report"], answer["reason"]) == (None, "")
+    # The answer holds the report's id and state: none of its words, and no content hash.
+    for private in (PROBLEM, first["content_sha256"], second["content_sha256"]):
+        assert private not in json.dumps(answer)
+
+    # The reporter, a writer of the namespace, administers nothing: no report field.
+    plain = team.revisions()
+    assert [r["versions"] for r in plain["revisions"]] == [newer["versions"], older["versions"]]
+    for revision in plain["revisions"]:
+        assert (revision["reports"], revision["resolved_reports"], revision["flags"]) == (
+            None,
+            None,
+            [],
+        )
+    assert (plain["reports_on_other_revisions"], plain["reports_truncated"]) == (None, False)
+    assert "problem report" not in json.dumps(plain) and report_id not in json.dumps(plain)
+
+
+def test_a_report_opens_its_item_with_the_version_it_named(team: _Team, ch_client: Any) -> None:
+    """The report is entered by its id. Fails when the kind, the key or a revision
+    differs from the read by kind and key, or the report's version is not the one filed."""
+    first = _served_under(team, ch_client, KEY, "run-before")
+    report_id = _file(team)
+    admin = _admin(team)
+
+    by_key = team.revisions(token=admin)
+    # The window the first answer printed, so both print the same bounds.
+    window = {"since": by_key["since"], "until": by_key["until"]}
+    by_report = team.ok("run.revision_runs", token=admin, report_id=report_id, **window)
+
+    assert (by_report["found"], by_report["kind"], by_report["key"]) == (True, "memory", KEY)
+    assert by_report.pop("report") == {
+        "report_id": report_id,
+        "state": "open",
+        "target_version": str(first["version"]),
+        "resolution_revision": "",
+    }
+    assert by_key.pop("report") is None
+    assert by_report.pop("statement") == by_key.pop("statement") + (
+        f" Opened from problem report {report_id} (open). It names version"
+        f" {first['version']}, listed here."
+    )
+    assert by_report == by_key
+    assert _one(by_report)["reports"] == {"open": 1, "closed": 0, "ids": [report_id]}
+
+
+def test_a_report_on_a_revision_the_record_does_not_hold_is_counted_apart(
+    team: _Team, ch_client: Any
+) -> None:
+    """The key is read under a run, then updated and not read again, and the report is
+    filed on the new version: filing records no read. Fails unless the report counts
+    under `reports_on_other_revisions` and the one listed revision has none."""
+    first = _served_under(team, ch_client, KEY, "run-before")
+    second = _replaced(team, KEY, SECOND, first)
+    report_id = _file(team)
+    admin = _admin(team)
+
+    answer = team.revisions(token=admin)
+
+    listed = _one(answer)
+    assert listed["versions"] == [str(first["version"])]
+    assert (listed["reports"], listed["resolved_reports"], listed["flags"]) == (NO_REPORTS, [], [])
+    assert answer["reports_on_other_revisions"] == 1
+    assert answer["statement"].endswith(
+        " 1 problem report on this item names no revision listed here."
+    )
+    # Entered by its id, the revision is listed and the report says its version is not.
+    opened = team.ok("run.revision_runs", token=admin, report_id=report_id)
+    assert opened["report"]["target_version"] == str(second["version"])
+    assert [r["versions"] for r in opened["revisions"]] == [listed["versions"]]
+    assert opened["reports_on_other_revisions"] == 1
+    assert opened["statement"].endswith(
+        f" Opened from problem report {report_id} (open). It names version"
+        f" {second['version']}, which is not among the revisions listed."
+    )
+
+
+def test_a_report_on_an_object_valued_memory_whose_hash_differs_is_counted_apart(
+    team: _Team, ch_client: Any
+) -> None:
+    """A value is read under a run, which records the stored hash at the row's version;
+    a verify then moves the row to a new version with the same content, and the report
+    is filed on what is there now. A report holds the hash of the value its reporter was
+    served: for an object with a null member it is not the stored hash, so no listed
+    revision holds the report's hash or its version. Fails when that report is tied to
+    the revision, or when the same sequence on a text value, whose two hashes are one,
+    is not tied by its hash."""
+    admin = _admin(team)
+    values: dict[str, Any] = {
+        "metric/as-object": {"window_days": 30, "note": None},
+        "metric/as-text": FIRST,
+    }
+    answers = {}
+    reports = {}
+    for key, value in values.items():
+        first = _served_under(team, ch_client, key, "run-before", value)
+        team.ok("memory.verify", token=admin, agent="w", memory_key=key)
+        second = _moved_on(team, key, first)
+        assert second["value"] == first["value"]
+        reports[key] = _file(team, key)
+        answers[key] = team.revisions(key, token=admin)
+        assert _one(answers[key])["versions"] == [str(first["version"])]
+
+    as_object, as_text = answers["metric/as-object"], answers["metric/as-text"]
+    assert (_one(as_object)["reports"], _one(as_object)["flags"]) == (NO_REPORTS, [])
+    assert as_object["reports_on_other_revisions"] == 1
+    assert _one(as_text)["reports"] == {
+        "open": 1,
+        "closed": 0,
+        "ids": [reports["metric/as-text"]],
+    }
+    assert (_one(as_text)["flags"], as_text["reports_on_other_revisions"]) == ([REPORTED], 0)
+
+
+def test_the_revision_that_resolved_a_report_is_marked(team: _Team, ch_client: Any) -> None:
+    """A report on the first revision is resolved with the second. Fails unless the
+    first counts it closed and the second lists it under `resolved_reports`."""
+    first = _served_under(team, ch_client, KEY, "run-before")
+    report_id = _file(team)
+    second = _replaced(team, KEY, SECOND, first)
+    team.ok("memory.get", agent="w", memory_key=KEY, run="run-after")
+    team.served(ch_client, KEY, 2)
+    admin = _admin(team)
+    resolved = team.ok(
+        "knowledge.reports.update",
+        token=admin,
+        report_id=report_id,
+        action="resolve",
+        resolution_revision=str(second["version"]),
+    )
+    assert resolved["state"] == "resolved", resolved
+
+    answer = team.revisions(token=admin)
+
+    newer, older = answer["revisions"]
+    assert older["reports"] == {"open": 0, "closed": 1, "ids": [report_id]}
+    assert (older["resolved_reports"], older["flags"]) == ([], [REPORTED])
+    assert (newer["reports"], newer["resolved_reports"], newer["flags"]) == (
+        NO_REPORTS,
+        [report_id],
+        [],
+    )
+    assert newer["statement"].endswith(" This revision resolved 1 problem report.")
+    assert older["statement"].endswith(" 1 problem report names this revision: 0 open, 1 closed.")
+    opened = team.ok("run.revision_runs", token=admin, report_id=report_id)
+    assert opened["report"] == {
+        "report_id": report_id,
+        "state": "resolved",
+        "target_version": str(first["version"]),
+        "resolution_revision": str(second["version"]),
+    }
+    assert opened["statement"].endswith(
+        f" Opened from problem report {report_id} (resolved). It names version"
+        f" {first['version']}, listed here. Version {second['version']} resolved it."
+    )
+
+
+def test_a_report_about_another_item_is_not_counted_though_its_run_read_this_one(
+    team: _Team, ch_client: Any
+) -> None:
+    """One run reads two keys and the report, which cites the run, is about the second.
+    Fails when the first key's revision counts it: a report is never tied through its
+    run."""
+    other = "metric/retention"
+    _run(team, "run-both")
+    _served_under(team, ch_client, KEY, "run-both")
+    _served_under(team, ch_client, other, "run-both", SECOND)
+    report_id = _file(team, other, run_id="run-both")
+    admin = _admin(team)
+
+    answer = team.revisions(token=admin)
+
+    revision = _one(answer)
+    assert revision["runs"] == 1
+    assert (revision["reports"], revision["resolved_reports"], revision["flags"]) == (
+        NO_REPORTS,
+        [],
+        [],
+    )
+    assert answer["reports_on_other_revisions"] == 0
+    # Positive control: the item the report is about counts it.
+    assert _one(team.revisions(other, token=admin))["reports"]["ids"] == [report_id]
+
+
+def test_a_report_and_an_item_together_are_refused(team: _Team) -> None:
+    both = "name the item by kind and key, or a report by report_id, not both"
+    for named in (
+        {"report_id": "0" * 32, "key": KEY},
+        {"report_id": "0" * 32, "kind": "memory"},
+        {"report_id": "0" * 32, "kind": "document", "key": "docs://guide"},
+    ):
+        refused = team.post("run.revision_runs", **named)
+        assert refused.status_code == 422, refused.text[:300]
+        assert both in refused.text
+    neither = team.post("run.revision_runs")
+    assert neither.status_code == 422, neither.text[:300]
+    assert "name the item by key, or a report by report_id" in neither.text
+    assert team.post("run.revision_runs", report_id="0" * 65).status_code == 422
+
+
+def test_a_report_with_no_target_answers_the_report_and_no_revisions(
+    team: _Team, ch_client: Any
+) -> None:
+    """A report that knowledge is missing names no item. Fails unless the answer holds
+    the report's id and state, the reason and no revision; an id that does not exist
+    answers with no report."""
+    team.store(ch_client, [team.receipt(_this_second(), 5, A, run="run-a")])
+    filed = team.ok(
+        "knowledge.reports.submit",
+        agent="w",
+        kind="missing",
+        problem="No page gives the refund window.",
+    )
+    report_id = filed["report_id"]
+
+    answer = team.ok("run.revision_runs", report_id=report_id)
+
+    assert answer == {
+        "found": False,
+        "kind": "",
+        "key": "",
+        "report": {
+            "report_id": report_id,
+            "state": "open",
+            "target_version": "",
+            "resolution_revision": "",
+        },
+        "reason": "report_names_no_item",
+        "since": answer["since"],
+        "until": answer["until"],
+        "revisions": [],
+        "revisions_total": 0,
+        "truncated": False,
+        "reports_on_other_revisions": None,
+        "reports_truncated": False,
+        "statement": (
+            f"Problem report {report_id} (open) names no item, so no served revision can"
+            " be listed for it."
+        ),
+    }
+    missing = team.ok("run.revision_runs", report_id="0" * 32)
+    assert (missing["found"], missing["report"], missing["reason"]) == (
+        False,
+        None,
+        "report_not_found",
+    )
+    assert (missing["kind"], missing["key"], missing["revisions"]) == ("", "", [])
+    assert missing["statement"] == "No problem report with this id was found in this namespace."
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_an_erased_reporters_report_leaves_the_counts(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """Nothing is stored for the answer: the reports are read at call time, so an erased
+    reporter's report is in no count of the next call and opens nothing by its id."""
+    from loom import Agent
+
+    team = _Team(control_plane_url, mint_test_token, "revision-runs-reporter")
+    erased = f"rita-{uuid.uuid4().hex[:6]}"
+    reporter = mint_test_token(
+        org=team.org,
+        namespaces=[team.ns],
+        roles=["writer"],
+        subject=erased,
+        is_service_account=False,
+    )
+    _served_under(team, ch_client, KEY, "run-before")
+    report_id = _file(team, token=reporter)
+    admin = _admin(team)
+    before = team.revisions(token=admin)
+    assert _one(before)["reports"] == {"open": 1, "closed": 0, "ids": [report_id]}
+
+    token = mint_test_token(org=team.org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    async with Agent(
+        org=team.org,
+        namespace=team.ns,
+        agent="platform-admin",
+        base_url=control_plane_url,
+        api_key=token,
+    ) as platform:
+        result = await platform.erasure.request_user_id(erased, requester="ops@example.com")
+    assert result["status"] == "completed", result
+
+    after = team.revisions(token=admin)
+
+    revision = _one(after)
+    assert (revision["reports"], revision["resolved_reports"], revision["flags"]) == (
+        NO_REPORTS,
+        [],
+        [],
+    )
+    assert after["reports_on_other_revisions"] == 0
+    assert report_id not in json.dumps(after)
+    opened = team.ok("run.revision_runs", token=admin, report_id=report_id)
+    assert (opened["report"], opened["reason"]) == (None, "report_not_found")
+
+
+def test_the_guides_report_line_runs_as_printed(
+    team: _Team,
+    ch_client: Any,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The guide for working without the dashboard prints the command that opens an
+    item from a problem report. Fails when the line, with a namespace and a report id
+    in it, exits non-zero or prints another answer than the HTTP call."""
+    from loom import cli
+
+    guide = (ROOT / "docs" / "guides" / "without-the-dashboard.md").read_text()
+    [line] = re.findall(r"`(loom call run\.revision_runs [^`]*report_id=[^`]*)`", guide)
+    assert line == "loom call run.revision_runs namespace=<ns> report_id=<id>"
+    _served_under(team, ch_client, KEY, "run-before")
+    report_id = _file(team)
+    printed = line.replace("<ns>", team.ns).replace("<id>", report_id)
+    argv = [*printed.split()[1:], "--org", team.org, "--server", team.base]
+    # The command line signs in with the reporter's token and no stored session.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LOOM_API_KEY", team.token)
+
+    def same_window() -> tuple[int, dict[str, Any], dict[str, Any]] | None:
+        """The command's answer between two HTTP answers of one window: each call reads
+        up to its own second."""
+        before = team.ok("run.revision_runs", report_id=report_id)
+        capsys.readouterr()
+        code = cli.main(argv)
+        out = capsys.readouterr().out
+        after = team.ok("run.revision_runs", report_id=report_id)
+        return (code, json.loads(out), before) if code == 0 and before == after else None
+
+    code, from_cli, over_http = wait_until(same_window, description="one window for both")
+
+    assert code == 0
+    assert from_cli == over_http
+    assert (over_http["found"], over_http["key"]) == (True, KEY)
+    assert over_http["report"]["report_id"] == report_id
+
+
+async def _logged_report_reads(ch: Any, tag: str) -> list[dict[str, Any]]:
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    return list(
+        await ch.query_all(
+            """
+            SELECT query, read_rows
+            FROM system.query_log
+            WHERE type = 'QueryFinish' AND has(tables, 'loom.knowledge_reports')
+              AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
+            ORDER BY event_time_microseconds
+            """,
+            params={"tag": tag, "tag_sp": f"{tag} "},  # a statement digest may follow the tag
+        )
+    )
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_five_hundred_reports_on_one_item_are_read_once_and_marked_truncated(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One item holds 501 reports: of the 500 filed most recently every second one
+    names the listed revision and the others a version the record does not hold; the
+    oldest names the listed revision too. Fails when more than one statement reads the
+    reports table, `reports_truncated` is false, or the counts do not sum to 500."""
+    from server.core.ch import set_query_tag
+    from server.tasks.api.models_revision import RunRevisionRunsInput
+    from server.tasks.app import revision_runs
+    from server.tasks.domain.revision_outcomes import REPORT_IDS_LISTED, REPORTS_READ
+
+    org, ns = unique_org("revision-reports"), "team-metrics"
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    params = {"org": org, "ns": ns, "key": KEY, "at": now - timedelta(minutes=5), "a": A}
+    await ch.execute(
+        """
+        INSERT INTO loom.read_receipts
+            (ts, org, namespace, kind, item_key, version, content_sha256, operation, run_id)
+        VALUES ({at:DateTime}, {org:String}, {ns:String}, 'memory', {key:String}, 5,
+                {a:String}, 'memory.get', 'run-a')
+        """,
+        params,
+    )
+    # Another item's reports and a mirrored copy's are in the same namespace and in no count.
+    await ch.execute(
+        """
+        INSERT INTO loom.knowledge_reports
+            (org, namespace, report_id, version, kind, state, target_kind, target_key,
+             target_version, target_sha256, target_copy, problem, reporter, created_at)
+        SELECT {org:String}, {ns:String}, concat('rep-', leftPad(toString(number), 3, '0')), 1,
+               'incorrect', if(number % 4 = 0, 'dismissed', 'open'),
+               if(number < 503, 'memory', 'document'),
+               if(number < 501 OR number = 503, {key:String}, 'metric/other'),
+               if(number % 2 = 0, 5, 9), if(number % 2 = 0, {a:String}, ''),
+               if(number = 503, 'acl-copy', ''), 'p', 'sa:reporter',
+               toDateTime64({at:DateTime}, 3) - toIntervalSecond(number)
+        FROM numbers(504)
+        """,
+        params,
+    )
+    monkeypatch.setattr(revision_runs, "get_client", lambda: ch)
+    tag = f"it.revision_reports.{uuid.uuid4().hex[:8]}"
+
+    set_query_tag(tag)
+    try:
+        out = await revision_runs.handle_run_revision_runs(
+            RunRevisionRunsInput(org=org, namespace=ns, key=KEY)
+        )
+    finally:
+        set_query_tag("")
+
+    statements = await _logged_report_reads(ch, tag)
+    assert len(statements) == 1, [s["query"][:80] for s in statements]
+    [revision] = out.revisions
+    assert revision.reports is not None and out.reports_truncated is True
+    # The oldest report is past the 500 read: 250 name the revision, 125 of them closed.
+    assert (revision.reports.open, revision.reports.closed) == (125, 125)
+    assert out.reports_on_other_revisions == 250
+    counted = revision.reports.open + revision.reports.closed + out.reports_on_other_revisions
+    assert counted == REPORTS_READ == 500
+    assert revision.reports.ids == [f"rep-{n:03d}" for n in range(0, 2 * REPORT_IDS_LISTED, 2)]
+    assert out.statement.endswith(
+        " 250 problem reports on this item name no revision listed here. Only the newest"
+        " 500 problem reports on this item were read."
+    )
+
+
+def test_a_report_closed_during_the_read_is_counted_once(team: _Team, ch_client: Any) -> None:
+    """Six reports on one revision are dismissed one after another while the item is
+    read 50 times. Fails when any answer counts a report twice or not at all: `open`
+    plus `closed` plus `reports_on_other_revisions` is the six filed in every answer."""
+    _served_under(team, ch_client, KEY, "run-before")
+    filed = [_file(team, problem=f"{PROBLEM} Case {n}.") for n in range(6)]
+    admin = _admin(team)
+    failures: list[BaseException] = []
+
+    def dismiss_each() -> None:
+        try:
+            for report_id in filed:
+                team.ok(
+                    "knowledge.reports.update",
+                    token=admin,
+                    report_id=report_id,
+                    action="dismiss",
+                    reason="The definition is right.",
+                )
+        except BaseException as e:  # noqa: BLE001 — reported by the test's own thread
+            failures.append(e)
+
+    closing = threading.Thread(target=dismiss_each)
+    closing.start()
+    try:
+        answers = [team.revisions(token=admin) for _ in range(50)]
+    finally:
+        closing.join(timeout=120)
+    assert not closing.is_alive() and not failures, failures
+
+    for answer in answers:
+        assert _reports_counted(answer) == len(filed), answer["revisions"][0]["reports"]
+        assert sorted(_one(answer)["reports"]["ids"]) == sorted(filed)
+    # Every dismissal is in the answer of the call that follows it.
+    last = _one(team.revisions(token=admin))
+    assert (last["reports"]["open"], last["reports"]["closed"]) == (0, len(filed))

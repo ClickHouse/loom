@@ -10130,13 +10130,22 @@ fn run_retract_credit() {
 #[test]
 fn run_revision_runs() {
     let value: clickhouse_loom::RunRevisionRunsInput =
-        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"key\":\"sample\"}")
-            .unwrap();
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::RunRevisionRunsOutput = serde_json::from_str("{\"found\":false,\"kind\":\"sample\",\"key\":\"sample\",\"since\":\"sample\",\"until\":\"sample\",\"statement\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["report"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.revision_runs:report"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "run.revision_runs:reason"
+    );
     assert_eq!(
         encoded["revisions"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
@@ -10151,6 +10160,16 @@ fn run_revision_runs() {
         encoded["truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "run.revision_runs:truncated"
+    );
+    assert_eq!(
+        encoded["reports_on_other_revisions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.revision_runs:reports_on_other_revisions"
+    );
+    assert_eq!(
+        encoded["reports_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.revision_runs:reports_truncated"
     );
 }
 #[test]

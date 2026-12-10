@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from server.knowledge.api.models_knowledge import NamedNamespaces
 
@@ -14,17 +14,23 @@ class RunRevisionRunsInput(BaseModel):
     """The revisions of one memory, document or skill that reads were served in a window,
     with the reads and readers of each and the runs that read it, by grade and by reliance.
 
-    The revisions come from the read record alone: an item that was never served and one
-    that does not exist answer alike. The runs come from the run rows of `namespace` and
-    of `run_namespaces`."""
+    The item is named by `kind` and `key`, or by `report_id`, the problem report that is
+    about it. The revisions come from the read record alone: an item that was never
+    served and one that does not exist answer alike. The runs come from the run rows of
+    `namespace` and of `run_namespaces`. A namespace admin also reads how many problem
+    reports name each revision."""
 
     org: str
     # The namespace that holds the item.
     namespace: str
-    # What `key` names.
+    # What `key` names. Not sent with `report_id`.
     kind: Literal["memory", "document", "skill"] = "memory"
-    # The memory key, the document's source URI or the skill's name.
-    key: str = Field(min_length=1, max_length=4096)
+    # The memory key, the document's source URI or the skill's name. Not sent with
+    # `report_id`.
+    key: str = Field(default="", max_length=4096)
+    # The id of a problem report (`knowledge.reports.submit`): the answer is the one for
+    # the memory key or document the report is about. Sent instead of `kind` and `key`.
+    report_id: str = Field(default="", max_length=64)
     # Start of the window; unset = 30 days before `until`. A window spans at most 190
     # days, as long as a read receipt is kept.
     since: datetime | None = None
@@ -37,12 +43,43 @@ class RunRevisionRunsInput(BaseModel):
     # refused (403). Empty: the item's namespace alone.
     run_namespaces: NamedNamespaces = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _one_way_to_name_the_item(self) -> RunRevisionRunsInput:
+        if self.report_id and (self.key or "kind" in self.model_fields_set):
+            raise ValueError("name the item by kind and key, or a report by report_id, not both")
+        if not self.report_id and not self.key:
+            raise ValueError("name the item by key, or a report by report_id")
+        return self
+
 
 class RunRevisionRunsFlag(BaseModel):
     # `repeated_failures`: two or more readable runs of the revision were graded fail.
+    # `problem_reported`: a problem report names the revision; set for a namespace admin.
     code: str
     # The flag in words.
     title: str
+
+
+class RunRevisionRunsReports(BaseModel):
+    # Problem reports that name the revision and are open, taken or awaiting evidence.
+    open: int
+    # Problem reports that name the revision and are resolved or dismissed.
+    closed: int
+    # The ids of up to 20 of those reports, newest filed first.
+    ids: list[str] = Field(default_factory=list)
+
+
+class RunRevisionRunsReport(BaseModel):
+    # The problem report the call named.
+    report_id: str
+    # The report's state: open, taken, needs_evidence, resolved or dismissed.
+    state: str
+    # The version of the item the report named, as decimal text; empty when it named
+    # none or the answer lists no revision.
+    target_version: str = ""
+    # The version that resolved the report, as decimal text; empty while it is
+    # unresolved or the answer lists no revision.
+    resolution_revision: str = ""
 
 
 class RunRevisionRunsListedRun(BaseModel):
@@ -106,6 +143,13 @@ class RunRevisionRunsRevision(BaseModel):
     runs_elsewhere: int = 0
     # Run labels that rows of two or more of the namespaces read hold; none takes a grade.
     runs_ambiguous: int = 0
+    # The problem reports that name this revision, by the content hash or the version
+    # each report stored. Null unless the caller is an admin of the namespace, and
+    # null for a skill and for the entry whose revision was not recorded.
+    reports: RunRevisionRunsReports | None = None
+    # The ids of up to 20 problem reports this revision resolved, newest filed first.
+    # Null where `reports` is null.
+    resolved_reports: list[str] | None = None
     # What the counts warrant a look at.
     flags: list[RunRevisionRunsFlag] = Field(default_factory=list)
     # The 50 readable runs served the revision most recently, newest first.
@@ -123,8 +167,15 @@ class RunRevisionRunsOutput(BaseModel):
     # False when the record holds no served read of the item in the window, whether or
     # not the item exists; `revisions` is then empty.
     found: bool
+    # The item's kind and key; both empty when `reason` is set.
     kind: str
     key: str
+    # The problem report the call named by `report_id`; null when the call named none,
+    # or the caller may not read the report or the address of what it is about.
+    report: RunRevisionRunsReport | None = None
+    # Why a call that named a report lists no revision: `report_not_found`,
+    # `report_names_no_item` or `report_names_a_mirrored_copy`; empty otherwise.
+    reason: str = ""
     # The window read, ISO UTC: `until` is exclusive.
     since: str
     until: str
@@ -137,5 +188,12 @@ class RunRevisionRunsOutput(BaseModel):
     # True when the pairs were cut at 512 (the oldest served are left out), or when
     # there are more entries than `limit`.
     truncated: bool = False
+    # Problem reports on the item that name no revision listed here: one outside the
+    # window or past `limit`, a version two listed revisions hold, or no revision.
+    # Null unless the caller is an admin of the namespace, and null for a skill.
+    reports_on_other_revisions: int | None = None
+    # True when the item has more than 500 problem reports: the counts cover the 500
+    # filed most recently.
+    reports_truncated: bool = False
     # The same facts in sentences.
     statement: str
