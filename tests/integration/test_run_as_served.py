@@ -693,8 +693,10 @@ async def test_the_receipts_kept_check_reads_no_newer_receipt(
     """A run began before its namespace kept a receipt, and the namespace holds many
     newer ones, written with an older receipt of another namespace so that no part is
     skipped whole by its stamps. The answer lists `before_retained_history`, and the
-    statement that decides it reads under a tenth of the namespace's receipts. Fails
-    when that statement takes the stamp of every receipt the namespace holds."""
+    statement that decides it reads under half of the namespace's receipts: the index
+    granules at the ends of the namespace's range, which hold other namespaces' older
+    receipts, and one a part beside them. Fails when that statement takes the stamp of
+    every receipt the namespace holds."""
     begun = await client.post(
         "/v1/run.begin", json={**_scope(me), "agent": "writer", "goal": "read"}
     )
@@ -728,7 +730,7 @@ async def test_the_receipts_kept_check_reads_no_newer_receipt(
         " AND query_start_time_microseconds >= {since:DateTime64(6)}",
         parameters={"org": me["org"], "since": since},
     ).result_rows
-    assert read and all(int(rows) < newer // 10 for (rows,) in read), read
+    assert read and all(int(rows) < newer // 2 for (rows,) in read), read
 
 
 async def _served_of(
