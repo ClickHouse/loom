@@ -275,20 +275,16 @@ GROUP_ACTIVE_SECONDS = 60.0  # not a setting: the share has no control but the o
 MAX_BUCKETS = 10_000
 
 
-def _lru_get(
-    buckets: dict[tuple[str, ...], TokenBucket], key: tuple[str, ...]
-) -> TokenBucket | None:
-    """The bucket at `key`, moved to the end of the eviction order."""
+def _lru_get[V](buckets: dict[tuple[str, ...], V], key: tuple[str, ...]) -> V | None:
+    """The bucket (or other entry) at `key`, moved to the end of the eviction order."""
     bucket = buckets.pop(key, None)
     if bucket is not None:
         buckets[key] = bucket
     return bucket
 
 
-def _lru_put(
-    buckets: dict[tuple[str, ...], TokenBucket], key: tuple[str, ...], bucket: TokenBucket
-) -> None:
-    """Store a new bucket, evicting the least recently used one at MAX_BUCKETS."""
+def _lru_put[V](buckets: dict[tuple[str, ...], V], key: tuple[str, ...], bucket: V) -> None:
+    """Store a new entry, evicting the least recently used one at MAX_BUCKETS."""
     if len(buckets) >= MAX_BUCKETS:
         buckets.pop(next(iter(buckets)))
     buckets[key] = bucket
@@ -754,12 +750,10 @@ class Limiter:
         apart: its domains divide its own limit and take no part of production's."""
         now = self._clock()
         key = self._key(org, op_class, traffic_class=traffic_class)
-        seen = self._group_seen.pop(key, None)
+        seen = _lru_get(self._group_seen, key)
         if seen is None:
-            if len(self._group_seen) >= MAX_BUCKETS:
-                self._group_seen.pop(next(iter(self._group_seen)))
             seen = {}
-        self._group_seen[key] = seen  # the most recently used key is evicted last
+            _lru_put(self._group_seen, key, seen)
         seen[group] = now
         for name in [g for g, at in seen.items() if now - at > GROUP_ACTIVE_SECONDS]:
             del seen[name]
