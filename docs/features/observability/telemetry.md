@@ -260,6 +260,22 @@ no effect on retrieval limits or response content.
 `response_tokens` estimates the serialized handler result as JSON characters divided
 by four. It measures a different quantity from source or lesson characters and can
 differ from the MCP-rendered response size. Neither measure is a provider invoice.
+
+A successful `context.pack` row carries the size of its pack in `args`:
+
+| Ledger key          | Meaning                                                                                                                         |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `out_pack_tokens`   | The pack as returned, in tokens: the answer's `tokens_estimate`, with the sections served on top of the budget                  |
+| `out_pack_sections` | Each section's own estimate as `name=tokens` pairs, largest first, bounded at 400 characters (a pair the bound cut ends in `…`) |
+
+A section's figure is taken before the whole pack is cut to its budget, so on a truncated
+pack the sections can sum to more than `out_pack_tokens`. The keys hold numbers and
+section names, never a section's text, citations or keys. A row marked private holds
+neither key. `POST /v1/admin/events.tail` answers them on each row as `pack_tokens` (an
+integer) and `pack_sections` (a map of section name to tokens, without a pair the bound
+cut); both are `null` on a row of another operation and on a pack row that holds no size.
+The dashboard's Flow page shows the median `out_pack_tokens` of an agent's packs in a
+namespace over seven days.
 A zero lesson count does not distinguish a disabled read, no matches, an inaccessible
 scope or an enrichment failure; use the request arguments and enrichment span as well.
 
