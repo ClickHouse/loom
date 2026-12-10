@@ -277,6 +277,11 @@ class DirectBackend:
         if profile is None or org not in profile.organizations:
             raise ReadFailure("denied")
         record = await self._store.get(connection_id)
+        # A record answers only under the organization and profile it is bound to: for
+        # any other, no token is loaded and none is refreshed with another profile's
+        # block.
+        if record.binding.org != org or record.binding.profile_digest != profile_digest:
+            raise ReadFailure("denied")
         return record, profile
 
     async def _token(
@@ -290,11 +295,7 @@ class DirectBackend:
         block, audience = _authorized(record, profile)
         connection_id = record.binding.connection_id
         token, version = await self._store.get_token(connection_id) or (None, 0)
-        # Only the profile the record is bound to refreshes its token. A grant that
-        # names another profile of the same audience is refused once this load returns,
-        # and its block's endpoint is never sent this record's refresh token.
-        bound = self._profiles.get(record.binding.profile_digest) is profile
-        if token is None or self._refresh is None or not bound:
+        if token is None or self._refresh is None:
             return token
         return await self._refresh(connection_id, block, audience, token, version)
 

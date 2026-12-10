@@ -499,8 +499,14 @@ async def test_a_grant_for_another_profile_of_the_same_audience_refreshes_nothin
     )
     response = await _post(replica.app, "/v1/live", grant)
     assert (response.status_code, response.json()) == (403, {"status": "denied"})
-    await replica.backend.enrollment("tenant", other.digest, UUID(binding["connection_id"]))
-    # The refresh token went to no endpoint and the person's authorization stands.
+    # An enrollment under that profile is refused too, before and after the expiry.
+    for _ in range(2):
+        with pytest.raises(ReadFailure, match="^denied$"):
+            await replica.backend.enrollment("tenant", other.digest, UUID(binding["connection_id"]))
+        clock.now += 10
+    # The token record was not read, the refresh token went to no endpoint and the
+    # person's authorization stands.
+    assert not any(request.url.path.endswith("/token") for request in worker.mount.requests[-3:])
     assert len(worker.endpoint.requests) == 1 and worker.mount.snapshot() == before
     assert session.bearers == []
 
