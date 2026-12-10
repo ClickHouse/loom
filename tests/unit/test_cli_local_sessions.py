@@ -1132,6 +1132,45 @@ def test_deleted_turns_of_a_long_thread_are_all_found(
         assert f"turn {gone} of the long session about caching" not in sent
 
 
+def test_a_short_tail_padded_by_turns_another_agent_extracted_waits(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three of four turns went to the plugin's batch: the one left is too little to
+    extract, so the window is neither queued nor marked, and a later run can join it
+    with the turns that follow."""
+    _long_session(tmp_path, 4)
+    server.queued.append(server.batch("claude-code", "sess-long", count=3))
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.extracts == []
+    assert server.imports == []
+
+
+def test_a_wildcard_agent_is_refused(
+    tmp_path: Path,
+    server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`-` and `*` read every agent's turns, so the import could not find its own
+    deleted turns: it asks for one concrete agent and calls nothing."""
+    _claude_fixture(tmp_path)
+    for agent in ("-", "*"):
+        assert _run(monkeypatch, "--yes", "--agent", agent) == 4
+        assert "--agent must name one agent" in capsys.readouterr().err
+    assert server.calls == []
+
+
+def test_a_captured_session_asks_for_no_deleted_turns(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session the plugin logged is left to it before any deleted-turn lookup."""
+    _long_session(tmp_path, 4)
+    server.stored = {"claude-code": ["t000", "t001", "t002", "t003"]}
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.asked == []
+    assert server.imports == []
+
+
 def test_a_closing_window_large_enough_only_with_expired_turns_waits(
     tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

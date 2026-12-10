@@ -143,3 +143,71 @@ async def test_schema_mode_entry_defaults_valid_at_from_observation_date(
 
     entry = captured["input"].entries[0]
     assert entry.valid_at == datetime(2023, 5, 7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.parametrize("declared", ["imported", None])
+async def test_schema_mode_entry_carries_the_declared_source_class(
+    monkeypatch: pytest.MonkeyPatch, declared: str | None
+) -> None:
+    """A record extracted from a backfilled transcript is written `imported`, as the
+    pipeline's facts are; with no declaration the entry declares nothing."""
+    import server.memory.app.extract.handler as mx
+    from server.llm.client import LLMResult
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+    from server.memory.app.extract import ExtractedRecord
+    from server.settings import settings
+
+    captured: dict[str, Any] = {}
+
+    async def _fake_bulk(bulk_input: Any) -> Any:
+        captured["input"] = bulk_input
+
+        class _Out:
+            written: list = []
+
+        return _Out()
+
+    async def _fake_evidence(input: Any, msgs: Any, **kw: Any) -> list[str]:
+        return []
+
+    async def _fake_link(*args: Any, **kwargs: Any) -> int:
+        return 0
+
+    async def _fake_inline(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def _fake_typed(
+        msgs: Any,
+        schema: Any,
+        *,
+        max_tokens: int = 1024,
+        observation_date: Any = None,
+        operator_policy: str = "",
+    ) -> Any:
+        return (
+            ExtractedRecord(record={"name": "x"}),
+            LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
+        )
+
+    monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
+    monkeypatch.setattr(mx, "handle_memory_bulk_set", _fake_bulk)
+    monkeypatch.setattr(mx, "_write_source_evidence", _fake_evidence)
+    monkeypatch.setattr(mx, "_link_written_memories_to_evidence", _fake_link)
+    monkeypatch.setattr(mx, "_write_inline_record_projection", _fake_inline)
+    monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", _fake_typed)
+
+    await mx.handle_memory_set_from_messages(
+        MemorySetFromMessagesInput(
+            org="dev",
+            namespace="ns",
+            agent="a",
+            messages=[{"role": "user", "content": "name is x"}],
+            memory_key="rec1",
+            record_schema={"name": "string"},
+            source_class=declared,
+        )
+    )
+
+    assert captured["input"].entries[0].source_class == declared

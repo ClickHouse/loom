@@ -119,7 +119,7 @@ Fetch one thread by id: thread metadata + optional messages.
 | `limit` | `int` | `100` | At most this many messages when `include_messages` is set (1-1000). |
 | `offset` | `int` | `0` | Messages to skip from the end `order` counts from. |
 | `order` | `Literal['asc', 'desc']` | `'asc'` | Which end of the thread the page is counted from. |
-| `msg_ids` | `list[str]` | *(computed)* | With one `agent`: which of these ids were deleted comes back as `deleted_msg_ids`, however many turns the thread holds (1-1000 ids). |
+| `msg_ids` | `list[str]` | *(computed)* | With one `agent` (not "*" or "-"): which of these ids were deleted comes back as `deleted_msg_ids`, however many turns the thread holds. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

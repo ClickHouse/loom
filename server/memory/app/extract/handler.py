@@ -306,6 +306,7 @@ async def _set_record_from_messages(
                 value=record.record,
                 memory_type="semantic",
                 source_trace="extract:messages+schema",
+                source_class=input.source_class,
                 tags=list(input.extra_tags or []),
                 entities=list(record.entities or []),
                 relations=list(record.relations or []),

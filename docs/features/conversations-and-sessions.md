@@ -287,7 +287,8 @@ rewound fork stay out. The command names the matched projects and asks before se
   closing window with too little to extract, and a closing prompt with no reply yet,
   are not written, so a later run stores and extracts them with the turns that follow.
 - Each session goes into its own thread, the id the plugins log it under, so
-  `--thread-id` is refused with `--project`.
+  `--thread-id` is refused with `--project`. `--agent` must name one agent, not `-` or
+  `*`: the import reads its own turns and the ones other agents stored apart.
 
 The plugins also hand the session's turns to `memory.set_from_messages(defer=true)` in
 windows of up to 200: before a compaction, at a Stop once 40 turns follow the last window

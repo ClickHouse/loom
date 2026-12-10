@@ -295,8 +295,9 @@ class ConversationGetInput(BaseModel):
     # newest N turns, newest first — one call for "the last N turns" instead
     # of fetching the whole thread and slicing client-side.
     order: Literal["asc", "desc"] = "asc"
-    # With one `agent`: which of these ids were deleted comes back as `deleted_msg_ids`,
-    # however many turns the thread holds (1-1000 ids).
+    # With one `agent` (not "*" or "-"): which of these ids were deleted comes back as
+    # `deleted_msg_ids`, however many turns the thread holds. Up to 1000 ids; none
+    # asks nothing.
     msg_ids: list[str] = Field(default_factory=list, max_length=1000)
 
 

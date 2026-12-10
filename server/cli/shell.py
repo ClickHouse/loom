@@ -578,8 +578,9 @@ class _ThreadState:
     # Turns before this are refused by `conversation.import`; None: no retention.
     retention_cutoff: datetime | None
     # msg_ids this importer stored that were deleted since: `conversation.import`
-    # refuses them, so they are neither written nor extracted again.
-    deleted: set[str]
+    # refuses them, so they are neither written nor extracted again. Read once the
+    # session is known to be this importer's to import.
+    deleted: set[str] = field(default_factory=set)
 
 
 def _read_thread(
@@ -638,9 +639,7 @@ def _deleted_turns(run: _LocalRun, thread_id: str, msg_ids: Sequence[str]) -> tu
     return 0, out
 
 
-def _thread_state(
-    run: _LocalRun, thread_id: str, msg_ids: Sequence[str]
-) -> tuple[int, _ThreadState | None]:
+def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, _ThreadState | None]:
     from server.cli._transcript_exports import parse_iso_ts
 
     code, every, answer = _read_thread(run, thread_id, "*")
@@ -666,9 +665,6 @@ def _thread_state(
     code, own, _ = _read_thread(run, thread_id, me)
     if code != 0:
         return code, None
-    code, deleted = _deleted_turns(run, thread_id, msg_ids)
-    if code != 0:
-        return code, None
     marked = next(
         (
             str(m["metadata"][_WINDOW_END])
@@ -684,7 +680,6 @@ def _thread_state(
         marked=marked,
         own={str(m.get("msg_id") or "") for m in own},
         retention_cutoff=parse_iso_ts(answer.get("retention_cutoff")),
-        deleted=deleted,
     )
 
 
@@ -759,12 +754,15 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
         return 0
     thread_id = file.session_id
     ids = [t.msg_id for t in sess.turns]
-    code, state = _thread_state(run, thread_id, ids)
+    code, state = _thread_state(run, thread_id)
     if code != 0 or state is None:
         return code
     if state.peer_count and (not state.held & set(ids) or set(ids) <= state.held):
         run.captured += 1
         return 0
+    code, state.deleted = _deleted_turns(run, thread_id, ids)
+    if code != 0:
+        return code
     pending = list(sess.turns[ids.index(state.marked) + 1 :] if state.marked in ids else sess.turns)
     # A prompt still waiting for its reply waits, unwritten, to be extracted with it.
     replied = max((i for i, t in enumerate(pending) if t.role == "assistant"), default=-1)
@@ -800,6 +798,10 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
             clip=False,
         )
 
+    def mine(window: Sequence[ExportTurn]) -> list[ExportTurn]:
+        # Turns another agent's batch sent are not extracted here.
+        return [t for t in window if not left_out(t) and t.msg_id not in covered]
+
     written_before = run.tally.written
     windows = extraction_windows(pending, redact)
     for n, window in enumerate(windows, 1):
@@ -810,16 +812,13 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
         ]
         if not fresh:
             continue  # stored already, deleted, or past retention
-        live = [t for t in window if not left_out(t)]
-        if n == len(windows) and not window_messages(live, redact):
+        if n == len(windows) and mine(window) and not window_messages(mine(window), redact):
             break  # too little yet: it waits, unwritten, for the turns that follow
         *head, last = fresh
         code = write(head)
         if code != 0 or run.tally.logging_disabled:
             return code
-        # Turns another agent's batch sent are not extracted here.
-        todo = [t for t in live if not left_out(t) and t.msg_id not in covered]
-        msgs = window_messages(todo, redact)
+        msgs = window_messages(mine(window), redact)  # after the write: it may refuse turns
         if msgs:
             code = _queue_window(run, file, msgs)
             if code != 0:
@@ -871,6 +870,11 @@ def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
     projects = [str(p) for p in args.project]
     if any(not p.strip() for p in projects):
         print("ERROR: --project must not be empty.", file=sys.stderr)
+        return 4
+    if str(args.agent).strip() in ("", "*", "-"):
+        # `-` and `*` read every agent's turns, so the import could not tell its own
+        # turns from another agent's.
+        print("ERROR: --agent must name one agent, not '-' or '*'.", file=sys.stderr)
         return 4
     if args.thread_id:
         # A session is imported under its own id, the thread the plugins log it on,
