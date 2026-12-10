@@ -501,15 +501,20 @@ def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeyp
     class _Sync:
         def query(self, sql: str, **kwargs: Any) -> _Rows:
             captured.append((sql, dict(kwargs.get("parameters") or {})))
-            return _Rows([("m",)] if sql is otel_probes._SLICE_END_SQL else [])
+            if sql is otel_probes._SLICE_END_SQL:
+                return _Rows([("m",)])
+            return _Rows([(0, {}, *[0] * 11)])
 
         def close(self) -> None:
             pass
 
     monkeypatch.setattr(otel_exporters, "_make_ch_client_for_otel", lambda: _Sync())
-    monkeypatch.setattr(otel_probes, "_ROTATION", {"start": "", "partial": {}, "full": None})
+    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
     try:
-        assert otel_probes._probe_invariants() == {}
+        assert otel_probes._probe_invariants() == {
+            "mutations_pending": 0,
+            "graph_facts_unlinked": 0,
+        }
     finally:
         _probe_client_reset()
     assert len(captured) == 2 and "AS orphan_graph_namespaces" in captured[1][0]

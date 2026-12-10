@@ -4811,10 +4811,12 @@ class ObservabilitySettings(BaseModel):
     # integrity invariants), taken on the lease holder only. The invariants
     # read 0 and exist to catch drift, so an hour is enough; each pass is one
     # FINAL pass over memory, memory_embeddings and entity_vectors for one
-    # slice of orgs, and the gauges read the sums of the last full rotation.
+    # slice of orgs. The invariant gauges read the sums of the last full
+    # rotation and the embed backlog each org's last reading. A process's
+    # first rotation runs a pass at every state-probe refresh (30 s).
     otel_invariants_probe_s: int = 3600
     # Registered orgs one census pass reads; an org with no registry row is read
-    # with the registered org its name sorts after. 0 = every org in each pass.
+    # in the slice its name sorts into. 0 = every org in each pass.
     otel_invariants_orgs_per_pass: Annotated[int, LIVE] = Field(default=200, ge=0)
     # Seconds between retention censuses (`loom.retention.*`: per-org counts
     # over 7- and 45-day windows; one FINAL pass over loom.memory on the lease

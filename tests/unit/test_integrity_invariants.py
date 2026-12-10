@@ -74,7 +74,7 @@ def test_gauges_are_registered_against_those_keys() -> None:
 def _census_sql() -> str:
     from server.observability import otel_probes
 
-    return otel_probes._invariants_sql()
+    return otel_probes._invariants_sql(bounded=False)
 
 
 def test_invariant_queries_scope_to_live_rows() -> None:
@@ -103,7 +103,7 @@ def test_embed_pending_counts_only_memories_that_get_a_vector() -> None:
     assert "memory_type NOT IN {unembedded:Array(String)}" in sql
     assert "AND sensitivity != 'high' AS embeds" in sql
     assert "if(e_vec = 0, sum(is_m AND live AND embeds), 0) AS pending" in sql
-    assert "sum(s.pending) AS embed_pending" in sql
+    assert "sumMapIf(map(org, s.pending), s.pending > 0) AS embed_pending" in sql
     assert otel_probes._invariants_parameters() == {"unembedded": sorted(NON_SEARCHABLE_TYPES)}
 
 

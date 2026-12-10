@@ -1338,7 +1338,7 @@ def test_the_probe_reads_the_three_new_keys_from_the_shared_sql() -> None:
 
     class _Rows:
         # mutations_pending leads the census row; graph_facts_unlinked ends it.
-        result_rows = [(0, 0, 0, 0, 0, 0, 0, 0, 156, 1957, 23, 1, 4)]
+        result_rows = [(0, {}, 0, 0, 0, 0, 0, 0, 156, 1957, 23, 1, 4)]
 
     class _Sync:
         def query(self, sql: str, **_kwargs: Any) -> Any:
@@ -1351,7 +1351,7 @@ def test_the_probe_reads_the_three_new_keys_from_the_shared_sql() -> None:
 
     with (
         um.patch.object(otel_probes, "_probe_client", lambda: _Sync()),
-        um.patch.object(otel_probes, "_ROTATION", {"start": "", "partial": {}, "full": None}),
+        um.patch.object(otel_probes, "_ROTATION", otel_probes._Rotation()),
     ):
         out = otel_probes._probe_invariants()
     assert out["dim0_with_vector"] == 156 and out["tombstone_status_drift"] == 1957

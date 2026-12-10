@@ -417,7 +417,8 @@ Gauges that need a table scan are computed by the workers-lease holder and cache
 retention census every `LOOM_OTEL_RETENTION_CENSUS_S` (3600 s), code-plane counts every
 `LOOM_OTEL_CODE_COUNTS_CACHE_S` (3600 s), and the integrity invariants and embed backlog
 from a rotation that reads `LOOM_OTEL_INVARIANTS_ORGS_PER_PASS` orgs (200) every
-`LOOM_OTEL_INVARIANTS_PROBE_S` (3600 s), each gauge reading the last full rotation
+`LOOM_OTEL_INVARIANTS_PROBE_S` (3600 s): the invariants read the last full rotation and
+the embed backlog each org's last pass
 ([monitoring](../../operations/monitoring.md#integrity-invariants)).
 
 ### Requests and cost

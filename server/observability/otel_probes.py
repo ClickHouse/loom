@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC
 from typing import Any
 
@@ -121,13 +122,26 @@ def _probe_state() -> dict[str, Any]:
 # The invariant readings — a FINAL pass over memory, memory_embeddings and
 # entity_vectors — move at the speed of the tables, not of the export
 # interval. The lease holder runs one pass of the census rotation per
-# `otel_invariants_probe_s` (an hour), and every fast reading merges the result.
+# `otel_invariants_probe_s` (an hour) once its first rotation is whole, and every fast
+# reading merges the result.
 _INVARIANTS_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
 
-# The census rotation: the next pass reads the slice that starts at org `start`,
-# `partial` sums the slices read since the rotation began, and `full` holds the sums of
-# the last rotation that reached the last org, which the gauges export.
-_ROTATION: dict[str, Any] = {"start": "", "partial": {}, "full": None}
+
+@dataclass
+class _Rotation:
+    """Where the census rotation stands. The next pass reads the slice that starts at
+    org `start`; `so_far` sums the per-org counts of the slices read since the rotation
+    began, and `full` holds the sums of the last rotation that reached the last org,
+    which the gauges export. The embed backlog drains, so it is kept per org instead:
+    `pending` holds each org's backlog from the last pass that read it."""
+
+    start: str = ""
+    so_far: dict[str, int] = field(default_factory=dict)
+    full: dict[str, int] | None = None
+    pending: dict[str, int] = field(default_factory=dict)
+
+
+_ROTATION = _Rotation()
 
 
 def _census_reads_here() -> bool:
@@ -159,18 +173,19 @@ def _census_only(probe: Callable[[], Any]) -> Callable[[], Any]:
 
 
 def _probe_invariants_cached() -> dict[str, Any]:
-    from server.settings import settings
-
+    global _ROTATION
     if not _census_reads_here():
         # A process that takes the lease again starts a fresh rotation rather than
         # exporting one it finished before it lost the lease.
         _INVARIANTS_CACHE.update(at=0.0, value=None)
-        _ROTATION.update(start="", partial={}, full=None)
+        _ROTATION = _Rotation()
         return {}
     ttl = float(settings.otel_invariants_probe_s)
     now_m = time.monotonic()
-    never = _INVARIANTS_CACHE["value"] is None
-    if ttl <= 0 or never or now_m - float(_INVARIANTS_CACHE["at"]) >= ttl:
+    # A process exports no census count until its first rotation is whole, so that
+    # rotation runs a pass at every state-probe refresh instead of one per `ttl`.
+    first_rotation = _ROTATION.full is None
+    if ttl <= 0 or first_rotation or now_m - float(_INVARIANTS_CACHE["at"]) >= ttl:
         _INVARIANTS_CACHE["value"] = _probe_invariants()
         _INVARIANTS_CACHE["at"] = now_m
     return dict(_INVARIANTS_CACHE["value"] or {})
@@ -186,24 +201,18 @@ _FINAL_SINGLE_PASS = "split_intersecting_parts_ranges_into_layers_final = 0"
 
 # The end of a census slice: the first registered org past the `orgs` registered orgs
 # from its start. Any org name bounds a slice, so an org with no registry row is read in
-# the slice its name falls in.
+# the slice its name sorts into.
 _SLICE_END_SQL = """
 SELECT org FROM loom.namespaces WHERE org >= {start:String}
 GROUP BY org ORDER BY org LIMIT 1 OFFSET {orgs:UInt32}
 """
 
 
-def _slice_sql(bounded: bool) -> str:
-    """The orgs a census pass reads: from `{start:String}`, and before `{end:String}`
-    unless the slice runs to the last org. A prefix of every table's sort key."""
-    where = "org >= {start:String}"
-    return f"{where} AND org < {{end:String}}" if bounded else where
-
-
-def _invariants_sql(bounded: bool = False) -> str:
+def _invariants_sql(bounded: bool) -> str:
     """The census statement: every invariant from ONE FINAL pass over each of
-    memory, memory_embeddings and entity_vectors, for the orgs of one slice
-    (`_slice_sql`).
+    memory, memory_embeddings and entity_vectors, for the orgs of one slice: from
+    `{start:String}`, and before `{end:String}` when `bounded`. The org is a prefix
+    of every table's sort key.
 
     The rows are grouped once by the full tenancy identity (org, namespace,
     agent, user_id, session_id, memory_key), then by the entity-vector identity
@@ -214,7 +223,9 @@ def _invariants_sql(bounded: bool = False) -> str:
     integration test holds the sums of a full rotation equal to them.
     """
     live_chunk_sql = state_inputs().live_chunk_sql
-    orgs = _slice_sql(bounded)
+    orgs = "org >= {start:String}"
+    if bounded:
+        orgs += " AND org < {end:String}"
     return f"""
         SELECT
             -- `system.mutations` is materialised from the shared metadata store on Cloud
@@ -226,8 +237,9 @@ def _invariants_sql(bounded: bool = False) -> str:
             -- Memories that search should find and cannot: live rows of an embedded
             -- type and sensitivity (the memory plane's `is_embedded`) with no live
             -- vector, whether an `embedding_dim = 0` row waits or no embedding row
-            -- exists. Episodic, profile and `high` rows never get a vector.
-            sum(s.pending) AS embed_pending,
+            -- exists. Episodic, profile and `high` rows never get a vector. A backlog
+            -- drains, so it is read per org: each org's count replaces its last one.
+            sumMapIf(map(org, s.pending), s.pending > 0) AS embed_pending,
             -- INVARIANTS, not levels: statements that must hold for ALL rows, so
             -- each catches the next instance of its class. 0 is the only right
             -- reading for every one below.
@@ -345,7 +357,8 @@ def _invariants_parameters() -> dict[str, Any]:
 
 
 # The census columns in statement order. The two levels are deployment-wide and read on
-# every pass; every other column is a per-org sum that a rotation adds up.
+# every pass, `embed_pending` maps each org of the slice to its backlog, and every other
+# column is a per-org sum that a rotation adds up.
 _CENSUS_COLUMNS = (
     "mutations_pending",
     "embed_pending",
@@ -369,32 +382,39 @@ def _probe_invariants() -> dict[str, Any]:
 
     A pass reads one slice of orgs, so its cost follows the slice and not the
     deployment. The per-org counts are exported once a rotation has read every org,
-    as that rotation's sums; until then this process exports none of them. The two
-    levels are this pass's reading."""
+    as that rotation's sums, and the embed backlog as the sum of each org's last
+    reading; until then this process exports none of them. The two levels are this
+    pass's reading."""
     client = _probe_client()
-    rotation = _ROTATION
-    start = rotation["start"]
+    start = _ROTATION.start
     end = None
     per_pass = settings.otel_invariants_orgs_per_pass
     if per_pass > 0:
         found = client.query(_SLICE_END_SQL, parameters={"start": start, "orgs": per_pass})
-        end = str(found.result_rows[0][0]) if found.result_rows else None
+        if found.result_rows:  # no row: the slice runs to the last org
+            end = found.result_rows[0][0]
     params = {**_invariants_parameters(), "start": start}
     if end is not None:
         params["end"] = end
-    rows = client.query(_invariants_sql(end is not None), parameters=params).result_rows
-    readings = (
-        dict(zip(_CENSUS_COLUMNS, (int(v or 0) for v in rows[0]), strict=True)) if rows else {}
-    )
-    levels = {k: readings.pop(k) for k in _LEVELS if k in readings}
-    partial = rotation["partial"]
+    sql = _invariants_sql(bounded=end is not None)
+    row = client.query(sql, parameters=params).result_rows[0]
+    readings = dict(zip(_CENSUS_COLUMNS, row, strict=True))
+    levels = {k: readings.pop(k) for k in _LEVELS}
+    _ROTATION.pending = {
+        org: n
+        for org, n in _ROTATION.pending.items()
+        if org < start or (end is not None and org >= end)
+    } | readings.pop("embed_pending")
     for key, value in readings.items():
-        partial[key] = partial.get(key, 0) + value
+        _ROTATION.so_far[key] = _ROTATION.so_far.get(key, 0) + value
     if end is None:
-        rotation.update(start="", partial={}, full=partial)
+        _ROTATION.full = _ROTATION.so_far
+        _ROTATION.start, _ROTATION.so_far = "", {}
     else:
-        rotation["start"] = end
-    return {**(rotation["full"] or {}), **levels}
+        _ROTATION.start = end
+    if _ROTATION.full is None:
+        return levels
+    return {**_ROTATION.full, "embed_pending": sum(_ROTATION.pending.values()), **levels}
 
 
 # code_index_state keys the freshness gauges read, and the series each feeds.

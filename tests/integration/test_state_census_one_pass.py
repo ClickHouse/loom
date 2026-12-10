@@ -317,13 +317,13 @@ def test_one_pass_census_equals_the_per_invariant_statements(
         )
         copies = _Copies(ch_client, prefix)
         monkeypatch.setattr(otel_probes, "_probe_client", lambda: copies)
-        monkeypatch.setattr(otel_probes, "_ROTATION", {"start": "", "partial": {}, "full": None})
+        monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
         monkeypatch.setattr(settings, "otel_invariants_orgs_per_pass", per_pass)
         # The per-org counts are exported once the rotation has read every org.
         for _ in range(passes - 1):
             assert not set(COUNTS) & set(otel_probes._probe_invariants())
         got = otel_probes._probe_invariants()
-        assert otel_probes._ROTATION["start"] == ""
+        assert otel_probes._ROTATION.start == ""
         assert {k: got[k] for k in COUNTS} == expected
         assert all(expected[k] != 0 for k in COUNTS), expected
     finally:
