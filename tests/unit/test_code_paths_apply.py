@@ -2886,6 +2886,60 @@ async def test_an_org_suspended_while_its_namespace_is_visited_takes_no_further_
     )
 
 
+async def test_an_org_suspended_while_its_unowned_namespace_is_visited_has_no_further_batch_failed(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace that has no externally indexed entry holds two ready batches. The org
+    is suspended once the first is failed: the second stays as its upload left it, not
+    failed and still ready. Once the org is active the next pass fails it."""
+    with repos.derived_once():
+        head, payloads = kit.parts([_file("src/a.py", "f")], cfg=_cfg("code-here"))
+    for n in (1, 2):
+        env.store.stage(_id(n), head, payloads, ns="code-here", at=n)
+    suspended: set[str] = set()
+    _suspend(monkeypatch, suspended)
+    write = env.store.write_paths_batch
+
+    async def suspended_once_failed(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
+        if changes.get("status") == "failed":
+            suspended.add(ORG)
+        return dict(await write(row, **changes))
+
+    with monkeypatch.context() as during:
+        during.setattr(env.store, "write_paths_batch", suspended_once_failed)
+        result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (0, 1)
+    assert env.store.batch(_id(1), ns="code-here")["status"] == "failed"
+    second = env.store.batch(_id(2), ns="code-here")
+    assert (second["status"], second["cursor"], second["error"]) == ("pending", "", "")
+    [ready] = await env.store.pending_paths_batches(ORG, "code-here")
+    assert str(ready["batch_id"]) == _id(2)
+
+    suspended.clear()
+    assert (await worker.run_pass()).batches_failed == 1
+    assert env.store.batch(_id(2), ns="code-here")["status"] == "failed"
+
+
+async def test_an_org_suspended_before_its_entry_is_read_has_nothing_written(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The org is suspended after the visit's first check, while the lease and the entry
+    are read. Nothing is written for it: the namespace is not registered and its ready
+    batch is not taken."""
+    ready = _ship(env, 1, [_file("src/a.py", "f")])
+    suspended: set[str] = set()
+    _suspend(monkeypatch, suspended)
+
+    async def switched_off(org: str) -> bool:
+        suspended.add(org)  # the last read before the namespace's first write
+        return False
+
+    monkeypatch.setattr(customer, "switched_off", switched_off)
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, env.registered) == (0, 0, [])
+    assert (env.store.batch(ready)["status"], env.store.batch(ready)["cursor"]) == ("pending", "")
+
+
 async def test_a_batch_cut_by_the_pass_ends_its_namespace_for_the_pass(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

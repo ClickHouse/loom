@@ -259,12 +259,16 @@ async def _fail_unowned(
     or turned local, since the upload): nothing applies them. They are failed under the
     namespace's lease, each as it is then (`_next_ready`): a worker that still applies
     one holds the lease, and would write the row it has in memory over the failed one.
+    Before each one the pass asks whether the org still takes work: an org suspended
+    since the visit began has no further batch failed, and the rest stay ready.
 
     The entry's state is left as it is. It names a batch from right before that
     batch's first write to the index (`SHIPMENT_UNFINISHED_KEY`), so the rounds that a
     batch failed here had applied stay under its name, and an entry that takes
     shipments again takes no delta over them."""
     for _ in range(_BATCHES_PER_PASS):
+        if not org_registry.takes_work(org, refused):
+            return  # its org was suspended since the visit began: the rest waits
         batch = await _next_ready(repo, org, ns, refused)
         if batch is None:
             return
@@ -295,6 +299,8 @@ async def _apply_owned(
     while the fleet does not take shipments (`_fleet_takes`)."""
     org, ns = cfg.org, cfg.namespace
     counters: dict[str, int] = {}
+    if not org_registry.takes_work(org, refused):
+        return  # suspended while the lease and the entry were read: nothing is written
     await ensure_registered(cfg)
     taken: set[str] = set()
     for _ in range(_BATCHES_PER_PASS):
