@@ -38,6 +38,7 @@ async def checked_write(
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None,
     ch: _CHClient,
     refuse_values: bool = False,
+    source_rows: Sequence[Mapping[str, Any]] = (),
 ) -> AsyncIterator[None]:
     """Every value writer takes these fences too, closing the check/insert window.
 
@@ -48,13 +49,16 @@ async def checked_write(
     keys = {identity_key(r) for r in rows}
     if expected_heads is not None and not keys.issubset(expected_heads):
         raise ValueError("expected heads must include every inserted key")
-    fenced_keys = set(expected_heads) if expected_heads is not None else keys
+    fenced_keys = (set(expected_heads) if expected_heads is not None else keys) | {
+        identity_key(row) for row in source_rows
+    }
     from server.memory.store import refusals
 
+    guarded_rows = [*rows, *source_rows]
     names = sorted(
         set(
             [lease_name(key) for key in fenced_keys]
-            + refusals.fence_names(rows, forgetting=refuse_values)
+            + refusals.fence_names(guarded_rows, forgetting=refuse_values)
         )
     )
     # Before the fences: no fence is held across the read of the suites.
@@ -73,7 +77,7 @@ async def checked_write(
                 for key, head in expected_heads.items()
             ):
                 raise AdmissionContendedError("the memory changed while it was read")
-        await refusals.check_clickhouse(ch, rows)
+        await refusals.check_clickhouse(ch, guarded_rows)
         mark(True)
         if refuse_values:
             await refusals.record_clickhouse(ch, rows)

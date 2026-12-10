@@ -8,7 +8,9 @@ ALTER TABLE loom.namespaces
 ALTER TABLE loom.namespaces
     ADD COLUMN IF NOT EXISTS captured_conflict_confidence Float64 DEFAULT 0.98;
 ALTER TABLE loom.namespace_snapshots
-    ADD COLUMN IF NOT EXISTS captured_origin_map String DEFAULT '{}';
+    ADD COLUMN IF NOT EXISTS captured_count UInt64 DEFAULT 0;
+-- Remove the per-memory ledger data from installations that previewed captured snapshots.
+ALTER TABLE loom.namespace_snapshots DROP COLUMN IF EXISTS captured_origin_map;
 
 -- Modify the insert trigger in place while adding provenance to its query.
 ALTER TABLE loom.memory_versions_mv MODIFY QUERY

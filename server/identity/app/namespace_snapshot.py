@@ -44,9 +44,43 @@ from server.observability import audit
 from server.settings import settings
 
 
+_CAPTURE_FIELDS = {
+    "memory_id",
+    "version",
+    "agent",
+    "user_id",
+    "session_id",
+    "memory_key",
+    "capture_origin",
+    "content_sha256",
+    "value",
+    "value_json",
+}
+
+
 def snapshot_memory_row(r: Mapping[str, Any]) -> _SnapshotMemoryRow:
     """One loom.memory row (as the memory plane reads it for a snapshot) → the payload model."""
     return _SnapshotMemoryRow(**memory_snapshot.snapshot_fields(r, _SnapshotMemoryRow.model_fields))
+
+
+def _captured_proof(
+    org: str,
+    namespace: str,
+    snapshot_id: str,
+    memories: list[_SnapshotMemoryRow],
+    secret: str,
+) -> str:
+    captured = [
+        memory_snapshot.capture_snapshot_hash(row.model_dump(include=_CAPTURE_FIELDS))
+        for row in memories
+        if row.capture_origin
+    ]
+    if not captured:
+        return ""
+    manifest = json.dumps([org, namespace, snapshot_id, captured], separators=(",", ":"))
+    return hmac.digest(
+        secret.encode(), b"loom.namespace.snapshot.capture\x00" + manifest.encode(), "sha256"
+    ).hex()
 
 
 async def handle_namespace_snapshot(
@@ -66,14 +100,6 @@ async def handle_namespace_snapshot(
     # Memories — active, non-tombstoned.
     memory_rows = await memory_snapshot.read_namespace(ch, org=input.org, namespace=input.namespace)
     memories = [snapshot_memory_row(r) for r in memory_rows]
-    captured_origins = {
-        str(m.memory_id): {
-            "origin": str(m.capture_origin),
-            "row_hash": memory_snapshot.capture_snapshot_hash(m),
-        }
-        for m in memories
-        if m.capture_origin in {"claude-code", "codex"}
-    }
     # Per-type configs.
     type_dicts = await list_type_configs(input.org, input.namespace)
     types = [_SnapshotTypeRow(**t) for t in type_dicts]
@@ -146,7 +172,7 @@ async def handle_namespace_snapshot(
                 "type_count": len(types),
                 "grant_count": len(grants),
                 "audit_tail_count": len(audit_tail),
-                "captured_origin_map": json.dumps(captured_origins, separators=(",", ":")),
+                "captured_count": sum(bool(m.capture_origin) for m in memories),
             }
         ],
         settings={"async_insert": 0, "wait_for_async_insert": 1},
@@ -176,6 +202,9 @@ async def handle_namespace_snapshot(
         grant_count=len(grants),
         audit_tail_count=len(audit_tail),
         include_embeddings=input.include_embeddings,
+        capture_proof=_captured_proof(
+            input.org, input.namespace, snapshot_id, memories, str(settings.jwt_secret)
+        ),
         memories=memories,
         types=types,
         grants=grants,
@@ -183,43 +212,47 @@ async def handle_namespace_snapshot(
     )
 
 
-async def _restore_payload(
-    input: NamespaceRestoreInput, version_base: int, *, start: int = 0, stop: int | None = None
-) -> tuple[list[dict[str, Any]], int]:
-    """Validate all restored values before the namespace or its grants change."""
-    ch = get_client()
-    trusted = await ch.query_one(
+async def _authenticate_capture(input: NamespaceRestoreInput, ch: Any) -> None:
+    """Authenticate a captured snapshot without retaining its per-memory proof on the server."""
+    payload = input.payload
+    if payload.capture_proof or any(row.capture_origin for row in payload.memories):
+        if input.org == payload.org and payload.capture_proof and any(
+            hmac.compare_digest(
+                _captured_proof(
+                    payload.org,
+                    payload.source_namespace,
+                    payload.snapshot_id,
+                    payload.memories,
+                    secret,
+                ).encode(),
+                payload.capture_proof.encode(),
+            )
+            for secret in _signing_secrets()
+        ):
+            return
+        raise PreconditionFailedError("The snapshot's captured memory provenance cannot be verified")
+
+    # A known captured snapshot cannot shed the proof and its marks to bypass admission.
+    metadata = await ch.query_one(
         """
-        SELECT captured_origin_map
+        SELECT captured_count
         FROM loom.namespace_snapshots
         WHERE org = {org:String} AND snapshot_id = {sid:UUID}
-          AND source_namespace = {source_ns:String}
         ORDER BY created_at DESC
         LIMIT 1
         SETTINGS select_sequential_consistency = 1
         """,
-        params={
-            "org": input.org,
-            "sid": input.payload.snapshot_id,
-            "source_ns": input.payload.source_namespace,
-        },
+        params={"org": input.org, "sid": payload.snapshot_id},
     )
-    try:
-        origins = json.loads(str(trusted.get("captured_origin_map") or "{}")) if trusted else {}
-    except (TypeError, ValueError) as exc:
-        raise PreconditionFailedError("The snapshot provenance record is unreadable") from exc
-    if not isinstance(origins, dict):
-        raise PreconditionFailedError("The snapshot provenance record is unreadable")
-    payload_rows = input.payload.memories[start:stop]
-    memories = memory_snapshot.authenticated_capture_origins(payload_rows, origins)
-    if any(
-        (original.capture_origin or str(original.memory_id) in origins)
-        and not verified.capture_origin
-        for original, verified in zip(payload_rows, memories, strict=True)
-    ):
-        raise PreconditionFailedError(
-            "The snapshot's captured memory provenance cannot be verified"
-        )
+    if metadata and metadata["captured_count"]:
+        raise PreconditionFailedError("The snapshot's captured memory provenance cannot be verified")
+
+
+async def _restore_payload(
+    input: NamespaceRestoreInput, version_base: int, *, start: int = 0, stop: int | None = None
+) -> tuple[list[dict[str, Any]], int]:
+    """Build and validate a slice of the authenticated payload."""
+    memories = input.payload.memories[start:stop]
     kept, erased = await memory_snapshot.without_erased(input.org, input.target_namespace, memories)
     kept_ids = {str(memory.memory_id) for memory in kept}
     rows = memory_snapshot.checked_rows(
@@ -299,14 +332,21 @@ class _RestoreRun:
         return target
 
 
-def _bindings(input: NamespaceRestoreInput) -> tuple[str, ...]:
-    # An operation-level authenticator, never individual memory fingerprints.
-    body = input.model_dump_json(exclude={"payload": {"audit_tail"}}).encode()
-    authenticated = b"loom.namespace.restore\x00" + body
+def _signing_secrets() -> list[str]:
     secrets = [str(settings.jwt_secret)]
     if settings.jwt_secret_previous:
         secrets.append(str(settings.jwt_secret_previous))
-    return tuple(hmac.digest(secret.encode(), authenticated, "sha256").hex() for secret in secrets)
+    return secrets
+
+
+def _bindings(input: NamespaceRestoreInput) -> tuple[str, ...]:
+    # Keep the request binding stable when a payload has no capture proof.
+    omit = {"audit_tail"} if input.payload.capture_proof else {"audit_tail", "capture_proof"}
+    body = input.model_dump_json(exclude={"payload": omit}).encode()
+    authenticated = b"loom.namespace.restore\x00" + body
+    return tuple(
+        hmac.digest(secret.encode(), authenticated, "sha256").hex() for secret in _signing_secrets()
+    )
 
 
 def _check_plan(run: _RestoreRun, plan: dict[str, Any]) -> None:
@@ -444,8 +484,6 @@ async def _setup_target(
                     raise PreconditionFailedError("The restore owner's administrator grant changed")
                 return
             await _registry.insert_admin_grant(run.ch, org, namespace, run.caller)
-        return
-    await _registry.insert_admin_grant(run.ch, org, namespace, run.caller)
 
 
 async def _prepare_restore(
@@ -459,8 +497,10 @@ async def _prepare_restore(
             _check_plan(run, plan)
         if (done := await _done_counts(run)) is not None:
             return plan, done
-        if setup_done:
-            return plan, None
+
+    await _authenticate_capture(run.input, run.ch)
+    if setup_done:
+        return plan, None
 
     # Validate the full payload before touching the target. This can span many batches
     # and does not hold a namespace claim. Each batch repeats write admission.
@@ -566,6 +606,17 @@ async def _commit_restore_slice(
                 row["restore_mutation_id"] = plan["mutation"]
             expected = [(str(row["memory_id"]), int(row["version"])) for row in rows]
             retention = bool(target.get("retention_days") or settings.retention_memory_days)
+            payload = run.input.payload
+            versions = {int(row["version"]) for row in rows}
+            capture_sources = [
+                {
+                    **memory.model_dump(include=_CAPTURE_FIELDS),
+                    "org": payload.org,
+                    "namespace": payload.source_namespace,
+                }
+                for i, memory in enumerate(payload.memories[start:stop], start=start)
+                if memory.capture_origin and plan["version_base"] + i in versions
+            ]
 
             async def admitted(conn: Any = None) -> None:
                 if attempt is None:
@@ -585,7 +636,9 @@ async def _commit_restore_slice(
                     )
 
             committed = await to_its_end_within_claims(
-                memory_snapshot.commit_restore_batch(rows, ch=run.ch, before_write=admitted),
+                memory_snapshot.commit_restore_batch(
+                    rows, ch=run.ch, before_write=admitted, capture_sources=capture_sources
+                ),
                 name="namespace.restore.commit_batch",
             )
         else:

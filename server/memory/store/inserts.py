@@ -43,6 +43,7 @@ async def insert_memory_versions(
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     on_send: Callable[[], None] | None = None,
     before_send: Callable[[], Awaitable[None]] | None = None,
+    source_rows: Sequence[Mapping[str, Any]] = (),
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
 ) -> int:
@@ -65,6 +66,8 @@ async def insert_memory_versions(
     if pg.enabled() and not published:
         from server.memory.store import pg_memory, pg_publish
 
+        if source_rows:
+            raise ValueError("PostgreSQL source guards belong to the authoritative admission")
         if guard_heads:
             raise RuntimeError("guard heads require insert_versions_over_heads")
 
@@ -97,6 +100,7 @@ async def insert_memory_versions(
             expected_heads=checked_heads if expected_heads is not None or guard_heads else None,
             ch=ch,
             refuse_values=refuse_values,
+            source_rows=source_rows,
         )
     )
     async with guard:

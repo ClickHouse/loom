@@ -575,7 +575,7 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     )
     order: list[str] = []
 
-    async def _insert(rows: Any, *, ch: Any, before_write: Any) -> None:
+    async def _insert(rows: Any, *, ch: Any, before_write: Any, **_kw: Any) -> None:
         await before_write()
         order.append(f"memories:{len(rows)}")
 
@@ -623,7 +623,6 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
     from server.core import ch as core_ch
     from server.core import instances
     from server.core.errors import BackendUnavailableError, ValidationError
-    from server.core.hashing import sha256_value
     from server.identity.api.models import _SnapshotMemoryRow
     from server.settings import settings
 
@@ -651,30 +650,6 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
     value = '"captured"'
     value_json = "{}"
     content_sha256 = "ab" * 32
-    origin_record = {
-        memory_id: {
-            "origin": "codex",
-            "row_hash": sha256_value(
-                {
-                    "memory_key": "captured",
-                    "content_sha256": content_sha256,
-                    "value": value,
-                    "value_json": value_json,
-                    "agent": "agent",
-                    "user_id": "-",
-                    "session_id": "-",
-                }
-            ),
-        }
-    }
-    query_one = ch.query_one
-
-    async def snapshot_lookup(sql: str, params: Any = None, **kwargs: Any) -> Any:
-        if "FROM loom.namespace_snapshots" in sql:
-            return {"captured_origin_map": json.dumps(origin_record)}
-        return await query_one(sql, params, **kwargs)
-
-    ch.query_one = snapshot_lookup  # type: ignore[method-assign]
     inp = _restore_input()
     memory = _SnapshotMemoryRow(
         memory_id=memory_id,
@@ -684,6 +659,7 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
         run_id="-",
         memory_key="captured",
         memory_type="semantic",
+        capture_origin="codex",
         value=value,
         value_json=value_json,
         content_sha256=content_sha256,
@@ -691,7 +667,7 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
         source_trace="",
         pinned=False,
     )
-    payload = inp.payload.model_copy(update={"memories": [memory], "memory_count": 1})
+    payload = _capture_payload(inp.payload.model_copy(update={"memories": [memory]}))
 
     request = inp.model_copy(
         update={"payload": payload, "rebind_agent": "other" if scenario == "new_rebind" else None}
@@ -700,6 +676,7 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
 
         async def insert(rows, **kwargs):
             await kwargs["before_write"]()
+            assert kwargs["capture_sources"][0]["memory_key"] == memory.memory_key
             if scenario == "new":
                 assert (
                     ch.rows_for("loom.namespaces")[0]["default_conflict_policy"] == "manual_review"
@@ -722,6 +699,18 @@ async def test_restore_of_authenticated_capture_waits_for_every_resolver(
 
 
 # ------------------------------------------------- recoverable batch boundaries
+
+
+def _capture_payload(payload: NamespaceSnapshotOutput) -> NamespaceSnapshotOutput:
+    from server.settings import settings
+
+    memories = [row.model_copy(update={"capture_origin": "codex"}) for row in payload.memories]
+    proof = namespace_snapshot._captured_proof(
+        payload.org, payload.source_namespace, payload.snapshot_id, memories, str(settings.jwt_secret)
+    )
+    return payload.model_copy(
+        update={"memories": memories, "memory_count": len(memories), "capture_proof": proof}
+    )
 
 
 @pytest.mark.asyncio
@@ -754,7 +743,6 @@ async def test_restore_creator_can_finish_grant_after_namespace_insert(wire, mon
 @pytest.fixture
 def resumable_restore(wire, monkeypatch):
     from server.identity.api.models import _SnapshotMemoryRow
-    from server.memory.app import snapshot_rows
     from server.settings import settings
 
     install, grants = wire
@@ -786,25 +774,7 @@ def resumable_restore(wire, monkeypatch):
             "memory_count": 3,
         }
     )
-    query = ch.query_one
-
-    async def query_one(sql: str, params: Any = None, **kwargs: Any) -> Any:
-        if "FROM loom.namespace_snapshots" in sql:
-            return {
-                "captured_origin_map": json.dumps(
-                    {
-                        str(memory.memory_id): {
-                            "origin": "codex",
-                            "row_hash": snapshot_rows.capture_snapshot_hash(memory),
-                        }
-                        for memory in payload.memories
-                    }
-                )
-            }
-        return await query(sql, params, **kwargs)
-
-    ch.query_one = query_one  # type: ignore[method-assign]
-    return ch, inp.model_copy(update={"payload": payload})
+    return ch, inp.model_copy(update={"payload": _capture_payload(payload)})
 
 
 @pytest.mark.asyncio
@@ -829,7 +799,7 @@ async def test_captured_restore_claims_each_batch_separately(
             assert now - entered < 20
             claims.append((entered, now))
 
-    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any, **_kw: Any) -> None:
         await before_write()
         nonlocal now
         assert held and len(rows) == 1 and rows[0]["capture_origin"] == "codex"
@@ -846,7 +816,7 @@ async def test_captured_restore_claims_each_batch_separately(
     assert now == 24
     assert [(start, end) for start, end in claims if end > start] == [(0, 8), (8, 16), (16, 24)]
     assert result.restored and result.counts["memories"] == 3
-    assert len(ch.rows_for("loom.namespace_grants")) == 1
+    assert ch.rows_for("loom.namespace_grants") == []
 
 
 @pytest.mark.asyncio
@@ -890,7 +860,7 @@ async def test_restore_recovers_only_its_committed_versions(
         monkeypatch.setattr(namespace_snapshot.memory_snapshot, "without_erased", no_erasure)
         monkeypatch.setattr(namespace_snapshot.memory_snapshot, "publication_pending", not_pending)
 
-    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any, **_kw: Any) -> None:
         (row,) = rows
         sends.append(row["memory_key"])
         lost_reply = sends == ["key-0", "key-1"]
@@ -927,7 +897,7 @@ async def test_restore_recovers_only_its_committed_versions(
         "grants": 0,
         "erased_skipped": 0,
     }
-    assert len(ch.rows_for("loom.namespace_grants")) == 1
+    assert ch.rows_for("loom.namespace_grants") == []
     assert not (await namespace_snapshot.handle_namespace_restore(inp)).restored
     with pytest.raises(PreconditionFailedError, match="different restore payload"):
         await namespace_snapshot.handle_namespace_restore(
@@ -942,7 +912,7 @@ async def test_erasure_removing_an_unacknowledged_receipt_prevents_replay(
     ch, inp = resumable_restore
     sends: list[str] = []
 
-    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any, **_kw: Any) -> None:
         await before_write()
         sends.extend(r["memory_key"] for r in rows)
         await ch.insert("loom.memory", rows)
@@ -973,7 +943,7 @@ async def test_two_retries_share_batch_checkpoints(resumable_restore, monkeypatc
         async with lock:
             yield
 
-    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any, **_kw: Any) -> None:
         await before_write()
         await ch.insert("loom.memory", rows)
 
@@ -999,7 +969,7 @@ async def test_clickhouse_checkpoint_does_not_skip_pending_embeddings(
     ch, inp = resumable_restore
     queued: list[str] = []
 
-    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any, **_kw: Any) -> None:
         await before_write()
         await ch.insert("loom.memory", rows)
 
@@ -1026,7 +996,7 @@ async def test_clickhouse_checkpoint_does_not_skip_pending_embeddings(
 async def test_later_capture_batch_rechecks_target_policy(resumable_restore, monkeypatch) -> None:
     ch, inp = resumable_restore
 
-    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any, **_kw: Any) -> None:
         await before_write()
         await ch.insert("loom.memory", rows)
 
@@ -1066,7 +1036,7 @@ async def test_restore_rechecks_suite_holds_before_admitting_each_batch(
             },
         )
 
-    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+    async def commit(rows: Any, *, ch: Any, before_write: Any, **_kw: Any) -> None:
         await before_write()
         await ch.insert("loom.memory", rows)
 
@@ -1125,7 +1095,7 @@ def _held_restore(wire: Any, monkeypatch: pytest.MonkeyPatch, **memory: Any) -> 
     written: list[int] = []
     audited: list[dict[str, Any]] = []
 
-    async def _insert(rows: Any, *, ch: Any, before_write: Any) -> None:
+    async def _insert(rows: Any, *, ch: Any, before_write: Any, **_kw: Any) -> None:
         await before_write()
         written.append(len(rows))
 

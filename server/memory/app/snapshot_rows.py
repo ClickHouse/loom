@@ -19,7 +19,7 @@ import server.memory.store as store
 from server.core import pg, pg_lease, usage_counters
 from server.core.datetimes import fits_datetime_column
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, sha256_value, sha256_value_json
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import suite_holds
 from server.memory.domain.delete_marks import copied_trace
@@ -135,41 +135,47 @@ def snapshot_fields(r: Mapping[str, Any], keep: Container[str]) -> dict[str, Any
     return data
 
 
-def capture_snapshot_hash(memory: Any) -> str:
-    """Bind trusted capture provenance to the snapshot's content and identity."""
-    from server.core.hashing import sha256_value
-
+def capture_snapshot_hash(row: Mapping[str, Any]) -> str:
+    """Bind a proof to an exact source revision, including both stored forms of the value."""
+    value_json = row.get("value_json") or "{}"
     return sha256_value(
-        {
-            "memory_key": str(memory.memory_key),
-            "content_sha256": str(memory.content_sha256 or ""),
-            "value": str(memory.value or ""),
-            "value_json": str(memory.value_json or "{}"),
-            "agent": str(memory.agent),
-            "user_id": str(memory.user_id),
-            "session_id": str(memory.session_id),
-        }
+        [
+            str(row["memory_id"]),
+            int(row.get("version") or 0),
+            row["agent"],
+            row["user_id"],
+            row["session_id"],
+            row["memory_key"],
+            row.get("capture_origin") or "",
+            hash_text(row.get("content_sha256") or ""),
+            sha256_value_json(str(row.get("value") or "")),
+            sha256_value(value_json)
+            if isinstance(value_json, dict)
+            else sha256_value_json(value_json),
+        ]
     )
 
 
-def authenticated_capture_origins(memories: Sequence[Any], origins: Mapping[str, Any]) -> list[Any]:
-    """Apply only server-recorded capture provenance; restore payload values are untrusted."""
-
-    def authenticated(memory: Any) -> str:
-        record = origins.get(str(memory.memory_id))
-        if not isinstance(record, Mapping):
-            return ""
-        origin = record.get("origin")
-        digest = capture_snapshot_hash(memory)
-        return (
-            str(origin)
-            if origin in {"claude-code", "codex"} and digest == record.get("row_hash")
-            else ""
-        )
-
-    return [
-        memory.model_copy(update={"capture_origin": authenticated(memory)}) for memory in memories
-    ]
+async def _verify_capture_sources(
+    sources: Sequence[Mapping[str, Any]], *, ch: Any, conn: Any
+) -> None:
+    """Read the original heads while the destination commit holds their erasure fences."""
+    if not sources:
+        return
+    keys = sorted({identity_key(row) for row in sources})
+    if conn is None:
+        live = await store.memory_rows_by_identity_keys(keys, ch=ch, sequential=True)
+        heads = {key: {**head.model_dump(), "value": head.value_text} for key, head in live.items()}
+    else:
+        heads = await pg_memory.heads_on_connection(conn, keys)
+    for source in sources:
+        head = heads.get(identity_key(source))
+        if (
+            head is None
+            or head.get("tombstoned_at") is not None
+            or capture_snapshot_hash(head) != capture_snapshot_hash(source)
+        ):
+            raise PreconditionFailedError("The captured snapshot source is no longer verifiable")
 
 
 def restore_rows(
@@ -289,19 +295,29 @@ async def commit_restore_batch(
     *,
     ch: Any,
     before_write: Callable[[Any], Awaitable[None]],
+    capture_sources: Sequence[Mapping[str, Any]] = (),
 ) -> pg_memory.Committed | None:
     """Commit one restore batch. PostgreSQL publication runs after the namespace claim."""
     from server.memory.app import blacklist_guard
     from server.memory.store import pg_publish
 
     policy = await blacklist_guard.enforce_rows(rows)
+
+    async def admitted(conn: Any = None) -> None:
+        await _verify_capture_sources(capture_sources, ch=ch, conn=conn)
+        await before_write(conn)
+
     if not pg.enabled():
-        await store.insert_memory_versions(rows, ch=ch, before_send=lambda: before_write(None))
+        await store.insert_memory_versions(
+            rows, ch=ch, before_send=admitted, source_rows=capture_sources
+        )
         return None
     store.check_memory_rows(rows)
     try:
         return await pg_publish.commit(
-            rows, admission=pg_memory.Admission(generations=policy), before_commit=before_write
+            rows,
+            admission=pg_memory.Admission(generations=policy, source_rows=capture_sources),
+            before_commit=admitted,
         )
     except pg_memory.AdmissionMoved:
         raise pg_memory.AdmissionContendedError(

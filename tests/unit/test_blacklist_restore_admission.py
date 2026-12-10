@@ -1,6 +1,5 @@
 """Restoration admission follows its own grant writes and keeps rollback reads bounded."""
 
-import json
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -12,13 +11,14 @@ from fastapi import HTTPException
 
 from server.core import ch as ch_module
 from server.core import grant_cache, pg
-from server.core.hashing import sha256_value
 from server.identity.api.models import NamespaceRestoreInput, NamespaceSnapshotOutput
 from server.identity.app import namespace_snapshot as namespaces
 from server.memory import store
 from server.memory.app import blacklist_guard, namespace_rollback
 from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.store import pg_memory, pg_publish
+from server.memory.store.rows import identity_key
+from server.settings import settings
 from tests.unit.test_blacklist_restore_paths import row
 
 
@@ -83,11 +83,14 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
         if wanted.get(("o", "*"), generation) != generation:
             raise pg_memory.AdmissionMoved({("o", "*"): generation})
         if (before := kwargs.get("before_commit")) is not None:
-            await before(None)
+            await before(SimpleNamespace())
         committed.extend(rows)
         return SimpleNamespace()
 
     memory = namespaces.snapshot_memory_row(store.build_memory_version_row(row("allowed")))
+    if captured:
+        memory = memory.model_copy(update={"capture_origin": "codex"})
+    source = {**memory.model_dump(), "org": "o", "namespace": "source"}
 
     async def query_one(sql, **kwargs):
         if "FROM loom.namespaces" in sql:
@@ -108,23 +111,6 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
                 ),
                 None,
             )
-        if captured and "FROM loom.namespace_snapshots" in sql:
-            digest = sha256_value(
-                {
-                    "memory_key": memory.memory_key,
-                    "content_sha256": memory.content_sha256 or "",
-                    "value": memory.value,
-                    "value_json": memory.value_json or "{}",
-                    "agent": memory.agent,
-                    "user_id": memory.user_id,
-                    "session_id": memory.session_id,
-                }
-            )
-            return {
-                "captured_origin_map": json.dumps(
-                    {memory.memory_id: {"origin": "codex", "row_hash": digest}}
-                )
-            }
         return None
 
     ch = SimpleNamespace(query_one=query_one, insert=AsyncMock())
@@ -133,6 +119,9 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
     monkeypatch.setattr(pg, "bump_policy", bump)
     monkeypatch.setattr(pg_memory, "policy_generations", generations)
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
+    monkeypatch.setattr(
+        pg_memory, "heads_on_connection", AsyncMock(return_value={identity_key(source): source})
+    )
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "_cache", [])
@@ -166,6 +155,9 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(
         types=[],
         grants=[],
         audit_tail=[],
+    )
+    payload.capture_proof = namespaces._captured_proof(
+        "o", "source", payload.snapshot_id, payload.memories, str(settings.jwt_secret)
     )
     call = namespaces.handle_namespace_restore(
         NamespaceRestoreInput(org="o", target_namespace="n", payload=payload)

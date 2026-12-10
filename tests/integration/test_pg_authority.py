@@ -7293,9 +7293,10 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     memory to ClickHouse and leaves nothing owed."""
     from server.core import pg
     from server.core.ch import get_client
-    from server.identity.api.models import NamespaceSnapshotOutput, _SnapshotMemoryRow
+    from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows
     from server.memory.app.pg_delivery import deliver_namespace
+    from server.memory.store import insert_memory_versions, pg_publish
     from server.settings import settings
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -7328,22 +7329,49 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
         )
         for i in range(5)
     ]
-    payload = NamespaceSnapshotOutput(
-        snapshot_id=str(uuid.uuid4()),
-        org=org,
-        source_namespace=ns,
-        created_at=datetime.now(UTC),
-        memory_count=len(memories),
-        type_count=0,
-        grant_count=0,
-        audit_tail_count=0,
-        include_embeddings=False,
-        memories=memories,
-        types=[],
-        grants=[],
-        audit_tail=[],
+    source = f"{ns}-source"
+    registered_source = await call(
+        "namespace.register",
+        {
+            "namespace": source,
+            "owner_email": "w@example.com",
+            "default_conflict_policy": "manual_review",
+        },
     )
-    from server.memory.store import pg_publish
+    assert registered_source.status_code == 200, registered_source.text
+    source_rows = snapshot_rows.restore_rows(
+        memories,
+        org=org,
+        target_namespace=source,
+        rebind_agent=None,
+        version_base=time.time_ns(),
+        actor="human:w@example.com",
+    )
+    await insert_memory_versions(source_rows, publish_now=False)
+    snapshot = await call("namespace.snapshot", {"namespace": source, "include_audit_tail_n": 0})
+    assert snapshot.status_code == 200, snapshot.text
+    payload = snapshot.json()
+    assert payload["capture_proof"] and payload["memory_count"] == len(memories)
+    ledger = ch_client.query(
+        "SELECT captured_count FROM loom.namespace_snapshots "
+        "WHERE org = {o:String} AND snapshot_id = {id:UUID}",
+        parameters={"o": org, "id": payload["snapshot_id"]},
+    ).result_rows
+    assert ledger == [(len(memories),)]
+    assert not ch_client.query(
+        "SELECT name FROM system.columns WHERE database = 'loom' "
+        "AND table = 'namespace_snapshots' AND name = 'captured_origin_map'"
+    ).result_rows
+
+    verify = snapshot_rows._verify_capture_sources
+
+    async def _verify_while_locked(rows: Any, **kwargs: Any) -> None:
+        for namespace in sorted((source, ns)):
+            name = json.dumps(["namespace", org, namespace], separators=(",", ":"))
+            assert not await pg_conn.fetchval(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))", name
+            )
+        await verify(rows, **kwargs)
 
     real = pg_publish.insert_memory_versions
     failed: list[int] = []
@@ -7366,33 +7394,13 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
 
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
     monkeypatch.setattr(pg_publish, "insert_memory_versions", _refused_once)
+    monkeypatch.setattr(snapshot_rows, "_verify_capture_sources", _verify_while_locked)
     ch = get_client()
     await ch.connect()
     try:
-        await ch.insert(
-            "loom.namespace_snapshots",
-            [
-                {
-                    "org": org,
-                    "source_namespace": ns,
-                    "snapshot_id": payload.snapshot_id,
-                    "created_at": payload.created_at,
-                    "captured_origin_map": json.dumps(
-                        {
-                            str(memory.memory_id): {
-                                "origin": "codex",
-                                "row_hash": snapshot_rows.capture_snapshot_hash(memory),
-                            }
-                            for memory in memories
-                        }
-                    ),
-                }
-            ],
-            settings={"async_insert": 0},
-        )
         response = await call(
             "namespace.restore",
-            {"target_namespace": ns, "payload": payload.model_dump(mode="json")},
+            {"target_namespace": ns, "payload": payload},
         )
         assert response.status_code == 200, response.text
         assert response.json()["publication_pending"] is True
@@ -7433,6 +7441,22 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ).result_rows
     assert landed[0][0] == 5
     await assert_policy_protected()
+    monkeypatch.setattr(snapshot_rows, "_verify_capture_sources", verify)
+    erased = await call(
+        "erasure.request", {"scope_type": "namespace", "scope_value": source, "requester": "t"}
+    )
+    assert erased.json()["status"] == "completed", erased.text
+    after = f"{ns}-after"
+    retry = await call("namespace.restore", {"target_namespace": after, "payload": payload})
+    assert retry.status_code in {412, 422}, retry.text
+    assert (
+        await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+            org,
+            after,
+        )
+        == 0
+    )
 
 
 @pytest.mark.parametrize(

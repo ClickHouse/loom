@@ -3199,7 +3199,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks the fleet gate and that it writes nothing, and the mixed-version gate does
      not check this rule.
 
-174. **Captured-memory provenance** (migration `175_captured_conflict_provenance.sql`): a
+174. **Captured-memory provenance** (migration `176_captured_conflict_provenance.sql`): a
      captured service-account token is issued only when every live replica advertises the
      resolver capability and its namespace uses `manual_review` as the general conflict
      policy. Captured writes check the live capability again, so a mixed rollout pauses them.
@@ -3214,13 +3214,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      separate captured policy. `tests/unit/test_provenance.py` covers credential validation and
      the live resolver gate.
 
-175. **Recoverable namespace restore** (migration `176_namespace_restore_progress.sql`):
+175. **Recoverable namespace restore** (migration `177_namespace_restore_progress.sql`):
      a restore checks the fleet for the batch protocol before preparing a target and
      before writing each batch. Builds without the protocol can still finish requests
      they already accepted, so prepare and retry after they have drained. The mutation
      marker on a memory version is internal. An older row builder does not write it,
      and a later version cannot serve as evidence of the restore's exact version.
      Keep the journal and authoritative revisions together when recovering a deployment.
+     The snapshot ledger keeps counts. A captured snapshot carries its proof in the
+     exported payload. Restore checks the original heads under the source and destination
+     refusal fences. ClickHouse holds the Keeper fences through the admitted insert.
+     PostgreSQL holds the advisory scope locks and the source heads on the destination
+     transaction through commit. A captured revision that changed or was erased can no
+     longer authorize a new restore batch. A PostgreSQL delivery can still publish a
+     restore committed before source-only erasure, subject to the destination's refusal
+     checks.
 
 ## What checks them
 

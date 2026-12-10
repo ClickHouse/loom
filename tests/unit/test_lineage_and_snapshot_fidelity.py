@@ -111,63 +111,22 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
     assert out["content_sha256"] == "ab" * 32 and out["tags"] == ["t"] and out["version"] == 7
 
 
-def test_restore_replaces_payload_capture_origin_with_snapshot_record() -> None:
-    from server.core.hashing import sha256_value
-    from server.memory.app.snapshot_rows import authenticated_capture_origins
-
-    row = _SnapshotMemoryRow(
-        memory_id="55555555-5555-5555-5555-555555555555",
-        agent="a",
-        user_id="-",
-        session_id="-",
-        run_id="-",
-        memory_key="k",
-        memory_type="semantic",
-        value='"v"',
-        confidence=1.0,
-        source_trace="",
-        pinned=False,
-        capture_origin="codex",
-    )
-    source = {
-        "memory_key": "k",
-        "content_sha256": "",
-        "value": row.value,
-        "value_json": row.value_json,
-        "agent": "a",
-        "user_id": "-",
-        "session_id": "-",
-    }
-    record = {"origin": "claude-code", "row_hash": sha256_value(source)}
-    assert authenticated_capture_origins([row], {})[0].capture_origin == ""
-    assert (
-        authenticated_capture_origins([row], {row.memory_id: record})[0].capture_origin
-        == "claude-code"
-    )
-    changed = row.model_copy(update={"value": '"caller changed this"'})
-    assert authenticated_capture_origins([changed], {row.memory_id: record})[0].capture_origin == ""
-    renamed = row.model_copy(update={"memory_key": "another-key"})
-    assert authenticated_capture_origins([renamed], {row.memory_id: record})[0].capture_origin == ""
-    del source["memory_key"]
-    legacy = {**record, "row_hash": sha256_value(source)}
-    assert authenticated_capture_origins([row], {row.memory_id: legacy})[0].capture_origin == ""
-
-
 @pytest.mark.parametrize(
-    ("changes", "rebind", "expected"),
+    "changes",
     [
-        ({}, None, "codex"),
-        ({"agent": "other"}, None, ""),
-        ({"user_id": "other"}, None, ""),
-        ({"session_id": "other"}, None, ""),
-        ({"user_id": "other", "session_id": "other"}, None, ""),
-        ({"value": '"changed"'}, None, ""),
-        ({}, "other", ""),
+        {"agent": "other"},
+        {"user_id": "other"},
+        {"session_id": "other"},
+        {"memory_key": "another-key"},
+        {"value": '"changed"'},
+        {"value_json": '{"changed":true}'},
+        {"capture_origin": "claude-code"},
+        {"capture_origin": ""},
+        {"version": 99},
     ],
 )
-def test_restore_capture_provenance_tracks_original_identity(changes, rebind, expected) -> None:
-    from server.core.hashing import sha256_value
-    from server.memory.app.snapshot_rows import authenticated_capture_origins, restore_rows
+def test_capture_proof_authenticates_the_original_revision(changes) -> None:
+    from server.identity.app.namespace_snapshot import _captured_proof
 
     row = _SnapshotMemoryRow(
         memory_id="55555555-5555-5555-5555-555555555555",
@@ -183,31 +142,13 @@ def test_restore_capture_provenance_tracks_original_identity(changes, rebind, ex
         pinned=False,
         capture_origin="codex",
     )
-    record = {
-        "origin": "codex",
-        "row_hash": sha256_value(
-            {
-                "memory_key": row.memory_key,
-                "content_sha256": "",
-                "value": row.value,
-                "value_json": row.value_json,
-                "agent": "a",
-                "user_id": "u",
-                "session_id": "s",
-            }
-        ),
-    }
-    payload = row.model_copy(update=changes)
-    (trusted,) = authenticated_capture_origins([payload], {row.memory_id: record})
-    (restored,) = restore_rows(
-        [trusted],
-        org="o",
-        target_namespace="n",
-        rebind_agent=rebind,
-        version_base=7,
-        actor="human:restorer",
+    proof = _captured_proof("o", "n", "snapshot", [row], "secret")
+    assert proof
+    assert proof != _captured_proof(
+        "o", "n", "snapshot", [row.model_copy(update=changes)], "secret"
     )
-    assert restored["capture_origin"] == expected
+    assert proof != _captured_proof("o", "other", "snapshot", [row], "secret")
+    assert proof != _captured_proof("o", "n", "other-snapshot", [row], "secret")
 
 
 def test_a_restored_row_drops_a_copy_rules_marker() -> None:

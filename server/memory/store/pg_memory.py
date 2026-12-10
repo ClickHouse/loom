@@ -345,6 +345,9 @@ class Admission:
     sources: Sequence[tuple[str, int]] = ()
     # The sources must still be their keys' live heads (a merge's), not old revisions.
     live_sources: bool = False
+    # Sources of authenticated copies, including sources in another namespace. Lock
+    # their refusal scopes and heads with the writes before rechecking the proof.
+    source_rows: Sequence[Mapping[str, Any]] = ()
 
 
 @dataclass
@@ -926,7 +929,13 @@ async def commit_versions(
     sparse = [sparse_row(r) for r in stored]
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored)
-    check_keys = sorted(set(keys) | set(admission.head_keys if admission is not None else ()))
+    source_rows = admission.source_rows if admission is not None else ()
+    guarded_rows = [*stored, *source_rows]
+    check_keys = sorted(
+        set(keys)
+        | set(admission.head_keys if admission is not None else ())
+        | {identity_key(row) for row in source_rows}
+    )
     # Before the transaction: no row lock is held across the read of the suites. The
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
@@ -934,7 +943,7 @@ async def commit_versions(
         from server.memory.store import refusals
 
         # It also bounds this transaction's later lock waits.
-        await refusals.lock_postgres(conn, stored, forgetting=refuse_values)
+        await refusals.lock_postgres(conn, guarded_rows, forgetting=refuse_values)
         if admission is not None:
             await check_policy(
                 conn, {s: g for s, g in admission.generations.items() if s not in per_scope}
@@ -942,7 +951,7 @@ async def commit_versions(
         # Before _BUMP, so the namespace's commits do not queue behind these reads; the
         # refusal locks taken above order them (storage-authority.md, "The write path").
         await _refuse_stale_rows(conn, stored, admission)
-        await refusals.check_postgres(conn, stored)
+        await refusals.check_postgres(conn, guarded_rows)
         bumped = await conn.fetch(
             _BUMP, [s[0] for s in scopes], [s[1] for s in scopes], [per_scope[s] for s in scopes]
         )
