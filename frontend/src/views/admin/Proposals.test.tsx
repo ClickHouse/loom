@@ -2406,6 +2406,13 @@ describe("more pages of proposals", () => {
   const more = () => screen.getByRole("button", { name: "Load more" });
   const keys = () => screen.getAllByRole("button", { name: /^key_\d+$/ }).map((b) => b.textContent);
   const CUT = "More proposals wait. This deployment lists only the first page for now.";
+  const opinion = (memory_id: string, title = "Does not fit, the server says"): CuratorOpinion => ({
+    memory_id,
+    verdict: { code: "does_not_fit", title },
+    reason: { code: "not_durable", title: "True for one task only" },
+  });
+  const line = (key: string) =>
+    within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).queryByTestId("proposal-opinion");
 
   /** Renders the panel over a first page of `rows` that counts `total` and carries `cursor`. */
   async function firstPage(rows: MemoryProposal[], total: number, cursor: string) {
@@ -2523,13 +2530,6 @@ describe("more pages of proposals", () => {
   it("the opinions of a second page are read in their own call", async () => {
     // Fails when the read after Load more names every listed row, which passes the 100
     // ids one call takes, or when its answer replaces the first page's lines.
-    const opinion = (memory_id: string): CuratorOpinion => ({
-      memory_id,
-      verdict: { code: "does_not_fit", title: "Does not fit, the server says" },
-      reason: { code: "not_durable", title: "True for one task only" },
-    });
-    const line = (key: string) =>
-      within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).queryByTestId("proposal-opinion");
     vi.mocked(curatorStatus)
       .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
       .mockResolvedValueOnce({ opinions: { items: [opinion("m3")] } });
@@ -2548,5 +2548,43 @@ describe("more pages of proposals", () => {
     expect(line("key_1")).not.toBeNull();
     expect(line("key_2")).toBeNull();
     expect(line("key_4")).toBeNull();
+  });
+
+  type Opinions = Awaited<ReturnType<typeof curatorStatus>>;
+  it.each<[string, Opinions | Error]>([
+    ["fails", new Error("no answer")],
+    ["answers", { opinions: { items: [opinion("m3", "Fits, the server said before")] } }],
+  ])("an appended page's opinions read that %s after a decision changes no line", async (_how, late) => {
+    // Fails when the first page read again leaves the opinions read of a page appended
+    // before the last one out: its answer clears or replaces the line of a row that the
+    // decision moved onto the first page.
+    let settle: () => void = () => {};
+    const second = new Promise<Opinions>((resolve, reject) => {
+      settle = () => (late instanceof Error ? reject(late) : resolve(late));
+    });
+    // The read for the second page stays out; a read that names m3 after it answers for m3.
+    vi.mocked(curatorStatus).mockImplementation((_scope, asked) =>
+      asked.memoryIds?.join() === "m3,m4"
+        ? second
+        : Promise.resolve({ opinions: { items: asked.memoryIds?.includes("m3") ? [opinion("m3")] : [] } }),
+    );
+    await firstPage([row(1), row(2)], 6, "c1");
+    nextPage([row(3), row(4)], "c2");
+    await userEvent.click(more());
+    await screen.findByText("key_4");
+    nextPage([row(5), row(6)]);
+    await userEvent.click(more());
+    await screen.findByText("key_6");
+
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [row(2), row(3)], total: 5, next_cursor: "c9" });
+    await open("key_1");
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(line("key_3")).not.toBeNull());
+
+    await act(async () => {
+      settle();
+      await second.catch(() => {});
+    });
+    expect(line("key_3")).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
   });
 });

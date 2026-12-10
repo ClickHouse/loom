@@ -142,7 +142,8 @@ export function ProposalsPanel() {
   // A Load more answer came from a server that ignored the cursor.
   const [cursorIgnored, setCursorIgnored] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  // The Load more read that is out, which the next first page abandons.
+  // Aborts what Load more read for the rows listed, each page and its opinions: the next
+  // first page abandons them all.
   const moreRead = useRef<AbortController | null>(null);
   // Whether the list answer says the server could not read the suite checks.
   const [unreadChecks, setUnreadChecks] = useState(false);
@@ -244,6 +245,7 @@ export function ProposalsPanel() {
       setError(null);
       setReading(true);
       moreRead.current?.abort();
+      moreRead.current = null;
       setLoadingMore(false);
       listProposals(scope, { order, signal })
         .then((r) => {
@@ -291,8 +293,8 @@ export function ProposalsPanel() {
   // cursor on screen is the one that read is about to replace.
   const loadMore = async () => {
     if (!cursor || loadingMore || reading) return;
-    const ctl = new AbortController();
-    moreRead.current = ctl;
+    moreRead.current ??= new AbortController();
+    const ctl = moreRead.current;
     markShown((rows ?? []).map((p) => p.memory_id));
     setLoadingMore(true);
     try {
