@@ -80,8 +80,10 @@ export interface ReportProblemProps {
   read: { write: ReviewedWrite };
   /** The user and session of a memory row that is not the namespace's shared one. */
   owner?: { user_id: string; session_id: string };
-  /** A report from a run's read list: the run's id, and the revisions the run read. */
-  run?: { id: string; read: readonly string[] };
+  /** A report from a run's read list: the run's id, and the revisions the run read. `read`
+   *  is null when a read is on record without its version: the record then cannot show
+   *  that the item changed. */
+  run?: { id: string; read: readonly string[] | null };
   onClose: () => void;
 }
 
@@ -283,7 +285,7 @@ export function ReportProblemDialog({ place, target, name, read, owner, run, onC
           <>
             {run && now && (
               <p className="m-0 text-sm text-text-muted">
-                {run.read.includes(now.revision) ? AS_NOW : `${AS_NOW} ${CHANGED_SINCE_RUN}`}
+                {run.read && !run.read.includes(now.revision) ? `${AS_NOW} ${CHANGED_SINCE_RUN}` : AS_NOW}
               </p>
             )}
             <ChoiceGroup<Kind | "">

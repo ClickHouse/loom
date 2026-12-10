@@ -557,10 +557,13 @@ writer of that namespace. What names the revision depends on where the dialog op
 A memory's version is sent as the decimal text the read served and never passes through a
 number. From a run's read list the dialog says that the report is about the item as it
 reads now, and that the item changed since the run read it when the revision it read is
-not among those the run was served: the read record holds no `doc_id`, and for a shared
-copy it holds the copy's version, so the record cannot name what a report is about. A
-row with no revision listed, and a row that is neither a memory nor a document, offers no
-report. An item that the read no longer finds shows that it is gone and files nothing.
+not among those the run was served. It says the first alone when a read of the item is on
+record without its version, since that read may be of the revision the item has now. The
+report names the item as it reads now because the read record holds no `doc_id`, and for
+a shared copy it holds the copy's version, so the record cannot name what a report is
+about. A row with no revision listed, and a row that is neither a memory nor a document,
+offers no report. An item that the read no longer finds shows that it is gone and files
+nothing.
 
 The dialog sends an `Idempotency-Key` that it keeps for as long as the words stay the
 same, so a second press and a retry after a failure file nothing more; other words take

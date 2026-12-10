@@ -409,7 +409,15 @@ function itemRow(item: Placed, home: string, elsewhere: boolean, text: boolean, 
  *  the revision it has now, with the run's id and the revisions the run read. A memory is
  *  read under every agent, as its chip opens it. */
 function ReportItem({ item, run }: { item: Placed; run: Run }) {
-  const read = useMemo(() => item.revisions.flatMap((revision) => revision.versions), [item.revisions]);
+  // A revision on record without its version may be the one the item has now: the list
+  // then hands over no revisions, and the dialog does not say that the item changed.
+  const read = useMemo(
+    () =>
+      item.revisions.some((revision) => revision.versions.length === 0)
+        ? null
+        : item.revisions.flatMap((revision) => revision.versions),
+    [item.revisions],
+  );
   return (
     <ReportProblemButton
       place={{ org: run.org, namespace: item.namespace }}

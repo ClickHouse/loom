@@ -250,8 +250,9 @@ Each memory and document row with a revision listed offers **Report a problem…
 files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace
 that holds it, with the run's id. The report is about the item as it reads now, not the
 revision the run was served: the dialog reads the item, sends the revision it has now,
-and says when that revision is not among those the run read. A row with no revision
-listed and a skill's row offer no report, and an item that is gone files none.
+and says when that revision is not among those the run read, unless a read of the item
+is on record without its version. A row with no revision listed and a skill's row offer
+no report, and an item that is gone files none.
 
 ### What is listed
 

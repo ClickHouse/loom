@@ -842,6 +842,14 @@ describe("RunReliance", () => {
       await report("deploy_window");
       expect(await screen.findByText(AS_NOW)).toBeVisible();
       expect(screen.queryByText(SINCE, { exact: false })).toBeNull();
+      cleanup();
+
+      // A read on record without its version may be of the revision the item has now.
+      getRunReliance.mockResolvedValue(answer([item({ revisions: [{ versions: [] }, { versions: [V1] }] })]));
+      render(<RunReliance identity={identity} runId="r1" />);
+      await report("deploy_window");
+      expect(await screen.findByText(AS_NOW)).toBeVisible();
+      expect(screen.queryByText(SINCE, { exact: false })).toBeNull();
     });
 
     // Fails when a report is offered where it could name no revision of a memory or document.
