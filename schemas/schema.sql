@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 221 tables + 5 views + 21 materialized views.
+-- Counts: 222 tables + 5 views + 22 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (221)
+-- Tables (222)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -860,6 +860,17 @@ CREATE TABLE IF NOT EXISTS loom.code_edges
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)
 SETTINGS index_granularity = 1024, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild', non_replicated_deduplication_window = 1000;
+
+-- loom.code_file_corpus_revision
+CREATE TABLE IF NOT EXISTS loom.code_file_corpus_revision
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `revision` AggregateFunction(count)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (org, namespace)
+SETTINGS allow_dimensions_outside_sorting_key = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.code_files
 CREATE TABLE IF NOT EXISTS loom.code_files
@@ -5930,7 +5941,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (21)
+-- Materialized views (22)
 -- ======================================================================
 
 -- loom.agent_cost_rollup_refresh
@@ -6295,6 +6306,22 @@ AS SELECT
     version
 FROM loom.code_chunks
 WHERE (lexemes != '') AND (tombstoned_at IS NULL);
+
+-- loom.code_file_corpus_revision_mv
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.code_file_corpus_revision_mv TO loom.code_file_corpus_revision
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `revision` AggregateFunction(count)
+)
+AS SELECT
+    org,
+    namespace,
+    countState() AS revision
+FROM loom.code_files
+GROUP BY
+    org,
+    namespace;
 
 -- loom.code_symbol_ids_mv
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.code_symbol_ids_mv TO loom.code_symbol_ids
