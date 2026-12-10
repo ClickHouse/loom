@@ -12,10 +12,8 @@ dashboard. The one exception is a fetch of a skill by an inspector
 ([what gets none](#what-gets-none)). It records that the server built the answer, not
 that the client received it.
 
-Two other receipts describe a read and are not rows of this table: the read receipt the
-[outbound MCP source client](mcp-source-client.md) attaches to the evidence of one source
-read, which is kept in memory, and the `receipt` field of a `knowledge.query` answer,
-which names the snapshots the query read.
+One other receipt describes a read and is not a row of this table: the `receipt` field
+of a `knowledge.query` answer, which names the snapshots the query read.
 
 ```mermaid
 flowchart LR
