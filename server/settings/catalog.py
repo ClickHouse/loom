@@ -5916,10 +5916,11 @@ class RateLimitSettings(BaseModel):
     # Requests one org may have in flight at once, deployment-wide. Each
     # process holds its share (divided by replicas × web workers), never below
     # tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED.
-    # 0 = no cap.
+    # 0 = no cap. An org's own cap (/v1/admin/tenant_inflight.set) replaces it.
     tenant_max_concurrent_requests: int = Field(default=256, ge=0)
     # The fewest requests one org may have in flight in each process, whatever
-    # the share of tenant_max_concurrent_requests comes to.
+    # the share of tenant_max_concurrent_requests comes to. An org's own cap
+    # (/v1/admin/tenant_inflight.set) may be lower.
     tenant_min_in_flight_per_process: Annotated[int, LIVE] = Field(default=16, ge=1)
     # Held calls (task.watch, knowledge.download, assistant answers and moved
     # task.pull / task.updates long-polls) one org may have in flight at once,
