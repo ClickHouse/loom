@@ -141,6 +141,8 @@ def conninfo(name):
         key, _, value = pair.partition("=")
         info[unquote(key)] = unquote(value)
     info = {k: v for k, v in info.items() if v}
+    if "," in info.get("host", "") + info.get("port", ""):
+        sys.exit(f"{name} names more than one host")
     if any("\n" in v or "\r" in v for v in [*info, *info.values()]):
         sys.exit(f"{name} holds a line break")
     return info
@@ -156,12 +158,28 @@ def serving_addresses(dsn):
     url = urlsplit(dsn)
     if url.scheme not in ("postgres", "postgresql"):
         sys.exit("LOOM_PG_DSN is not a postgres:// or postgresql:// URI; fix it or unset it for the drill")
-    db = unquote(url.path.lstrip("/"))
+    hosts, ports = [], []
     for part in url.netloc.rpartition("@")[2].split(","):
         host, port = part, ""
         if ":" in part and not part.endswith("]"):  # not [ipv6] without a port
             host, _, port = part.rpartition(":")
-        yield unquote(host).strip("[]").lower(), port or "5432", db
+        hosts.append(unquote(host).strip("[]").lower())
+        ports.append(port)
+    db = unquote(url.path.lstrip("/"))
+    # As in conninfo, the query string overrides the netloc.
+    for pair in filter(None, url.query.split("&")):
+        key, _, value = pair.partition("=")
+        key, value = unquote(key), unquote(value)
+        if key == "host":
+            hosts = value.split(",")
+        elif key == "port":
+            ports = value.split(",")
+        elif key == "dbname":
+            db = value
+    if len(ports) == 1:  # one port serves every host
+        ports *= len(hosts)
+    for host, port in zip(hosts, ports):
+        yield host, port or "5432", db
 
 
 drill = conninfo("LOOM_PG_DRILL_DSN")

@@ -309,6 +309,7 @@ def test_a_dsn_without_a_password_leaves_libpq_the_inherited_one(sandbox: Path) 
         ),
         ({"LOOM_PG_DRILL_DSN": "host=copy dbname=cell"}, "is not a postgres:// or postgresql://"),
         ({"LOOM_PG_DRILL_DSN": "postgres://a:5432,b:5432/cell"}, "names more than one host"),
+        ({"LOOM_PG_DRILL_DSN": "postgres:///cell?host=a,b"}, "names more than one host"),
         ({"LOOM_PG_DRILL_DSN": "postgres://copy/cell?options=a%0Ab"}, "holds a line break"),
         ({"LOOM_PG_DRILL_DSN": "postgres://copy:5432"}, "names no database"),
         # Postgres cuts the scratch name at 63 bytes, back to the copy's own name.
@@ -338,17 +339,46 @@ def test_any_host_of_a_multi_host_serving_dsn_is_refused(sandbox: Path, serving:
 
 
 @pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql:///cell?host=/var/run/postgresql",
+        "postgres://db.example/cell?port=6432",
+        "postgres://db.example/?dbname=cell",
+    ],
+)
+def test_the_serving_dsn_pasted_with_its_address_in_the_query_is_refused(
+    sandbox: Path, dsn: str
+) -> None:
+    r = _drill(sandbox, "--postgres", LOOM_PG_DSN=dsn, LOOM_PG_DRILL_DSN=dsn)
+    assert r.returncode == 1
+    assert "names the host, port and database of LOOM_PG_DSN" in r.stderr
+    assert _pg_calls(sandbox) == []
+
+
+def test_a_query_host_list_of_the_serving_dsn_is_refused_on_any_host(sandbox: Path) -> None:
+    serving = "postgres:///cell?host=db.example,copy.example&port=5432,6432"
+    r = _drill(sandbox, "--postgres", LOOM_PG_DSN=serving)
+    assert r.returncode == 1
+    assert "names the host, port and database of LOOM_PG_DSN" in r.stderr
+
+
+@pytest.mark.parametrize(
     "serving",
     [
         "postgres://app:pw@a.example:5432,b.example:5432/cell?target_session_attrs=read-write",
         "postgres://app:pw@db.example:port/cell",
-        "postgres://app:pw@copy.example:6432/other",
     ],
 )
 def test_a_serving_dsn_the_strict_parser_refuses_does_not_block_the_drill(
     sandbox: Path, serving: str
 ) -> None:
     r = _drill(sandbox, "--postgres", LOOM_PG_DSN=serving)
+    assert r.returncode == 0, r.stderr
+    assert "every restored Postgres table matches the snapshot" in r.stdout
+
+
+def test_the_copys_server_with_another_database_is_not_refused(sandbox: Path) -> None:
+    r = _drill(sandbox, "--postgres", LOOM_PG_DSN="postgres://app:pw@copy.example:6432/other")
     assert r.returncode == 0, r.stderr
     assert "every restored Postgres table matches the snapshot" in r.stdout
 
